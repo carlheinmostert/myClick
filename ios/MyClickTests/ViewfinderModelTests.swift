@@ -516,6 +516,42 @@ final class ViewfinderModelTests: XCTestCase {
                           "singular vs plural copy differs")
     }
 
+    // MARK: - ADR-0048 Stage 0 (#880) — the secondary-device banner supersedes the orphan banner
+
+    /// The precedence rule, in full. A secondary device sees EVERY Click as orphaned, so without
+    /// this the user is told to re-join or ask an admin to re-admit them — a remedy for sequential
+    /// key loss that cannot work concurrently, because the registered device's next launch undoes
+    /// it. Sending someone round a loop that provably does not terminate is worse than silence.
+    func test_rosterBanner_secondaryDeviceCopySupersedesTheOrphanCopy() {
+        let orphaned = ViewfinderModel.orphanedClickBanner(count: 2)
+        XCTAssertNotNil(orphaned, "precondition: two orphaned Clicks produce the Option D copy")
+
+        let primary = ViewfinderModel.rosterBanner(orphanedClickBanner: orphaned, isSecondaryDevice: false)
+        XCTAssertEqual(primary, orphaned, "a primary device keeps the ADR-0019 Option D copy unchanged")
+
+        let secondary = ViewfinderModel.rosterBanner(orphanedClickBanner: orphaned, isSecondaryDevice: true)
+        XCTAssertEqual(secondary, ViewfinderModel.secondaryDeviceBanner(),
+                       "a secondary device gets the copy that names the real cause")
+        XCTAssertNotEqual(secondary, orphaned, "and it must NOT be the re-join/re-admit advice")
+    }
+
+    /// Silence beats both. A fresh account on a secondary device has nothing orphaned yet, and must
+    /// not be handed an alarming explanation for a problem it does not have. We explain the symptom
+    /// when the symptom exists, never pre-emptively.
+    func test_rosterBanner_nothingOrphaned_staysSilentEvenOnASecondaryDevice() {
+        XCTAssertNil(ViewfinderModel.rosterBanner(orphanedClickBanner: nil, isSecondaryDevice: true))
+        XCTAssertNil(ViewfinderModel.rosterBanner(orphanedClickBanner: nil, isSecondaryDevice: false))
+    }
+
+    /// The copy has a job: name the cause, and do not repeat advice that cannot work here. Asserted
+    /// on substance rather than an exact string, so wording can be tuned without a false failure.
+    func test_secondaryDeviceBanner_namesTheOtherDevice_andDropsTheImpossibleRemedy() {
+        let copy = ViewfinderModel.secondaryDeviceBanner().lowercased()
+        XCTAssertTrue(copy.contains("another device"), "it must name where the keys actually are")
+        XCTAssertFalse(copy.contains("re-admit"), "the re-admit remedy cannot resolve a concurrent conflict")
+        XCTAssertFalse(copy.contains("re-join"), "nor can re-joining — the other device undoes it next launch")
+    }
+
     /// An orphaned Click in the snapshot ⇒ the model publishes `orphanedClickBanner`, WHILE recognition is
     /// `.ready` from the healthy Click (so the fail-closed `rosterUnavailableBanner` stays nil).
     @MainActor
@@ -717,35 +753,4 @@ final class ViewfinderModelTests: XCTestCase {
         return ctx.makeImage()!
     }
 
-    /// The Light Table button shows a thumbnail of the LAST capture. That thumbnail now comes from
-    /// `makeThumbnail(from:render:)`, which DOWNSCALES the capture's already-obscured render (computed once
-    /// per shot in `processCapture` — ADR-0008 follow-on a) rather than re-obscuring here. For a fully-decided
-    /// (`.ready`) item it must return a non-nil thumbnail — a nil here is the regression where the pill falls
-    /// back to the neutral glyph. We stand in a pre-rendered "obscured" image (the obscure itself is tested
-    /// against the obscurers; this test owns only the downscale + fail-closed gate).
-    @MainActor
-    func test_makeThumbnail_readyItem_downscalesRender() {
-        let model = ViewfinderModel(store: tempStore())
-        let item = ReviewItem(
-            id: UUID(),
-            original: solidImage(240),
-            faces: [ReviewFace(rect: CGRect(x: 40, y: 40, width: 80, height: 80),
-                               isMatch: false, isHidden: true)],
-            status: .ready)
-        // The render is the obscured image produced once upstream; makeThumbnail just downscales it.
-        let render = solidImage(240)
-        XCTAssertNotNil(model.makeThumbnail(from: item, render: render),
-                        "a .ready item must yield a (downscaled) thumbnail of its obscured render")
-    }
-
-    /// Fail-closed: a still-processing placeholder has no decided face set, so `makeThumbnail` must refuse
-    /// (returning nil) EVEN IF handed a render — never surface anything on the camera screen for an
-    /// un-resolved capture.
-    @MainActor
-    func test_makeThumbnail_processingPlaceholder_returnsNil() {
-        let model = ViewfinderModel(store: tempStore())
-        let item = ReviewItem.placeholder(id: UUID(), original: solidImage(240))
-        XCTAssertNil(model.makeThumbnail(from: item, render: solidImage(240)),
-                     "a .processing placeholder must not produce a thumbnail (fail-closed)")
-    }
 }

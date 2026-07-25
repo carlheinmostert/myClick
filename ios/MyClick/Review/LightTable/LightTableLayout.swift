@@ -197,6 +197,50 @@ enum LaserFeed {
     }
 }
 
+// MARK: - laser curtain placement (DI-anchored beam in the strip's centred frame)
+
+/// Pure placement for the shred-laser row. The curtain view is framed to the FULL glass and then offset by the
+/// same `centreOffset` as the filmstrip; `beamYLocal` therefore subtracts that offset so the dots sit at a fixed
+/// screen-y just below the Dynamic Island. Render and gesture paths must feed the SAME live `(glassHeight,
+/// centreOffset)` pair — a deferred snapshot of `geo.size` paired with a newer strip lift is what parked the
+/// idle lasers on the sprocket row (build 2070 filmstrip regression).
+enum LaserCurtainGeometry {
+    /// Pre-measure fallback: a fixed gap above the resting plate top, so a cut that fires before first layout
+    /// still has a real beam.
+    static func fallbackBeamYLocal(plateHeight: CGFloat) -> CGFloat {
+        -plateHeight / 2 - 90
+    }
+
+    /// Dynamic Island bottom in full-glass screen-y, floored at 5.5% of the glass when the top inset is missing.
+    static func dynamicIslandBottomY(glassHeight: CGFloat, safeTop: CGFloat, beamBelow: CGFloat) -> CGFloat {
+        max(safeTop, glassHeight * 0.055) + beamBelow
+    }
+
+    /// Beam y in the strip's LOCAL (centred) frame. `glassHeight` and `centreOffset` must be the same values the
+    /// `LaserCurtain` frame / `.offset(y:)` use on that body pass.
+    static func beamYLocal(glassHeight: CGFloat,
+                           centreOffset: CGFloat,
+                           safeTop: CGFloat,
+                           beamBelow: CGFloat,
+                           plateHeight: CGFloat) -> CGFloat {
+        guard glassHeight > 0 else { return fallbackBeamYLocal(plateHeight: plateHeight) }
+        let diBottom = dynamicIslandBottomY(glassHeight: glassHeight, safeTop: safeTop, beamBelow: beamBelow)
+        return diBottom - glassHeight / 2 - centreOffset
+    }
+
+    /// Where the beam lands on the glass after the curtain's centreOffset is applied. When `glassHeight` /
+    /// `centreOffset` match the curtain's frame + offset, this equals the DI bottom (the idle laser table).
+    static func beamScreenY(glassHeight: CGFloat,
+                            centreOffset: CGFloat,
+                            safeTop: CGFloat,
+                            beamBelow: CGFloat,
+                            plateHeight: CGFloat) -> CGFloat {
+        let local = beamYLocal(glassHeight: glassHeight, centreOffset: centreOffset, safeTop: safeTop,
+                               beamBelow: beamBelow, plateHeight: plateHeight)
+        return glassHeight / 2 + centreOffset + local
+    }
+}
+
 // MARK: - the laser kerf (12 edge-inset beams cut 13 narrower shreds; issue #153 item 24)
 
 /// THE LASER KERF GEOMETRY (issue #153 item 24, Carl 2026-06-11 — supersedes the old fixed 16-column split).
@@ -500,6 +544,331 @@ enum LoupeFrame {
     }
 }
 
+/// THE LOUPE'S BOTTOM CHROME STACK — the ONE photo-relative anchor both bottom bands read.
+///
+/// THE BUG THIS PINS. The loupe grew its two bottom bands at different times and they ended up anchored to
+/// DIFFERENT things. `ef2f9d7d` (AF4) seated the Lens/Provenance band's bottom edge on the photo's aspect-fit
+/// bottom so it would stop floating far below a letterboxed picture — but the play/scrub transport stayed pinned
+/// to the SCREEN bottom by `max(safeBottom, 12) + 64`. That `+ 64` had been the BAND's clearance back when the
+/// band was screen-pinned too; once AF4 moved the band onto the picture edge the number meant nothing. Measured
+/// consequence on a 402x874 glass (safe 59 / 34) with a 16:9 landscape video: the band landed at 528.6…562.6 and
+/// the transport at 711…776 — the band 148pt ABOVE the transport, i.e. the two bands rendered in the WRONG ORDER.
+/// The band also overlapped the picture by its full height in every case, because its bottom was seated ON the
+/// picture's bottom edge rather than starting there.
+///
+/// THE MODEL. Both bands are ONE stack with ONE anchor: the picture's bottom edge. The order matches the
+/// filmstrip's composite `LightTableControlBand` — transport on top, Lens/Provenance beneath it — so the two
+/// review surfaces read identically. The stack prefers to sit BELOW the picture, and is CLAMPED so its bottom
+/// never passes `region.maxY`, the same safe-inset floor the film region itself already respects.
+///
+/// THE PICTURE MAKES ROOM — same law as the filmstrip band. A portrait Live Photo / video fills the glass, so
+/// there is not naturally ~107pt under the picture for the stack. The loupe therefore RESERVES
+/// `stackHeight(hasTransport:hasBand:)` at the bottom of the photo aperture (see
+/// `LightTableInspectEditor.apertureSize` / `centreFrame`) so the photo lifts/shrinks slightly and the stack
+/// sits snug above Lens/Provenance with `pictureOverlap == 0`. AN-T4 / OCD46 rejected the earlier "overlay the
+/// picture when there is no room" fork: Carl's device report was the play/scrub capsule cutting the hoodie.
+/// Pinch anchor, pan clamp and marker projection all read the SAME reserved aperture, so they stay coherent —
+/// the filmstrip already proved that shape when it reserved `LightTableControlBandLayout.bandHeight`.
+///
+/// THE TRANSPORT ROW'S COMPOSITION — the arithmetic behind `LoupeChromeStack.transportHeight`.
+///
+/// The loupe mounts exactly two rows into the transport slot, and they are the SAME capsule: a play/scrub line
+/// over a caption line (`EmbeddedVideoPlaybackControls` for a plain video, `LivePhotoKeyPhotoScrub` for a Live
+/// Photo). Spelling the terms out here — rather than writing `65` and describing it in prose — is what lets a
+/// test prove the reserve still matches the thing being reserved for, and what makes a future change to the
+/// slider height or padding move the reserve WITH it instead of silently overflowing it.
+///
+/// `captionRowHeight` is the one term no `.frame` imposes: it is the measured line height of the `.caption2`
+/// monospaced-digit caption. It is stated as a constant and pinned by test rather than left implicit.
+enum LoupeTransportRow {
+    /// The scrub slider's explicit frame height, in both rows. The play/pause button beside it is 34pt, so the
+    /// slider is what sets the line's height.
+    static let sliderHeight: CGFloat = 36
+    /// The capsule's internal `VStack` spacing between the scrub line and the caption line.
+    static let rowSpacing: CGFloat = 4
+    /// The `.caption2` monospaced-digit caption line's height. The line actually RENDERS at 13.33 at default
+    /// Dynamic Type, so the real row measures 65.33 against a 65 reserve. The constant stays 13 deliberately: a
+    /// third of a point is not a layout defect, and 65 is the figure every loupe chrome row has always been
+    /// seated against — chasing the rounding would shift the band below it for no visible gain.
+    /// `LoupeKeyPhotoPromptTests` measures the real row and records both numbers.
+    static let captionRowHeight: CGFloat = 13
+    /// The capsule's `.padding(.vertical, _)`, applied top and bottom.
+    static let verticalPadding: CGFloat = 6
+
+    /// The row's total height. Must equal `LoupeChromeStack.transportHeight` — that is the invariant.
+    static var height: CGFloat {
+        sliderHeight + rowSpacing + captionRowHeight + verticalPadding * 2
+    }
+
+    /// The height the row WOULD render at if it stacked extra children beneath the capsule, the way the Live
+    /// scrubber's retired "Use shutter still" button did.
+    ///
+    /// Exists so the defect is expressible as a test rather than only as prose: with an empty list this is
+    /// `height`, and any non-empty list exceeds the reserve. Production passes nothing — there is no call site
+    /// that stacks a child, and there must not be one.
+    static func height(extraStackedChildren: [CGFloat], stackSpacing: CGFloat = 6) -> CGFloat {
+        height + extraStackedChildren.reduce(0) { $0 + stackSpacing + $1 }
+    }
+}
+
+/// Pure so the ORDER and the CLAMP are regression-checkable without a device — the geometry needs no view.
+enum LoupeChromeStack {
+    /// The play/scrub transport row's COMPOSED floor — derived from `LoupeTransportRow`, not a magic number.
+    ///
+    /// The clamp seats the row by its BOTTOM edge, so a taller rendered row extends UP over the picture unless
+    /// the reserve matches. Carl rejected that on device (2026-07-21): a stacked "Use shutter still" button
+    /// (~19pt) pushed the row to ~84pt; later (2026-07-22) Dynamic Type grew the caption alone to ~20.33pt and
+    /// the same seat produced a measured 72.33 against this 65 floor (7.33pt ride-up).
+    ///
+    /// SO: do not stack children into the transport row (the Live key-photo prompt is a positioned SIBLING).
+    /// AND: when the mounted row still measures above this floor, `effectiveTransportHeight(measured:)` widens
+    /// the reserve and the prompt hang — the floor stays the composition check; the measured height is the
+    /// seat. Prefer measuring over guessing a bigger caption constant for every Dynamic Type size.
+    static let transportHeight: CGFloat = LoupeTransportRow.height
+    /// The Lens/Provenance band's height. The loupe mounts the control band with `.none` playback (it drives its
+    /// own transport, so the band never duplicates one), which is exactly the base row.
+    static let bandHeight: CGFloat = LightTableControlBandLayout.baseRowHeight
+    /// The breathing gap between the transport row and the band below it. The two are separate floating rows in
+    /// the loupe (unlike the filmstrip, where one composite band joins them with a hairline seam).
+    static let rowGap: CGFloat = 8
+
+    /// Seat height for the transport slot: the composed floor, or the mounted row's measured height when it is
+    /// taller. Never shrinks below the floor (a missing/zero measure must not collapse the reserve).
+    static func effectiveTransportHeight(measured: CGFloat?) -> CGFloat {
+        guard let measured, measured.isFinite, measured > 0 else { return transportHeight }
+        return max(transportHeight, measured)
+    }
+
+    /// Total height the loupe photo aperture must reserve at its bottom so this stack sits clear of the picture.
+    /// Same numbers `placement` uses — one arithmetic for the reserve and the overlay, so they cannot drift.
+    static func stackHeight(hasTransport: Bool,
+                            hasBand: Bool,
+                            transportHeight: CGFloat = LoupeChromeStack.transportHeight,
+                            bandHeight: CGFloat = LoupeChromeStack.bandHeight,
+                            rowGap: CGFloat = LoupeChromeStack.rowGap) -> CGFloat {
+        guard hasTransport || hasBand else { return 0 }
+        return (hasTransport ? transportHeight : 0)
+            + (hasTransport && hasBand ? rowGap : 0)
+            + (hasBand ? bandHeight : 0)
+    }
+
+    /// Where each bottom-chrome row's BOTTOM edge sits, in true-glass screen space.
+    struct Placement: Equatable {
+        /// Bottom edge of the play/scrub transport row. Only meaningful when `placement` was asked for one.
+        let transportBottomY: CGFloat
+        /// Bottom edge of the Lens/Provenance band. Only meaningful when `placement` was asked for one.
+        let bandBottomY: CGFloat
+        /// The whole stack's outer edges.
+        let top: CGFloat
+        let bottom: CGFloat
+        /// How far the stack rides UP over the picture because the clamp ran out of room below it. Zero when the
+        /// loupe reserved `stackHeight` in the photo aperture (the AN-T4 path). Non-zero only as a fail-safe if
+        /// a caller feeds a `photoBottomY` that still leaves no room — never the steady-state for Live/video.
+        let pictureOverlap: CGFloat
+    }
+
+    /// Place the bottom chrome stack against the picture's bottom edge, clamped inside the film region.
+    ///
+    /// - Parameters:
+    ///   - photoBottomY: the picture's aspect-fit BOTTOM edge in true-glass screen space.
+    ///   - region: the loupe's film-frame region (`LoupeFrame.region`) — its `maxY` is the clamp floor and its
+    ///     `minY` the ceiling, so the stack always stays inside the safe insets.
+    ///   - hasTransport: is a play/scrub row mounted right now (video ready, or a settled Live photo)?
+    ///   - hasBand: is the Lens/Provenance band mounted right now (it shows only at fit)?
+    /// - Returns: the placement, or `nil` when neither row is showing and there is nothing to place.
+    static func placement(photoBottomY: CGFloat,
+                          region: CGRect,
+                          hasTransport: Bool,
+                          hasBand: Bool,
+                          transportHeight: CGFloat = LoupeChromeStack.transportHeight,
+                          bandHeight: CGFloat = LoupeChromeStack.bandHeight,
+                          rowGap: CGFloat = LoupeChromeStack.rowGap) -> Placement? {
+        guard hasTransport || hasBand else { return nil }
+        let stackHeight = Self.stackHeight(hasTransport: hasTransport, hasBand: hasBand,
+                                           transportHeight: transportHeight, bandHeight: bandHeight,
+                                           rowGap: rowGap)
+        // Prefer to start at the picture's bottom edge (chrome BELOW the picture), then clamp the stack's bottom
+        // to the region floor, then keep its top inside the region ceiling. `max` last so a stack taller than the
+        // whole region degrades to "pinned at the top" rather than escaping upward off the glass.
+        let top = max(region.minY, min(photoBottomY, region.maxY - stackHeight))
+        let bottom = top + stackHeight
+        return Placement(transportBottomY: top + (hasTransport ? transportHeight : 0),
+                         bandBottomY: bottom,
+                         top: top,
+                         bottom: bottom,
+                         pictureOverlap: max(0, photoBottomY - top))
+    }
+}
+
+// MARK: - the Live key-photo prompt (the transient offer that replaced a permanent button)
+
+/// THE LIVE KEY-PHOTO PROMPT — scrub to look, tap to commit.
+///
+/// WHAT THIS REPLACED, AND WHY. The Live scrubber used to COMMIT on every scrub-end (`setKeyPhoto` fired the
+/// moment the finger lifted) and carried a permanent "Use shutter still" button to undo that. Two problems, one
+/// cause. The commit was silent and automatic, so merely LOOKING through the movie rewrote the stored key photo;
+/// and because `setKeyPhoto` persists `keyPhotoIsFullResShutter`, one scrub turned that button on permanently —
+/// growing the transport row past its reserve and producing the layout defect `LoupeChromeStack.transportHeight`
+/// now documents.
+///
+/// THE MODEL Carl settled on (2026-07-21). Scrubbing is LOOKING; committing is a separate deliberate act. A
+/// scrub-end raises a transient two-option prompt above the slider — "Make Key Photo" commits the frame under
+/// the play-head, "Reset" goes back to the full-res shutter still (the only route back, now that the permanent
+/// button is gone). A tap anywhere else dismisses the prompt AND LEAVES THE PICTURE ON THE SCRUBBED FRAME.
+///
+/// THAT LAST RULE IS THE EASY ONE TO GET BACKWARDS, so it is stated plainly: dismissing is not cancelling. The
+/// displayed frame and the STORED key photo are allowed to diverge, deliberately — you can scrub away, look, and
+/// walk off without changing what is saved. `dismissKeepingFrame` is the case that encodes it, and it carries no
+/// session call at all.
+///
+/// Pure, and lifted out of the view body for the same reason `TrackMarkerTapRouter` is: the surface it governs is
+/// a real Live Photo scrub, which a simulator cannot produce. Everything decidable is decided here so it can be
+/// proven off-device; the view is left holding wiring.
+enum LoupeKeyPhotoPrompt {
+    /// A live offer to commit the frame the user scrubbed to. `nil` (no offer) is the resting state.
+    struct Offer: Equatable {
+        /// Movie-timeline seconds under the play-head at scrub-end — what `Choice.makeKeyPhoto` would commit.
+        let seconds: Double
+    }
+
+    /// The two options, side by side. Neither is destructive: `reset` restores a default, it does not delete.
+    /// (House rule — red means delete and green means verified; neither belongs on this prompt.)
+    enum Choice: Equatable { case makeKeyPhoto, reset }
+
+    /// What the caller must DO. The view performs these; this enum decides them.
+    enum Effect: Equatable {
+        /// `session.setKeyPhoto(id:timeSeconds:)` with these seconds, then dismiss. Persisting + its own
+        /// fail-loud copy already live in the session — this only says WHEN.
+        case commitKeyPhoto(Double)
+        /// `session.setKeyPhoto(id:timeSeconds: nil)` — back to the full-res shutter still — then dismiss.
+        case restoreShutterStill
+        /// Dismiss and change NOTHING. The picture stays where the user scrubbed it.
+        case dismissKeepingFrame
+        /// No offer was up; the event is not ours.
+        case none
+    }
+
+    /// How a loupe tap resolves while the prompt is up. Returned to `LightTableInspectEditor.handleCatcherTap`,
+    /// which is the loupe's SOLE tap authority — face markers, mask handles and place/select all route through
+    /// it, so this decision has to be made there rather than by a new hit-testing layer.
+    enum TapRoute: Equatable {
+        /// No prompt — the loupe's normal tap routing runs, untouched. This is the case that keeps the change
+        /// from swallowing the loupe's existing gestures: with no offer up, nothing about tap handling changes.
+        case passThrough
+        /// The tap landed on the prompt. The loupe must IGNORE it and let the prompt's own SwiftUI buttons take
+        /// it — deciding "inside" here (instead of dismissing on any tap) is what stops the window-level
+        /// recogniser from tearing the prompt down in the same beat a button was pressed, which would eat the
+        /// commit silently.
+        case insidePrompt
+        /// The tap landed outside the prompt: dismiss it, keep the displayed frame, and SWALLOW the tap so it
+        /// does not also place a mask / open an identity menu / deselect underneath.
+        case dismiss
+    }
+
+    /// The prompt's fixed size. Fixed, like `RemovalFlowController.confirmFrame`'s card, so the rect used to
+    /// POSITION it and the rect used to HIT-TEST it come from one exact number instead of a measured label
+    /// width that hit-testing would have to chase.
+    static let size = CGSize(width: 248, height: 44)
+
+    /// Clearance between the prompt's bottom edge and the transport capsule's top edge.
+    static let gapAboveTransport: CGFloat = 8
+
+    /// A scrub ended: offer the frame under the play-head. Negative input clamps to 0 — the caller's slider is
+    /// already range-bound, so a negative here would be a bug, and starting the offer below the movie's origin
+    /// would commit a time that cannot be seeked back to.
+    static func offer(scrubEndedAt seconds: Double) -> Offer {
+        Offer(seconds: max(0, seconds))
+    }
+
+    /// What one of the two buttons does. `nil` offer -> `.none`: a button that is not on screen cannot be
+    /// pressed, and returning an effect for one would let a stale tap commit.
+    static func effect(of choice: Choice, offer: Offer?) -> Effect {
+        guard let offer else { return .none }
+        switch choice {
+        case .makeKeyPhoto: return .commitKeyPhoto(offer.seconds)
+        case .reset: return .restoreShutterStill
+        }
+    }
+
+    /// Route a loupe tap. `promptRect` is the rect `frame(transportBottomY:screenWidth:)` returned for the
+    /// currently-shown prompt, or `nil` when the prompt is showing but has not been placed yet.
+    ///
+    /// UNPLACED IS TREATED AS INSIDE, deliberately. The two ways to be wrong are not symmetric: guessing
+    /// "outside" during that sub-frame window could dismiss the prompt out from under a press on "Make Key
+    /// Photo" and lose the commit with no sign it happened, whereas guessing "inside" merely means one tap does
+    /// nothing and the user taps again. Silent loss is the worse failure, so we take the benign one.
+    static func route(tapAt point: CGPoint, offer: Offer?, promptRect: CGRect?) -> TapRoute {
+        guard offer != nil else { return .passThrough }
+        guard let rect = promptRect, !rect.isNull, rect.width > 0, rect.height > 0 else { return .insidePrompt }
+        return rect.contains(point) ? .insidePrompt : .dismiss
+    }
+
+    /// Where the prompt sits, in the same true-glass screen space `LoupeChromeStack` places the chrome rows in:
+    /// horizontally centred, its BOTTOM edge `gapAboveTransport` above the transport capsule's TOP edge.
+    ///
+    /// It is positioned from `transportBottomY` — the transport row's own seat — but mounted as a SIBLING of
+    /// that row, never as a child of it. That is the whole point: the prompt sits over the picture, above the
+    /// slider, WITHOUT adding height to the row and re-creating the overflow it exists to replace.
+    /// - Parameter transportHeight: the seated transport row's height (composed floor, or measured when taller).
+    ///   Must match what `LoupeChromeStack` reserved — otherwise the prompt overlaps the capsule by the surplus.
+    static func frame(transportBottomY: CGFloat,
+                      screenWidth: CGFloat,
+                      transportHeight: CGFloat = LoupeTransportRow.height) -> CGRect {
+        let bottom = transportBottomY - transportHeight - gapAboveTransport
+        return CGRect(x: (screenWidth - size.width) / 2,
+                      y: bottom - size.height,
+                      width: size.width,
+                      height: size.height)
+    }
+}
+
+// MARK: - loupe display sync after Make Key Photo / Reset (AN-T4 B)
+
+/// THE INVARIANT AFTER A KEY-PHOTO PROMPT CHOICE. Marker pixel space MUST equal the still the loupe draws.
+///
+/// Make Key Photo extracts a movie-res key still into `frame.render` and track-projects faces into that
+/// still's size. If the loupe then re-obscures the FULL-RES shutter into `display` (which wins over
+/// `frame.render` in `displayedImage`), markers stay in movie-res coords on a full-res plate — they pile
+/// into the top-left and the name label clips ("rl (0.40) · likely", build 2074). The picture also snaps
+/// off the committed frame ("the screen reset"). Reset is the inverse: sealed poster faces + full-res
+/// re-obscure.
+enum LoupeKeyPhotoDisplaySync {
+    enum Plan: Equatable {
+        /// Draw the committed movie-res key still; `editFaces` live in `pixelSize`.
+        case drawKeyStill(pixelSize: CGSize)
+        /// Draw the full-res shutter path (re-obscure from `original`); `editFaces` = sealed poster faces.
+        case drawShutterPoster
+    }
+
+    static func plan(keyPhotoTimeSeconds: Double?, keyStillPixelSize: CGSize?) -> Plan {
+        if keyPhotoTimeSeconds != nil,
+           let size = keyStillPixelSize,
+           size.width > 0, size.height > 0 {
+            return .drawKeyStill(pixelSize: size)
+        }
+        return .drawShutterPoster
+    }
+
+    /// Resting loupe / strip still after a committed movie-res key: prefer `frame.render` (the extracted
+    /// key still) over any re-obscured shutter cache. Device 2082: transport knew the key index, but
+    /// `displayedImage` kept reading a shutter `display` / pocket poster until the scrub layer was poked.
+    static func preferCommittedKeyStill(keyPhotoTimeSeconds: Double?) -> Bool {
+        keyPhotoTimeSeconds != nil
+    }
+
+    /// Hydrate adoption after an async pocket/key-still load (AN-T4 B filmstrip). A stale shutter hydrate
+    /// that started before Make Key Photo must never clobber the committed key still; a hydrate that raced
+    /// a key change is dropped; when a key is committed and memory already holds a still (setKeyPhoto),
+    /// keep it.
+    static func shouldInstallHydratedRender(hydratedForKeySeconds: Double?,
+                                            currentKeySeconds: Double?,
+                                            hasInMemoryRender: Bool) -> Bool {
+        guard hydratedForKeySeconds == currentKeySeconds else { return false }
+        if currentKeySeconds != nil, hasInMemoryRender { return false }
+        return true
+    }
+}
+
 // MARK: - the loupe projection chain (face-fix coordinates under zoom, issue #153 item 17)
 
 /// The loupe's FORWARD + INVERSE projection between IMAGE pixels and the on-screen APERTURE point, threaded
@@ -591,10 +960,20 @@ enum LoupeProjection {
 /// it has no view/zoom dependency — the zoom lives entirely in the un-projection the caller ran first.
 enum PhotoTapRouter {
     /// One face as the router sees it — just the fields the decision needs (id, image-space rect, source).
+    /// `isRemoved` faces are GONE (inpainted holes): they stay in the persisted face list for re-render, but
+    /// must never win a tap (no "Who is this?", no select) — build 1616 feedback.
     struct Region {
         let id: UUID
         let rect: CGRect
         let isManual: Bool
+        let isRemoved: Bool
+
+        init(id: UUID, rect: CGRect, isManual: Bool, isRemoved: Bool = false) {
+            self.id = id
+            self.rect = rect
+            self.isManual = isManual
+            self.isRemoved = isRemoved
+        }
     }
 
     /// The action a photo tap resolves to. The view maps each onto its existing handler (`toggleDetected` /
@@ -623,11 +1002,211 @@ enum PhotoTapRouter {
     static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool, hitSlop: CGFloat) -> Action {
         guard let p = imagePoint else { return hasSelection ? .deselect : .none }
         // Topmost existing region wins (reversed == last-added first), any source; grown by the hit slop.
-        if let hit = regions.reversed().first(where: { $0.rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(p) }) {
+        // Skip erased faces — their rects still mark the hole but must not open identity / select chrome.
+        if let hit = regions.reversed().first(where: {
+            !$0.isRemoved && $0.rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(p)
+        }) {
             return hit.isManual ? .selectManual(hit.id) : .toggleDetected(hit.id)
         }
         // No region under the finger: a present selection clears first (swallow the add), else add a new blur.
         return hasSelection ? .deselect : .addManual
+    }
+}
+
+// MARK: - the track-marker tap (the mid-scrub identity fix)
+
+/// WHAT A TAP ON A FACE MARKER MEANS WHILE A RENDER MOVIE IS DRIVING THE PICTURE — a Live Photo being scrubbed
+/// or played, or an embedded video. Pure, and deliberately so: a simulator cannot produce a real Live Photo, so
+/// this seam is the ONLY place the decision can be proven at all. Everything geometric (which marker is under
+/// the finger) is resolved by the caller's `onScreenHit` first; this owns only the routing law.
+///
+/// THE STRAY-MASK BUG THIS REPLACES. Mid-scrub the markers on screen are `displayFaces` — CURRENT-FRAME track
+/// boxes scaled into poster space. The still router hit-tests `editFaces`, which is the POSTER's set
+/// (`VideoTrackTimeline.posterFaces` — the first observed frame, unmoved, in movie space). Those two agree only
+/// while nobody has moved. Once a subject walks more than its own box half-width from where it stood on the
+/// poster frame, a tap on the marker the user can SEE misses every poster box, falls through to
+/// `PhotoTapRouter`, and — with Blur mode ON — silently drops a stray manual mask onto the photo. Hit-testing
+/// what is DRAWN and routing it here closes that path structurally: no action in this enum can place a mask.
+///
+/// THE IDS ARE SHARED, WHICH IS THE WHOLE TRICK. `posterFaces` is literally `faces(onFrame: firstObserved)`,
+/// and BOTH mint `FaceRecord(id: track.id)`. So the box tapped at second 2 carries the SAME id as its poster
+/// entry in `editFaces` — which is what lets `.identify` hand the still surface a genuine working-copy entry to
+/// teach against, rather than a rect that was only ever true for one frame.
+///
+/// THE ONE HONEST GAP is a track FIRST OBSERVED MID-CLIP: someone who walks in AFTER the shutter fired. They
+/// exist in the movie and have no `editFaces` entry at all, because the kept photo never saw them. Naming them
+/// would mean teaching an identity against a movie frame — a different concept with its own machinery — so
+/// `.select` highlights them and opens nothing. The highlight is load-bearing: without it the tap is
+/// indistinguishable from a broken one.
+enum TrackMarkerTapRouter {
+    /// The action a track-marker tap resolves to. Note what is ABSENT: there is no "add a mask" case, and no
+    /// fall-through — every tap on this surface ends inside this enum.
+    enum Action: Equatable {
+        /// The tapped track HAS a live still-set entry. The caller PAUSES the surface first, then opens
+        /// "Who is this?" on that entry — what you see must be what you act on, so the picture cannot move on
+        /// underneath you between the tap and the choice.
+        case identify(UUID)
+        /// Highlight the tapped face; open nothing. Either it has no still-set entry (the mid-clip arrival
+        /// above) or this surface cannot identify at all (an embedded video, whose original is a movie and
+        /// never decrypts to a still editing source — select-only, deliberately).
+        case select(UUID)
+        /// Clear the selection: a tap on empty picture, or a second tap on the already-selected face.
+        case deselect
+        /// A tap on empty picture with nothing selected — nothing to do.
+        case none
+    }
+
+    /// - Parameters:
+    ///   - hitTrackID: the id of the DRAWN face under the finger (`displayFaces`), or nil for empty picture.
+    ///   - identifiableStillFaceIDs: ids of the still working copy's LIVE entries. Erased faces are excluded by
+    ///     the caller — their rect still marks an inpainted hole, so a tap must not open an identity menu that
+    ///     `tapDetected` would then silently drop on its own `isRemoved` guard.
+    ///   - selectedID: what is selected right now (a track id, stable across frames).
+    ///   - canIdentify: whether this surface can teach an identity at all — the still original is in hand.
+    static func route(hitTrackID: UUID?,
+                      identifiableStillFaceIDs: Set<UUID>,
+                      selectedID: UUID?,
+                      canIdentify: Bool) -> Action {
+        guard let hit = hitTrackID else { return selectedID != nil ? .deselect : .none }
+        if canIdentify, identifiableStillFaceIDs.contains(hit) { return .identify(hit) }
+        // Select-only. Tapping the selected face again clears it, matching the still router's manual-select.
+        return hit == selectedID ? .deselect : .select(hit)
+    }
+}
+
+/// AN14 fail-safe — the privacy guard on the loupe tap router's ONE unhandled seam. `handlePhotoTap`'s
+/// track-marker branch requires a `videoTracks` timeline (`frame.videoTracks != nil`). If a render-movie
+/// surface is DRIVING or PARKED on the aperture picture but the frame carries NO timeline, that branch cannot
+/// run and the tap falls through to the STILL router, which un-projects it against the POSTER's pixels while the
+/// user is looking at a MOVIE frame — a coordinate mismatch that could drop a manual privacy mask in the wrong
+/// place and hold it there for the whole (indefinite) parked dwell.
+///
+/// UNREACHABLE IN PRODUCTION, AND MEANT TO STAY THAT WAY. A Live Photo is only scrubbable/parkable once its
+/// obscured render movie exists (`loadLiveScrubSurface` decrypts `renderMovieTempFileURLOffMain`; parking needs
+/// the controller READY on a valid movie). The ONLY writer of that render movie blob,
+/// `EncryptedPocketStore.setVideoRender`, is called solely by `VideoRenderWorker.renderOne`, which seals the
+/// `videoTracks` timeline in the SAME call — and no path clears the timeline while keeping the movie
+/// (`applyVideoRender`/`setVideoRender` only set it when non-nil; `showAnywayTrack` refuses a timeline-less clip
+/// outright). So a movie-driven surface always carries a non-nil timeline. This predicate makes that invariant
+/// LOAD-BEARING: if a future change (or a corrupt sidecar) ever produced a movie-driven surface with no
+/// timeline, the caller REFUSES the tap rather than mis-place a mask. Fail safe, one direction only.
+///
+/// Lifted out of the SwiftUI body for the same reason `TrackMarkerTapRouter` is: the surface it governs is a
+/// real render movie a simulator cannot produce, so the decision is only provable off-device here.
+enum LoupeTapSafety {
+    /// True when a mask-placing tap MUST be refused: a render-movie surface is driving/parked on the picture
+    /// (`hasTrackingSurface`) yet the frame carries no track timeline (`hasTimeline == false`). Only that exact
+    /// combination refuses — a still with no surface, or any surface WITH a timeline, is handled normally.
+    static func refusesMaskPlacement(hasTrackingSurface: Bool, hasTimeline: Bool) -> Bool {
+        hasTrackingSurface && !hasTimeline
+    }
+}
+
+// MARK: - the FILM STRIP's playing-frame face markers
+
+/// THE FACES THE FILM STRIP PLATE DRAWS — per-frame track boxes while a render movie drives the plate picture,
+/// the static poster set at every other moment. The strip's counterpart to the loupe's `displayFaces`, and the
+/// fix for the device report "they don't track on the filmstrip level, but if I zoom in to the loupe level,
+/// they do track": the loupe was wired to the playing clock and the strip never was, so a strip marker sat
+/// frozen at its poster position while the baked-in blur moved underneath it.
+///
+/// WHY THIS IS A NAMESPACE AND NOT A VIEW METHOD. It is the same reason `TrackMarkerTapRouter` exists: the
+/// surface this governs is a REAL Live Photo / render movie playing on a plate, which a simulator cannot
+/// produce. Lifting the decision out of the SwiftUI body is what makes it provable at all off-device — the
+/// residual view wiring is two call sites that pass the driving surface in.
+///
+/// TWO PIXEL SPACES, MEASURED — NEVER ASSUMED EQUAL. This is the whole subtlety, and getting it wrong LOOKS
+/// fixed on a plain video. `timeline.faces(onFrame:)` returns boxes in the MOVIE's upright extent
+/// (`VideoTrackTimeline.displaySize`), while `StripMarkerLayer` projects against the POSTER's pixels — the
+/// `displayRender` the plate actually draws. For a plain video the two coincide, because the poster is
+/// generated from the render movie with `appliesPreferredTrackTransform`. For a LIVE PHOTO they genuinely do
+/// not: `VideoRenderWorker.renderMovie` seals the full-res obscured shutter still as the poster while the
+/// timeline it seals alongside stays in movie space. Treating them as one space shrinks every Live Photo's
+/// markers by the still/movie ratio and piles them into the top-left corner. So both extents are read from
+/// their own authority and the boxes are scaled between them.
+///
+/// WE SCALE INTO POSTER SPACE rather than re-pointing the marker layer at movie space (the alternative shape
+/// this could take). `StripPicture` derives ONE `imageSize` from the image it draws and shares it between the
+/// fit-or-fill choice, the marker projection, and the lens sheen — its own comment calls that out as "ONE
+/// decision, shared with the marker projection". Handing the marker layer a different extent would split that
+/// decision in two and let the projection disagree with the drawn picture. Scaling into poster space also
+/// leaves the whole result in a SINGLE space, which is what makes the `extras` below safe to concatenate.
+///
+/// VANISH, NOT FREEZE. `faces(onFrame:)` is empty for a frame no track was observed on, so a marker disappears
+/// when its subject is occluded and returns when the tracker re-acquires it — no freeze, no interpolation (a
+/// marker that lags its own blur defeats the purpose).
+///
+/// DISPLAY ONLY. A track face is a per-frame PROJECTION of the sealed Pass-1 timeline, recomputed every tick;
+/// the strip markers are `.allowsHitTesting(false)` and nothing here is ever written back to the persisted
+/// face set. Mutating the working copy with a rect that was only true for one frame would corrupt it.
+enum StripTrackMarkers {
+
+    /// The movie-clock + geometry state the resolver reads, lifted off `EmbeddedRenderMovieController` so the
+    /// decision is provable without an AVPlayer. The controller assigns duration, native size and transform in
+    /// ONE main-actor hop, which is why the zero-extent guard below also covers the clock: a valid
+    /// `nativeVideoSize` proves `durationSeconds` is the movie's real duration and not the 1-second placeholder
+    /// the time -> frame mapping would otherwise divide by.
+    struct Surface: Equatable {
+        var nativeVideoSize: CGSize
+        var preferredTransform: CGAffineTransform
+        var currentSeconds: Double
+        var durationSeconds: Double
+
+        init(nativeVideoSize: CGSize, preferredTransform: CGAffineTransform,
+             currentSeconds: Double, durationSeconds: Double) {
+            self.nativeVideoSize = nativeVideoSize
+            self.preferredTransform = preferredTransform
+            self.currentSeconds = currentSeconds
+            self.durationSeconds = durationSeconds
+        }
+    }
+
+    /// - Parameters:
+    ///   - posterFaces: the frame's persisted face set (`frame.faces`) — poster pixel space.
+    ///   - timeline: the sealed Pass-1 track timeline, nil for a still or a legacy clip sealed before it existed.
+    ///   - surface: the render-movie surface DRIVING this plate's picture, or nil when the static poster is what
+    ///     is drawn. The caller mirrors the loupe's `trackingSurface` ladder to pick it.
+    ///   - posterPixelSize: the pixel size of the image the plate draws (`frame.displayRender`) — the space
+    ///     `StripMarkerLayer` projects against.
+    /// - Returns: the faces to draw, ALL in poster pixel space.
+    static func faces(posterFaces: [FaceRecord],
+                      timeline: VideoTrackTimeline?,
+                      surface: Surface?,
+                      posterPixelSize: CGSize) -> [FaceRecord] {
+        // FALLS BACK TO THE POSTER SET, NEVER TO A GUESS, in the honest gaps: a still or a legacy clip sealed
+        // before the timeline existed, the static-poster moments, and the handful of ticks before the
+        // controller's async track load lands (`nativeVideoSize` still zero). All draw today's poster markers
+        // rather than invent geometry, and the last resolves itself within a frame or two of going ready.
+        guard let timeline, let surface else { return posterFaces }
+        let movieExtent = VideoTrackTimeline.displaySize(nativeSize: surface.nativeVideoSize,
+                                                        transform: surface.preferredTransform)
+        guard movieExtent.width > 0, movieExtent.height > 0,
+              posterPixelSize.width > 0, posterPixelSize.height > 0 else { return posterFaces }
+        // Proportional time -> frame mapping (no persisted fps, no migration): the timeline derives its own
+        // frame count from its highest observation index. nil means the timeline holds no observations at all,
+        // in which case `tracked` would be empty and `extras` would be the whole poster set anyway.
+        guard let frameIndex = timeline.nearestFrameIndex(timeSeconds: surface.currentSeconds,
+                                                          durationSeconds: surface.durationSeconds)
+        else { return posterFaces }
+        let sx = posterPixelSize.width / movieExtent.width
+        let sy = posterPixelSize.height / movieExtent.height
+        let tracked = timeline.faces(onFrame: frameIndex,
+                                     nativeSize: surface.nativeVideoSize,
+                                     transform: surface.preferredTransform)
+            .map { record -> FaceRecord in
+                var face = record
+                // `record.rect` is already upright MOVIE space; carry it the rest of the way into POSTER space.
+                face.rect = CGRect(x: record.rect.minX * sx, y: record.rect.minY * sy,
+                                   width: record.rect.width * sx, height: record.rect.height * sy)
+                return face
+            }
+        // KEEP THE NON-TRACK FACES. A manual mask is a static box the user placed, burned into every frame of
+        // the render at a fixed position — dropping it during playback would make a user's own mask blink out
+        // of existence while the movie runs. Poster-space already, so it is concatenated UNSCALED; that is only
+        // sound because `tracked` was scaled into the same space above.
+        let trackIDs = Set(timeline.tracks.map(\.id))
+        let extras = posterFaces.filter { $0.id.map { !trackIDs.contains($0) } ?? true }
+        return tracked + extras
     }
 }
 
@@ -1075,10 +1654,11 @@ extension PhotoTapRouter {
     }
 
     /// The nearest region to an image point, with its rect-distance (nil when there are no regions).
+    /// Erased (`isRemoved`) faces are skipped — a hole must not magnetize placement / identity taps.
     static func nearestRegion(to p: CGPoint, regions: [Region]) -> (region: Region, distance: CGFloat)? {
         var best: (Region, CGFloat)? = nil
         // Topmost-first (reversed) so an exact tie goes to the later-added region, matching `route`'s priority.
-        for r in regions.reversed() {
+        for r in regions.reversed() where !r.isRemoved {
             let d = distance(from: p, to: r.rect)
             if best == nil || d < best!.1 { best = (r, d) }
         }

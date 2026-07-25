@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AudioToolbox
 import CoreGraphics
 import QuartzCore
 import UIKit
@@ -21,31 +22,53 @@ enum ViewfinderPhysicalOrientation {
 /// Not @MainActor: the camera delivers frames on a background queue; we process there and
 /// publish @Published changes on the main queue. The roster is snapshotted under a lock.
 final class ViewfinderModel: NSObject, ObservableObject {
-    @Published var displayImage: CGImage?
+    /// THE PER-FRAME CAMERA STATE — the obscured display frame, the smoothed recognised-face overlay set,
+    /// and the dev `cam` readout. Deliberately NOT `@Published` properties on this model (AF99c): the probe
+    /// measured `RingNavShell` re-rendering 78x in 5s during one bean-handle drag, worst second 18, which is
+    /// exactly `CameraSession.minFrameInterval` (1/18s) — the shell was repainting the camera plus BOTH
+    /// overlay surfaces once per delivered frame, because `ObservableObject` invalidation is object-level and
+    /// the shell observes this model wholesale. Splitting the per-frame traffic into its own object is the
+    /// same move `liveFrameStore` below already made; only the small views that draw this data observe it.
+    /// See `LivePreviewStore` for the full measurement and reasoning. This model does NOT relay the store's
+    /// `objectWillChange` — that would put the per-frame invalidation straight back on the shell.
+    let livePreview = LivePreviewStore()
+    /// X38 — when false, camera-queue frame delivery skips `livePreview` / live-frame
+    /// store writes. RingNavShell pauses this *synchronously* on Light Table bean open so the shell
+    /// stops re-rendering at preview FPS before the deferred `stop()` lands. Resume via `start()`.
+    private let previewPublishLock = NSLock()
+    private var previewPublishingEnabled: Bool = true
     /// The shared frame store the CARD SCREENS' frosted backdrop reads (Settings, Clicks, roster, premises,
-    /// the hub, …). It mirrors `displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
+    /// the hub, …). It mirrors `livePreview.displayImage` — the obscured DISPLAY frame, never a raw unconsented face —
     /// so those screens float their glass plates over the same `FrostedViewfinderBackdrop` the Light Table
     /// uses, fed the live/last camera feed. Injected into the navigation stack + hub sheet in MyClickApp /
     /// ViewfinderView (see `liveFrameStore(_:)`); kept current by `publishDisplay(_:)`. Held by the model
     /// (one shared `ViewfinderModel` for the app) so every card screen, however deeply pushed, reads one
     /// source without threading a `CGImage` through every init.
     let liveFrameStore = LiveFrameStore()
-    /// Recognised faces for the current displayed frame, for the live coral outline + name overlay.
-    /// These are the TEMPORALLY SMOOTHED boxes (see `stabilizer`), not the raw per-frame detections,
-    /// so a still face's outline doesn't buzz. LIVE PREVIEW ONLY — never baked into the saved photo.
-    @Published var recognisedFaces: [RecognisedFace] = []
     @Published var lastError: String?
-    /// True when the camera failed to start specifically because access is denied/restricted (#299). The
-    /// view shows a distinct "camera access needed" alert with an Open-Settings button — a path the user
-    /// can actually act on — instead of the generic `lastError` "Capture failed" message, which is for
-    /// failures the user can't fix from Settings. Set on the camera background queue; @Published, so it is
-    /// flipped on main in the delegate callback.
-    @Published var cameraAccessDenied: Bool = false
+    /// WHERE THE CAMERA IS IN ITS LIFECYCLE, so the viewfinder can draw an INLINE message ("camera access
+    /// is off" / "the camera isn't available") in place of the fail-closed spinner, instead of a modal
+    /// alert (#299 follow-up). This REPLACES the old `cameraAccessDenied` Bool, which was a permanent
+    /// trap: nothing ever cleared it except the alert's own two buttons, so a dismissed alert left the
+    /// user on a silent black screen with a spinner, no explanation, and no route to Settings — a
+    /// transient affordance over a permanent broken state.
+    ///
+    /// Mirrors `EnrolmentModel.cameraState` — the SAME `CameraAccessState` and the same three transitions,
+    /// so both camera surfaces speak one vocabulary: `start()` resets to `.starting`, the first delivered
+    /// frame flips to `.running`, and the input-failure delegate sets `.denied` / `.noInput`. The reset in
+    /// `start()` is the load-bearing half: it is precisely what makes this state RECOVERABLE where the
+    /// Bool was not.
+    ///
+    /// `private(set)` so only those transitions can move it. Always written on main — see
+    /// `publishCameraState(_:)`, which also swallows same-value writes so the per-frame `.running`
+    /// re-assert cannot invalidate this model's observers at camera rate (the AF99c fix).
+    @Published private(set) var cameraState: CameraAccessState = .starting
     /// How many captures are currently being obscured in the background (issue #40). The shutter is
     /// decoupled from processing: a press bumps this immediately and the deferred obscure pass drops it
     /// when it lands, so it counts work IN FLIGHT (the "in the oven" shots) rather than gating the next
-    /// press. Drives the round light box button's determinate progress ring (ready out of
-    /// ready+processing) — the only place the in-flight count appears; there is no separate banner.
+    /// press. Feeds `onTableCount` (the ring's right-edge PeanutHandle badge and the Light Table's
+    /// `/ total`) and is threaded into `LightTableView`, so in-flight shots count on the table the
+    /// instant they are fired. There is no separate banner.
     @Published var processingCount: Int = 0 {
         // Mirror the burst state into the lock-guarded suspend controller the camera queue reads
         // (wave-suspend-detect). A burst is "in flight" whenever one or more captures are being obscured;
@@ -54,13 +77,6 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // always main-thread; the controller's own lock makes the camera-queue read safe.
         didSet { liveDetectionSuspend.setBurstInFlight(processingCount > 0) }
     }
-    /// A small, ALREADY-OBSCURED thumbnail of the most recently finished capture — the background of
-    /// the round light box button. Built off the main thread by DOWNSCALING the capture's obscured render
-    /// — the same render the pocket stores, computed once per shot with the segmentation obscurer (ADR-0008
-    /// follow-on a); it is no longer re-obscured here. FAIL-CLOSED: this is only ever the obscured render,
-    /// never the raw original, so no unblurred stranger can appear on the live camera screen. `nil` until
-    /// the first capture resolves (the button shows a glyph until then).
-    @Published private(set) var lastThumbnail: CGImage?
     /// Bumped at the INSTANT the shutter is pressed (issue #40) — before any processing — so the view
     /// can fire an immediate shutter blink the moment of the press. Decoupled from `processingCount`,
     /// which tracks the deferred pass. A monotonic token so each press triggers exactly one blink.
@@ -88,6 +104,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// float over the review surface. Toggled on the main thread inside the warm-up / warm-down animation.
     @Published var showReview = false
 
+    /// Capture mode for the viewfinder shutter + pill (#67–#70). Photo is default. Video / Live selection
+    /// drives Mic L1 promotion; full Video recording / Live Photo capture pipelines may still be stubbed
+    /// on this branch — selecting a mode always updates the pill + shutter look.
+    /// Changing mode swaps which persisted Format values are active on the session (when not recording).
+    @Published var captureMode: CaptureMode = .photo {
+        didSet {
+            guard oldValue != captureMode else { return }
+            syncCaptureFormatToSession()
+        }
+    }
+
+    /// Camera Format (aspect + quality) — per-mode persistence. UI Format sheet binds here; Live uses
+    /// photo keys. Pipeline reads construction-free `CaptureFormatSettings.stored*` at shutter / seal.
+    let formatSettings = CaptureFormatSettings()
+
     // The live-detection PREVIEW pass is ALWAYS on (the user-facing on/off toggle was removed). Every
     // frame runs the per-frame recognition pass and draws the live "trust display" overlay over
     // recognised faces. Obscuring at capture has always been unconditional and is untouched here:
@@ -100,11 +131,6 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the button reflects that it's busy. Updated on the main thread from `camera.onSwitchingChanged`.
     @Published private(set) var isSwitching: Bool = false
 
-    /// DIAGNOSTIC readout for the gated developer overlay (issue #4): the live `camera.debugCameraState`
-    /// (cached/actual camera position + last orientation), refreshed from the frame callback so flipping
-    /// can be watched toggle front<->back cleanly. Dev builds only; empty until the first frame.
-    @Published private(set) var debugCamera: String = ""
-
     /// LIVE ORIENTATION DIAGNOSIS readout for the gated developer overlay (item 5): the coordinator preview
     /// angle, device orientation, the `CGImagePropertyOrientation` actually applied, and the probe override —
     /// mirrored from `camera.onOrientationDiagnostic` (which fires on main, throttled to ~4x/sec on a pairing
@@ -115,6 +141,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     let store: RosterStore
     let camera = CameraSession()
+    /// Variant G zoom engine — one factor for Photo / Video / Live. Capsule + shutter observe **this**
+    /// object (AF99c: do not relay factor ticks onto `ViewfinderModel.objectWillChange`). Exposes
+    /// `factor`, `isDigital`, `isOnOpticalStop`, `isGestureActive`.
+    let zoom = ZoomController()
+    /// Tap-to-focus / EV / AE-AF Lock (#26 / #32). Reticle + pull EV mode observe **this** object
+    /// (AF99c — same rule as zoom). Do not relay onto `ViewfinderModel.objectWillChange` except the
+    /// low-frequency `focusChromeActive` flag RingNavShell needs for bean hide.
+    let focus = FocusController()
+    /// True while focus chrome (unlocked reticle or AE/AF Lock) is up. Ring peanuts hide when true.
+    /// Updated only on mode transitions — not per-frame.
+    @Published private(set) var focusChromeActive: Bool = false
     /// THE single source of the shutter's TACTILE press cue (issue #153 item 55 revert). Fired SYNCHRONOUSLY
     /// from the press path in `shutter()`, exactly once per press, so the cue lands with the finger and never
     /// trails the burst. Production uses `SystemShutterFeedback` (medium impact, HAPTIC-ONLY); tests and the rig
@@ -134,6 +171,67 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Forwards the Light Table session's changes so the viewfinder pill (which observes this model)
     /// re-renders when the persistent table changes — keep / shred / develop / launch-load.
     private var lightTableObserver: AnyCancellable?
+    /// Forwards `formatSettings.objectWillChange` onto this model (masks + Format chips).
+    private var formatSettingsCancellables = Set<AnyCancellable>()
+
+    /// The background render worker for the video / Live-Photo spine (Stage B). Turns each `.rendering` video
+    /// pocket item into an obscured render movie + poster, single-flight and suspended while the camera is
+    /// recording, then flips the in-memory Light Table frame to the reviewable obscured poster. Nil when the
+    /// pocket could not open (Light Table unavailable), exactly like `lightTable`.
+    let videoRenderWorker: VideoRenderWorker?
+    /// True while a Video or Live movie is recording. Mirrored into the worker so background rendering
+    /// cannot contend with camera capture. Main-thread only.
+    @Published private(set) var isRecordingVideo = false
+    /// Wall-clock start for Video's elapsed timer. Deliberately nil during Live auto-capture.
+    @Published private(set) var recordingStartedAt: Date? = nil
+    /// Latched at recording start so changing mode mid-roll cannot add/drop the matching end cue.
+    private var recordingUsesAudioCues = false
+
+    /// Viewfinder self-timer delay (0 / 3 / 5 / 10). Cold start is always off; not persisted.
+    @Published var selfTimerDelay: SelfTimerDelay = .off
+    /// True while the pre-shutter countdown is running (digit overlay + dim).
+    @Published private(set) var isSelfTimerCountingDown = false
+    /// Whole seconds left on the countdown digit (`N … 1`); 0 when idle.
+    @Published private(set) var selfTimerCountdownRemaining = 0
+    /// Bumped when a countdown begins so FloatingToolPill can collapse an open L2 branch.
+    @Published private(set) var selfTimerChromeCollapseEpoch = 0
+    /// Schedules one-second countdown ticks on the main queue.
+    private var selfTimerTickWorkItem: DispatchWorkItem?
+
+    /// Auto-stop work item for a Live Photo capture (~1.5 s). Cancelled if the user / system stops early.
+    private var livePhotoAutoStopWorkItem: DispatchWorkItem?
+
+    /// The durable record of UNOBSCURED scratch movies on disk (ADR-0005, PROTOCOL §8.4). Registered before
+    /// the recorder writes, settled when the clip is sealed, and reconciled to empty at launch — so a crash
+    /// mid-capture defers cleanup instead of stranding an unobscured movie of whoever was in frame. Injectable
+    /// so tests can drive the register/destroy/reconcile cycle against a temp directory.
+    let scratchJournal: CaptureScratchJournal
+    /// AN5 / OCD61 — the launch-reconcile MEDIA GATE (PROTOCOL §8.4). True when the capture-scratch journal
+    /// could not be reconciled at launch, so we cannot prove an unobscured scratch movie isn't stranded on
+    /// disk. Video and Live are the frame-INACCESSIBLE / OS-owned pipelines that write such a movie, so while
+    /// this is set they are PAUSED — but stills stay available, because a still never touches the scratch
+    /// directory. Fail-loud: the viewfinder shows a banner offering Retry (and a rare journal reset) rather
+    /// than degrading silently or blocking every surface. Set once at launch from `MyClickApp`; cleared by a
+    /// successful `retryCaptureReconcile()` / `resetCaptureJournal()`.
+    @Published private(set) var captureReconcileBlocked: Bool
+    /// The REAL full-resolution shutter still for the in-flight Live capture — the frame
+    /// `AVCapturePhotoOutput` produced at the press, held COMPRESSED (`CapturedFrame`, ~3-5MB) and decoded
+    /// once at seal time, exactly as the still path does. Nil until the photo output's completion lands.
+    ///
+    /// SOURCE MATTERS FOR HANDEDNESS. This is the PHOTO-OUTPUT lane, not the preview lane. The photo delegate
+    /// stamps it with `CameraSession.captureUprightOrientation()`, which resolves through
+    /// `captureOrientation(for:position:)` and is NEVER mirrored — the same function the movie's
+    /// `recordingTransform` consumes. Still and movie therefore share a handedness by construction and the
+    /// seal applies no flip. (The preview frame this slot used to hold WAS mirrored on the front camera and
+    /// needed un-mirroring; that is history now — see `captureLivePhoto`.)
+    private var liveShutterStill: CapturedFrame?
+    /// True once the photo-output completion for the in-flight Live capture has resolved — with a frame OR
+    /// with nil (a capture failure, or the seal-time wait timing out). Distinguishes "no still was produced"
+    /// from "the still has not arrived yet", which is the whole point of the seal-time wait: the recorder
+    /// stops on a fixed ~1.5 s timer that has no relationship to when the ISP finishes the still.
+    private var liveShutterStillResolved = false
+    /// Parked seal path, waiting for the photo output. Resumed EXACTLY ONCE by `resolveLiveShutterStill`.
+    private var liveShutterStillWaiter: CheckedContinuation<CapturedFrame?, Never>?
 
     /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
     /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
@@ -238,7 +336,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// chain runs ONLY while it is — a retry is pointless once the camera is no longer the recognition
     /// surface, and would needlessly wake the app. Set true on each event-driven `refreshRoster()` (the
     /// surface is live whenever a refresh is triggered) and false in `stop()` (true scene-background
-    /// teardown, the one place the camera stops). Guarded by `retryLock`.
+    /// teardown; every path that stops the camera routes through here: scene backgrounding, Light Table
+    /// open, and the sign-in gate). Guarded by `retryLock`.
     private var recognitionSurfaceActive = true
     /// The DEFAULT bounded back-off schedule (seconds) for the cold-start retry chain: ~0.6, 1.2, 2, 3, 4 —
     /// five attempts capping the total wait near ~10s, after which the chain gives up (the peer Click stays
@@ -372,8 +471,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// observes this and re-reads `store.all()` the instant it changes, so a switch shows the NEW
     /// account's people promptly instead of leaving the PREVIOUS account's people on screen for several
     /// seconds (BUG 2). `RosterStore` is a plain (non-observable) class shared by reference, so this is
-    /// the published signal a SwiftUI view can react to without polling. DEBUG-only — the production
-    /// single-account path never re-points the roster, so the public build has no such signal.
+    /// the published signal a SwiftUI view can react to without polling. Gated on MYCLICK_DEVELOPER (which
+    /// ships in Release, ADR-0047) rather than the switcher's own MYCLICK_ACCOUNT_SWITCHER flag because
+    /// RingNavShell reads it under MYCLICK_DEVELOPER; in Release it is inert — the only writer is the
+    /// account switcher, which IS compiled out of Release, so this stamp simply never advances there.
     @Published private(set) var localRosterGeneration: Int = 0
 
     /// Re-point the shared local `RosterStore` at a per-account file AND publish the change, so the
@@ -396,8 +497,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// stateless and the heavy `CIContext` it uses is the process-wide `sharedObscurerContext`, so reuse
     /// costs nothing and avoids per-shot allocation. The render is held ONLY transiently in the capture
     /// task's scope (compute -> thumbnail -> persist -> out of scope), never stored on the `ReviewItem` or
-    /// anywhere that accumulates across a burst, so the burst-memory bound is unchanged: at cap-of-1 exactly
-    /// one render is alive at a time, exactly as the decoded original is.
+    /// anywhere that accumulates across a burst, so the burst-memory bound is unchanged: at most
+    /// `maxInFlightCaptures` renders are alive at a time, exactly as the decoded originals are.
     private let captureObscurer: ImageObscuring = SegmentationObscurer()
 
     // MARK: Temporal stabilization of the live recognised-face boxes
@@ -484,9 +585,24 @@ final class ViewfinderModel: NSObject, ObservableObject {
          store: RosterStore = RosterStore.production(),
          backendRoster: BackendRosterProvider? = nil,
          location: LocationResolving = Backend.location,
-         shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback()) {
+         shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback(),
+         rosterMembers: (() -> [(id: UUID, name: String)])? = nil,
+         scratchJournal: CaptureScratchJournal = .shared,
+         reconcileBlockedAtLaunch: Bool = false) {
         self.store = store
         self.location = location
+        self.scratchJournal = scratchJournal
+        // AN5: the launch reconcile already ran (in `MyClickApp.init`, on the SAME `.shared` journal this
+        // model holds). Seed the gate from its verdict so Video + Live start paused iff §8.4 could not prove
+        // the scratch directory clear. A stored-property set — no actor hop — so it is safe from any init caller.
+        self.captureReconcileBlocked = reconcileBlockedAtLaunch
+        // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source — the "Who is
+        // this?" picker and the `FaceIdentityHydration` name→id heal. Defaults to the local store (the
+        // historical behaviour); the app root passes `RosterAuthority.people` instead so CLOUD-ONLY
+        // people (enrolled from another device, hydrated from the encrypted hub snapshot when offline)
+        // resolve too — without it a cloud person's id-less legacy face could never heal offline and
+        // stayed fail-closed obscured in every lens verdict.
+        let rosterMembersSource = rosterMembers ?? { store.all().map { (id: $0.id, name: $0.name) } }
         // Slice 3+union: the recognition roster comes from the premises-scoped union of the decrypted
         // backend Clicks, with the local `store` used only as the id -> name bridge. Default to the
         // production provider over the same store + the shared location resolver; tests inject a double.
@@ -536,7 +652,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         self.reviewQueue = ReviewQueue(
             obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver(),
             correction: correction,
-            rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
+            rosterMembers: rosterMembersSource)
         // Open the persistent encrypted pocket behind the Light Table. Reconcile (prune vanished blobs,
         // delete orphans) on launch — the pocket persists, it is not emptied. If the store cannot open
         // (e.g. the Keychain key is unavailable) we surface it loudly in the log and leave the Light
@@ -560,9 +676,37 @@ final class ViewfinderModel: NSObject, ObservableObject {
         self.lightTable = openedStore.map {
             LightTableSession(store: $0,
                               correction: correction,
-                              rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
+                              rosterMembers: rosterMembersSource)
         }
+        // The background video render worker (#665 / PROTOCOL §8.14). Built over the SAME pocket store.
+        // Roster provider + render-complete callback are late-bound after `super.init()` (they capture `self`).
+        self.videoRenderWorker = openedStore.map { VideoRenderWorker(store: $0) }
         super.init()
+        // Fresh roster at render time (PROTOCOL §8.16 — frozen clickRefs, live roster). Empty ⇒ obscure-all.
+        videoRenderWorker?.setRosterProvider { [weak self] in self?.currentRoster() ?? [] }
+        // AF87 — the video safety seam: bind the render engine's threshold to the SAME live operating point
+        // the still path re-sources on every camera open (`currentThreshold()` → `effectiveMatchThreshold`).
+        // Without this the video engine ran the compile-time constant, divorced from the live cut-off, and a
+        // stranger the still path would obscure could be KEPT in a video/Live Photo. Now stills and video read
+        // one number — they can never diverge again (see VideoRenderWorkerThresholdParityTests).
+        videoRenderWorker.map(Self.bindVideoThreshold)
+        // Late-bind the render-complete hook: when a background render finishes, flip the in-memory Light Table
+        // frame from the `.rendering` placeholder to the reviewable obscured poster (on the main actor).
+        videoRenderWorker?.setOnRendered { [weak self] rendered in
+            Task { @MainActor in
+                self?.lightTable?.applyVideoRender(id: rendered.id, poster: rendered.poster,
+                                                   faces: rendered.faces, timeline: rendered.timeline)
+            }
+        }
+        // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
+        // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
+        // the main actor to touch the @Published session state.
+        videoRenderWorker?.setOnProgress { [weak self] id, fraction, currentFrame, totalFrames in
+            Task { @MainActor in
+                self?.lightTable?.updateRenderProgress(id: id, fraction: fraction,
+                                                       currentFrame: currentFrame, totalFrames: totalFrames)
+            }
+        }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
         // backend roster), lock-guarded, so firing it in a detached Task from the main-actor identify path
@@ -574,10 +718,73 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
+        // Format Better/Best availability (no silent downgrade). Delivered on main by CameraSession.
+        camera.onVideoQualityAvailabilityChanged = { [weak self] better, best in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.formatSettings.videoBetterAvailable = better
+                self.formatSettings.videoBestAvailable = best
+            }
+        }
+        // Max still pixel count → photo quality MB labels (Standard/High HEIF estimates).
+        camera.onPhotoQualityPixelCountChanged = { [weak self] pixelCount in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.formatSettings.photoQualityPixelCount = pixelCount
+                self.objectWillChange.send()
+            }
+        }
+        // Forward Format @Published changes onto this model so ViewfinderView (observing the model)
+        // redraws masks / Format chips without a second ObservableObject.
+        formatSettings.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &formatSettingsCancellables)
+        // Seed Format onto the session (photo defaults until the user opens Video).
+        syncCaptureFormatToSession()
         // Mirror the camera's live orientation-diagnosis readout into our @Published so the gated viewfinder
         // overlay can render it (item 5). Delivered on the main thread by CameraSession, throttled to a pairing
         // change; empty unless diagnostics are on.
         camera.onOrientationDiagnostic = { [weak self] readout in self?.orientationDiagnostic = readout }
+        // Variant G zoom: bind engine ↔ hardware. Capture-mode switches do NOT reset factor (shared session).
+        // Instant for drag/pinch; ramp for double-tap optical jumps. On device change (flip / recovery),
+        // re-adopt optical stops and clamp the live factor into the new range — do not snap to the
+        // hardware's default 1× (preserves framing across flip when the new lens can still reach it).
+        zoom.applyToHardware = { [weak self] factor, animated in
+            if animated {
+                self?.camera.rampVideoZoomFactor(factor)
+            } else {
+                self?.camera.setVideoZoomFactor(factor)
+            }
+        }
+        // Light tick when drag/pinch crosses or lands on an optical stop (debounced in ZoomMath).
+        zoom.fireOpticalStopHaptic = {
+            Haptics.tap()
+        }
+        camera.onZoomHardwareChanged = { [weak self] caps, deviceFactor in
+            // `deviceFactor` is raw `videoZoomFactor`; ZoomController converts via display multiplier.
+            self?.zoom.adoptCapabilities(caps, deviceFactor: deviceFactor)
+        }
+        // Tap-to-focus / EV / AE-AF Lock — bind engine ↔ hardware. Flip clears via `flipCamera()`.
+        focus.applyPointOfInterest = { [weak self] point in
+            self?.camera.setFocusAndExposurePointOfInterest(point)
+        }
+        focus.applyExposureBias = { [weak self] bias in
+            self?.camera.setExposureTargetBias(bias)
+        }
+        focus.applyLock = { [weak self] in
+            self?.camera.lockFocusAndExposure()
+        }
+        focus.applyUnlockContinuous = { [weak self] in
+            self?.camera.unlockFocusAndExposureToContinuous()
+        }
+        // Low-frequency bean-hide signal for RingNavShell (not per-frame).
+        focus.onChromeVisibilityChanged = { [weak self] visible in
+            DispatchQueue.main.async {
+                guard let self, self.focusChromeActive != visible else { return }
+                self.focusChromeActive = visible
+            }
+        }
         // Seed the recognition roster from the decrypted backend roster (Slice 3) off the init path. On a
         // cold launch the auth session + crypto are bootstrapped asynchronously (MyClickApp's launch task),
         // so this first fetch may land fail-closed (empty + banner) until that completes and a foreground /
@@ -587,12 +794,38 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Reflect the persistent Light Table count on the viewfinder pill from launch, and keep it live
         // as the table changes (keep / shred / develop): the pocket is the source of truth, not the
         // in-memory tray. Forward the session's changes so the observing view re-renders.
-        try? lightTable?.load()
+        // X38 — NEVER sync `load()` / `loadAll()` on the main actor (decrypts every thumbnail). Launch
+        // load is async; badge fills in when the detached decrypt finishes. Bean-tap open must not pay
+        // for a main-thread pocket decode on the same turn as first paint.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.lightTable?.loadFromPocketAsync()
+            // LAUNCH DRAIN (video/Live-Photo spine): any `.rendering` video left by a previous run (its original
+            // movie is intact in the pocket; its render was never produced) is re-enqueued so the background
+            // worker finishes it. Runs AFTER the async pocket load so the `.rendering` set is populated.
+            if let pending = self.lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty {
+                self.videoRenderWorker?.enqueue(pending)
+            }
+        }
+        // THE RELAY, and the reason `ViewfinderModel` is NOT silent while the Light Table is up (AF99c
+        // follow-on finding). `pausePreviewPublishing()` + `stop()` on Light Table open silence the CAMERA
+        // path — `publishPreviewFrame` early-returns, so nothing per-frame publishes. This line is not on
+        // that path: it funnels `LightTableSession`'s ENTIRE published surface (~22 properties, including
+        // `renderProgress` and `renderFrameCounts`, which tick per rendered video frame while a video
+        // render is in flight) straight onto this model's `objectWillChange` — and therefore onto every
+        // observer of this model, including the whole ring shell. `ShellRenderProbe` cannot see through it
+        // either: a relayed publish is attributed to "ViewfinderModel", because that is genuinely which
+        // object fired. So a Light-Table-surface reading that blames ViewfinderModel may be THIS, not the
+        // camera. Left in place deliberately — the observing view does need to re-render as the table
+        // changes — but it is the next thing to look at if the stutter persists on the Light Table.
         lightTableObserver = lightTable?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         #if DEBUG
         // Start the session memory watchdog at launch (wave-suspend-detect — the measurement instrument).
-        // A cheap ~0.5s timer that tracks the peak `phys_footprint` and persists it so the value survives a
-        // Jetsam kill. DEBUG-only; surfaced read-only in Settings > Developer. Idempotent `start()`.
+        // A ~0.5s sampler that tracks the peak `phys_footprint` and persists it so the value survives a Jetsam
+        // kill. NOT "cheap", as this comment claimed: its periodic write walks the whole VM map and encodes
+        // JSON. It is affordable because it ticks on its own serial `.utility` queue, never on main — starting
+        // it from here costs main only the `start()` call itself. DEBUG-only; surfaced read-only in
+        // Settings > Developer. Idempotent `start()`.
         MemoryWatchdog.shared.start()
         #endif
     }
@@ -630,22 +863,168 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return KeychainStoreKeyProvider()
     }
 
+    /// AUTH-GATE SUSPENSION. True while the root sign-in gate covers the camera. Written ONLY by
+    /// `MyClickApp`'s `session.isGateUp` observer, which is the single source of truth for the gate.
+    ///
+    /// WHY THIS EXISTS. Pausing preview PUBLISHING is not enough: `pausePreviewPublishing()` deliberately
+    /// leaves AVFoundation running, so capture and the whole recognition pipeline keep working and only the
+    /// display feed stops. Device-proven on an iPhone 12 mini (our MINIMUM supported device): with the gate
+    /// up the app still climbed to the 2 GB per-process cap and was jetsam-killed (`per-process-limit`)
+    /// within seconds, so a new user could not type an email address, let alone sign in. Silencing it needs
+    /// the Light Table's full pattern — `pausePreviewPublishing()` THEN `stop()` — which `stop()` already
+    /// does, and which also releases GPS. Recognition cannot work signed out anyway (no roster, no group
+    /// key), so every frame decoded behind this gate is work whose result is discarded.
+    ///
+    /// WHY A FLAG AND NOT JUST A `stop()` CALL. The camera is started from `ViewfinderView.onAppear` and
+    /// from scene-activation, and the viewfinder mounts UNDERNEATH the gate overlay — so a gate-driven
+    /// `stop()` races a view-driven `start()` with no guaranteed ordering. The guard in `start()` makes the
+    /// suspension authoritative no matter who calls what, or when.
+    ///
+    /// FAIL-SAFE DIRECTION. Only ever set true while the gate is genuinely up; the gate dismissing drives it
+    /// back to false and restarts the camera. Nothing else writes it.
+    private(set) var isSuspendedByAuthGate = false
+
+    /// Suspend or resume the camera for the sign-in gate. Idempotent: a repeat call in the same direction
+    /// does nothing, so it never restarts a running camera nor re-stops a stopped one.
+    func setSuspendedByAuthGate(_ suspended: Bool) {
+        guard isSuspendedByAuthGate != suspended else { return }
+        isSuspendedByAuthGate = suspended
+        if suspended {
+            stop()      // pauses publishing, tears down AVFoundation, stops GPS
+        } else {
+            start()     // the guard below now passes, so this is an ordinary camera open
+        }
+    }
+
     func start() {
+        // Refuse to open the camera while the sign-in gate covers it (see `isSuspendedByAuthGate`). This is
+        // the authoritative half of the suspension: `onAppear` and scene-activation both call `start()`
+        // without knowing about the gate, and one of them WILL fire after the gate raises.
+        guard !isSuspendedByAuthGate else { return }
+        // RE-ARM THE CAMERA-STATE MESSAGE on every open. This is the half the old `cameraAccessDenied`
+        // Bool never had: nothing but the alert's buttons ever cleared it, so a denial recorded once
+        // outlived the grant that fixed it and would have pinned a "camera access is off" message over a
+        // perfectly good live camera forever. Resetting here means the inline message is only ever as old
+        // as the current camera open — the delegate re-sets `.denied` / `.noInput` within the same open if
+        // the cause is still there, and the first frame flips it to `.running` if it is not.
+        publishCameraState(.starting)
         // Re-source the recognition threshold on each camera open. In production this is the calibrated
         // `Matcher.defaultThreshold` constant (unchanged from build time); in developer builds it picks up
         // the live Settings > Developer slider override, so changing the slider and re-opening the camera
         // takes effect — exactly what the slider footer promises ("Applies on next camera open"). The
         // tiled detector's small-face floor (#130 / #51) is re-sourced on the same open via its matching
         // dev override.
+        resumePreviewPublishing()
         rebuildPipelines(threshold: Self.currentThreshold(),
                          minFaceRatio: Self.currentMinFaceRatio())
         // Re-source the live-detection burst-suspend lever on each camera open (wave-suspend-detect). The
         // persisted toggle is the source of truth; the view also pushes live flips via
         // `setPauseDetectionDuringBurst` so an A/B flip applies without re-opening the camera.
         liveDetectionSuspend.setPauseEnabled(AppSettings.storedPauseDetectionDuringBurst())
-        camera.configure(); camera.start()
+        // Camera-less hosts (XCTest / SimRig) keep the old configure→start path: there is no real
+        // permission dialog, and `hasInput` stays false by design. Device path mirrors Enrolment's
+        // `powerOnCamera` — request access when undetermined, fail loud on denial, and never sit on
+        // `.starting` forever when the session graph has no video input.
+        if CameraSession.isHostedTest || SimRig.active {
+            camera.configure(); camera.start()
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            beginAuthorizedCameraSession()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard let self else { return }
+                self.onMain {
+                    guard !self.isSuspendedByAuthGate else { return }
+                    if granted {
+                        self.beginAuthorizedCameraSession()
+                    } else {
+                        self.publishCameraState(.denied)
+                        self.livePreview.clearDisplayFrame()
+                    }
+                }
+            }
+        case .denied, .restricted:
+            onMain {
+                self.publishCameraState(.denied)
+                self.livePreview.clearDisplayFrame()
+            }
+        @unknown default:
+            onMain {
+                self.publishCameraState(.denied)
+                self.livePreview.clearDisplayFrame()
+            }
+        }
     }
+
+    /// Configure + start after camera access is known-granted. If the one-shot session graph previously
+    /// failed to attach an input (`CameraSession.configure` is idempotent for outputs), re-surface
+    /// `.noInput` instead of leaving the fail-closed spinner up forever with shutter chrome.
+    private func beginAuthorizedCameraSession() {
+        camera.configure()
+        camera.start()
+        // Re-apply Format after the session graph exists (preset / fps / photo ceiling).
+        syncCaptureFormatToSession()
+        if !camera.hasInput {
+            onMain {
+                self.publishCameraState(.noInput)
+                self.livePreview.clearDisplayFrame()
+            }
+        }
+    }
+
+    /// The ONE writer of `cameraState`. Two jobs, both load-bearing:
+    ///
+    /// 1. MAIN-THREAD SAFETY. This model is deliberately not `@MainActor` (frames arrive on the camera
+    ///    queue), but `cameraState` is `@Published`, so every write must land on main. Callers reach here
+    ///    from the view lifecycle (main) AND from the camera delegate (background), so the hop is decided
+    ///    here rather than remembered at four call sites. The `isMainThread` fast path keeps the common
+    ///    case synchronous — which is also what lets a test assert `start()`'s reset without awaiting.
+    ///
+    /// 2. SAME-VALUE SUPPRESSION. `@Published` fires on assignment, not on change, and the `.running`
+    ///    assert below runs on EVERY delivered frame. An unguarded write there would invalidate every
+    ///    observer of this model 18 times a second — reintroducing by the back door exactly the
+    ///    whole-shell repaint storm AF99c was measured and fixed for. The state genuinely changes about
+    ///    once per camera open, and that is how often observers hear about it.
+    private func publishCameraState(_ new: CameraAccessState) {
+        onMain { if self.cameraState != new { self.cameraState = new } }
+    }
+
+    /// Run main-actor work, SYNCHRONOUSLY when the caller is already on the main thread. The synchronous
+    /// path is not just an optimisation: it is what lets `start()`'s reset and the input-failure delegate
+    /// be asserted in a test without pumping a runloop, and it keeps `publishCameraState` cheap enough to
+    /// sit on the per-frame path.
+    private func onMain(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { work() }
+        } else {
+            DispatchQueue.main.async { @MainActor in work() }
+        }
+    }
+
+    /// X38 — cheap MainActor-safe gate: stop feeding the `livePreview` store without tearing down
+    /// AVFoundation yet (full `stop()` stays deferred past stub paint).
+    func pausePreviewPublishing() {
+        previewPublishLock.lock()
+        previewPublishingEnabled = false
+        previewPublishLock.unlock()
+    }
+
+    func resumePreviewPublishing() {
+        previewPublishLock.lock()
+        previewPublishingEnabled = true
+        previewPublishLock.unlock()
+    }
+
+    private var isPreviewPublishingEnabled: Bool {
+        previewPublishLock.lock()
+        defer { previewPublishLock.unlock() }
+        return previewPublishingEnabled
+    }
+
     func stop() {
+        pausePreviewPublishing()
         camera.stop()
         // Stop sampling GPS the instant the camera is no longer the active recognition surface (spec
         // §5.2). Without this, foreground location kept sampling after the camera screen disappeared.
@@ -654,7 +1033,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Clear the recompute-on-fix edge (#455) so no late fix re-scopes after the camera is gone.
         location.onCoordinateUpdate = nil
         // COLD-START SELF-HEAL: the camera is no longer the recognition surface (true scene-background
-        // teardown — the one place the camera stops), so tear down any in-flight cold-start retry chain. A
+        // teardown; every path that stops the camera routes through here: scene backgrounding, Light Table
+        // open, and the sign-in gate), so tear down any in-flight cold-start retry chain. A
         // retry off the surface is pointless and would needlessly wake the app; returning to `.active`
         // re-runs `start()` + an event-driven `refreshRoster()`, which re-arms the chain with a full budget.
         // `retryLock`-guarded so this is safe whatever thread `stop()` is called on.
@@ -694,7 +1074,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// it can run from `start()` on whatever thread `.onAppear` delivers.
     private static func buildPipelines(threshold: Double, minFaceRatio: Double) -> (FrameProcessor, CapturePipeline) {
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
-        let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
+        let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer(),
+                                       liveStyle: AppSettings.storedObscureStyle())
         // STILL (capture) path only. The recall lever lands here and NOT on the live viewfinder's
         // `FrameProcessor` (which stays the fast single-pass path): the tiled first pass uses the
         // (dev-tunable) small-face floor `minFaceRatio` (#130 / #51).
@@ -724,23 +1105,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
         pipelineLock.lock(); defer { pipelineLock.unlock() }; return capturePipeline
     }
 
-    /// The recognition match threshold the pipeline should use right now. Production: the calibrated
-    /// `Matcher.defaultThreshold` constant via `RecognitionConfig`. Developer builds: the live
-    /// Settings > Developer slider override (persisted in `UserDefaults`), read at camera-open time. The
-    /// override branch is compiled out of release, so the public build can only ever use the constant.
+    /// The recognition match threshold the pipeline should use right now, read at camera-open time (and
+    /// LIVE at render time by the video closure below — never captured as a value). Resolution lives in
+    /// `AppSettings.operatingMatchThreshold` — the ONE flag-branch site (DUPC-7): dev flag present, the
+    /// persisted Settings > Developer slider override; absent, the calibrated
+    /// `RecognitionConfig.default.matchThreshold` constant unconditionally.
     private static func currentThreshold() -> Double {
-        #if MYCLICK_DEVELOPER
-        return AppSettings.storedEffectiveMatchThreshold()
-        #else
-        return RecognitionConfig.default.matchThreshold
-        #endif
+        AppSettings.operatingMatchThreshold()
+    }
+
+    /// AF87 / R1 — the PRODUCTION binding of the video render worker's threshold provider to the live still-path
+    /// operating point (`currentThreshold()` → `effectiveMatchThreshold`). Extracted from `init` so a unit test can
+    /// exercise the REAL wiring — the exact `{ currentThreshold() }` closure the app installs, not an injected stub —
+    /// and prove the worker's resolved threshold tracks the live cut-off. A refactor that re-pins the video engine to
+    /// a compile-time constant (the AF87 regression) changes this body and fails `VideoRenderWorkerThresholdParityTests`.
+    static func bindVideoThreshold(to worker: VideoRenderWorker) {
+        worker.setThresholdProvider { currentThreshold() }
     }
 
     /// The still path's tiled-detector `minFaceRatioInTile` floor to use right now (#130 / closing #51).
     /// Production: the calibrated `TiledFaceDetector.defaultMinFaceRatioInTile` (0.06) via
     /// `RecognitionConfig`. Developer builds: the live Settings > Developer slider override, read at
-    /// camera-open time. The override branch is compiled out of release, so the public build can only
-    /// ever use the constant. Symmetric to `currentThreshold()`.
+    /// camera-open time. The override branch is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047),
+    /// so it is present in the public build but only reachable via the runtime-hidden Developer slider; absent
+    /// the flag the branch drops and the constant is used unconditionally. Symmetric to `currentThreshold()`.
     private static func currentMinFaceRatio() -> Double {
         #if MYCLICK_DEVELOPER
         return AppSettings.storedEffectiveMinFaceRatio()
@@ -833,7 +1221,535 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// Flip between the rear (photograph others) and front (selfie) cameras.
-    func flipCamera() { camera.switchCamera() }
+    /// Clears tap-to-focus chrome, AE/AF Lock, and EV bias (spec: flip resets focus state).
+    /// Mid-countdown flip cancels the countdown and keeps the armed delay (self-timer §8).
+    @MainActor
+    func flipCamera() {
+        cancelSelfTimerCountdown()
+        focus.clearForFlip()
+        camera.switchCamera()
+    }
+
+    // MARK: - Camera Format (aspect + quality) session hooks
+
+    /// Push the active Format snapshot onto `CameraSession`. No-ops mid Video recording (session graph
+    /// stays frozen; desired values remain in `formatSettings` for the next idle apply). Call after Format
+    /// sheet chip taps and whenever capture mode changes.
+    func syncCaptureFormatToSession() {
+        let locked = CaptureFormatSettings.isLocked(
+            captureMode: captureMode, isRecordingVideo: isRecordingVideo)
+        let config = CaptureFormatSessionConfig(
+            mode: captureMode,
+            aspect: formatSettings.aspect(for: captureMode),
+            photoQuality: formatSettings.photoQuality,
+            videoQuality: formatSettings.videoQuality)
+        _ = camera.applyCaptureFormat(config, allowReconfigure: !locked)
+    }
+
+    /// Whether the Format sheet must treat chips as non-interactive (Video recording lock).
+    var isCaptureFormatLocked: Bool {
+        CaptureFormatSettings.isLocked(captureMode: captureMode, isRecordingVideo: isRecordingVideo)
+    }
+
+    // MARK: - Self-timer (viewfinder FT)
+
+    /// Selects a delay from the Timer L2 row. Ignored while a countdown is already running.
+    @MainActor
+    func setSelfTimerDelay(_ delay: SelfTimerDelay) {
+        guard !isSelfTimerCountingDown else { return }
+        selfTimerDelay = delay
+    }
+
+    /// Cancels an in-flight countdown without capturing. Armed delay is unchanged.
+    @MainActor
+    func cancelSelfTimerCountdown() {
+        selfTimerTickWorkItem?.cancel()
+        selfTimerTickWorkItem = nil
+        isSelfTimerCountingDown = false
+        selfTimerCountdownRemaining = 0
+    }
+
+    /// Advances the countdown by one second. At 0, runs the mode's shutter action once and resets
+    /// delay to `.off`. Scheduled by the 1s work item; tests call this directly (no wall-clock wait).
+    @MainActor
+    func advanceSelfTimerCountdown() {
+        guard isSelfTimerCountingDown else { return }
+        let next = selfTimerCountdownRemaining - 1
+        if next > 0 {
+            selfTimerCountdownRemaining = next
+            scheduleSelfTimerTick()
+            return
+        }
+        selfTimerTickWorkItem?.cancel()
+        selfTimerTickWorkItem = nil
+        isSelfTimerCountingDown = false
+        selfTimerCountdownRemaining = 0
+        performShutterAction(
+            CaptureModeRouting.shutterAction(forModeRawValue: captureMode.rawValue))
+        selfTimerDelay = .off
+    }
+
+    @MainActor
+    private func beginSelfTimerCountdown() {
+        let seconds = selfTimerDelay.seconds
+        guard seconds > 0 else { return }
+        selfTimerChromeCollapseEpoch &+= 1
+        isSelfTimerCountingDown = true
+        selfTimerCountdownRemaining = seconds
+        scheduleSelfTimerTick()
+    }
+
+    @MainActor
+    private func scheduleSelfTimerTick() {
+        selfTimerTickWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                self?.advanceSelfTimerCountdown()
+            }
+        }
+        selfTimerTickWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: item)
+    }
+
+    @MainActor
+    private func performShutterAction(_ action: CaptureShutterAction) {
+        switch action {
+        case .takeStill:
+            shutter()
+        case .toggleVideoRecording:
+            if isRecordingVideo {
+                stopVideoRecording()
+            } else {
+                recordVideo()
+            }
+        case .captureLivePhoto:
+            captureLivePhoto()
+        }
+    }
+
+    // MARK: - Launch-reconcile media gate (AN5 / OCD61, PROTOCOL §8.4)
+
+    /// Open or close the media gate. Closing it (blocked == true) also snaps `captureMode` back to Photo if
+    /// Video or Live is selected, so the shutter is never pointed at a paused pipeline; the pill separately
+    /// renders Video + Live disabled. Opening it (a successful retry/reset) re-enables both — the user picks
+    /// the mode again themselves, we don't silently restore a mode they never chose this session.
+    @MainActor
+    func setCaptureReconcileBlocked(_ blocked: Bool) {
+        guard captureReconcileBlocked != blocked else { return }
+        captureReconcileBlocked = blocked
+        if blocked && captureMode != .photo { captureMode = .photo }
+    }
+
+    /// Retry §8.4 launch reconciliation (the banner's "Try again"). Re-runs `reconcile()` on the shared
+    /// journal off the main thread; success OPENS the gate (Video + Live return), failure keeps it closed and
+    /// stays loud. Returns the verdict so the caller can settle its in-flight state. Never throws — the gate
+    /// state IS the honest signal.
+    @MainActor
+    @discardableResult
+    func retryCaptureReconcile() async -> Bool {
+        let ok = await runScratchReconcile(reset: false)
+        setCaptureReconcileBlocked(!ok)
+        return ok
+    }
+
+    /// Support recovery (the banner's guarded "Reset"): forcibly reset the capture-scratch journal, then
+    /// reconcile. For the rare stuck state where an unreadable / corrupt journal keeps `retryCaptureReconcile`
+    /// failing. Destructive in the safe direction — every scratch file is an unobscured clear movie whose only
+    /// correct fate is unlink — which is why the UI confirms before calling this. Success opens the gate.
+    @MainActor
+    @discardableResult
+    func resetCaptureJournal() async -> Bool {
+        let ok = await runScratchReconcile(reset: true)
+        setCaptureReconcileBlocked(!ok)
+        return ok
+    }
+
+    /// Run the journal's `reconcile()` (or `reset()`) off the main thread and report success. The journal is
+    /// `@unchecked Sendable` (an internal `NSLock` serialises its file I/O), so a detached task is safe and
+    /// keeps the file work off the UI. A throw is the failure signal — reported as `false`, never swallowed
+    /// into a silent success.
+    private func runScratchReconcile(reset: Bool) async -> Bool {
+        let journal = scratchJournal
+        return await Task.detached {
+            do {
+                if reset { _ = try journal.reset() } else { _ = try journal.reconcile() }
+                return true
+            } catch {
+                return false
+            }
+        }.value
+    }
+
+    // MARK: - Video / Live Photo capture (mode-routed via #666 + #669)
+    //
+    // Capture mode lives on `captureMode` (Photo / Video / Live). Photo → still. Video → start/stop
+    // recording. Live → single-press ~1.5 s clip that auto-stops and seals as isLivePhoto
+    // (PROTOCOL §8.13 / #669). Live is NOT Video-with-a-label.
+    // SIM-SAFE: `CameraSession.startVideoRecording` no-ops on the Simulator (no camera);
+    // the synthetic-clip test exercises the render worker instead.
+
+    /// Mode-aware shutter press (Photo / Video / Live). Prefer this over calling `shutter()` / `recordVideo()`
+    /// directly from chrome so Live never falls through to Video start/stop.
+    ///
+    /// Self-timer gate: Video stop while recording ignores the timer; otherwise an armed delay starts
+    /// a countdown (shutter mid-countdown is inert). On countdown 0 the same action path runs once.
+    @MainActor
+    func shutterPressed() {
+        let action = CaptureModeRouting.shutterAction(forModeRawValue: captureMode.rawValue)
+        if SelfTimerShutterGate.ignoresTimer(isRecordingVideo: isRecordingVideo, action: action) {
+            performShutterAction(action)
+            return
+        }
+        if isSelfTimerCountingDown {
+            return
+        }
+        if SelfTimerShutterGate.shouldStartCountdown(
+            delay: selfTimerDelay, isCountingDown: isSelfTimerCountingDown) {
+            beginSelfTimerCountdown()
+            return
+        }
+        performShutterAction(action)
+    }
+
+    /// Live Photo capture (#669): take a REAL full-resolution still at the press, then start the ~1.5 s
+    /// paired clip, auto-stopping after `CaptureModeRouting.livePhotoDuration`. A second press while
+    /// recording stops early.
+    ///
+    /// ORDER IS DELIBERATE — still first, recorder second. PROTOCOL §8.21 defines the baseline as "captures
+    /// the full-resolution still at the shutter press" with the movie beginning "at or after that press", so
+    /// triggering the photo output first and the recorder immediately after is exactly the specified shape.
+    /// Zero-shutter-lag (`CameraSession.configureResponsiveCapture`) means the still is pulled from the
+    /// rolling buffer at the press instant regardless of when `capturePhoto` is serviced, so the pair stays
+    /// temporally honest. Taking the still first also keeps iOS's own shutter sound ahead of the clip rather
+    /// than inside it.
+    ///
+    /// WHY THIS IS SAFE ALONGSIDE THE RECORDER (the corrected comment). This used to seal
+    /// `livePreview.displayImage` — the obscured, preview-sized frame — on the stated grounds that
+    /// `capturePhoto` must not be called while the `AVAssetWriter` recorder is live. That was an untested
+    /// assumption, and it contradicted three things at once: `EncryptedPocketStore.setLivePhotoShutterStill`
+    /// documents this slot as "the full-resolution UNOBSCURED shutter still", the persisted field is named
+    /// `keyPhotoIsFullResShutter`, and PROTOCOL §8.18 calls the default key photo the full-resolution shutter
+    /// frame. Apple's own `AVCapturePhotoOutput.h` names the conflict precisely: "Simultaneous Live Photo
+    /// capture and MovieFileOutput capture is not supported... Note that simultaneous Live Photo capture and
+    /// AVCaptureVideoDataOutput is supported." This session has NO `AVCaptureMovieFileOutput` at all (it
+    /// cannot coexist with our `AVCaptureVideoDataOutput` — `CameraSession.configure`); the recorder is an
+    /// `AVAssetWriter` fed from that data output, outside the session graph. UNMEASURED RESIDUAL, stated
+    /// honestly: the photo output's ISP work overlaps the first ~100-200 ms of the clip and may cost frames
+    /// there. Nobody has measured it on device.
+    ///
+    /// The still is held COMPRESSED and decoded once at seal time (`processVideoCapture`) — decoding a
+    /// full-res frame here would hitch the capture it is supposed to be part of.
+    ///
+    /// Live mirrors Photo's press-instant blink and haptic, but not Video's elapsed/stop chrome. The paired
+    /// movie starts at press; X11 pre-roll is deliberately outside this baseline.
+    /// Fail-closed: if already recording, stop instead of stacking a second clip.
+    @MainActor
+    func captureLivePhoto() {
+        guard captureMode == .live else { return }
+        if isRecordingVideo {
+            stopVideoRecording()
+            return
+        }
+        ShutterEventLog.shared?.record(.shutterPressed)
+        fireImmediateShutterFeedback()
+        // Arm BEFORE the trigger so a completion that lands immediately (the SimRig seeded path calls back
+        // synchronously on the capture queue) cannot be cleared by the arming that followed it.
+        armLiveShutterStill()
+        camera.capturePhoto { [weak self] frame in
+            Task { @MainActor in self?.resolveLiveShutterStill(frame) }
+        }
+        recordVideo()
+        scheduleLivePhotoAutoStop()
+    }
+
+    /// Reset the press-instant still state for a new Live capture. One capture is in flight at a time (the
+    /// `isRecordingVideo` guard above), so there is never a live waiter to strand here.
+    @MainActor
+    private func armLiveShutterStill() {
+        liveShutterStill = nil
+        liveShutterStillResolved = false
+    }
+
+    /// Settle the in-flight Live capture's still — the photo output's completion, or the seal-time timeout.
+    /// FIRST RESOLUTION WINS and the parked seal path is resumed exactly once (resuming a `CheckedContinuation`
+    /// twice is a hard trap, so the `resolved` latch is load-bearing, not tidiness).
+    @MainActor
+    private func resolveLiveShutterStill(_ frame: CapturedFrame?) {
+        guard !liveShutterStillResolved else { return }
+        liveShutterStillResolved = true
+        liveShutterStill = frame
+        if let waiter = liveShutterStillWaiter {
+            liveShutterStillWaiter = nil
+            waiter.resume(returning: frame)
+        }
+    }
+
+    /// Wait (bounded) for the press-instant still before sealing the clip.
+    ///
+    /// The recorder stops on a fixed ~1.5 s timer; the photo output finishes whenever the ISP is done. In
+    /// practice the still lands first by a wide margin at `.speed` quality, but "in practice" is not a
+    /// guarantee — an early second press can stop the clip in well under 100 ms. So the seal waits, briefly.
+    /// FAIL-CLOSED on expiry: resolve to nil, which seals NO still and lets `VideoRenderWorker` fall back to
+    /// a movie-derived poster (correctly oriented, correctly obscured). Never hangs the seal — a hang would
+    /// strand the unobscured scratch movie, which is precisely what the capture-scratch journal exists to
+    /// prevent and not a hole worth opening here.
+    @MainActor
+    private func awaitLiveShutterStill() async -> CapturedFrame? {
+        if liveShutterStillResolved { return liveShutterStill }
+        let timeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.liveShutterStillWaitSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, !self.liveShutterStillResolved else { return }
+            os_log("live photo: the press-instant still did not arrive within %{public}.1fs — sealing NO still; the render falls back to a movie-derived poster",
+                   log: .default, type: .error, Self.liveShutterStillWaitSeconds)
+            self.resolveLiveShutterStill(nil)
+        }
+        let frame = await withCheckedContinuation { (cont: CheckedContinuation<CapturedFrame?, Never>) in
+            // Re-check under the main actor: the completion can land between the check above and here.
+            if liveShutterStillResolved {
+                cont.resume(returning: liveShutterStill)
+            } else {
+                liveShutterStillWaiter = cont
+            }
+        }
+        timeout.cancel()
+        return frame
+    }
+
+    /// How long the seal waits for the photo output before giving up on the full-res key still. Generous
+    /// relative to a `.speed` capture (tens of ms) and still far short of anything a user would notice — the
+    /// clip is already recorded by the time this is reached.
+    private static let liveShutterStillWaitSeconds: Double = 2.0
+
+    /// Schedule the Live Photo auto-stop (~1.5 s). Cancelled by `stopVideoRecording` / finish callback.
+    @MainActor
+    private func scheduleLivePhotoAutoStop() {
+        livePhotoAutoStopWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isRecordingVideo, self.captureMode == .live else { return }
+                self.stopVideoRecording()
+            }
+        }
+        livePhotoAutoStopWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + CaptureModeRouting.livePhotoDuration, execute: item)
+    }
+
+    /// Start recording a clip (Video toggle, or Live single-press). Suspends the background render worker
+    /// for the duration, then records into an `NSFileProtectionComplete` temp file.
+    ///
+    /// REGISTERED BEFORE A SINGLE BYTE IS WRITTEN (ADR-0005, PROTOCOL §8.4). The file about to appear is the
+    /// UNOBSCURED movie; a crash between writing it and sealing it used to strand it with nothing recording
+    /// that it existed. `CaptureScratchJournal.register` commits that record first, and if the commit is not
+    /// durable we DO NOT RECORD — an unregistered clear file is precisely the unrecoverable state the journal
+    /// exists to prevent, and §8.4 puts it plainly: a capture mode that cannot satisfy pre-registration must
+    /// not ship. Fail loud, no silent fallback.
+    @MainActor
+    func recordVideo() {
+        guard !isRecordingVideo else { return }
+        guard captureMode != .photo else { return }
+        // AN5: belt-and-braces. `setCaptureReconcileBlocked` already forces the mode back to Photo when the
+        // gate closes and the pill disables Video + Live, so this should be unreachable while blocked — but a
+        // recording is exactly the write §8.4 must not permit until reconciliation succeeds, so refuse loud
+        // here too rather than trust the UI to have held.
+        guard !captureReconcileBlocked else {
+            lastError = "Video and Live are paused until myClick can safely store the unprocessed original. Take a photo, or try again from the banner."
+            return
+        }
+        guard let url = Self.makeRecordingTempURL() else {
+            lastError = "Couldn't start recording — no temporary space available."
+            return
+        }
+        guard scratchJournal.register(path: url) else {
+            lastError = "Couldn't start recording — the safety record for the unprocessed clip couldn't be saved."
+            return
+        }
+        isRecordingVideo = true
+        recordingStartedAt = CaptureModeRouting.showsRecordingElapsedTimer(
+            modeRawValue: captureMode.rawValue) ? Date() : nil
+        recordingUsesAudioCues = CaptureModeRouting.playsRecordingCues(
+            modeRawValue: captureMode.rawValue)
+        if recordingUsesAudioCues { Self.playRecordingCue(starting: true) }
+        videoRenderWorker?.setRecording(true)   // never render while the camera is recording
+        camera.startVideoRecording(to: url)
+    }
+
+    /// Stop the in-flight recording. The finished file arrives via
+    /// `cameraSession(_:didFinishRecordingTo:error:)`. Idempotent — a no-op if not recording.
+    @MainActor
+    func stopVideoRecording() {
+        livePhotoAutoStopWorkItem?.cancel()
+        livePhotoAutoStopWorkItem = nil
+        guard isRecordingVideo else { return }
+        let usedAudioCues = recordingUsesAudioCues
+        recordingUsesAudioCues = false
+        isRecordingVideo = false
+        recordingStartedAt = nil
+        if usedAudioCues { Self.playRecordingCue(starting: false) }
+        camera.stopVideoRecording()
+        // Resume the worker; `didFinishRecordingTo` will enqueue the just-recorded clip once it lands.
+        videoRenderWorker?.setRecording(false)
+        // Apply any Format changes that were stashed under the recording lock.
+        syncCaptureFormatToSession()
+    }
+
+    /// Video-only begin/end cues are UI feedback and are never mixed into the sealed movie.
+    /// Live keeps Photo-like one-tap feedback and therefore does not emit Video start/stop sounds.
+    private static func playRecordingCue(starting: Bool) {
+        AudioServicesPlaySystemSound(SystemSoundID(starting ? 1113 : 1114))
+    }
+
+    /// Seal a just-recorded movie into the pocket as a `.rendering` video item and enqueue the background render
+    /// worker (video/Live-Photo spine). Mirrors `persistToPocket` / `ModeBImporter.persist`: the UNOBSCURED
+    /// original movie is sealed as ciphertext (never developed), a content-free placeholder frame is appended to
+    /// the open Light Table, and the worker produces the obscured render off the main actor. The temp recording
+    /// file is destroyed once its bytes are sealed. Fail-loud: a read/seal failure logs and drops the clip (nothing
+    /// unobscured is ever written to Photos). Live mode also seals the press-time shutter still when present.
+    ///
+    /// THE CLEAR FILE'S DESTRUCTION IS JOURNALED, not best-effort. `CaptureScratchJournal.destroy` moves the
+    /// record to `unlinkPending`, unlinks, and VERIFIES the path is absent before dropping the record — so an
+    /// unlink that silently failed, or a crash inside this very `defer`, leaves work on file for the next
+    /// launch's reconciliation instead of leaving an unobscured movie nobody is looking for. It is the delete,
+    /// not a substitute for it: the file still goes away on the normal path exactly as before. (Platform
+    /// UNLINK, never a crypto-shred — the clear handoff has no app-held key; PROTOCOL §8.4/§8.5.)
+    @MainActor
+    private func processVideoCapture(url: URL) async {
+        defer { destroyScratchRecording(at: url) }
+        guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else {
+            armLiveShutterStill()
+            return
+        }
+        let movie: Data
+        do {
+            movie = try Data(contentsOf: url)
+        } catch {
+            os_log("video capture: could not read the recorded movie — dropping it: %{public}@",
+                   log: .default, type: .error, String(describing: error))
+            armLiveShutterStill()
+            return
+        }
+        // The content-free placeholder tile shown while the render is in flight (never a scene frame — no
+        // unobscured pixels reach the strip). A small neutral grey tile.
+        let placeholder = Self.neutralVideoPlaceholder()
+        let clickIDs = contributingClicks.map(\.clickID)
+        let asLivePhoto = CaptureModeRouting.sealsAsLivePhoto(modeRawValue: captureMode.rawValue)
+        // The press-instant full-res still, still COMPRESSED. Bounded wait — see `awaitLiveShutterStill`.
+        let shutterFrame = asLivePhoto ? await awaitLiveShutterStill() : nil
+        armLiveShutterStill()
+        // Seal the original movie (off the main actor — AES + file write), then append the placeholder + enqueue.
+        // The full-res still's DECODE rides along in the SAME detached task: decoding a ~12MP frame on the main
+        // actor would hitch the viewfinder, and by holding the compressed bytes until here we never carry a
+        // ~48MB decode across the recording (the `CapturedFrame` compressed-hold contract).
+        let id: UUID? = await Task.detached(priority: .userInitiated) {
+            do {
+                let sealed = try store.putRenderingVideo(originalMovie: movie,
+                                                         placeholderThumbnail: placeholder,
+                                                         mode: ProvenanceStamp.Mode.capture.rawValue,
+                                                         clickRefs: clickIDs,
+                                                         isLivePhoto: asLivePhoto)
+                if asLivePhoto, let shutterFrame {
+                    // NO MIRROR TERM HERE, BY CONSTRUCTION. `CapturedFrame.decode()` applies the orientation the
+                    // photo delegate stamped — `CameraSession.captureUprightOrientation()`, which resolves through
+                    // `captureOrientation(for:position:)` and is never a `...Mirrored` value — the SAME function
+                    // the movie's `recordingTransform` consumes. So poster and playback already share a handedness
+                    // and straightening would BE the bug. (Until this changed, the still was the mirrored PREVIEW
+                    // frame and did need un-mirroring; `CameraOrientationTests` pins the property this now rests on.)
+                    //
+                    // FAIL-CLOSED on a nil decode (corrupt/empty representation): seal NO still rather than a
+                    // broken one. `VideoRenderWorker.renderOne` then falls through to
+                    // `uprightPoster(fromRenderMovieAt:)` — a movie-derived poster, correctly oriented and
+                    // correctly obscured. Dropping the whole clip would be too harsh.
+                    if let still = shutterFrame.decode() {
+                        // Same photo-aspect crop as the paired movie (Format Live → photo keys).
+                        let aspect = CaptureFormatSettings.storedPhotoAspect()
+                        let cropped = CaptureAspectCrop.crop(still, to: aspect) ?? still
+                        try store.setLivePhotoShutterStill(id: sealed, shutterStill: cropped)
+                    } else {
+                        os_log("live photo: the press-instant still could not be decoded — sealing NO still; the render falls back to a movie-derived poster",
+                               log: .default, type: .error)
+                    }
+                }
+                return sealed
+            } catch {
+                os_log("video capture: failed to seal the recorded movie to the pocket — dropping it: %{public}@",
+                       log: .default, type: .error, String(describing: error))
+                return nil
+            }
+        }.value
+        guard let id else { return }
+        session.appendRenderingVideo(id: id, placeholder: placeholder, clickRefs: clickIDs,
+                                     isLivePhoto: asLivePhoto)
+        worker.enqueue(id)
+    }
+
+    // THE LIVE PHOTO KEY STILL IS NOT STRAIGHTENED ANY MORE — and that is a fix, not an omission.
+    //
+    // `straightenedLivePhotoShutterStill(_:wasFrontCamera:)` used to live here and un-mirror the still with
+    // `CGImage.horizontallyFlipped()` before sealing. It existed because the still was
+    // `livePreview.displayImage` — the PREVIEW frame, which `CameraSession.orientation(for:position:)`
+    // deliberately mirrors on the front camera (selfie feel) while the paired movie is written un-mirrored.
+    // Sealed verbatim, poster and playback were horizontal flips of each other and the poster's blur — mapped
+    // from the movie's timeline — landed on the wrong half of every face.
+    //
+    // The still now comes from the PHOTO OUTPUT (`captureLivePhoto`), whose frames the delegate stamps with
+    // `CameraSession.captureUprightOrientation()`. That resolves through `captureOrientation(for:position:)`,
+    // which is never a `...Mirrored` value for either lens — the SAME function the movie's `recordingTransform`
+    // consumes. The two lanes therefore agree by construction and a flip would REINTRODUCE the bug.
+    //
+    // The property this rests on is pinned, not assumed: `CameraOrientationTests`
+    // `test_captureOrientation_isNeverMirrored_eitherLens_everyOrientation` is the tripwire for the day someone
+    // makes the capture lane mirror, and `VideoRenderWorkerTests` pins the pixel consequence both ways.
+
+    /// A small, content-free neutral grey tile — the `.rendering` video placeholder shown on the strip while the
+    /// obscured render is produced in the background (NEVER a scene frame). A 256x256 solid, downscaled to the
+    /// strip thumbnail by the append; nil-proof (a 1x1 fallback is impossible on any supported device).
+    private static func neutralVideoPlaceholder() -> CGImage {
+        let side = 256
+        if let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.setFillColor(gray: 0.16, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            if let image = ctx.makeImage() { return image }
+        }
+        return Self.tinyPlaceholderPixel   // unreachable on supported devices; never force-unwrap on this path
+    }
+
+    /// Destroy a scratch recording through the journal — unlink, verify absent, then clear the record.
+    ///
+    /// FAIL-LOUD AND LEAVE THE WORK ON FILE. A throw here means the clear file could not be proven gone, so the
+    /// record deliberately survives and the next launch's reconciliation retries it. Never swallowed silently:
+    /// this is the one file the whole Mode A guarantee says must not survive.
+    @MainActor
+    private func destroyScratchRecording(at url: URL) {
+        do {
+            try scratchJournal.destroy(path: url)
+        } catch {
+            os_log("video capture: could NOT destroy the unobscured scratch movie — the journal record is kept and the next launch will retry: %{public}@",
+                   log: .default, type: .fault, String(describing: error))
+        }
+    }
+
+    /// A temp `.mov` URL inside an `NSFileProtectionComplete` directory (video/Live-Photo spine). The directory's
+    /// complete-protection default is inherited by the movie file the OS writes into it, so the unobscured
+    /// recording is encrypted at rest for the brief window before it is sealed into the pocket and destroyed.
+    ///
+    /// The directory comes from `CaptureScratchJournal.productionScratchDirectory` — ONE definition, so the
+    /// journal's orphan sweep can never end up looking at a different directory from the one we record into.
+    private static func makeRecordingTempURL() -> URL? {
+        let dir = CaptureScratchJournal.productionScratchDirectory
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                    attributes: [.protectionKey: FileProtectionType.complete])
+            // Belt-and-braces: (re)assert complete protection on the directory so files created inside inherit it.
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                  ofItemAtPath: dir.path)
+        } catch {
+            os_log("video capture: could not create a protected temp directory: %{public}@",
+                   log: .default, type: .error, String(describing: error))
+            return nil
+        }
+        return dir.appendingPathComponent("capture-\(UUID().uuidString).mov")
+    }
 
     /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing
     /// audio session so other audio keeps playing; ON claims a record-capable session. Surfaces a
@@ -1146,6 +2062,40 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
+    /// FAIL-LOUD (ADR-0048 Stage 0, #880): the banner for a device that is signed in but is NOT the
+    /// one holding the account's identity key. It REPLACES `orphanedClickBanner` whenever
+    /// `AuthSessionModel.isSecondaryDevice` is set — see `rosterBanner(orphanedClickCount:isSecondaryDevice:)`.
+    ///
+    /// Why it must replace rather than accompany it: on a secondary device EVERY Click looks
+    /// orphaned, so the Option D banner fires at full count and tells the user to re-join or ask an
+    /// admin to re-admit them. That is the remedy for SEQUENTIAL key loss and it cannot work here —
+    /// the registered device's next cold launch re-wraps the group key and undoes it. Sending
+    /// someone round a loop that is guaranteed not to terminate is worse than saying nothing.
+    ///
+    /// So this copy does three things the old line could not: it names the real cause (another
+    /// device holds the keys), it gives the remedy that actually works today (use that device), and
+    /// it is honest that the fix is not built yet rather than implying user error. Founder voice —
+    /// plain, unalarmed, no apology, no blame. A pure mapping so it is unit-testable.
+    static func secondaryDeviceBanner() -> String {
+        "Your Clicks are set up on another device, so they can't be opened here yet. "
+        + "Use that device for now — myClick can't share keys between your devices at the moment."
+    }
+
+    /// Which roster banner to show: the already-computed orphan line, or the secondary-device line
+    /// that supersedes it. Pure, so the precedence rule is unit-testable rather than buried in a
+    /// view body.
+    ///
+    /// Two rules, both deliberate:
+    ///   * **Secondary wins.** Same symptom, but the only cause and remedy that are true here.
+    ///   * **Silence still wins over both.** A `nil` orphan line means nothing is actually broken
+    ///     on screen, and a secondary device with no Clicks yet (a fresh account) must not be
+    ///     handed an alarming explanation for a problem it does not have. We explain the symptom
+    ///     when the symptom exists, never pre-emptively.
+    static func rosterBanner(orphanedClickBanner orphaned: String?, isSecondaryDevice: Bool) -> String? {
+        guard orphaned != nil else { return nil }
+        return isSecondaryDevice ? secondaryDeviceBanner() : orphaned
+    }
+
     // MARK: - Soft-gate nudge (Slice 4) — honest CARD for durable states, thin banner for the transient one
 
     /// What the soft-gate surface should show for a fail-closed roster outcome — the PURE mapping the
@@ -1368,17 +2318,31 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
             // DECODE-ON-DEMAND (compressed-hold fix). Decode the full 12MP `CGImage` only now, after a permit is
             // in hand. A nil decode fails the shot and releases the permit inside `failAndRelease`.
-            guard let original = captured.decode() else {
+            guard let decoded = captured.decode() else {
                 os_log("capture pipeline failed: decode produced no image", log: .default, type: .error)
                 ShutterEventLog.shared?.record(.pipelineCompleted)
                 await self.failAndRelease(id: captureID)
                 return
             }
+            // Format aspect: tight center crop on the upright still (matches viewfinder masks + Live movie).
+            // Construction-free read so this background task never hops to MainActor for settings.
+            let aspect = CaptureFormatSettings.storedPhotoAspect()
+            let original = CaptureAspectCrop.crop(decoded, to: aspect) ?? decoded
+            var depthPayload = captured.depthPayload
+            if depthPayload != nil,
+               !CaptureAspectCrop.isIdentity(
+                size: CGSize(width: decoded.width, height: decoded.height), aspect: aspect) {
+                // Depth map no longer matches the cropped still — fail closed to segmentation DoF.
+                os_log("capture Format crop: dropping depth payload (dimensions no longer match)",
+                       log: .default, type: .info)
+                depthPayload = nil
+            }
 
             // (4b) Deferred obscure pass on the serial actor, then obscure-once, then resolve + persist. Each
             // terminal branch releases the permit exactly once (fail branches via `failAndRelease`; success via
-            // `resolveAndPersist`).
-            await self.runObscurePass(id: captureID, original: original, roster: roster)
+            // `resolveAndPersist`). Mode A capture-depth rides with the compressed frame until pocket seal.
+            await self.runObscurePass(id: captureID, original: original, roster: roster,
+                                      depthPayload: depthPayload)
         }
     }
 
@@ -1415,7 +2379,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `resolveAndPersist`. No exception-driven control flow: the obscure-nil case is an `ASK`, not a trap.
     ///
     /// Called only after a backpressure permit has been acquired; every path out of it releases that permit.
-    private func runObscurePass(id captureID: UUID, original: CGImage, roster: [EnrolledPerson]) async {
+    private func runObscurePass(id captureID: UUID, original: CGImage, roster: [EnrolledPerson],
+                                depthPayload: Data?) async {
         do {
             let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
             // The async obscure pass finished — this is the background work (#232). The rig log records it so
@@ -1425,16 +2390,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
             // OBSCURE ONCE PER SHOT (ADR-0008 follow-on a). The pipeline returns a decided face set
             // (`blurRects`) but NO rendered image. Render the obscured image HERE, exactly once, with the
-            // real saved/review-path segmentation obscurer (`captureObscurer`) — then reuse that single
-            // render for BOTH the thumbnail (downscaled) AND the pocket blob (stored as-is). This replaces
-            // the old two-obscures-per-shot waste: `makeThumbnail`'s ellipse obscure + `PocketWriter`'s
-            // segmentation obscure both ran full-res on the same original. The render is a value local to
-            // this scope: it flows into the thumbnail and the persist below and goes out of scope as this
-            // method returns, so no EXTRA long-lived full-res copy is retained (it is NOT stored on the
-            // ReviewItem — that would re-introduce the burst-memory accumulation the cap-of-1 just fixed).
-            // `item.original` is non-nil for a freshly-run capture (the pipeline always builds the item
-            // with the input frame as its original), but we guard rather than force-unwrap so a contract
-            // change can only ever fail CLOSED (mark failed), never crash on a privacy-critical path.
+            // real saved/review-path segmentation obscurer (`captureObscurer`) — then persist that single
+            // render to the pocket. This replaces the old two-obscures-per-shot waste (ellipse +
+            // segmentation). The render is a value local to this scope: it flows into persist below and
+            // goes out of scope as this method returns, so no EXTRA long-lived full-res copy is retained
+            // (it is NOT stored on the ReviewItem — that would re-introduce the burst-memory accumulation
+            // the cap-of-1 just fixed). `item.original` is non-nil for a freshly-run capture (the pipeline
+            // always builds the item with the input frame as its original), but we guard rather than
+            // force-unwrap so a contract change can only ever fail CLOSED (mark failed), never crash on a
+            // privacy-critical path.
             //
             // FAIL-CLOSED: if there is no original, or the obscure returns nil, the capture FAILS — we mark
             // the card failed and persist/display NOTHING, exactly as the old `PocketWriter.persist` did when
@@ -1442,18 +2406,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // original is never surfaced or written. We drop into the same terminal cleanup as the decode-nil
             // branch: mark failed, decrement the in-flight count, release the permit. No exception-driven
             // control flow — we ASK whether the obscure succeeded.
+            // The style this capture DEVELOPS in — read once so the render and the persisted
+            // styleToken can never disagree (a Settings flip mid-burst affects the NEXT capture).
+            let captureStyle = AppSettings.storedObscureStyle()
             guard let frame = item.original,
-                  let render = self.captureObscurer.obscure(frame, blurring: item.blurRects) else {
+                  let render = self.captureObscurer.obscure(frame, blurring: item.blurRects,
+                                                            style: captureStyle, quality: .develop) else {
                 os_log("capture pipeline failed: obscure produced no render; capture marked failed",
                        log: .default, type: .error)
                 await self.failAndRelease(id: captureID)
                 return
             }
-            // Build the light box thumbnail off the main thread (we are on the Task here, not main) by
-            // DOWNSCALING the render we just computed — it is already the OBSCURED image, never the raw
-            // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
-            let thumb = self.makeThumbnail(from: item, render: render)
-            await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render, thumb: thumb)
+            await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render,
+                                         styleToken: captureStyle.token, depthPayload: depthPayload)
         } catch {
             // One generic, calm signal in the tray (the failed card carries the user-facing copy);
             // the engineering signal — WHICH stage — lives in the log, readable from a sysdiagnose
@@ -1505,25 +2470,26 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the rest of the burst waits holding only ~5 MB compressed blobs. `releaseOriginal` runs INSIDE
     /// `persistToPocket` only after the write SUCCEEDS; if the pocket is unavailable or the write fails it does
     /// NOT release, so the fallback can still render/save the original.
-    private func resolveAndPersist(id captureID: UUID, item: ReviewItem, ms: Int, render: CGImage, thumb: CGImage?) async {
+    private func resolveAndPersist(id captureID: UUID, item: ReviewItem, ms: Int, render: CGImage,
+                                   styleToken: String, depthPayload: Data?) async {
         await MainActor.run {
             // NOTE: `processingCount -= 1` deliberately does NOT happen here (#256). On the success
             // path the badge is the SUM `lightTable.onTableCount + processingCount`, and the Light
             // Table count only goes UP later, inside `persistToPocket`'s `appendPersisted`. If we
             // decremented the in-flight count HERE — before the on-table count had risen — the combined
             // badge would dip by 1 and snap back up on every shot, reading as jitter across a burst.
-            // We keep the resolve / thumbnail / timing here (they are safe to land early — they do not
-            // feed the badge sum) and move the in-flight decrement to AFTER the persist appends, so the
+            // We keep the resolve / timing here (they are safe to land early — they do not feed the
+            // badge sum) and move the in-flight decrement to AFTER the persist appends, so the
             // hand-off is on-table +1 THEN processing -1 = a steady, monotone badge (see below).
             self.lastCaptureMs = ms
-            if let thumb { self.lastThumbnail = thumb }
             self.reviewQueue.resolve(id: captureID, with: item)
             #if DEBUG
             RetentionProbe.log("resolved", liveOriginals: self.reviewQueue.liveOriginalCount,
                                tray: self.reviewQueue.count)
             #endif
         }
-        await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID)
+        await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID,
+                                   styleToken: styleToken, depthPayload: depthPayload)
         // MONOTONE-BADGE HAND-OFF (#256): decrement the in-flight count ONLY NOW — after `persistToPocket`
         // has run, so on the common success path `appendPersisted` has ALREADY bumped the Light Table
         // count. The badge sum is `onTableCount + processingCount`, so doing on-table +1 (in persist)
@@ -1607,7 +2573,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// still render/save it. A write FAILURE (persist returns nil) likewise does not release.
     @MainActor
     private func persistToPocket(_ item: ReviewItem, render: CGImage,
-                                 releasingTrayOriginalFor captureID: UUID) async {
+                                 releasingTrayOriginalFor captureID: UUID,
+                                 styleToken: String, depthPayload: Data? = nil) async {
         guard let session = lightTable, let store = pocketStore else { return }
         guard item.status == .ready, let original = item.original else { return }
         let faces = item.faces.map(FaceBridge.record)
@@ -1638,20 +2605,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // FAIL-CLOSED on a write failure: the detached task returns nil (logged loud, never a silent drop), we do
         // NOT release the original (so the tray fallback can still render/save it, and reconcile can recover), and
         // the caller's permit is released exactly once on its own path regardless — no permit leak.
-        let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
+        // Optional Mode A depthPayload seals as `<id>.depth.enc` under the same content key (PROTOCOL §8.8).
+        let receipt: PocketAppendReceipt? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
-                return try store.putUndecided(original: original, render: render, faces: faces,
-                                              mode: ProvenanceStamp.Mode.capture.rawValue, clickRefs: clickIDs)
+                return try store.putUndecidedWithReceipt(
+                    original: original, render: render, faces: faces,
+                    mode: ProvenanceStamp.Mode.capture.rawValue,
+                    clickRefs: clickIDs, styleToken: styleToken, depthPayload: depthPayload)
             } catch {
                 os_log("failed to persist capture to the Light Table pocket: %{public}@",
                        log: .default, type: .error, String(describing: error))
                 return nil
             }
         }.value
-        guard let writtenID else { return }   // write failed (logged loud above); do NOT release — keep the original
+        guard let receipt else { return }   // write failed (logged loud above); do NOT release — keep the original
         // Resumed on the main actor (this func is @MainActor; the await hopped to the detached task and back).
-        session.appendPersisted(id: writtenID, render: render, faces: faces)
+        session.appendPersisted(receipt, render: render, faces: faces)
         // The pocket now durably holds the obscured render AND the encrypted original for this capture, so the
         // tray's in-RAM decoded original is redundant — drop it. Keeps the item `.ready` + its faces + the
         // ring/badge counts (releaseOriginal touches neither count nor readyCount); the Light Table re-fetches
@@ -1743,51 +2713,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let task = Task { await importer.importImages(batch, onProgress: onProgress, onTick: onTick) }
         importTask = task
         let result = await task.value
-        // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
-        // import "introduces" photos exactly as a capture does, so update `lastThumbnail` from the last
-        // successfully sealed render. It is the SAME obscured render written to the pocket — never the raw
-        // original, so the always-visible icon can never surface an unblurred face. Downscaled off no critical
-        // path (the importer already finished); nil (an empty / all-skipped batch) leaves the previous thumbnail.
-        if let render = importer.lastSealedRender, let thumb = Self.downscaled(render, maxDimension: 180) {
-            lastThumbnail = thumb
-        }
         return result
-    }
-
-    /// Build the round light box button's background: a small, OBSCURED thumbnail of a finished capture.
-    ///
-    /// OBSCURE ONCE (ADR-0008 follow-on a): `render` is the capture's obscured image, already computed
-    /// exactly once in `processCapture` with the real segmentation obscurer. This method no longer obscures
-    /// — it simply DOWNSCALES that render to a thumbnail. The old version ran a SECOND (ellipse) obscure of
-    /// the original here; that duplicate work is gone.
-    ///
-    /// Privacy is fail-closed here on two counts: (1) the input `render` is ALREADY the obscured image —
-    /// `processCapture` aborts the whole capture if the obscure returned nil, so a non-obscured original
-    /// never reaches this method; (2) we still gate on `.ready`, so a `.processing`/`.failed` placeholder
-    /// (which has no decided faces) yields nil and the pill keeps its previous safe thumbnail rather than
-    /// surfacing anything. The raw `item.original` is never used here. Runs off the main thread.
-    func makeThumbnail(from item: ReviewItem, render: CGImage) -> CGImage? {
-        // Only a resolved item is safe to thumbnail. A placeholder/failed item has no decided face set, so
-        // its (non-existent) render must never reach the pill — keep the previous safe thumbnail instead.
-        guard item.status == .ready else { return nil }
-        // `render` is the obscured image; downscale it directly (no second obscure pass).
-        return Self.downscaled(render, maxDimension: 180)
-    }
-
-    /// Downscale a CGImage so its longer side is at most `maxDimension` px (a no-op if already smaller).
-    /// Plain CoreGraphics so it can run off the main thread with no CIContext.
-    private static func downscaled(_ image: CGImage, maxDimension: Int) -> CGImage? {
-        let w = image.width, h = image.height
-        let longest = max(w, h)
-        guard longest > maxDimension else { return image }
-        let scale = Double(maxDimension) / Double(longest)
-        let tw = max(1, Int(Double(w) * scale)), th = max(1, Int(Double(h) * scale))
-        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
-        return ctx.makeImage()
     }
 
 }
@@ -1841,16 +2767,14 @@ extension ViewfinderModel: CameraSessionDelegate {
             if !lastFrameWasSuspended {
                 // ENTER suspend: clear the recognised-face overlay once (not every frame).
                 lastFrameWasSuspended = true
-                DispatchQueue.main.async {
-                    self.recognisedFaces = []
+                DispatchQueue.main.async { @MainActor in
+                    self.livePreview.publishRecognisedFaces([])
                     self.stabilized = []
                 }
             }
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
-            DispatchQueue.main.async {
-                self.displayImage = obscured
-                self.liveFrameStore.publish(obscured)   // card frosted backdrop (1 Hz via LiveFrameStore)
-                self.debugCamera = camState
+            DispatchQueue.main.async { @MainActor in
+                self.publishPreviewFrame(obscured, camState: camState)
             }
             return
         }
@@ -1877,10 +2801,8 @@ extension ViewfinderModel: CameraSessionDelegate {
                 cachedLiveBlurBoxes = result.blurBoxes
                 hasCachedLiveDetection = true
             }
-            DispatchQueue.main.async {
-                self.displayImage = result?.image
-                self.liveFrameStore.publish(result?.image)   // card frosted backdrop (1 Hz via LiveFrameStore)
-                self.debugCamera = camState
+            DispatchQueue.main.async { @MainActor in
+                self.publishPreviewFrame(result?.image, camState: camState)
                 // Real frame delta for the One-Euro cutoffs (deterministic step still owns the math; we
                 // only supply `dt`). Measured from wall-clock arrival on the main thread. Now that
                 // detections arrive at the throttled cadence, the delta is ~`liveDetectionInterval`; the
@@ -1888,6 +2810,7 @@ extension ViewfinderModel: CameraSessionDelegate {
                 // fall back to `fallbackDt`, and the 0.5s cap still guards a stall. The stabilizer is
                 // stepped ONLY on detection frames (with the real detections), so the One-Euro `dt`
                 // matches the true interval between detections — preview-only frames must NOT step it.
+                guard self.isPreviewPublishingEnabled else { return }
                 let now = CACurrentMediaTime()
                 let dt: CGFloat
                 if let last = self.lastFrameClock {
@@ -1907,7 +2830,14 @@ extension ViewfinderModel: CameraSessionDelegate {
                                                        dt: dt,
                                                        params: self.stabilizeParams,
                                                        maxMisses: self.stabilizeMaxMisses)
-                self.recognisedFaces = self.stabilized.map(\.recognised)
+                let faces = self.stabilized.map(\.recognised)
+                self.livePreview.publishRecognisedFaces(faces)
+                // Silent face-follow AF (no yellow reticle) while idle — recognised faces only.
+                let imgSize = CGSize(width: frame.width, height: frame.height)
+                self.focus.tickFaceFollow(
+                    faces: faces,
+                    imageSize: imgSize,
+                    isFrontCamera: currentPosition == .front)
             }
         } else {
             // PREVIEW-ONLY frame: NO detection. Obscure the new frame with the cached blur boxes (the SAME
@@ -1918,29 +2848,96 @@ extension ViewfinderModel: CameraSessionDelegate {
             // the last detection so they don't flicker, and the One-Euro `dt` stays measured between real
             // detections only.
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
-            DispatchQueue.main.async {
-                self.displayImage = obscured
-                self.liveFrameStore.publish(obscured)   // card frosted backdrop (1 Hz via LiveFrameStore)
-                self.debugCamera = camState
+            DispatchQueue.main.async { @MainActor in
+                self.publishPreviewFrame(obscured, camState: camState)
             }
         }
     }
 
+    /// Main-queue preview publish — skipped while Light Table (or any non-camera surface) has paused
+    /// the ring's `@ObservedObject` re-render storm (X38).
+    @MainActor
+    private func publishPreviewFrame(_ image: CGImage?, camState: String) {
+        guard isPreviewPublishingEnabled else { return }
+        // A FRAME ARRIVED, so the camera is running — clear any stale `.starting` / `.denied` / `.noInput`
+        // message state (precedent: `EnrolmentModel.offer(frame:cameraIsFront:)`). Deliberately keyed on
+        // frame ARRIVAL, not on `image != nil`: a nil image is the fail-closed "the processor produced
+        // nothing safe to show" case, and the camera is still very much running — frame-first rendering
+        // then correctly shows the spinner, not a false "no camera" message. `publishCameraState` swallows
+        // the same-value write, so this costs one comparison per frame and publishes once per open.
+        publishCameraState(.running)
+        // AF99c: both of these land on `livePreview`, NOT on this model — they fire at camera rate
+        // (18 fps cap) and used to invalidate every observer of `ViewfinderModel`, including the whole
+        // ring shell. Only the views that draw them observe the store now. Same gate, same cadence,
+        // same values; only the notification audience changed.
+        livePreview.publishFrame(image, camState: camState)
+        liveFrameStore.publish(image)   // card frosted backdrop (1 Hz via LiveFrameStore)
+    }
+
     func cameraSession(_ s: CameraSession, didFailInputWith reason: CameraInputFailure) {
-        // The session came up with no usable video input. Without surfacing this, the viewfinder would
-        // sit on its "waiting for a safe frame" spinner forever with no explanation — a frozen black
-        // screen. Project rule: no silent fallbacks. We split the two causes (#299) so a denied user
-        // gets a path to fix it, not a dead-end "Capture failed" alert:
-        //   - permissionDenied -> a distinct alert with an Open-Settings button (the user CAN fix this);
-        //   - noInput          -> the generic lastError alert (no camera / busy hardware — no fix here).
-        // Delivered on the camera background queue; hop to main where @Published lives.
-        DispatchQueue.main.async {
+        // The session has no usable video input. Without surfacing this the viewfinder would sit on its
+        // "waiting for a safe frame" spinner forever with no explanation — a frozen black screen. Project
+        // rule: no silent fallbacks. Both causes now route to an INLINE message drawn where the spinner
+        // would be (`LivePreviewLayer`), not to a modal alert:
+        //   - permissionDenied -> `.denied`, which draws the message PLUS an Open-Settings button (the
+        //     user can act on this one);
+        //   - noInput          -> `.noInput`, which draws a message with no button, because there is
+        //     nothing in Settings to fix — the camera is absent, or another app is holding it.
+        //
+        // `.noInput` no longer writes `lastError`. That channel is the "Capture failed" alert, which
+        // still carries the genuinely transient, genuinely alert-worthy failures (a photo that didn't
+        // save, a recording that wouldn't start, a video that couldn't be written). A missing camera is a
+        // persistent state of the surface, not an event — an alert for it is dismissable, and once
+        // dismissed it left nothing behind.
+        //
+        // Delivered on the camera background queue; `onMain` owns the hop, and takes both writes in ONE
+        // hop so the state and the frame can never be observed disagreeing (a body pass that saw `.denied`
+        // while the old frame was still published would draw the stale frame under frame-first, and no
+        // further frame would arrive to correct it).
+        onMain {
             switch reason {
-            case .permissionDenied:
-                self.cameraAccessDenied = true
-            case .noInput:
-                self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
+            case .permissionDenied: self.publishCameraState(.denied)
+            case .noInput:          self.publishCameraState(.noInput)
             }
+            // DROP THE STALE FRAME. Rendering is frame-first (a delivered frame always beats the state),
+            // which is what stops a stale state blacking out a working camera — but it cuts both ways:
+            // `stop()` does not clear `displayImage`, so without this a mid-session loss (access revoked in
+            // Settings, the camera seized by another app, an `AVCaptureSessionRuntimeError`) would leave
+            // the last good frame frozen on screen with the message unreachable behind it. This delegate is
+            // the one authoritative "there is no input" signal, so it is the one place where dropping the
+            // frame is provably correct rather than a guess — and it is already what
+            // `CameraSession.sessionRuntimeError` documents as the behaviour here ("an honest error instead
+            // of a frozen last frame"). Self-healing either way: if a frame does arrive after all, it
+            // republishes and wins.
+            self.livePreview.clearDisplayFrame()
+        }
+    }
+
+    /// A video recording finished (video/Live-Photo spine, Stage B). Delivered on AVFoundation's background queue.
+    /// On a clean finish, seal + enqueue the clip; on an error with no usable file, drop it (fail-loud in the log,
+    /// never a leak — nothing unobscured is ever developed).
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?) {
+        // A non-nil error can still leave a usable file (a max-duration stop), but a hard failure may not — guard
+        // on the file existing before sealing it. Either way, hop to the main actor for the pocket / Light Table.
+        let usable = FileManager.default.fileExists(atPath: url.path)
+        Task { @MainActor in
+            self.livePhotoAutoStopWorkItem?.cancel()
+            self.livePhotoAutoStopWorkItem = nil
+            self.isRecordingVideo = false
+            self.recordingStartedAt = nil
+            self.recordingUsesAudioCues = false
+            self.videoRenderWorker?.setRecording(false)
+            // Recording ended (stop may have already synced); re-apply any stashed Format values.
+            self.syncCaptureFormatToSession()
+            guard usable else {
+                self.armLiveShutterStill()
+                // Through the journal, not a bare remove: the registration exists whether or not the recorder
+                // produced a usable file, so it must be settled here too or it lingers as phantom work.
+                self.destroyScratchRecording(at: url)
+                if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
+                return
+            }
+            await self.processVideoCapture(url: url)
         }
     }
 }

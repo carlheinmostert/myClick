@@ -32,13 +32,20 @@ struct FrameResult {
 struct FrameProcessor {
     let pipeline: RecognitionPipeline
     let obscurer: ImageObscuring
+    /// The style the LIVE preview renders (Obscure Styles v2) — the stored app default, re-sourced at
+    /// camera open exactly like the match threshold (`buildPipelines`). Rendered at `.live` quality:
+    /// square/hex mosaic native; crystal/painterly/sticker degrade to deterministic same-cost
+    /// stand-ins (see StyleFill.Quality). The SAVED photo always renders the true style at `.develop`.
+    let liveStyle: ObscureStyle
     /// The shared recognition engine, composed from this processor's pipeline so the live path runs
     /// the identical detect -> crop -> embed -> match kernel the still path and the bench share.
     private let engine: RecognitionEngine
 
-    init(pipeline: RecognitionPipeline, obscurer: ImageObscuring) {
+    init(pipeline: RecognitionPipeline, obscurer: ImageObscuring,
+         liveStyle: ObscureStyle = .factoryDefault) {
         self.pipeline = pipeline
         self.obscurer = obscurer
+        self.liveStyle = liveStyle
         self.engine = RecognitionEngine(pipeline: pipeline)
     }
 
@@ -62,7 +69,8 @@ struct FrameProcessor {
                 blurBoxes.append(face.rect)
             }
         }
-        guard let out = obscurer.obscure(image, blurring: blurBoxes) else { return nil }
+        guard let out = obscurer.obscure(image, blurring: blurBoxes, style: liveStyle, quality: .live)
+        else { return nil }
         return FrameResult(image: out, recognised: recognised, blurBoxes: blurBoxes)
     }
 
@@ -77,6 +85,6 @@ struct FrameProcessor {
     /// the obscurer returns the frame unchanged (a cheap passthrough — no GPU composite), which is why
     /// throttling matters most when strangers are actually in frame.
     func obscureOnly(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
-        obscurer.obscure(image, blurring: boxes)
+        obscurer.obscure(image, blurring: boxes, style: liveStyle, quality: .live)
     }
 }

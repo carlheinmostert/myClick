@@ -1,4 +1,10 @@
-// GENERATED FILE — do not edit, do not commit.
-// Written by ios/scripts/generate-build-info.sh; keeps CFBundleVersion in lock-step
-// with the on-screen build number (both derive from the git commit count).
-CURRENT_PROJECT_VERSION = 1328
+// GENERATED FILE — do not edit by hand, do not commit the churn.
+// Written by ios/scripts/generate-build-info.sh. This file IS git-tracked (it must exist
+// on a clean clone so xcodegen can validate the configFiles path), but its value is
+// rewritten on every generate and build, so leave that change out of your commits.
+//
+// CFBundleVersion tracks the on-screen build number because the script runs as
+// XcodeGen's preGenCommand — the stamp lands before xcodebuild reads this file. A
+// pre-build script phase alone could not do that: Xcode resolves xcconfigs before any
+// script phase runs.
+CURRENT_PROJECT_VERSION = 2086

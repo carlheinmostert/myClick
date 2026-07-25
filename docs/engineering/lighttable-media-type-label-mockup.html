@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — Light Table media-type label (X28)</title>
+  <style>
+    :root {
+      --bg: #070809;
+      --panel: #0c0d0e;
+      --panel2: #14171b;
+      --border: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --ink: #f3f3f1;
+      --ink-dim: #b9bcc0;
+      --ink-faint: #74787e;
+      --accent: #6b9bd1;
+      --ok: #40c47a;
+      --warn: #e6a23c;
+      --video-red: #e11d2e;
+      --phone-w: 320px;
+      --phone-h: 640px;
+      --safe-top: 44px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f1114;
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--ink-dim); font-size: 13px; max-width: 920px; }
+    .callout {
+      margin: 16px 20px 0;
+      padding: 12px 14px;
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--ink-dim);
+      max-width: 920px;
+    }
+    .callout strong { color: var(--ink); }
+    .callout code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .toolbar button {
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-dim);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .toolbar button:hover { border-color: var(--accent); color: var(--ink); }
+    .toolbar button.active {
+      border-color: var(--accent);
+      background: #1a2433;
+      color: var(--ink);
+    }
+    main { padding: 24px 20px 60px; max-width: 1100px; margin: 0 auto; }
+    .state-panel { display: none; }
+    .state-panel.active { display: block; }
+    .state-head { margin-bottom: 20px; }
+    .state-head h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+    .state-head p { margin: 0; font-size: 13px; color: var(--ink-dim); max-width: 760px; }
+    .state-head .flow {
+      margin-top: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: var(--phone-w) 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 760px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .phone {
+      width: var(--phone-w);
+      height: var(--phone-h);
+      background: var(--bg);
+      border-radius: 28px;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .phone::before {
+      content: "";
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 96px;
+      height: 22px;
+      background: #000;
+      border-radius: 12px;
+      z-index: 20;
+    }
+    .lt {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 80% 50% at 50% 40%, rgba(40, 48, 58, 0.55), transparent 70%),
+        linear-gradient(180deg, #0a0b0d 0%, #12151a 45%, #0a0b0d 100%);
+    }
+    .lt.loupe {
+      background: #050607;
+    }
+    .strip-row {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 118px;
+      height: 280px;
+      display: flex;
+      align-items: stretch;
+      justify-content: center;
+      gap: 0;
+    }
+    .plate {
+      width: 210px;
+      flex-shrink: 0;
+      background: #0a0a0a;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .plate.side {
+      width: 54px;
+      opacity: 0.45;
+      filter: brightness(0.7);
+    }
+    .rebate {
+      height: 22px;
+      background: #050505;
+      position: relative;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .rebate::after {
+      content: "";
+      position: absolute;
+      inset: 4px 0;
+      background:
+        repeating-linear-gradient(
+          90deg,
+          transparent 0 6px,
+          rgba(255,255,255,0.08) 6px 14px,
+          transparent 14px 22px
+        );
+      opacity: 0.55;
+    }
+    .picture {
+      flex: 1;
+      margin: 0 5px;
+      position: relative;
+      overflow: hidden;
+      background: #1a1e24;
+    }
+    .picture.photo {
+      background:
+        linear-gradient(145deg, #3a4a5c 0%, #1e2834 40%, #2a3544 100%);
+    }
+    .picture.live {
+      background:
+        linear-gradient(160deg, #4a3a52 0%, #2a2438 45%, #1e2834 100%);
+    }
+    .picture.video {
+      background:
+        linear-gradient(155deg, #2a3a3a 0%, #1a2428 50%, #243038 100%);
+    }
+    .picture::before {
+      content: "";
+      position: absolute;
+      inset: 18% 22%;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.12);
+      box-shadow: 0 0 0 18px rgba(0,0,0,0.18);
+    }
+    .picture.video::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 36px;
+      height: 36px;
+      margin: -18px 0 0 -18px;
+      border-radius: 50%;
+      background: rgba(0,0,0,0.45);
+      border: 1.5px solid rgba(255,255,255,0.55);
+      box-shadow: inset -8px 0 0 0 transparent;
+      /* play triangle via mask-ish: use clip */
+      background-image: linear-gradient(90deg, transparent 38%, rgba(255,255,255,0.85) 38% 42%, transparent 42%),
+                        linear-gradient(135deg, transparent 48%, rgba(255,255,255,0.85) 48% 52%, transparent 52%),
+                        linear-gradient(45deg, transparent 48%, rgba(255,255,255,0.85) 48% 52%, transparent 52%);
+    }
+    /* Media-type + counter chip — TOP TRAILING, adjacent */
+    .media-chip {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 6px 3px 4px;
+      background: rgba(0, 0, 0, 0.55);
+      border-radius: 4px;
+      z-index: 5;
+      pointer-events: none;
+    }
+    .media-chip .counter {
+      font: 600 9px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #fff;
+      letter-spacing: 0.02em;
+    }
+    /* ShutterModeIcon replicas (production: ShutterModeIcon.swift) */
+    .shutter {
+      width: 14px;
+      height: 14px;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .shutter.photo {
+      background: #fff;
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 1px rgba(0,0,0,0.2);
+    }
+    .shutter.video {
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 1.5px #fff;
+    }
+    .shutter.video::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 5.5px;
+      height: 5.5px;
+      margin: -2.75px 0 0 -2.75px;
+      background: var(--video-red);
+      border-radius: 1.2px;
+    }
+    .shutter.live {
+      background: #fff;
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 1px rgba(0,0,0,0.2);
+    }
+    .shutter.live::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 8.5px;
+      height: 8.5px;
+      margin: -4.25px 0 0 -4.25px;
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 1.2px rgba(0,0,0,0.35);
+    }
+    .shutter.live::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 2.5px;
+      height: 2.5px;
+      margin: -1.25px 0 0 -1.25px;
+      border-radius: 50%;
+      background: rgba(0,0,0,0.45);
+    }
+    /* Annotation callout on phone */
+    .anno {
+      position: absolute;
+      z-index: 12;
+      pointer-events: none;
+    }
+    .anno.placement {
+      top: 78px;
+      right: 8px;
+      max-width: 148px;
+      text-align: right;
+    }
+    .anno-bubble {
+      display: inline-block;
+      background: rgba(107, 155, 209, 0.95);
+      color: #0a0c10;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.3;
+      padding: 5px 7px;
+      border-radius: 6px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+    }
+    .anno-bubble em {
+      display: block;
+      font-style: normal;
+      font-weight: 500;
+      opacity: 0.85;
+      margin-top: 2px;
+    }
+    .anno-line {
+      width: 1px;
+      height: 28px;
+      background: var(--accent);
+      margin: 0 18px 0 auto;
+      opacity: 0.85;
+    }
+    .drying {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 72px;
+      height: 48px;
+      border-radius: 8px;
+      background: rgba(255,255,255,0.04);
+      border: 1px dashed rgba(255,255,255,0.1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-faint);
+      font-size: 10px;
+    }
+    .beans {
+      position: absolute;
+      top: 50%;
+      width: 10px;
+      height: 56px;
+      margin-top: -28px;
+      border-radius: 6px;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.18);
+    }
+    .beans.left { left: 4px; }
+    .beans.right { right: 4px; }
+    /* Loupe */
+    .loupe-chrome {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .loupe-top {
+      height: var(--safe-top);
+      flex-shrink: 0;
+    }
+    .loupe-exit {
+      position: absolute;
+      top: calc(var(--safe-top) + 8px);
+      right: 14px;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: rgba(0,0,0,0.55);
+      border: 1px solid rgba(255,255,255,0.2);
+      z-index: 8;
+    }
+    .loupe-exit::before,
+    .loupe-exit::after {
+      content: "";
+      position: absolute;
+      left: 7px;
+      right: 7px;
+      top: 13px;
+      height: 1.5px;
+      background: #fff;
+    }
+    .loupe-exit::before { transform: rotate(45deg); }
+    .loupe-exit::after { transform: rotate(-45deg); }
+    .loupe-film {
+      flex: 1;
+      margin: 8px 10px 24px;
+      background: #050505;
+      border-radius: 6px;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .loupe-film .rebate { height: 18px; }
+    .loupe-film .picture {
+      margin: 0 4px;
+      flex: 1;
+    }
+    .loupe-film .media-chip {
+      top: 28px; /* below exit disc — matches chipTopInset spirit */
+    }
+    .notes {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .notes h3 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-size: 11px;
+      color: var(--ink-faint);
+    }
+    .notes ul {
+      margin: 0 0 16px;
+      padding-left: 18px;
+      color: var(--ink-dim);
+      font-size: 13px;
+    }
+    .notes li { margin-bottom: 6px; }
+    .notes li strong { color: var(--ink); }
+    .icon-row {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .icon-card {
+      background: var(--panel2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      min-width: 120px;
+      text-align: center;
+    }
+    .icon-card .shutter {
+      width: 28px;
+      height: 28px;
+      margin: 0 auto 8px;
+    }
+    .icon-card .shutter.video {
+      box-shadow: inset 0 0 0 2.5px #fff;
+    }
+    .icon-card .shutter.video::after {
+      width: 11px;
+      height: 11px;
+      margin: -5.5px 0 0 -5.5px;
+      border-radius: 2.4px;
+    }
+    .icon-card .shutter.live::before {
+      width: 17px;
+      height: 17px;
+      margin: -8.5px 0 0 -8.5px;
+      box-shadow: inset 0 0 0 2px rgba(0,0,0,0.35);
+    }
+    .icon-card .shutter.live::after {
+      width: 5px;
+      height: 5px;
+      margin: -2.5px 0 0 -2.5px;
+    }
+    .icon-card .label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .icon-card .src {
+      font-size: 10px;
+      color: var(--ink-faint);
+      margin-top: 4px;
+      font-family: ui-monospace, Menlo, monospace;
+    }
+    .legend {
+      font-size: 12px;
+      color: var(--ink-faint);
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Light Table — media-type label (X28)</h1>
+    <p class="meta">
+      When showing a photo, Live Photo, or video on the Light Table, discriminate media type with a
+      shutter-mode icon on the artifact at the <strong>top, adjacent to the photo counter</strong>
+      (production chip: <code>index / total</code>, e.g. <code>4 / 6</code>).
+      Icons match camera UI <code>ShutterModeIcon</code> / <code>CaptureMode</code>.
+    </p>
+    <div class="toolbar" role="tablist" aria-label="Mockup variants">
+      <button type="button" class="active" data-panel="photo-strip">Still Photo · strip</button>
+      <button type="button" data-panel="live-strip">Live Photo · strip</button>
+      <button type="button" data-panel="video-strip">Video · strip</button>
+      <button type="button" data-panel="live-loupe">Live · loupe</button>
+      <button type="button" data-panel="icons">Icon reference</button>
+    </div>
+  </header>
+
+  <div class="callout">
+    <strong>Placement (annotated):</strong> top-trailing on the picture area — same corner as today’s
+    <code>NegativeTrimFrame</code> number chip. Extend that chip into a row:
+    <strong>[ShutterModeIcon] + [4 / 6]</strong>, not a second floating badge.
+    Strip idle and loupe both use the same pairing; loupe drops slightly to clear the exit disc.
+  </div>
+
+  <main>
+    <!-- Still Photo strip -->
+    <section class="state-panel active" id="photo-strip">
+      <div class="state-head">
+        <h2>Still Photo — strip idle</h2>
+        <p>Centred plate shows Photo shutter (solid white disc) next to <code>4 / 6</code>.</p>
+        <div class="flow">CaptureMode.photo → ShutterModeIcon.photoShutter</div>
+      </div>
+      <div class="layout">
+        <div class="phone" aria-label="Light Table strip, still photo">
+          <div class="lt">
+            <div class="anno placement">
+              <div class="anno-bubble">
+                TOP · adjacent to counter
+                <em>icon + 4 / 6 in one chip</em>
+              </div>
+              <div class="anno-line"></div>
+            </div>
+            <div class="beans left"></div>
+            <div class="beans right"></div>
+            <div class="strip-row">
+              <div class="plate side">
+                <div class="rebate"></div>
+                <div class="picture photo"></div>
+                <div class="rebate"></div>
+              </div>
+              <div class="plate">
+                <div class="rebate"></div>
+                <div class="picture photo">
+                  <div class="media-chip" aria-label="Photo, 4 of 6">
+                    <span class="shutter photo" title="Photo"></span>
+                    <span class="counter">4 / 6</span>
+                  </div>
+                </div>
+                <div class="rebate"></div>
+              </div>
+              <div class="plate side">
+                <div class="rebate"></div>
+                <div class="picture live"></div>
+                <div class="rebate"></div>
+              </div>
+            </div>
+            <div class="drying">drying line</div>
+          </div>
+        </div>
+        <div class="notes">
+          <h3>What changes</h3>
+          <ul>
+            <li><strong>Today:</strong> top-trailing chip is counter only (<code>4 / 6</code>).</li>
+            <li><strong>Proposed:</strong> same chip gains leading <code>ShutterModeIcon</code> for the frame’s media kind.</li>
+            <li><strong>Still:</strong> white filled disc (camera Photo mode).</li>
+            <li>No SF Symbols — same custom drawing as the shutter / Capture L2 miniatures.</li>
+          </ul>
+          <h3>A11y</h3>
+          <ul>
+            <li>VoiceOver: “Photo, 4 of 6” (or “4 of 6, Photo”).</li>
+            <li>Chip remains non-interactive (<code>allowsHitTesting(false)</code>).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live strip -->
+    <section class="state-panel" id="live-strip">
+      <div class="state-head">
+        <h2>Live Photo — strip idle</h2>
+        <p>Live shutter: white disc + concentric ring + centre dot — distinct from still and video.</p>
+        <div class="flow">CaptureMode.live → ShutterModeIcon.liveShutter · isLivePhoto</div>
+      </div>
+      <div class="layout">
+        <div class="phone" aria-label="Light Table strip, Live Photo">
+          <div class="lt">
+            <div class="anno placement">
+              <div class="anno-bubble">
+                Live icon · top trailing
+                <em>not the Video red square</em>
+              </div>
+              <div class="anno-line"></div>
+            </div>
+            <div class="beans left"></div>
+            <div class="beans right"></div>
+            <div class="strip-row">
+              <div class="plate side">
+                <div class="rebate"></div>
+                <div class="picture photo"></div>
+                <div class="rebate"></div>
+              </div>
+              <div class="plate">
+                <div class="rebate"></div>
+                <div class="picture live">
+                  <div class="media-chip" aria-label="Live Photo, 4 of 6">
+                    <span class="shutter live" title="Live"></span>
+                    <span class="counter">4 / 6</span>
+                  </div>
+                </div>
+                <div class="rebate"></div>
+              </div>
+              <div class="plate side">
+                <div class="rebate"></div>
+                <div class="picture video"></div>
+                <div class="rebate"></div>
+              </div>
+            </div>
+            <div class="drying">drying line</div>
+          </div>
+        </div>
+        <div class="notes">
+          <h3>Discrimination</h3>
+          <ul>
+            <li><strong>Live ≠ Video:</strong> Live uses the concentric white shutter; Video uses ring + red square.</li>
+            <li>Driven by frame flags (<code>isLivePhoto</code> / plain video), not capture-time mode alone.</li>
+            <li>Paging updates the glyph when the centred kind changes.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Video strip -->
+    <section class="state-panel" id="video-strip">
+      <div class="state-head">
+        <h2>Video — strip idle</h2>
+        <p>Video shutter at rest: white ring + red rounded square (not the solid red recording disc).</p>
+        <div class="flow">CaptureMode.video → ShutterModeIcon.videoShutter · isRecording=false</div>
+      </div>
+      <div class="layout">
+        <div class="phone" aria-label="Light Table strip, video">
+          <div class="lt">
+            <div class="anno placement">
+              <div class="anno-bubble">
+                Video icon · next to counter
+                <em>idle shutter (red square)</em>
+              </div>
+              <div class="anno-line"></div>
+            </div>
+            <div class="beans left"></div>
+            <div class="beans right"></div>
+            <div class="strip-row">
+              <div class="plate side">
+                <div class="rebate"></div>
+                <div class="picture live"></div>
+                <div class="rebate"></div>
+              </div>
+              <div class="plate">
+                <div class="rebate"></div>
+                <div class="picture video">
+                  <div class="media-chip" aria-label="Video, 4 of 6">
+                    <span class="shutter video" title="Video"></span>
+                    <span class="counter">4 / 6</span>
+                  </div>
+                </div>
+                <div class="rebate"></div>
+              </div>
+              <div class="plate side">
+                <div class="rebate"></div>
+                <div class="picture photo"></div>
+                <div class="rebate"></div>
+              </div>
+            </div>
+            <div class="drying">drying line</div>
+          </div>
+        </div>
+        <div class="notes">
+          <h3>Recording state</h3>
+          <ul>
+            <li>Light Table always shows the <strong>idle</strong> Video glyph (red square), never the in-recording solid red disc — nothing is recording on the table.</li>
+            <li>Play/pause overlay (X8) stays separate; this chip only names the media kind.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Loupe -->
+    <section class="state-panel" id="live-loupe">
+      <div class="state-head">
+        <h2>Live Photo — loupe</h2>
+        <p>Same icon + counter pairing; chip sits below the exit disc (existing <code>chipTopInset</code>).</p>
+        <div class="flow">Loupe NegativeTrimFrame · chipAlignment topTrailing · media chip extended</div>
+      </div>
+      <div class="layout">
+        <div class="phone" aria-label="Light Table loupe, Live Photo">
+          <div class="lt loupe">
+            <div class="loupe-chrome">
+              <div class="loupe-top"></div>
+              <div class="loupe-exit" aria-hidden="true"></div>
+              <div class="anno placement" style="top: 52px; right: 48px;">
+                <div class="anno-bubble">
+                  Same chip · clear of ✕
+                  <em>top, adjacent to counter</em>
+                </div>
+                <div class="anno-line" style="height: 20px;"></div>
+              </div>
+              <div class="loupe-film">
+                <div class="rebate"></div>
+                <div class="picture live">
+                  <div class="media-chip" aria-label="Live Photo, 4 of 6">
+                    <span class="shutter live" title="Live"></span>
+                    <span class="counter">4 / 6</span>
+                  </div>
+                </div>
+                <div class="rebate"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="notes">
+          <h3>Strip vs loupe</h3>
+          <ul>
+            <li>One visual language: icon left, counter right, one dark translucent chip.</li>
+            <li>Loupe only adds vertical inset so the chip clears the exit control.</li>
+            <li>Optional: still / video loupe variants are identical except for the shutter glyph.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Icon reference -->
+    <section class="state-panel" id="icons">
+      <div class="state-head">
+        <h2>Camera UI iconography (source of truth)</h2>
+        <p>From <code>ios/MyClick/Review/LightTable/Pill/ShutterModeIcon.swift</code> — shared by shutter button and Capture L2 miniatures.</p>
+        <div class="flow">photoShutter · videoShutter · liveShutter</div>
+      </div>
+      <div class="icon-row">
+        <div class="icon-card">
+          <div class="shutter photo"></div>
+          <div class="label">Photo</div>
+          <div class="src">white disc</div>
+        </div>
+        <div class="icon-card">
+          <div class="shutter video"></div>
+          <div class="label">Video</div>
+          <div class="src">ring + red square</div>
+        </div>
+        <div class="icon-card">
+          <div class="shutter live"></div>
+          <div class="label">Live</div>
+          <div class="src">disc + ring + dot</div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>Implementation note (no Swift in this ticket)</h3>
+        <ul>
+          <li>Reuse <code>ShutterModeIcon(mode:size:)</code> inside / beside <code>NegativeTrimFrame.numberChip</code>.</li>
+          <li>Map frame → mode: still → <code>.photo</code>; <code>isLivePhoto</code> → <code>.live</code>; plain video → <code>.video</code>.</li>
+          <li>Keep counter string from <code>LightTableSession.onTableLabel</code> unchanged.</li>
+        </ul>
+        <p class="legend">Mockup only — X28 open pending design approval / implementation graduation.</p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const buttons = document.querySelectorAll('.toolbar button[data-panel]');
+    const panels = document.querySelectorAll('.state-panel');
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-panel');
+        buttons.forEach((b) => b.classList.toggle('active', b === btn));
+        panels.forEach((p) => p.classList.toggle('active', p.id === id));
+      });
+    });
+  </script>
+</body>
+</html>

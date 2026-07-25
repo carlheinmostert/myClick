@@ -4,7 +4,29 @@ options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
-  minimumXcodeGenVersion: "2.0.0"
+  # 2.45.0 is the floor because of preGenCommand below. XcodeGen SILENTLY IGNORES
+  # unknown keys in this `options` block, so on an older toolchain preGenCommand would
+  # be skipped without a word and the CFBundleVersion drift it fixes would quietly come
+  # back. Fail loud instead — no silent fallbacks.
+  minimumXcodeGenVersion: "2.45.0"
+  # Stamp the build number BEFORE the project is generated.
+  #
+  # Xcode resolves xcconfig files while it builds the build description — which happens
+  # before ANY script phase runs. So the "Stamp build number from git commit count"
+  # preBuildScripts phase below can never move CFBundleVersion for the build it runs in:
+  # xcodebuild has already read whatever CURRENT_PROJECT_VERSION sat in
+  # MyClick/BuildNumber.xcconfig on disk. That is how a build could ship the stale
+  # committed bootstrap value in its bundle while the app drew the real commit count on
+  # screen — and in a fresh worktree the two were hundreds apart, not one.
+  #
+  # MyClick.xcodeproj is git-ignored, so `xcodegen generate` is the mandatory gateway to
+  # every build. Stamping here is therefore the one point guaranteed to run before
+  # xcodebuild reads the xcconfig, and it fixes CI transitively (the CI workflow
+  # regenerates with no prior stamp). The preBuildScripts phase stays: it keeps
+  # BuildInfo.swift current for incremental builds inside an already-generated project.
+  #
+  # Runs with CWD = this spec's directory (ios/); a non-zero exit aborts generation.
+  preGenCommand: scripts/generate-build-info.sh
 
 # Build configurations. Declaring `configs:` explicitly REPLACES XcodeGen's default
 # Debug/Release pair, so Debug and Release must be listed here too. `ReleaseDev` is the
@@ -44,22 +66,48 @@ targets:
     platform: iOS
     sources:
       - path: MyClick
-        # BuildInfo.swift is tracked only as a bootstrap default and is overwritten by
-        # the pre-build script from the git commit count; it stays in the compile
-        # sources. Exclude the template and the xcconfig from the compile-sources phase
-        # so they aren't treated as Swift to compile.
+        # BuildInfo.swift is tracked (it must exist on a clean clone) and is overwritten
+        # with the git commit count by scripts/generate-build-info.sh — at generate time
+        # via preGenCommand above, and again by the pre-build phase below. Its committed
+        # contents are NOT a harmless "1": whatever count was current when it was last
+        # committed is frozen in, so a fresh worktree starts hundreds behind until the
+        # stamp runs. It stays in the compile sources. Exclude the template and the
+        # xcconfig from the compile-sources phase so they aren't treated as Swift to
+        # compile.
         excludes:
           - "BuildInfo.swift.template"
           - "BuildNumber.xcconfig"
+          # Version.xcconfig is the committed single-source of MARKETING_VERSION; it is a
+          # build-settings file, not Swift, so keep it out of the compile-sources phase
+          # (like BuildNumber.xcconfig).
+          - "Version.xcconfig"
+          # PendingChanges.swift is tracked as an empty bootstrap and overwritten by the
+          # version-history pre-build script (below) from the git history; it stays in the
+          # compile sources. Exclude its template from the compile-sources phase, exactly
+          # like BuildInfo.swift.template.
+          - "PendingChanges.swift.template"
+          # Local-only for X21 test verification — two README.md paths flatten into the app bundle.
+          - "**/README.md"
+          # 17 per-feature help-contract.yaml files all flatten to the SAME app-bundle path and collide
+          # ("Multiple commands produce .../help-contract.yaml"), breaking every clean build. Same class as
+          # **/README.md above — keep them out of the resource copy. (Not part of the R2 migration; this
+          # fixes a pre-existing clean-build blocker on the branch. Worth landing on integ directly too.)
+          - "**/help-contract.yaml"
       - path: Shared
         name: SharedLiveActivity
-    # CFBundleVersion (CURRENT_PROJECT_VERSION) is read from the generated xcconfig so
-    # it stays in lock-step with the on-screen build number. The pre-build script
-    # phase below regenerates both before each build from the git commit count.
+    # configFiles points at Version.xcconfig (the committed MARKETING_VERSION single-source),
+    # which #includes the generated BuildNumber.xcconfig. So one file resolves BOTH the
+    # marketing version (CFBundleShortVersionString, hand-bumped at release) and the build
+    # number (CFBundleVersion / CURRENT_PROJECT_VERSION, stamped from the git commit count by
+    # the pre-build script). XcodeGen allows only one xcconfig per config, hence the include.
     configFiles:
-      Debug: MyClick/BuildNumber.xcconfig
-      Release: MyClick/BuildNumber.xcconfig
-      ReleaseDev: MyClick/BuildNumber.xcconfig
+      # Version.xcconfig #includes BuildNumber.xcconfig, so this one file resolves both
+      # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
+      # ReleaseDev (the dev-TestFlight config) points here too, so the .dev archive gets the
+      # same version + build number as prod.
+      Debug: MyClick/Version.xcconfig
+      Release: MyClick/Version.xcconfig
+      ReleaseDev: MyClick/Version.xcconfig
     preBuildScripts:
       - name: Stamp build number from git commit count
         # Auto-derives the build number so it can never be hand-forgotten or drift
@@ -69,9 +117,30 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-build-info.sh"
+      - name: Stamp version-history pending delta from git history
+        # Regenerates MyClick/PendingChanges.swift (the dev-only "Coming next" card) from the
+        # feat/fix commits since the latest releases.json entry. Offline, no network, no AI —
+        # the filter is the sanitization. Runs after the build-number stamp, before the
+        # compile-sources phase. Always exits 0 on a shallow/absent repo (empty pending) so
+        # it can never fail a build.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-version-history.sh"
+      - name: Ensure LaMa inpaint model (local-only)
+        # LaMa512.mlmodelc (~196 MB, gitignored) must sit under MyClick/Models for Remove
+        # People. New worktrees often lack it; this restores from a sibling worktree when
+        # possible. Exit 0 always so CI/simulator without the model still builds — the
+        # post-build embed + PersonRemover (LaMa ?? NoInpainter) keep device behaviour
+        # honest. See ios/MyClick/Models/README.md.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/ensure-lama-model.sh" || echo "warning: LaMa512 not restored — Remove People will refuse until the model is present (see ios/MyClick/Models/README.md)"
       - name: Generate dev app icon with build number badge
-        # Debug (.dev) home-screen icon shows CFBundleVersion in the red banner
-        # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). Skips Release.
+        # Debug (.dev) home-screen icon shows the build number in the red banner
+        # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). The badge is read out of
+        # MyClick/BuildNumber.xcconfig on disk, so it always matches the on-screen
+        # readout — and, now that preGenCommand stamps that file before generation,
+        # CFBundleVersion agrees with both. Skips Release.
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-dev-icon-badge.sh"
@@ -88,6 +157,27 @@ targets:
               /bin/cp -f "${src}" "${APP}/"
             fi
           done
+      - name: Embed LaMa inpaint model if present
+        # Belt-and-suspenders: even if xcodegen was last run without Models/ present
+        # (so LaMa512 is missing from Copy Bundle Resources), force the compiled model
+        # into the .app when it exists on disk. LaMaInpainter looks up Bundle.main
+        # LaMa512.mlmodelc / .mlpackage.
+        basedOnDependencyAnalysis: false
+        script: |
+          APP="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
+          SRC_C="${SRCROOT}/MyClick/Models/LaMa512.mlmodelc"
+          SRC_P="${SRCROOT}/MyClick/Models/LaMa512.mlpackage"
+          if [ -d "${SRC_C}" ] && [ -f "${SRC_C}/coremldata.bin" ]; then
+            /bin/rm -rf "${APP}/LaMa512.mlmodelc"
+            /bin/cp -R "${SRC_C}" "${APP}/LaMa512.mlmodelc"
+            echo "Embedded LaMa512.mlmodelc into ${WRAPPER_NAME}"
+          elif [ -d "${SRC_P}" ]; then
+            /bin/rm -rf "${APP}/LaMa512.mlpackage"
+            /bin/cp -R "${SRC_P}" "${APP}/LaMa512.mlpackage"
+            echo "Embedded LaMa512.mlpackage into ${WRAPPER_NAME}"
+          else
+            echo "warning: LaMa512 not on disk — app will refuse Remove People fills"
+          fi
     # XcodeGen generates the Info.plist from the `properties` below (the source of
     # truth) into MyClick/Info.plist; that generated file is git-ignored and recreated
     # by `xcodegen generate`, exactly like the .xcodeproj.
@@ -126,13 +216,19 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen: {}
+        # ProMotion (120 Hz) opt-in. WITHOUT this key iOS caps the ENTIRE app at 60 Hz on
+        # ProMotion iPhones (Pro models) — so the Stream grid scroll + pinch render at HALF the
+        # rate Apple Photos does, no matter how fast the code is. The #608 / X59 perf probe proved
+        # exactly that: a steady 16.7 ms (60 Hz) frame cadence with sub-millisecond callbacks and
+        # zero real stalls — refresh-capped, not compute-bound. This unlocks up to 120 Hz.
+        CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSCameraUsageDescription: "MyClick uses the camera to recognise your enrolled people and blur everyone else before a photo is saved."
         NSMicrophoneUsageDescription: "MyClick uses the microphone only when you switch the mic on to record sound with a video. With the mic muted (the default), other apps' audio keeps playing while the camera is open."
-        NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never written to disk."
+        NSPhotoLibraryAddUsageDescription: "MyClick saves the obscured photo to your library. The original is never readable on disk, and never leaves your phone."
         NSLocationWhenInUseUsageDescription: "MyClick checks your location only while the camera is open, to know which of your Clicks recognise people here. Your location stays on this device — it is never sent anywhere, logged, or saved with a photo."
         # Purpose strings for one-off temporary FULL-accuracy requests
         # (CLLocationManager.requestTemporaryFullAccuracy(withPurposeKey:)). When the user
@@ -193,26 +289,41 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
+        # Production id. Release inherits it; the Debug and ReleaseDev configs below each
+        # override with the explicit .dev id (camera.myclick.ios.dev) — Debug for local
+        # device installs, ReleaseDev for the dev-TestFlight archive.
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
-        MARKETING_VERSION: "0.1"
+        # MARKETING_VERSION is set in MyClick/Version.xcconfig (the single-source), referenced
+        # via configFiles above — not inline here, so a release bump edits one file.
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         # App icon lives in MyClick/Assets.xcassets/AppIcon.appiconset (single 1024
         # master, opaque, no alpha). The MyClick folder is already a source path so the
         # catalog compiles automatically; this names which set is the app icon.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The single action accent. AccentColor.colorset (MyClick/Assets.xcassets) holds the
+        # locked signature blue #2F6BFF; naming it here as the global accent is what makes
+        # SwiftUI's `Color.accentColor` resolve to the brand blue app-wide (previously it fell
+        # back to the system blue because no global accent was named).
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         # Let the build-number pre-build script reach .git during the archive (Xcode 26
         # defaults user-script sandboxing on, which blocks it and drops the build number
         # to the fallback). The script is also preserve-on-failure as a backstop.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
         # MYCLICK_DEVELOPER gates the in-app capture-quality readout (Settings > Developer + the enrolment
-        # debug breakdown). It is set for BOTH current configs so Carl's local Debug AND Release device
-        # builds include it. Debug also keeps Xcode's default DEBUG condition.
-        # FUTURE: the public App Store configuration MUST OMIT MYCLICK_DEVELOPER so the readout and the
-        # Developer section are compiled out of a shipped release (privacy posture, ADR-0004).
+        # debug breakdown). It is set for BOTH configs so Carl's local Debug AND the shipped Release build
+        # include it. Debug also keeps Xcode's default DEBUG condition.
+        # DECIDED (ADR-0047): the Developer section SHIPS in Release. It is not compiled out; it is hidden at
+        # runtime behind the triple-tap-on-Build reveal, so the flag stays defined for Release deliberately.
+        # (This supersedes the earlier ADR-0004 plan to omit MYCLICK_DEVELOPER from the App Store build.)
+        # MYCLICK_ACCOUNT_SWITCHER gates the dev multi-account switcher ONLY. It is set for Debug and
+        # deliberately OMITTED from Release: unlike the rest of the Developer section (which ships in Release
+        # and is hidden at runtime, ADR-0047), the switcher changes auth + deep-link behaviour, so Carl's
+        # decision is that it must NOT ship. Keeping it on its own condition (never MYCLICK_DEVELOPER) means a
+        # future MYCLICK_DEVELOPER-guard sweep cannot accidentally re-expose it in a Release build.
         Debug:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER MYCLICK_ACCOUNT_SWITCHER"
           APS_ENVIRONMENT: development
           # Debug device builds ship under a separate .dev bundle + a build-number-
           # badged icon + "myClick dev" name, so they never collide with — or be
@@ -310,9 +421,11 @@ targets:
             fi
           done
     configFiles:
-      Debug: MyClick/BuildNumber.xcconfig
-      Release: MyClick/BuildNumber.xcconfig
-      ReleaseDev: MyClick/BuildNumber.xcconfig
+      # Version.xcconfig #includes BuildNumber.xcconfig, so this one file resolves both
+      # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
+      Debug: MyClick/Version.xcconfig
+      Release: MyClick/Version.xcconfig
+      ReleaseDev: MyClick/Version.xcconfig
     info:
       path: StreamLiveActivityExtension/Info.plist
       properties:
@@ -331,8 +444,11 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
+        # Production id, nested under the host app's id. Release inherits it; the Debug and
+        # ReleaseDev configs below override with the .dev-nested id
+        # (camera.myclick.ios.dev.StreamLiveActivity).
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
-        MARKETING_VERSION: "0.1"
+        # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -367,12 +483,12 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
       configs:
         # Mirror the MyClick app target's conditions so test files that are themselves gated behind
-        # `#if MYCLICK_DEVELOPER` (e.g. the DEBUG account-switcher tests) are actually COMPILED INTO
-        # the test bundle — otherwise the whole guarded file is dropped and its tests silently never
-        # run. The app's DEBUG-only symbols are still exported regardless; this only affects test
-        # files' own `#if` guards.
+        # `#if MYCLICK_DEVELOPER` or `#if MYCLICK_ACCOUNT_SWITCHER` (e.g. the account-switcher tests) are
+        # actually COMPILED INTO the test bundle — otherwise the whole guarded file is dropped and its tests
+        # silently never run. Tests run under Debug, which carries both conditions. The app's DEBUG-only symbols
+        # are still exported regardless; this only affects test files' own `#if` guards.
         Debug:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER MYCLICK_ACCOUNT_SWITCHER"
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
         # ReleaseDev mirrors Release for the (non-archived) test bundle — present only so
@@ -394,9 +510,11 @@ targets:
     sources:
       - path: NotificationServiceExtension
     configFiles:
-      Debug: MyClick/BuildNumber.xcconfig
-      Release: MyClick/BuildNumber.xcconfig
-      ReleaseDev: MyClick/BuildNumber.xcconfig
+      # Version.xcconfig #includes BuildNumber.xcconfig, so this one file resolves both
+      # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
+      Debug: MyClick/Version.xcconfig
+      Release: MyClick/Version.xcconfig
+      ReleaseDev: MyClick/Version.xcconfig
     info:
       path: NotificationServiceExtension/Info.plist
       properties:
@@ -416,8 +534,11 @@ targets:
           - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
+        # Production id, nested under the host app's id. Release inherits it; the Debug and
+        # ReleaseDev configs below override with the .dev-nested id
+        # (camera.myclick.ios.dev.NotificationService).
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
-        MARKETING_VERSION: "0.1"
+        # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_USER_SCRIPT_SANDBOXING: NO

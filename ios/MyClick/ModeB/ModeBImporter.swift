@@ -19,15 +19,60 @@ final class ModeBImporter {
         case cancelled(count: Int, failed: Int)
     }
 
-    /// One per-image progress tick for the ATTENDED foreground import (ADR-0026, item #19). Fires on the main
-    /// actor after each image is attempted, carrying everything the Light Table's canonical filling-grid
-    /// progress surface needs: how many are done, how many failed (so failures render as ERROR cells rather
-    /// than vanishing), and a ROLLING estimate of the time left. This is ADDITIVE to the legacy
-    /// `onProgress(done, total)` closure (kept for the existing tests / call sites); the UI consumes this richer
-    /// tick, tests keep consuming the simple one.
+    /// Pre-batch cold-start stages that run BEFORE the filling grid appears. The first imported photo used to
+    /// absorb roster resolve + MobileFaceNet load + Vision/Core Image compile into a silent ~10s stall on cell 1;
+    /// these stages surface that work as an honest pre-progress panel, then hand off to the attended grid.
+    enum WarmUpStage: Int, CaseIterable, Equatable {
+        case roster = 0
+        case faceModel = 1
+        case pipeline = 2
+
+        /// Short title for the pre-progress panel.
+        var title: String {
+            switch self {
+            case .roster: return "Loading who's in this Click"
+            case .faceModel: return "Preparing face recognition"
+            case .pipeline: return "Warming up the pipeline"
+            }
+        }
+
+        /// One plain sentence under the title — founder voice, no marketing-speak.
+        var detail: String {
+            switch self {
+            case .roster:
+                return "Checking which faces stay visible for this import."
+            case .faceModel:
+                return "Loading the on-device face model onto this phone."
+            case .pipeline:
+                return "Getting Vision and obscuring ready so the first photo isn't the cold start."
+            }
+        }
+
+        /// Determinate bar position when this stage BEGINS (0, 1/3, 2/3). Completing the last stage reaches 1.0.
+        var startFraction: Double {
+            Double(rawValue) / Double(Self.allCases.count)
+        }
+
+        /// Determinate bar position when this stage ENDS (1/3, 2/3, 1.0).
+        var endFraction: Double {
+            Double(rawValue + 1) / Double(Self.allCases.count)
+        }
+    }
+
+    /// Whether the tick is still in the pre-grid warm-up, or in the attended per-photo import.
+    enum Phase: Equatable {
+        case warmingUp(WarmUpStage)
+        case importing
+    }
+
+    /// One progress tick for Mode B import. During `.warmingUp` the Light Table shows a traditional pre-progress
+    /// panel (stage text + bar). Once `.importing`, ADR-0026's attended filling grid takes over — no global
+    /// "N of M" header; the cells themselves are the progress surface. Additive to the legacy `onProgress`
+    /// closure (kept for existing tests / call sites).
     struct ProgressTick: Equatable {
         /// Photos ATTEMPTED-and-finished so far (1...total), including fail-closed skips — the same count the
-        /// legacy `onProgress.done` carries, so the bar advances steadily past a skipped photo.
+        /// legacy `onProgress.done` carries, so the bar advances steadily past a skipped photo. Stays 0 during
+        /// warm-up (no photo has been attempted yet).
         let done: Int
         let total: Int
         /// Cumulative photos that FAILED closed (recognise/obscure/seal returned nothing). Each one is an ERROR
@@ -35,15 +80,16 @@ final class ModeBImporter {
         let failed: Int
         /// A rolling estimate of the SECONDS of work left (moving mean of per-image durations x remaining), or
         /// nil while it is still too noisy to be honest — the first one or two images, or when the per-image
-        /// timings vary too wildly to project. The UI degrades to "Importing N of M…" with no time when nil.
+        /// timings vary too wildly to project. Always nil during warm-up.
         let etaSeconds: Double?
-        /// The CURRENTLY-active photo's own progress through its lifecycle, 0…1 (K19). The active photo is the
-        /// one at grid index `done` (0-based). It advances in HONEST stages as the importer works that single
-        /// image: decode done -> `decodeFraction`, recognise/obscure done -> `sealFraction`, sealed to the pocket
-        /// -> 1.0 (at which point `done` increments and the NEXT photo's fraction restarts at 0). This is what
-        /// fills the active grid tile's perimeter progress ring 0->1, once, before the next tile begins — the
-        /// grid of tiles IS the progress bar (Carl's intent). Defaulted to 0 for the seeded initial tick.
+        /// The CURRENTLY-active photo's own progress through its lifecycle, 0…1 (K19). Meaningful only in
+        /// `.importing`. Defaulted to 0 for the seeded initial / warm-up ticks.
         var activeFraction: Double = 0
+        /// Pre-grid warm-up vs attended import. Default `.importing` so existing call sites / tests that build
+        /// ticks without a phase keep compiling and keep driving the grid.
+        var phase: Phase = .importing
+        /// 0…1 progress across the warm-up stages. Meaningful only in `.warmingUp`; ignored by the grid.
+        var warmUpFraction: Double = 0
     }
 
     /// The per-stage fractions the active photo's perimeter ring passes through as ONE image is processed. Each
@@ -53,10 +99,10 @@ final class ModeBImporter {
     private static let decodeFraction = 0.33
     private static let sealFraction = 0.7
 
-    /// The OBSCURED render of the LAST photo successfully sealed in the most recent `importImages` run — the
-    /// "last introduced onto the Light Table" for the Mode B path (#329), so the viewfinder's Light Table icon
-    /// can preview the just-imported batch the same way it previews the last capture. Never the raw original
-    /// (it is the same obscured render written to the pocket). nil if the last run sealed nothing.
+    /// Obscured render of the last photo sealed in the most recent import (#329) — currently written into
+    /// `ViewfinderModel.lastThumbnail`, which nothing paints (AN25). Prefer deleting the write with AN25, or
+    /// document as unused until a consumer returns. Never the raw original (it is the same obscured render
+    /// written to the pocket). nil if the last run sealed nothing.
     private(set) var lastSealedRender: CGImage?
 
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "ModeB")
@@ -121,29 +167,63 @@ final class ModeBImporter {
     func importImages(_ batch: ModeBImportBatch,
                       onProgress: @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
                       onTick: @MainActor (_ tick: ProgressTick) -> Void = { _ in }) async -> Result {
+        let total = batch.count
+        // RELEASE THE SOURCE COPIES on every exit path (AN3/OCD60). The Files picker's batch still holds
+        // tracked temp copies of any photo not yet decoded — cleartext originals on disk (see
+        // `ModeBImportBatch.cleanup`). A `defer` covers a `.blocked` gate, a cancel during any warm-up
+        // stage, a mid-batch cancel, and the clean `.imported` finish alike. A no-op for sources with
+        // nothing on disk (the Photos picker's item providers, the in-memory convenience overload).
+        defer { batch.cleanup() }
+        // PRE-PROGRESS (warm-up): surface the cold-start work that used to hide inside photo 1 — roster,
+        // face-model load, Vision/obscure compile — before the attended grid appears. Cancel during warm-up
+        // stops cleanly with nothing sealed (no photo has started yet).
+        onTick(Self.warmUpTick(stage: .roster, total: total))
         let snapshot = await context.currentContext()
+        if Task.isCancelled {
+            return .cancelled(count: 0, failed: 0)
+        }
         switch ModeBGate.decide(snapshot) {
         case .blocked(let reason):
             return .blocked(reason: reason)
         case .proceed(let roster, let banner, let clickIDs):
+            onTick(Self.warmUpTick(stage: .faceModel, total: total))
+            await Task.detached(priority: .userInitiated) {
+                Self.warmFaceModel()
+            }.value
+            if Task.isCancelled {
+                return .cancelled(count: 0, failed: 0)
+            }
+            onTick(Self.warmUpTick(stage: .pipeline, total: total))
+            let obscurer = self.obscurer
+            await Task.detached(priority: .userInitiated) {
+                Self.warmPipeline(obscurer: obscurer)
+            }.value
+            if Task.isCancelled {
+                return .cancelled(count: 0, failed: 0)
+            }
+            // Warm-up done — hand off to the attended grid. Seed done=0 so cell 1 becomes active immediately.
+            onTick(ProgressTick(done: 0, total: total, failed: 0, etaSeconds: nil,
+                                activeFraction: 0, phase: .importing))
+
             var sealed = 0
             var failed = 0
             lastSealedRender = nil
-            let total = batch.count
             let batchToken = UUID()
             let recognizer = self.recognizer        // captured by value for the detached compute (no main-actor self)
-            let obscurer = self.obscurer
             var eta = RollingETA()                   // moving-mean estimate of the time left
             // The checkpoint is best-effort: a write failure must never abort an import (it only loses the
             // resume hint), so all checkpoint I/O is `try?`. Cleared on every exit path below.
             try? checkpoint?.begin(token: batchToken, total: total)
+            // The style this BATCH develops in — read once at batch start so an 800-photo school import
+            // renders uniformly even if Settings changes mid-import.
+            let style = AppSettings.storedObscureStyle()
             for offset in 0..<total {                // incremental: one original at a time (spec §6, §12)
                 let started = Date()
                 // The active photo's ring restarts at 0 as this image's lifecycle begins (K19). `done == offset`
                 // here (nothing new sealed yet this pass), so the grid's active tile is index `offset`.
                 onTick(ProgressTick(done: offset, total: total, failed: failed,
                                     etaSeconds: eta.secondsRemaining(remaining: total - offset),
-                                    activeFraction: 0))
+                                    activeFraction: 0, phase: .importing))
                 // DECODE this one original now (lazy load + decode, orientation baked in). One bitmap resident
                 // at a time — the whole selection is never decoded up front. A nil decode fails this photo
                 // closed below (an ERROR cell), never importing a mis-oriented / unobscured frame.
@@ -154,7 +234,7 @@ final class ModeBImporter {
                     onProgress(done, total)
                     onTick(ProgressTick(done: done, total: total, failed: failed,
                                         etaSeconds: eta.secondsRemaining(remaining: total - done),
-                                        activeFraction: 0))
+                                        activeFraction: 0, phase: .importing))
                     try? checkpoint?.advance(token: batchToken, done: done)
                     if Task.isCancelled {
                         try? checkpoint?.clear()
@@ -165,21 +245,23 @@ final class ModeBImporter {
                 // Decode done — fill the active ring to its first stage (K19). Honest beat: the pixels exist.
                 onTick(ProgressTick(done: offset, total: total, failed: failed,
                                     etaSeconds: eta.secondsRemaining(remaining: total - offset),
-                                    activeFraction: Self.decodeFraction))
+                                    activeFraction: Self.decodeFraction, phase: .importing))
                 // Heavy CPU (recognise + obscure + bridge faces) OFF the main thread. Returns a small value
                 // bundle (render + face records) or nil to fail closed — see `computeSeal`.
                 let sealable = await Task.detached(priority: .userInitiated) {
-                    Self.computeSeal(image, roster: roster, recognizer: recognizer, obscurer: obscurer)
+                    Self.computeSeal(image, roster: roster, recognizer: recognizer,
+                                     obscurer: obscurer, style: style)
                 }.value
                 // Recognise + obscure done — advance the active ring to its second stage (K19).
                 onTick(ProgressTick(done: offset, total: total, failed: failed,
                                     etaSeconds: eta.secondsRemaining(remaining: total - offset),
-                                    activeFraction: Self.sealFraction))
+                                    activeFraction: Self.sealFraction, phase: .importing))
                 // Store write OFF-main, then the SwiftUI append back on the main actor — see `persist`.
-                if let sealable, await persist(sealable, original: image, clickIDs: clickIDs) {
+                if let sealable, await persist(sealable, original: image, clickIDs: clickIDs,
+                                               styleToken: style.token) {
                     sealed += 1
-                    // Track the last successfully sealed obscured render — the "last introduced onto the table"
-                    // for the viewfinder's Light Table icon thumbnail (#329). Obscured render only, never raw.
+                    // Track the last successfully sealed obscured render (#329) — currently written into
+                    // `ViewfinderModel.lastThumbnail`, which nothing paints (AN25). Obscured render only, never raw.
                     lastSealedRender = sealable.render
                 } else {
                     // A fail-closed skip is a VISIBLE failure (ADR-0026: ERROR cell), never a silent drop.
@@ -193,7 +275,7 @@ final class ModeBImporter {
                 onProgress(done, total)
                 onTick(ProgressTick(done: done, total: total, failed: failed,
                                     etaSeconds: eta.secondsRemaining(remaining: total - done),
-                                    activeFraction: 0))
+                                    activeFraction: 0, phase: .importing))
                 // Stamp how far we got AFTER surfacing this image — the sealed prints (the durable record) are
                 // already on disk, so this is purely the resume hint.
                 try? checkpoint?.advance(token: batchToken, done: done)
@@ -224,6 +306,48 @@ final class ModeBImporter {
         return await importImages(batch, onProgress: onProgress, onTick: onTick)
     }
 
+    /// Seed tick for one warm-up stage. `warmUpFraction` is the stage's START so the bar advances as each
+    /// stage begins; the final hand-off to `.importing` is what completes the pre-progress visually.
+    private static func warmUpTick(stage: WarmUpStage, total: Int) -> ProgressTick {
+        ProgressTick(done: 0, total: total, failed: 0, etaSeconds: nil,
+                     activeFraction: 0, phase: .warmingUp(stage),
+                     warmUpFraction: stage.startFraction)
+    }
+
+    /// Load MobileFaceNet onto the Neural Engine / GPU. Best-effort: a load failure leaves the model nil so
+    /// the first real embed retries (same contract as `loadIfNeeded`). Never throws into the import loop —
+    /// recognition still fail-closes per face if the model is unavailable.
+    private nonisolated static func warmFaceModel() {
+        do {
+            try MobileFaceNetEmbedder.shared.prepare()
+        } catch {
+            log.error("Mode B warm-up: face model prepare failed — first photo will retry load (\(error.localizedDescription, privacy: .public))")
+        }
+    }
+
+    /// Force a first Vision face-detect + person-segmentation obscure on a tiny blank bitmap so GPU/Neural
+    /// Engine pipelines compile before photo 1. Best-effort: failures are logged; the real per-photo path
+    /// still fail-closes on its own.
+    private nonisolated static func warmPipeline(obscurer: ImageObscuring) {
+        let size = 64
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                  bytesPerRow: size * 4, space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let image = ctx.makeImage() else {
+            log.error("Mode B warm-up: could not build a dummy bitmap for pipeline warm-up")
+            return
+        }
+        do {
+            _ = try FaceDetector().detectFaces(in: image)
+        } catch {
+            log.error("Mode B warm-up: Vision detect failed (\(error.localizedDescription, privacy: .public))")
+        }
+        // A non-empty blur box forces the segmentation / Core Image path (empty boxes short-circuit to identity).
+        let box = CGRect(x: 8, y: 8, width: 24, height: 24)
+        _ = obscurer.obscure(image, blurring: [box], style: .mosaic(.square), quality: .develop)
+    }
+
     /// The result of the off-main heavy step for one image: the OBSCURED render to write + the bridged face
     /// records. A value type with no reference to main-actor state, so it crosses the actor boundary cleanly.
     private struct Sealable {
@@ -238,13 +362,15 @@ final class ModeBImporter {
     /// unobscured original (doing so would leak the exact faces that needed hiding; the shutter path refuses it
     /// too, ViewfinderModel:918). `nonisolated static` so it has no implicit `self` to hop back to the main actor.
     private nonisolated static func computeSeal(_ image: CGImage, roster: [EnrolledPerson],
-                                                recognizer: StillRecognizing, obscurer: ImageObscuring) -> Sealable? {
+                                                recognizer: StillRecognizing, obscurer: ImageObscuring,
+                                                style: ObscureStyle) -> Sealable? {
         let item = recognizer.process(image, roster: roster)
             ?? ReviewItem(id: UUID(), original: image,
                           faces: [ReviewFace(rect: CGRect(origin: .zero,
                                                           size: CGSize(width: image.width, height: image.height)),
                                              isMatch: false, isHidden: true)])
-        guard let render = obscurer.obscure(image, blurring: item.blurRects) else {
+        guard let render = obscurer.obscure(image, blurring: item.blurRects,
+                                            style: style, quality: .develop) else {
             log.error("Mode B: obscure produced no render (faces present) — skipping to fail closed; the unobscured original is never written")
             return nil
         }
@@ -257,22 +383,24 @@ final class ModeBImporter {
     /// for the one SwiftUI mutation (`appendPersisted`). Returns true when sealed, false when the write threw
     /// (the photo is dropped — still fail-closed, nothing unobscured is written). The `clearCaches()` defer drops
     /// the shared CoreImage GPU caches after each write so they don't ratchet up across a large school batch.
-    private func persist(_ sealable: Sealable, original: CGImage, clickIDs: [UUID]) async -> Bool {
+    private func persist(_ sealable: Sealable, original: CGImage, clickIDs: [UUID],
+                         styleToken: String) async -> Bool {
         let store = self.store   // Sendable (all-immutable members); captured by value into the detached write
-        let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
+        let receipt: PocketAppendReceipt? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
-                return try store.putUndecided(original: original, render: sealable.render,
-                                              faces: sealable.faces,
-                                              mode: ProvenanceStamp.Mode.import.rawValue,
-                                              clickRefs: clickIDs)
+                return try store.putUndecidedWithReceipt(
+                    original: original, render: sealable.render, faces: sealable.faces,
+                    mode: ProvenanceStamp.Mode.import.rawValue,
+                    clickRefs: clickIDs, styleToken: styleToken)
             } catch {
                 Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written)")
                 return nil
             }
         }.value
-        guard let id = writtenID else { return false }
-        session.appendPersisted(id: id, render: sealable.render, faces: sealable.faces)   // back on the main actor
+        guard let receipt else { return false }
+        session.appendPersisted(receipt, render: sealable.render,
+                                faces: sealable.faces)   // back on the main actor
         return true
     }
 }

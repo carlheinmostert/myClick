@@ -11,6 +11,11 @@ import os
 protocol AccountProvisioningApi {
     @discardableResult
     func createAccount(authRef: String, identityPubkeyBase64: String?) async throws -> UUID
+    /// The identity public key the SERVER currently has registered for an account (base64), or nil
+    /// when none is published. Needed by ADR-0048 Stage 0 so a device can tell whether the single
+    /// `account.identity_public_key` slot holds ITS key or another device's — see
+    /// `AccountProvisioner.Outcome.secondaryDevice`.
+    func fetchAccountPubkey(accountID: UUID) async throws -> String?
 }
 
 extension ApiClient: AccountProvisioningApi {}
@@ -22,8 +27,13 @@ extension ApiClient: AccountProvisioningApi {}
 /// unit-tested with a test double instead of a live `SupabaseClient`. `ApiClient` already
 /// implements `createClick`, so the conformance adds nothing to its behaviour.
 protocol ClickProvisioningApi {
+    /// `purposes` is the Click's IMMUTABLE purpose set (migration 0078 / slice 812) — written once at
+    /// creation, never mutable afterwards. Spelled out in the requirement because Swift protocols
+    /// cannot carry default argument values; `ApiClient`'s concrete method defaults it to empty.
     @discardableResult
-    func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID
+    func createClick(
+        nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]
+    ) async throws -> UUID
     /// Set the creator's OWN member name in a Click as base64 ciphertext (sealed under the Click
     /// group key, migration 0027). Called right after group-key v1 is distributed to self, so the
     /// creator is a visible co-member in the member list. `ApiClient` implements it; a test double
@@ -135,9 +145,17 @@ actor AccountProvisioner {
     /// the hood it is just a `.family`-category Click.
     static let firstClickName = "My family"
 
-    /// The account ids successfully provisioned this launch. Cleared implicitly by process
-    /// restart (the server is the durable source of truth; this is only a cheap fast-path).
-    private var provisioned: Set<UUID> = []
+    /// The accounts successfully provisioned this launch, and WHAT the outcome was. Cleared
+    /// implicitly by process restart (the server is the durable source of truth; this is only a
+    /// cheap fast-path).
+    ///
+    /// Holds the `Outcome` rather than bare membership so the fast-path replays the SAME answer.
+    /// A set would have made `.secondaryDevice` a once-only report: the first call returns it, and
+    /// every later call in the same launch returns `.provisioned` — so any UI keyed off the
+    /// secondary state would silently show "normal" on a re-ask. The safety invariant never
+    /// depended on this (recovery is skipped either way), but the *reported* state has to be
+    /// stable or it is not a state, it is a race.
+    private var provisioned: [UUID: Outcome] = [:]
 
     /// The account ids whose first Click has been ensured this launch (the in-process fast-path
     /// twin of `provisioned`). The durable cross-launch idempotency is the persisted home-Click
@@ -179,6 +197,21 @@ actor AccountProvisioner {
     enum Outcome: Equatable {
         /// The account row exists and the identity public key was published.
         case provisioned
+        /// The account row exists, but the server's single identity-key slot holds a DIFFERENT
+        /// device's key — this device is a secondary (ADR-0048 Stage 0, #880).
+        ///
+        /// Sign-in itself succeeded; what this device must not do is touch shared key state. It
+        /// deliberately SKIPS the ADR-0019 Option B recovery pass, because that pass re-wraps the
+        /// group key under the LOCAL identity key and `distribute_group_key` upserts on
+        /// `(group_key_version_id, account_id)` — so running it here would overwrite the wrap the
+        /// registered device depends on, orphaning it. That overwrite, repeated on every cold
+        /// launch by both devices, is the ping-pong loop #880 describes. Refusing to re-wrap is
+        /// what actually stops it; migration 0085's non-destructive registration only stops the
+        /// key-slot half.
+        ///
+        /// Multi-device support proper needs the per-Click device-key ledger (PROTOCOL.md §6.2)
+        /// and per-device recipient wraps (§6.2.2) — ADR-0048 Stages 1+2, indivisible.
+        case secondaryDevice
     }
 
     /// The on-screen outcome of ensuring the account's first (family) Click, for the signed-in
@@ -198,6 +231,15 @@ actor AccountProvisioner {
         }
     }
 
+    /// Load (or mint) the account's identity + vault keys locally — no network.
+    ///
+    /// Used by the cold-launch restore fast path so the camera can open from a saved session
+    /// + cached roster before `create_account` / durability recovery round-trips finish.
+    /// Idempotent with ``ensureProvisioned`` (which bootstraps again as its first step).
+    func ensureBootstrapped() async throws {
+        _ = try crypto.bootstrap()
+    }
+
     /// Ensure the signed-in account is provisioned and its identity key published.
     ///
     /// - Parameters:
@@ -209,8 +251,8 @@ actor AccountProvisioner {
     /// - Throws: any error from `CryptoCore.bootstrap()` or `createAccount` — never swallowed.
     @discardableResult
     func ensureProvisioned(accountID: UUID, authRef: String) async throws -> Outcome {
-        // Fast-path: already provisioned this launch.
-        if provisioned.contains(accountID) { return .provisioned }
+        // Fast-path: already provisioned this launch — replay the recorded outcome verbatim.
+        if let recorded = provisioned[accountID] { return recorded }
 
         // Coalesce concurrent calls: if a provision is already in flight for this account, await
         // the SAME task rather than starting a second `create_account` (issue #337). The actor's
@@ -236,20 +278,44 @@ actor AccountProvisioner {
         // 2. Mint the account row and publish the identity public key (base64) in one
         //    idempotent RPC. The server resolves the principal from auth.uid(); we pass the
         //    auth ref (email) it stores and the base64 public key it records.
+        let myPubkeyBase64 = identityPublicKey.base64EncodedString()
         try await api.createAccount(
             authRef: authRef,
-            identityPubkeyBase64: identityPublicKey.base64EncodedString())
+            identityPubkeyBase64: myPubkeyBase64)
 
-        // 3. ADR-0019 Option B — group-key DURABILITY recovery. After the identity + vault keys are
-        //    bootstrapped (step 1) and the account row exists (step 2), and BEFORE the first roster
-        //    fetch, re-key any Click whose group key this device lost to an identity-key swap (reinstall
-        //    / sign-out mints a fresh identity key, orphaning every group_key_wrap sealed to the old
-        //    one). Recovery unseals the escrowed group key with the iCloud-recovered vault key and
-        //    re-wraps it under the fresh identity key. Best-effort + idempotent — never blocks sign-in.
-        await recoverDurableGroupKeys(accountID: accountID)
+        // 2b. ADR-0048 Stage 0 (#880) — is the registered key OURS?
+        //
+        // `account.identity_public_key` is a single slot, and before migration 0085 whichever
+        // device signed in last silently overwrote it. 0085 makes the stored key win, so on a
+        // second device `create_account` is now a no-op rather than a theft — which means the
+        // slot may legitimately hold ANOTHER device's key at this point. We have to look.
+        //
+        // Fail-OPEN on a read failure, deliberately: a network blip must not strand a legitimate
+        // primary device in secondary mode (that would skip its recovery pass and leave it unable
+        // to open its own Clicks). The cost of guessing wrong in this direction is one extra
+        // re-wrap; guessing wrong in the other direction breaks the device that actually owns the
+        // account. Compared on the base64 the server returns, decoded, so whitespace/newline
+        // differences in the encoding can never masquerade as a key mismatch.
+        if let registered = try? await api.fetchAccountPubkey(accountID: accountID),
+           let registeredBytes = Data(base64Encoded: registered, options: .ignoreUnknownCharacters),
+           registeredBytes != identityPublicKey {
+            Self.log.error(
+                """
+                ADR-0048 Stage 0: this device is NOT the registered identity device for account \
+                \(accountID, privacy: .public). Skipping the Option B recovery pass so we do not \
+                overwrite the registered device's group-key wraps (#880). Sign-in stands; Clicks \
+                will not open on this device until it claims the account or Stages 1+2 land.
+                """)
+            provisioned[accountID] = .secondaryDevice
+            return .secondaryDevice
+        }
+
+        // Durability recovery (ADR-0019 Option B) used to run here before return. It is now invoked
+        // by `AuthSessionModel` AFTER the sign-in gate dismisses — the pass is best-effort and must
+        // not hold the camera behind `list_my_clicks`. See `recoverDurableGroupKeys(accountID:)`.
 
         // Only mark provisioned AFTER a successful round-trip, so a failure retries.
-        provisioned.insert(accountID)
+        provisioned[accountID] = .provisioned
         return .provisioned
     }
 
@@ -267,7 +333,10 @@ actor AccountProvisioner {
     /// skipped (logged) — sign-in must never be blocked by a durability pass. Safe to run on every
     /// sign-in: a Click that still holds its key is skipped by the `heldGroupKeyVersion != nil` guard,
     /// and a re-recovered Click just re-writes the same self-wrap (an upsert).
-    private func recoverDurableGroupKeys(accountID: UUID) async {
+    ///
+    /// Call AFTER the root sign-in gate has dismissed (and skip for ``Outcome/secondaryDevice`` —
+    /// recovery would overwrite the registered device's wraps; see Stage 0 above).
+    func recoverDurableGroupKeys(accountID: UUID) async {
         guard let clicksRead else { return }   // no click-discovery wired (a test double) → nothing to do
         let myClicks: [MyClickRow]
         do {
@@ -472,8 +541,14 @@ actor AccountProvisioner {
         // Mint the Click AND establish its group-key v1 held by self — the shared create+distribute
         // step (used identically by the user-initiated CreateClickView path, so the two can never
         // drift and leave a Click crypto-inert).
+        // A family Click declares NO purposes, and never can (consent-purposes-spec §5.4: family Clicks
+        // are auto-created, never go through the creation purposes flow, and are simply not in scope).
+        // Passed EXPLICITLY rather than leaning on the parameter default, so the invariant is visible
+        // at the one call site that mints a family Click. Because the purpose set is immutable and
+        // create_click is its only writer, an empty set here is permanent — a family Click can never
+        // acquire an export purpose.
         let clickID = try await createClickEstablishingGroupKey(
-            name: Self.firstClickName, category: .family, accountID: accountID)
+            name: Self.firstClickName, category: .family, accountID: accountID, purposes: [])
 
         // Persist the home-Click id only AFTER create+distribute succeeded — this is the
         // self-enrolment target AND the first-Click idempotency stamp (the v1 bridge). It is NOT the
@@ -515,11 +590,18 @@ actor AccountProvisioner {
     ///   - name: the Click's display name (the family name, or a CreateClickView starter name).
     ///   - category: the Click category (`.family` for onboarding; `.school`/`.peer` from the picker).
     ///   - accountID: the signed-in account's id — the sole initial member and the group-key wrap target.
+    ///   - purposes: the Click's IMMUTABLE purpose set (migration 0078 / consent-purposes-spec §5.3),
+    ///     written once by `create_click` inside the create transaction. This call is the ONLY moment a
+    ///     Click can ever acquire a purpose — there is no mutate path, by design. Defaults to EMPTY,
+    ///     which is correct for every caller today: the family auto-create must NEVER declare purposes
+    ///     (§5.4 — family Clicks are out of scope for the purposes flow entirely), and the user-facing
+    ///     purposes screen is a later slice (#817).
     /// - Returns: the new Click's id.
     /// - Throws: any error from `create_click`, group-key distribution, or `ownIdentityPublicKey()`.
     @discardableResult
     func createClickEstablishingGroupKey(
-        name: String, category: ClickCategory, accountID: UUID) async throws -> UUID {
+        name: String, category: ClickCategory, accountID: UUID,
+        purposes: [ClickPurpose] = []) async throws -> UUID {
         // 0. Mint the group key FIRST so the name can be sealed under it before create_click. The
         //    Click name is E2EE at rest under the Click's group key (migration 0023) — the server
         //    never sees a readable name. Minting here (rather than inside createAndDistribute) lets
@@ -531,9 +613,12 @@ actor AccountProvisioner {
         let nameCiphertext = try crypto.sealClickName(name, underGroupKey: groupKey)
 
         // 2. Mint the Click with the name CIPHERTEXT. The RPC also mints our admin membership +
-        //    group_key_version 1; it stores only ciphertext for the name.
+        //    group_key_version 1, and writes the IMMUTABLE purpose set (migration 0078) in the SAME
+        //    transaction; it stores only ciphertext for the name. Purposes are opaque, server-blind
+        //    enum tokens — the server never sees a readable purpose name.
         let clickID = try await clickApi.createClick(
-            nameCiphertextBase64: nameCiphertext.base64EncodedString(), category: category)
+            nameCiphertextBase64: nameCiphertext.base64EncodedString(), category: category,
+            purposes: purposes)
 
         // 3. Distribute that SAME group key (v1) to the sole initial member — self — wrapped under
         //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted). The key

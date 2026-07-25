@@ -1,0 +1,35 @@
+schema_version: 1
+include:
+- ios/MyClick/*.swift
+- ios/MyClick/Backend/**/*.swift
+- ios/MyClick/Camera/**/*.swift
+- ios/MyClick/Clicks/**/*.swift
+- ios/MyClick/Crypto/**/*.swift
+- ios/MyClick/Debug/**/*.swift
+- ios/MyClick/Dev/**/*.swift
+- ios/MyClick/Enrolment/**/*.swift
+- ios/MyClick/ModeB/**/*.swift
+- ios/MyClick/Notifications/**/*.swift
+- ios/MyClick/Provenance/**/*.swift
+- ios/MyClick/Recognition/**/*.swift
+- ios/MyClick/Review/**/*.swift
+- ios/MyClick/Roster/**/*.swift
+- ios/MyClick/Settings/**/*.swift
+- ios/MyClick/Shared/**/*.swift
+- ios/MyClick/Store/**/*.swift
+- ios/MyClick/StreamingUI/**/*.swift
+- ios/MyClick/Support/**/*.swift
+- ios/MyClick/VersionHistory/**/*.swift
+- ios/MyClick/Viewfinder/**/*.swift
+- web/help/**/*.html
+- web/help/**/*.js
+- web/help/**/*.css
+- web/help/pack/*.json
+- web/join/**/*.html
+exclusions:
+- glob: ios/MyClick/Debug/**/*.swift
+  reason: Developer-only diagnostics are not shipped product behavior.
+- glob: ios/MyClick/Dev/**/*.swift
+  reason: Simulator and developer account switching are not user-facing release behavior.
+- glob: web/help/pack/**/*
+  reason: Generated Help packs are covered by the Help source projection and corpus checks.

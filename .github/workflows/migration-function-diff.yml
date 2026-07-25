@@ -1,0 +1,108 @@
+# Migrations are append-only, so a PR that changes a database function shows up as an
+# ADDED file with no deletions. Git can never show what the change removed, because
+# from git's point of view nothing was removed -- the removal happens inside the
+# database when CREATE OR REPLACE overwrites the live definition. This job
+# reconstructs the prior definition and reports the difference.
+name: Migration function diff
+
+on:
+  pull_request:
+  push:
+    branches: [main, staging, integ/light-table-wave-july]
+
+jobs:
+  redefinition-diff:
+    name: Function redefinition diff
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The prior definition of a function can live in any earlier migration, and
+          # the PR base must be resolvable, so the full history is required.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The analyser is stdlib-only by design: no pip install step, nothing to
+      # version-drift, and it runs identically on a laptop and on the runner.
+
+      - name: Self-test the analyser
+        # Runs first and is unconditional. The tool's whole value is that it does not
+        # lie about what a migration removed, so if its own acceptance tests -- the
+        # join_click 0063 regression and the overload resolver -- stop passing, the
+        # job fails here rather than reporting a comforting false negative.
+        run: python scripts/migration_function_diff.py --self-test
+
+      - name: Analyse added migrations
+        if: github.event_name == 'pull_request'
+        id: analyse
+        continue-on-error: true
+        run: |
+          python scripts/migration_function_diff.py \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --markdown /tmp/function-diff.md \
+            --github-summary
+
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request' && hashFiles('/tmp/function-diff.md') != ''
+        # Soft-failed: a fork PR carries a read-only token and cannot comment. The
+        # verdict is still enforced by the gate step below and is always in the step
+        # summary, so losing the comment costs visibility, never enforcement.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          MARKER="<!-- migration-function-diff -->"
+          printf '%s\n' "$MARKER" > /tmp/comment.md
+          cat /tmp/function-diff.md >> /tmp/comment.md
+
+          # Sticky comment: update the existing one rather than stacking a new comment
+          # on every push, so the PR thread stays readable.
+          EXISTING=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --paginate --jq "[.[] | select(.body | startswith(\"${MARKER}\")) | .id] | first // empty")
+
+          if [ -n "$EXISTING" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING}" \
+              -F body=@/tmp/comment.md
+          else
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -F body=@/tmp/comment.md
+          fi
+
+      - name: Gate
+        if: github.event_name == 'pull_request'
+        # The analysis step is continue-on-error so that the PR comment gets posted
+        # even on a failing run. This step re-raises its verdict, so the job status
+        # still reflects the check.
+        run: |
+          if [ "${{ steps.analyse.outcome }}" != "success" ]; then
+            echo "A function definition lost something that appears nowhere in the new"
+            echo "definition. See the PR comment or the step summary above."
+            echo
+            echo "If the removal is intended, add a line to the new migration:"
+            echo "  -- INTENTIONAL-REMOVAL: <what is being dropped and why>"
+            echo
+            echo "If it is NOT intended, the body was copied from a stale version."
+            echo "Rebase it on the prior migration named in the report."
+            exit 1
+          fi
+          echo "No unacknowledged removals."
+
+      - name: Retrospective audit
+        if: github.event_name == 'push'
+        # On a branch push there is no incoming-migration set to check, so instead
+        # replay every migration against its predecessors and publish the standing
+        # picture. Never gates -- it reports history, which is already merged.
+        run: |
+          python scripts/migration_function_diff.py \
+            --all --gate none --github-summary

@@ -19,11 +19,12 @@ import RecognitionKit
 final class RecognitionConfigTests: XCTestCase {
 
     // The single number production matches at, calibrated on the test bench (#104): strangers score
-    // <=~0.32, genuine matches >=~0.47, and 0.40 sits in the clean gap. If this constant moves, this
-    // assertion fails loudly and the change has to be deliberate.
+    // <=~0.32, genuine matches >=~0.47. AF87 set the operating point AT the measured genuine-match floor
+    // (0.47) so a stranger's child is obscured (fail-closed) — the one cut-off stills AND video read. If
+    // this constant moves, this assertion fails loudly and the change has to be deliberate.
     func test_matchThresholdIsPinnedToCalibratedValue() {
-        XCTAssertEqual(RecognitionConfig.default.matchThreshold, 0.40, accuracy: 1e-9,
-                       "matchThreshold moved from its calibrated 0.40 — if intentional, update this pin; "
+        XCTAssertEqual(RecognitionConfig.default.matchThreshold, 0.47, accuracy: 1e-9,
+                       "matchThreshold moved from its calibrated 0.47 — if intentional, update this pin; "
                        + "if accidental (e.g. a typo), recognition is now silently mis-tuned.")
     }
 
@@ -45,9 +46,10 @@ final class RecognitionConfigTests: XCTestCase {
     func test_matchThresholdSitsInSaneOperatingWindow() {
         let threshold = RecognitionConfig.default.matchThreshold
 
-        // Same-person floor: genuine matches score at least ~0.47, so the threshold must stay below this
-        // or consented faces get obscured.
-        let samePersonFloor = 0.45
+        // Same-person floor guard: genuine matches score at least ~0.47 and AF87 pins the operating point
+        // AT that floor, so the slack guard sits just above it (0.50) — the threshold must stay below this
+        // or consented faces get obscured. (Before AF87 this guard was 0.45, below the 0.40 operating point.)
+        let samePersonFloor = 0.50
         // Stranger ceiling: strangers score at most ~0.32, so the threshold must stay above this or
         // strangers are recognised and leak through unobscured.
         let strangerCeiling = 0.35

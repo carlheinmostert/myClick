@@ -1,0 +1,108 @@
+schema_version: 1
+id: recognition-context
+title: Automatic recognition context
+wave: 4
+owns:
+- ios/MyClick/Backend/**/*.swift
+implemented:
+  since_build: current
+  purpose: Resolve the roster the device is allowed to use at the current place.
+  mental_model: Active photographer memberships are filtered by premises, decrypted on-device and merged by person.
+  why_it_works_this_way: The server cannot compute the plaintext recognition union; the device combines authorized
+    ciphertext locally.
+  facts:
+  - id: premises-scoped-union
+    statement: Recognition uses the union of active can-capture Clicks whose premises apply at the device's current
+      location.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - import
+    evidence:
+      code:
+      - ios/MyClick/Backend/BackendRosterProvider.swift
+      - ios/MyClick/Backend/RosterUnion.swift
+      tests:
+      - ios/MyClickTests/Backend/RosterUnionTests.swift
+      - ios/MyClickTests/Backend/PremisesEvaluatorTests.swift
+  - id: family-captured-name
+    statement: A person's first name and surname are recorded once on the family record and read by every
+      other Click through that same record, so a correction reaches them all with nothing copied and nothing
+      to drift.
+    load_bearing: true
+    roles:
+    - guardian
+    - admin
+    screens:
+    - roster
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Backend/EnrolmentBackendWriter.swift
+      - ios/MyClick/Backend/ApiClient.swift
+      tests:
+      - supabase/tests/0079_structured_person_name.test.sql
+      - ios/MyClickTests/Backend/EnrolmentBackendWriterTests.swift
+  - id: legacy-name-heal
+    statement: A person recorded before names were held as a first name and surname is re-sealed once from
+      the owner's own device; a person whose key this device does not hold is skipped rather than healed,
+      and no readable name is ever sent.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Backend/EnrolmentBackendWriter.swift
+      tests:
+      - ios/MyClickTests/Backend/EnrolmentBackendWriterTests.swift
+  - id: roster-backfill-failure
+    statement: If people already enrolled on this device cannot be added to the family Click's cloud roster, the
+      app names the people it could not save and says it could not save them to the cloud. It does not report
+      this as a failure to set up the account, and it points at the connection only when the failure genuinely
+      was a connection failure.
+    load_bearing: false
+    roles:
+    - guardian
+    screens:
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Backend/RosterCloudBackfill.swift
+      - ios/MyClick/Backend/AuthDiagnostics.swift
+      tests:
+      - ios/MyClickTests/Backend/RosterCloudBackfillTests.swift
+  - id: premises-read-failure
+    statement: If premises cannot be loaded, the roster resolves to no recognised people and a distinct unavailable
+      state.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - import
+    evidence:
+      code:
+      - ios/MyClick/Backend/BackendRosterProvider.swift
+      tests:
+      - ios/MyClickTests/Backend/BackendRosterProviderTests.swift
+  honest_limits: []
+  failures:
+  - A premises read failure cannot be treated as an unrestricted Click.
+planned:
+  status: accepted-not-shipped
+  references:
+  - 'issue #818 / ADR-0046 (Accepted, on main): a school Click admin can read member accounts'' verified
+    email addresses. The data-access call and its row types are implemented and the SQL is proven, but no
+    surface reads them, so there is no user-visible behavior to record yet.'
+  - 'issue #819: the school-admin match surface that consumes the verified-email read. Not shipped.'
+help:
+  atoms:
+  - recognition-set-from-identity
+  - premises-matter
+  - fail-closed
+  concepts: []
+  icons: []

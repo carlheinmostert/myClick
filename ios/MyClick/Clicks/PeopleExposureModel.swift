@@ -71,7 +71,10 @@ final class PeopleExposureModel: ObservableObject {
         self.localName = localName ?? { id in
             // The local roster holds the plaintext name on the enrolling device (encrypted at rest
             // there) — the source of truth for names the device enrolled. Same accessor pattern the
-            // Clicks surfaces already use (`RosterStore.production().all()`).
+            // Clicks surfaces already use (`RosterStore.production().all()`). This view-scoped default
+            // mints a fresh store per lookup: a pure warm READ, safe post-DP3 (the destructive §4.8
+            // reconcile is launch-scoped now, never a construction side effect), so it can never shred
+            // an in-flight enrolment sidecar.
             RosterStore.production().all().first(where: { $0.id == id })?.name
         }
     }

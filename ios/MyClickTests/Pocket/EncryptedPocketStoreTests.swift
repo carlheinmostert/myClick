@@ -59,6 +59,28 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(render.height, 40)
     }
 
+    func test_sealableStill_preservesStyleAndDoFMetadata() throws {
+        let store = try makeStore()
+        let render = solid(24, 180)
+        let id = try store.putUndecided(
+            original: solid(24, 40),
+            render: render,
+            faces: [],
+            styleToken: "mosaic.square"
+        )
+        try store.update(id, render: render, faces: [],
+                         styleToken: "mosaic.square", dof: true)
+
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        guard case let .image(jpeg, faces, styleToken, dof) = reviewed else {
+            return XCTFail("expected still sealable copy")
+        }
+        XCTAssertFalse(jpeg.isEmpty)
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(styleToken, "mosaic.square")
+        XCTAssertTrue(dof)
+    }
+
     func test_decryptRender_afterShred_throws() throws {
         let store = try makeStore()
         let id = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])
@@ -221,4 +243,84 @@ final class EncryptedPocketStoreTests: XCTestCase {
                      thumbnailBlob: r.thumbnailBlob, faces: r.faces,
                      displayOrder: r.displayOrder)
     }
+    func test_putUndecidedReceipt_matchesCommittedItemMetadata() throws {
+        let store = try makeStore()
+        let clickIDs = [UUID(), UUID()]
+        let receipt = try store.putUndecidedWithReceipt(
+            original: solid(16, 50), render: solid(16, 200), faces: [],
+            mode: ProvenanceStamp.Mode.import.rawValue, clickRefs: clickIDs,
+            styleToken: ObscureStyle.sticker(.heart).token)
+
+        let committed = try XCTUnwrap(store.loadAll().first)
+        XCTAssertEqual(receipt.id, committed.id)
+        XCTAssertEqual(receipt.createdAt, committed.createdAt)
+        XCTAssertEqual(receipt.displayOrder, committed.displayOrder)
+        XCTAssertEqual(receipt.mode, committed.mode)
+        XCTAssertEqual(receipt.clickRefs, committed.clickRefs)
+        XCTAssertEqual(receipt.styleToken, committed.styleToken)
+    }
+
+    func test_sealableReviewedCopy_rejectsUnrenderedVideoForStream() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data([0, 1, 2, 3, 4, 5, 6, 7]),
+                                             placeholderThumbnail: solid(8, 1))
+        XCTAssertThrowsError(try store.sealableReviewedCopy(for: id)) { error in
+            XCTAssertEqual(error as? StoreError, .streamVideoPublicationBlocked(id))
+        }
+    }
+
+    func test_sealableReviewedCopy_returnsRenderedVideoMovie() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 9, count: 32),
+                                             placeholderThumbnail: solid(8, 1))
+        let movie = Data(repeating: 7, count: 64)
+        let timeline = VideoTrackTimeline(tracks: [])
+        try store.setVideoRender(id: id, renderMovie: movie, posterRender: solid(8, 2),
+                                 faces: [], videoTracks: timeline)
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        guard case let .video(outMovie, faces, outTimeline) = reviewed else {
+            return XCTFail("expected video sealable copy")
+        }
+        XCTAssertEqual(outMovie, movie)
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(outTimeline, timeline)
+    }
+
+    // MARK: - §11.2.3 Live aggregate sealable copy (both-or-nothing)
+
+    func test_sealableReviewedCopy_returnsLiveAggregate_forRenderedLivePhoto() throws {
+        let store = try makeStore()
+        // A rendered LIVE item: original movie + render movie + obscured poster all present.
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 3, count: 32),
+                                             placeholderThumbnail: solid(8, 1), isLivePhoto: true)
+        let movie = Data(repeating: 8, count: 128)
+        let timeline = VideoTrackTimeline(tracks: [])
+        try store.setVideoRender(id: id, renderMovie: movie, posterRender: solid(16, 220),
+                                 faces: [], videoTracks: timeline)
+
+        let reviewed = try store.sealableReviewedCopy(for: id)
+        guard case let .live(still, outMovie, faces, outTimeline, contentID, ts, tv, _, _) = reviewed else {
+            return XCTFail("expected live sealable copy")
+        }
+        XCTAssertEqual(outMovie, movie, "the obscured render movie rides verbatim (never the poster)")
+        XCTAssertFalse(still.isEmpty, "the obscured key still JPEG is produced from the render poster")
+        XCTAssertTrue(faces.isEmpty)
+        XCTAssertEqual(outTimeline, timeline)
+        // A real minted-at-capture content id (not the nil UUID), and the default key-photo => t=0 @ 600.
+        XCTAssertNotEqual(contentID, UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)))
+        XCTAssertEqual(ts, 600)
+        XCTAssertEqual(tv, 0)
+    }
+
+    func test_sealableReviewedCopy_blocksIncompleteLivePair_withLiveError_notVideoError() throws {
+        let store = try makeStore()
+        // A LIVE item whose render movie was never produced (.rendering) — an incomplete pair. It must fail
+        // CLOSED with the Live-specific error, NEVER the video block and NEVER a still-only fallback.
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 3, count: 16),
+                                             placeholderThumbnail: solid(8, 1), isLivePhoto: true)
+        XCTAssertThrowsError(try store.sealableReviewedCopy(for: id)) { error in
+            XCTAssertEqual(error as? StoreError, .streamLiveAggregateIncomplete(id))
+        }
+    }
+
 }

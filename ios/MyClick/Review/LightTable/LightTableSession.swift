@@ -1,4 +1,8 @@
 import SwiftUI
+import Combine
+import CoreImage
+import AVFoundation
+import CoreMedia
 
 /// The Light Table's model: a persistent, pocket-backed session. No camera, no
 /// view chrome. Power on/off is view presentation; this owns the frames + decisions.
@@ -42,6 +46,26 @@ final class LightTableSession: ObservableObject {
             reconcileHydrationWindow()
         } else {
             dehydrateAll()
+            // Removal is a MODE, not a persisted toggle: reset it on close so reopening never starts in removal
+            // mode (mirroring the manual-obscure placement-mode reset). The erased strangers themselves persist
+            // (per-face `isRemoved`); only the tool mode resets.
+            removeMode = false
+            removeBrushMode = false
+            // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
+            // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
+            removalFlow.reset()
+            stripPendingRemoval = nil
+            removalUndoPayload = nil
+            // The DoF brush is a live REFINE tool mode, not a persisted toggle: reset it on close so
+            // reopening never starts mid-brush (mirroring `removeMode`). The corrected pixels persisted in
+            // each frame's render remain — only the tool mode + its transient notice reset.
+            dofBrushMode = false
+            dofBrushRejectionNotice = nil
+            pendingFocusRefineIDs.removeAll()
+            focusRefineBaseline.removeAll()
+            focusRefinePending = false
+            pendingRemoveBrushMask = nil
+            removeBrushPending = false
             // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
             // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
             // written on every change). Carl: "if I kill the app it must remember my settings."
@@ -57,8 +81,8 @@ final class LightTableSession: ObservableObject {
     /// every page/open). While ON, an empty-image touch PLACES a manual obscure mask; while OFF it just
     /// browses / pans / zooms. The mode GATE is the fix for the existing bug where a manual mask drops
     /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
-    /// the pill toggle (never cached). Defaults OFF (browsing is the common case); reset to OFF whenever the
-    /// surface deactivates so reopening the table never starts in placement mode.
+    /// the pill toggle (never cached). Persisted (AH11): seeded from the stored toggle at init and written on
+    /// every change, so it survives table-close and app-kill; it is deliberately NOT reset on surface deactivate.
     @Published var manualObscureMode: Bool = false {
         didSet { AppSettings.storeManualObscureMode(manualObscureMode, defaults: settingsDefaults) }   // AH11
     }
@@ -72,8 +96,163 @@ final class LightTableSession: ObservableObject {
         didSet { AppSettings.storeShowMarkers(showMarkers, defaults: settingsDefaults) }   // AH11
     }
 
+    /// Light Table provenance pill visibility. This is shared by filmstrip and loupe and persists across
+    /// relaunches, but remains presentation-only: it never changes a render, face state, or develop output.
+    @Published var showProvenance: Bool = false {
+        didSet { AppSettings.storeShowProvenance(showProvenance, defaults: settingsDefaults) }
+    }
+
+
+    /// PER-PHOTO obscure style (spec section 5 layer 4 — the Light Table override). Seeded from each
+    /// frame's persisted sidecar token on `load()`, written by the style rack via `setStyleOverride`.
+    /// A photo listed here is PINNED to that style (its render was produced in it); a photo absent
+    /// here renders in the stored app default. Pre-develop only by construction: develop removes the
+    /// frame from the table, and the persisted render IS what develops — nothing re-renders after.
+    @Published private(set) var styleOverrides: [UUID: ObscureStyle] = [:]
+
+    /// PER-PHOTO depth-of-field OPTION (Obscure Styles spec section 4.1 — an OPTION, never a
+    /// style: a deliberate per-photo act, never a default, never cascaded, spec section 2).
+    /// Seeded from each frame's persisted sidecar flag on `load()`, flipped by the pill's DoF
+    /// toggle via `setDepthOfField`. A photo in this set has its persisted render produced by the
+    /// DoF renderer. Pre-develop only by construction: develop removes the frame from the table,
+    /// and the persisted render IS what develops — develop locks it.
+    @Published private(set) var dofPhotos: Set<UUID> = []
+
+    /// DEPTH-OF-FIELD "auto-first-then-brush" REFINE (Obscure Styles design spec section 4.1). Auto runs
+    /// first: turning DoF on keeps every recognised person sharp with no user action. This tool mode then
+    /// lets the user CORRECT who stays sharp by brushing — the fix for auto mis-judging the sharp plane (a
+    /// background painting and a recognised person's own hand both stayed crisp on a real photo). A SHARED
+    /// tool mode like `removeMode`/`manualObscureMode`; while ON, the inspected photo shows the brush
+    /// overlay seeded with the auto-kept set, and a stroke marks a person keep-sharp. Reset to OFF on
+    /// surface deactivate. Reads LIVE by the pill toggle. Per-photo, never cascaded, never a default.
+    @Published var dofBrushMode: Bool = false
+
+    /// The per-photo brush selection once the user has ENGAGED brushing (nil/absent = pure auto: every
+    /// recognised person kept). When present, the DoF render keeps ONLY the recognised people the brush
+    /// resolves and MELTS every unbrushed one (fail-closed default-melt). Strangers are never keepable, so
+    /// they can never appear here. Session state (a live pre-develop correction); the corrected pixels are
+    /// what the persisted render bakes, so the correction survives in the developed frame.
+    @Published private(set) var dofBrush: [UUID: PersonBrushMask] = [:]
+
+    /// A gentle, non-alarming notice when a brush stroke crossed a STRANGER (a face not in your Click):
+    /// the stroke is refused and the region stays obscured. The view surfaces it briefly and clears it.
+    /// Never names or remembers the stranger — no biometric is created (POPIA s.11 / GDPR).
+    @Published var dofBrushRejectionNotice: String?
+
+    /// Photo currently targeted by Focus / Remove L2 chrome (X25 / X27).
+    var chromeTargetPhotoID: UUID?
+
+    /// X25 — photos with Refine preview strokes not yet committed via Apply refinements.
+    private var pendingFocusRefineIDs: Set<UUID> = []
+    /// Baseline brush before Refine preview began (restored on discard).
+    private var focusRefineBaseline: [UUID: PersonBrushMask?] = [:]
+    /// SwiftUI invalidation for pending Focus refinements.
+    @Published private(set) var focusRefinePending: Bool = false
+
+    /// X27 — pending erase-brush preview (not yet Apply brush).
+    private var pendingRemoveBrushMask: PersonBrushMask?
+    @Published private(set) var removeBrushPending: Bool = false
+
+    /// THE USER-ADJUSTABLE BRUSH SIZE (item 4), as a fraction of the image's longest side. SHARED by BOTH the
+    /// removal erase brush and the DoF refine brush (one size control for the whole "brush to indicate people"
+    /// family), which is why it lives on the session both surfaces hold. Defaults to the finer
+    /// `PersonBrushOverlay.defaultRadiusFraction`; the in-brush size control writes it, always CLAMPED into
+    /// `[minRadiusFraction, maxRadiusFraction]` so a bad value can never make a hairline or a screen-wide dab.
+    @Published var brushRadiusFraction: CGFloat = PersonBrushOverlay.defaultRadiusFraction {
+        didSet {
+            let clamped = min(max(brushRadiusFraction, PersonBrushOverlay.minRadiusFraction),
+                              PersonBrushOverlay.maxRadiusFraction)
+            if clamped != brushRadiusFraction { brushRadiusFraction = clamped }
+        }
+    }
+
+    /// A gentle, non-alarming notice for a removal-brush soft refusal (e.g. empty stroke nudge). Recognised
+    /// people are no longer hard-refused here — they go through the named-confirm path (build 1568 F3). The
+    /// entanglement gate still refuses at erase time with `lastError`. The view surfaces this briefly and clears it.
+    @Published var removalRejectionNotice: String?
+
+    /// Filmstrip-native pending removal (#676 / build 1571). Resolved on the centre plate; confirm + erase +
+    /// undo stay ON THE STRIP — the loupe is never auto-opened (Carl: loupe is a dedicated "need more space"
+    /// action). Cleared on cancel / confirm / mode reset / surface deactivate.
+    enum StripPendingRemoval: Equatable {
+        case face(photoID: UUID, faceID: UUID)
+        case trace(photoID: UUID, brush: PersonBrushMask)
+        var photoID: UUID {
+            switch self {
+            case .face(let id, _), .trace(let id, _): return id
+            }
+        }
+    }
+    @Published var stripPendingRemoval: StripPendingRemoval?
+
+    /// Legacy pre-erase snapshot for the retired ~10s quick-undo window. Never populated since ADR-0035 made the
+    /// photo-level edit stack the take-back authority; kept only until `performSessionRemovalUndo` is removed.
+    struct RemovalUndoPayload {
+        let photoID: UUID
+        let faces: [ReviewFace]
+        let render: CGImage
+    }
+    var removalUndoPayload: RemovalUndoPayload?
+
+    /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
+    /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
+    /// photo and a tap on one erases them (LaMa inpaint); while OFF it just browses. A pill-TOGGLED tool mode,
+    /// NOT a per-stranger long-press (the long-press was rejected at the workshop). SHARED across the strip +
+    /// loupe like `manualObscureMode`, which is why it lives on the session both surfaces hold. Read LIVE by the
+    /// pill toggle. Defaults OFF; reset to OFF whenever the surface deactivates so reopening never starts in
+    /// removal mode. Removal is per-photo, never cascaded, never a default (spec section 2).
+    @Published var removeMode: Bool = false
+
+    /// The REMOVAL "touch-up brush" ARMED flag (redesign 2026-07-08 — the contextual sub-menu). Removal mode
+    /// (`removeMode`) opens a sub-menu under the pill (mirroring the Styles rack); the brush is a MENU BUTTON in
+    /// it that the user taps to ARM (and taps again to disarm) — it NEVER auto-arms when the mode turns on
+    /// (pan/zoom stays the default until the user explicitly reaches for the brush). Only while ARMED does the
+    /// loupe show the "brush to remove" surface and suspend its one-finger pan so the stroke paints. Reset with
+    /// the mode (surface deactivate / mode switch). Symmetric to `dofBrushMode` (the DoF refine brush).
+    @Published var removeBrushMode: Bool = false
+
+    /// GESTURE PRECEDENCE (item 6): true when a DRAG-based edit tool is armed — the removal erase brush or the
+    /// DoF refine brush. While armed, the OUTER Light Table strip's horizontal scroll (and any enclosing scroll)
+    /// must NOT claim the drag: the armed edit surface owns it. The strip gates its own pan on `!editToolArmed`
+    /// (the loupe container drag is already suspended via the editor's `brushArmed`), so a stroke at the
+    /// un-zoomed strip level paints instead of scrolling the film (memory `gotcha_swiftui_drag_starved_by_child
+    /// _gestures` — a parent scroll starves a child drag). Manual-obscure is a TAP, not a drag, so it is excluded.
+    /// Photo-scoped brush mount (`LoupeBrushGesturePolicy.brushArmed`) also requires `removeMode` for the
+    /// removal brush — `removeBrushMode` alone must not freeze the strip scroll without mounting a brush.
+    var editToolArmed: Bool { (removeMode && removeBrushMode) || dofBrushMode }
+
+    /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
+    /// the zoom-gate (tap-while-zoomed-out magnifies) and the brush -> X54 arm-confirm ring (two-tap; the second
+    /// tap erases). Take-back is the photo-level stack Undo (ADR-0035); the retired centre-confirm card and the
+    /// ~10s quick-undo window with its depleting countdown are gone (the legacy armUndo/undoProgress window
+    /// survives only for its unit tests + the toolbar-chip availability plumbing). SHARED like `removeMode` so
+    /// BOTH the loupe editor (which drives the taps + the on-photo overlays) and the host toolbar (whose Undo
+    /// chip + `undoAvailable` read it) observe one truth.
+    /// The session forwards its `objectWillChange` (below), so a view observing the session re-renders on any
+    /// flow change. Reset whenever the surface deactivates so reopening never starts mid-flow.
+    let removalFlow = RemovalFlowController()
+    /// Bridges the nested `removalFlow`'s change notifications up to the session's own, so `@ObservedObject
+    /// session` views (the loupe editor + the host) refresh when only the flow's state changes.
+    private var removalFlowForwarder: AnyCancellable?
+
+    /// Per-photo edit undo stack (ADR-0035 Phase 2). Op-list persists on the pocket sidecar; checkpoints
+    /// are runtime-only. Photo-level Undo on the pill reads `editUndoDepth` / `undoEdit`.
+    let editHistory = PhotoEditHistoryStore()
+    private var editHistoryForwarder: AnyCancellable?
+
+    /// PER-PHOTO removal OPTION set (Obscure Styles spec section 4.2): the photos that carry at least one erased
+    /// stranger. DERIVED from the persisted per-face `isRemoved` flags (removal is inherently per-face, so it
+    /// rides the faces sidecar — no separate pocket field), seeded on `load()` and patched on every
+    /// `removeStranger`. A deliberate per-photo act; pre-develop only by construction (develop removes the frame
+    /// and the persisted render — with the stranger already erased — IS what develops).
+    @Published private(set) var removedPhotos: Set<UUID> = []
+
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
+    /// Resolves the signed-in account's email for the provenance stamp's accountability field (ADR-0025) at the
+    /// develop leak-boundary. Injected so tests supply a fixed email; production default reads the live GoTrue
+    /// session. Returns `nil` when signed out / offline — the photo still develops (the stamp is a marker).
+    private let photographerEmail: () async -> String?
     /// Where the AH11 toggle persistence reads/writes — `.standard` in production, an injected throwaway suite
     /// in the toggle tests so their default assertions stay isolated from one another.
     private let settingsDefaults: UserDefaults
@@ -96,23 +275,53 @@ final class LightTableSession: ObservableObject {
     /// placed in the loupe (and so the loupe, on a later open, just edits the same persisted region). Injectable
     /// for tests; the production defaults are the real Segmentation obscurer + the real tiered face capture.
     private let obscurer: any ImageObscuring
+    /// The depth-of-field renderer the router below uses for photos whose option is ON — the SAME
+    /// seam pattern as `obscurer`, injectable for tests; production default is the real renderer.
+    private let dofRenderer: any DepthOfFieldRendering
+    /// The person-removal engine the router uses to inpaint erased strangers (Obscure Styles spec section 4.2).
+    /// SAME injectable-seam pattern; production default is the real remover (LaMa if bundled, else the honest
+    /// stub / refusal). Removal only ever ERASES or REFUSES — it can never reveal or under-obscure (fail-closed).
+    private let remover: any PersonRemoving
+    /// The person-instance segmenter the brush-to-trace removal uses (person-removal v2, spec section 4.2): it
+    /// scopes segmentation to a brushed ROI to trace an UNDETECTED person, and builds the recognised-body union
+    /// the entanglement gate protects. SAME injectable-seam pattern; production default is the real Vision masker.
+    private let instanceMasker: any PersonInstanceMasking
+    private let removalTracer: RemovalBrushTracer
     private let manualCapture: ManualFaceCapture
 
     init(store: EncryptedPocketStore,
          correction: (any FaceCorrecting)? = nil,
          rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
          obscurer: any ImageObscuring = SegmentationObscurer(),
+         dofRenderer: any DepthOfFieldRendering = DepthOfFieldRenderer(),
+         remover: any PersonRemoving = PersonRemover(),
+         instanceMasker: any PersonInstanceMasking = PersonInstanceMasker(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
+         photographerEmail: @escaping () async -> String? = { await Backend.auth.currentSession()?.user.email },
          defaults: UserDefaults = .standard) {
         self.store = store
+        self.photographerEmail = photographerEmail
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
         self.obscurer = obscurer
+        self.dofRenderer = dofRenderer
+        self.remover = remover
+        self.instanceMasker = instanceMasker
+        self.removalTracer = RemovalBrushTracer(masker: instanceMasker)
         self.manualCapture = manualCapture
         self.settingsDefaults = defaults
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
         self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
         self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
+        self.showProvenance = AppSettings.storedShowProvenance(defaults: defaults)
+        // Forward the removal-flow's change notifications up so `@ObservedObject session` surfaces refresh when
+        // the guarded remove choreography (selection / undo window / countdown) changes state.
+        self.removalFlowForwarder = removalFlow.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        self.editHistoryForwarder = editHistory.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
@@ -151,19 +360,134 @@ final class LightTableSession: ObservableObject {
         frames.filter { $0.state == .undecided && !pendingShred.contains($0.id) }
     }
 
-    /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
-    /// same strip order. The clothesline scrubs through these; the deliberate, gated Develop action develops them
-    /// to Photos and clears the line (leaving the table no longer develops — develop is its own explicit action).
+    /// The negative currently addressed by `currentIndex`. Strip and loupe share this public session seam so a
+    /// page change rebinds every per-photo presentation (including provenance) to the same frame.
+    var currentNegativeFrame: LightTableFrame? {
+        let current = negativeFrames
+        guard current.indices.contains(currentIndex) else { return nil }
+        return current[currentIndex]
+    }
+
+    /// X62 — the STRIP PAGING set: undecided negatives PLUS still-rendering video / Live tiles, in strip order.
+    /// Negatives come FIRST so the leading `negativeFrames.count` entries are byte-identical to `negativeFrames` —
+    /// every keep / cut / splice / drying-line / cover-flow computation stays on `negativeFrames` unchanged, and
+    /// a centred tile in the undecided range resolves the same frame from either set. The rendering tiles are
+    /// appended at the end (matching the reel's X46 `base + k` placement), so a just-captured video/Live that is
+    /// still developing is REACHABLE by paging and lands centred (`focusNewestNegative`) instead of being
+    /// skipped. A centred rendering tile shows its X46 progress but is fail-closed BLOCKED from
+    /// keep/cut/develop/brush/scrub until it flips to `.undecided` (guards live on the surfaces). `.rendering`
+    /// covers BOTH video and Live Photo renders, so Live is handled the same as plain video for free.
+    var pageableFrames: [LightTableFrame] { negativeFrames + renderingVideoFrames }
+
+    /// The tile `currentIndex` addresses in the widened paging set (X62) — an undecided negative or a
+    /// still-rendering placeholder. `nil` when the strip is empty. The strip's centred frame resolves from this
+    /// so a centred rendering tile shows (with its progress) rather than being unreachable.
+    var currentPageableFrame: LightTableFrame? {
+        let current = pageableFrames
+        guard current.indices.contains(currentIndex) else { return nil }
+        return current[currentIndex]
+    }
+
+    /// X57 — the signed-in account email, resolved the SAME way `develop` resolves it (the injected
+    /// `photographerEmail` closure → `Backend.auth.currentSession()?.user.email`). Surfaced live for the in-app
+    /// Light Table provenance popups (band + loupe), which are built from the review record and so never carried
+    /// the email the developed file is stamped with. `nil` when signed-out / offline (graceful absence).
+    func currentPhotographerEmail() async -> String? { await photographerEmail() }
+
+    /// Kept (stamped) frames, excluded from the pageable strip (again excluding pendingShred), in the same strip
+    /// order. Currently reachable only via the legacy keep API (no live UI stamps frames); `develop()` remains the
+    /// bulk commit API exercised by tests — the live leak-boundary path is the per-print flick (`saveToMyPhotos`).
     var keptFrames: [LightTableFrame] {
         frames.filter { $0.state == .stamped && !pendingShred.contains($0.id) }
     }
 
     func load() throws {
-        frames = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
+        // Sync path for unit tests / harnesses. The Light Table UI open path MUST use
+        // `loadFromPocketAsync()` — `store.loadAll()` decrypts every thumbnail and must never
+        // run on the main actor (X38 bean-handle watchdog kill).
+        applyLoadedFrames(try Self.loadFramesFromStore(store: store, roster: rosterMembersProvider()))
+    }
+
+    /// UI open path (X38). Decrypts + heals the pocket OFF the main actor, then applies on MainActor.
+    /// Fail-loud on error — surfaces `lastError`; never hangs the bean-handle transition.
+    func loadFromPocketAsync() async {
+        let store = self.store
+        let roster = rosterMembersProvider()
+        do {
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                try Self.loadFramesFromStore(store: store, roster: roster)
+            }.value
+            applyLoadedFrames(loaded)
+            // X51 — the Light Table opens scrolled to the NEWEST item. This is the UI open path (the sync
+            // `load()` is test/harness-only and keeps its index untouched), so seeding here means every real open
+            // lands on the latest capture, INCLUDING a newest item that is still rendering.
+            focusNewestNegative()
+        } catch {
+            lastError = "Couldn't open the Light Table. Nothing was changed on disk."
+            print("[LightTable] loadFromPocketAsync failed: \(error)")
+        }
+    }
+
+    /// Pocket → frames (thumbnail-only) + identity heal. `EncryptedPocketStore` is `@unchecked Sendable`;
+    /// safe to call from a detached task. Never call from the main actor on a large table.
+    nonisolated private static func loadFramesFromStore(
+        store: EncryptedPocketStore,
+        roster: [(id: UUID, name: String)]
+    ) throws -> [LightTableFrame] {
+        var loaded = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
+        // IDENTITY HEAL (build-1518 lens ledger fix). A recognised face that persisted with a name but NO
+        // `personID` — a legacy pre-c7ae3a5a sidecar, or a face re-labelled by an identify path before those
+        // stamped the id — is fail-closed obscured by every consent lookup (`id?` => obscure), including the
+        // device owner in his own Click. Re-derive the id here from the SAME stable local source that
+        // produced the name (the roster), and PERSIST the heal (sidecar-only rewrite) so the seal path —
+        // which reads faces from the store, not from these in-memory frames — agrees with the lens. Genuinely
+        // unknown faces (stranger / hidden / ambiguous name) are untouched and stay obscured; a persist
+        // failure keeps the in-memory heal and logs loud (the disk copy heals on a later load or face-fix).
+        if !roster.isEmpty {
+            for i in loaded.indices {
+                let healed = FaceIdentityHydration.hydrated(loaded[i].faces, roster: roster)
+                guard healed.changed else { continue }
+                loaded[i].faces = healed.faces
+                do { try store.updateFaces(loaded[i].id, faces: healed.faces) } catch {
+                    print("[LightTable] identity heal persist failed for \(loaded[i].id): \(error). In-memory heal stands.")
+                }
+            }
+        }
+        return loaded
+    }
+
+    private func applyLoadedFrames(_ loaded: [LightTableFrame]) {
+        frames = loaded
+        // Seed the per-photo style map from the persisted sidecar tokens, so an override (and the
+        // exact style every existing render is in) survives a relaunch. Legacy/nil tokens stay out
+        // of the map and read as the app default.
+        styleOverrides = Dictionary(uniqueKeysWithValues: frames.compactMap { frame in
+            frame.styleToken.flatMap(ObscureStyle.init(token:)).map { (frame.id, $0) }
+        })
+        // Seed the per-photo DoF set from the persisted sidecar flags (spec section 4.1), so the
+        // option — and the exact treatment every existing render carries — survives a relaunch.
+        dofPhotos = Set(frames.filter(\.dofApplied).map(\.id))
+        // Seed the per-photo removal set from the persisted per-face `isRemoved` flags (spec section 4.2), so an
+        // erased stranger — and the fact this photo carries a removal — survives a relaunch.
+        removedPhotos = Set(frames.filter { $0.faces.contains { $0.isRemoved == true } }.map(\.id))
+        // Seed the per-photo edit op-list from the sidecar (ADR-0035 / PROTOCOL §8.9) so undo depth
+        // survives relaunch. Checkpoints are runtime-only and stay empty until the next expensive Apply.
+        editHistory.restoreAll(from: frames)
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
         clampIndex()
+    }
+
+    /// X51 / X62 — point `currentIndex` at the NEWEST tile so the Light Table opens scrolled to the latest
+    /// capture. The strip is ordered oldest→newest (ascending `displayOrder`, newest appended last), so the
+    /// newest item is the LAST index of the PAGEABLE set (undecided + rendering). Deliberately the absolute last
+    /// index: a newest item that is still rendering (a video / Live finishing its export) must STILL be the one
+    /// we land on — `pageableFrames` INCLUDES it, so it is now genuinely reachable (before X62, `negativeFrames`
+    /// excluded it and this landed on an older, already-rendered frame). An empty strip clamps harmlessly to 0.
+    /// `currentIndex`'s didSet re-reconciles the hydration window around the new focus.
+    func focusNewestNegative() {
+        currentIndex = max(0, pageableFrames.count - 1)
     }
 
     /// Append ONE just-persisted capture to the in-memory `frames` without re-reading the disk. The
@@ -188,19 +512,330 @@ final class LightTableSession: ObservableObject {
     /// viewfinder), so no hydration runs and the captured frames pile up as thumbnails only — bounded memory,
     /// no accumulation of 48 MB full renders. The full render is already persisted to the pocket by the store
     /// write that preceded this call, so opening + scrolling the table hydrates it on demand from disk.
-    func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
-                         createdAt: Date = Date(), faces: [FaceRecord] = [],
-                         displayOrder: Double? = nil) {
-        let order = displayOrder
-            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
-        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
-                              createdAt: createdAt, faces: faces, displayOrder: order)
+    func appendPersisted(_ receipt: PocketAppendReceipt, render: CGImage, faces: [FaceRecord] = []) {
+        let item = PocketItem(id: receipt.id, thumbnail: EncryptedPocketStore.thumbnail(of: render),
+                              state: .undecided, createdAt: receipt.createdAt, faces: faces,
+                              displayOrder: receipt.displayOrder, clickRefs: receipt.clickRefs,
+                              mode: receipt.mode, styleToken: receipt.styleToken)
         frames.append(LightTableFrame(item))
         frames.sort { $0.displayOrder < $1.displayOrder }
         // `clampIndex()` re-reconciles the window. A fresh append can shift which frames fall inside it if the
         // table is OPEN (e.g. a capture while inspecting); during a burst on the viewfinder the surface is
         // inactive so this hydrates NOTHING — the burst frames stay thumbnail-only and memory stays flat.
         clampIndex()
+    }
+
+    func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
+                         createdAt: Date = Date(), faces: [FaceRecord] = [],
+                         displayOrder: Double? = nil, mode: String? = nil,
+                         contributingClickIDs: [UUID] = [], styleToken: String? = nil) {
+        let order = displayOrder
+            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
+        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
+                              createdAt: createdAt, faces: faces, displayOrder: order,
+                              clickRefs: contributingClickIDs, mode: mode, styleToken: styleToken)
+        frames.append(LightTableFrame(item))
+        frames.sort { $0.displayOrder < $1.displayOrder }
+        clampIndex()
+    }
+
+    // MARK: - Video items (video / Live-Photo spine, Stage B)
+
+    /// Any video whose obscured render movie is still being produced in the background (`.rendering`). The view
+    /// shows a "finishing video" placeholder affordance while this is non-empty; the background worker flips each
+    /// item to `.undecided` (a normal reviewable obscured poster) as its render completes.
+    var renderingVideoFrames: [LightTableFrame] {
+        frames.filter { $0.state == .rendering && !pendingShred.contains($0.id) }
+    }
+    var hasRenderingVideos: Bool { renderingVideoFrames.isEmpty == false }
+
+    /// X46 — the REAL render-progress fraction (0…1) per still-rendering frame id, fed by the background
+    /// `VideoRenderWorker`'s frame-counted `onProgress`. The Light Table filmstrip draws an IN-PLACE progress
+    /// bar on the rendering tile off this — never a faked timer. Absent until the first real tick lands (the
+    /// tile shows an empty bar then, honestly "nothing done yet"); cleared when the frame flips to `.undecided`.
+    @Published private(set) var renderProgress: [UUID: Double] = [:]
+
+    /// X46 — the current / estimated-total frame counts behind the render-progress bar, fed by the SAME
+    /// `VideoRenderWorker` tick that drives `renderProgress`. Lets the rendering tile print an honest
+    /// "Processing N / M frames" caption under the bar. Absent until the first real tick lands (the tile shows
+    /// just the bar until then); a `total` of 0 means the clip's frame count couldn't be estimated (bar only,
+    /// no caption). Cleared when the frame flips to `.undecided`.
+    @Published private(set) var renderFrameCounts: [UUID: (current: Int, total: Int)] = [:]
+
+    /// Record a real render-progress tick for a still-rendering frame (X46). Ignores ticks for frames that are
+    /// no longer rendering (flipped or shredded) so a late worker callback can't resurrect a stale bar. The
+    /// frame counts are stored only when the worker could estimate a total (`totalFrames > 0`); otherwise the
+    /// tile keeps the bar with no frame caption.
+    func updateRenderProgress(id: UUID, fraction: Double, currentFrame: Int = 0, totalFrames: Int = 0) {
+        guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
+        renderProgress[id] = min(1, max(0, fraction))
+        if totalFrames > 0 {
+            renderFrameCounts[id] = (current: min(max(currentFrame, 0), totalFrames), total: totalFrames)
+        }
+    }
+
+    /// Whether a frame is a playable video (a video whose render is already produced — `.rendering` items are not
+    /// yet playable). Drives the in-loupe play affordance.
+    func isPlayableVideo(_ id: UUID) -> Bool {
+        frames.first(where: { $0.id == id }).map { $0.isVideo && !$0.isRendering } ?? false
+    }
+
+    /// Append a just-captured VIDEO as a `.rendering` placeholder frame (the store already sealed its original
+    /// movie via `putRenderingVideo`). It shows the content-free `placeholder` tile and is EXCLUDED from the
+    /// interactive negatives / kept sets — so it can never be kept, developed, published, or opened — until the
+    /// background render worker produces its obscured poster and calls `applyVideoRender` to flip it to
+    /// `.undecided`. Counted in `onTableCount` (`visibleFrames`) the instant it lands, so the badge reflects the
+    /// in-flight video. Mirrors `appendPersisted`'s thumbnail-only, no-reload discipline.
+    func appendRenderingVideo(id: UUID, placeholder: CGImage, createdAt: Date = Date(),
+                              displayOrder: Double? = nil, clickRefs: [UUID] = [],
+                              isLivePhoto: Bool = false) {
+        let order = displayOrder
+            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
+        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: placeholder),
+                              state: .rendering, createdAt: createdAt, faces: [], displayOrder: order,
+                              clickRefs: clickRefs, styleToken: nil, isVideo: true,
+                              isLivePhoto: isLivePhoto)
+        frames.append(LightTableFrame(item))
+        frames.sort { $0.displayOrder < $1.displayOrder }
+        clampIndex()
+    }
+
+    /// Flip a `.rendering` video frame to `.undecided` once the background worker has produced its obscured render
+    /// (the store is already updated by `setVideoRender`). The frame adopts the obscured POSTER's thumbnail + the
+    /// face set and enters the reviewable negatives strip; its full render + render movie are fetched on demand
+    /// from the pocket. A no-op if the frame is gone (shredded while rendering). @MainActor: mutates `frames`.
+    func applyVideoRender(id: UUID, poster: CGImage, faces: [FaceRecord],
+                          timeline: VideoTrackTimeline? = nil) {
+        guard let i = frames.firstIndex(where: { $0.id == id }) else { return }
+        frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: poster)
+        frames[i].faces = faces
+        frames[i].state = .undecided
+        frames[i].render = nil   // the full render + render movie hydrate on demand from the pocket
+        if let timeline { frames[i].videoTracks = timeline }
+        renderProgress[id] = nil   // X46 — the in-place render bar is done; drop its progress entry
+        renderFrameCounts[id] = nil   // X46 — and its frame-count caption
+        clampIndex()
+    }
+
+    /// Loupe key-photo pick for a Live Photo (#669 / D15). Scrubs the OBSCURED clip — never the original.
+    /// `timeSeconds == nil` restores the default full-res shutter still when one exists. Updates the
+    /// in-memory frame + pocket sidecar; the next develop uses the new key still (movie-res when picked).
+    ///
+    /// Does NOT overwrite the pocket `renderBlob` (full-res obscured shutter / poster) — develop extracts
+    /// a movie-res frame when `keyPhotoTimeSeconds` is set, so restoring the shutter default stays cheap.
+    @discardableResult
+    func setKeyPhoto(id: UUID, timeSeconds: Double?) -> Bool {
+        guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else { return false }
+        do {
+            // Extract BEFORE persisting a movie-res key so we never leave transport on a key index
+            // while the resting still is still the shutter poster (device 2082 AN-T4 B — slider at key,
+            // plate on original until the scrub layer is touched).
+            if let timeSeconds {
+                let still = try Self.keyStillFromRenderMovie(store: store, id: id, at: timeSeconds)
+                try store.setKeyPhoto(id: id, timeSeconds: timeSeconds)
+                frames[i].keyPhotoTimeSeconds = timeSeconds
+                frames[i].keyPhotoIsFullResShutter = false
+                frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: still)
+                frames[i].render = still
+            } else {
+                try store.setKeyPhoto(id: id, timeSeconds: nil)
+                frames[i].keyPhotoTimeSeconds = nil
+                frames[i].keyPhotoIsFullResShutter = true
+                // Restore loupe / strip preview from the preserved full-res render blob.
+                frames[i].render = nil
+                if let poster = try? store.decryptRender(id) {
+                    frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: poster)
+                    frames[i].render = poster
+                }
+            }
+            return true
+        } catch {
+            lastError = "Couldn't set the key photo. Nothing was changed."
+            print("[LightTable] setKeyPhoto failed for \(id): \(error)")
+            return false
+        }
+    }
+
+    /// Show-anyway = A on a video track (#669): editorial whole-clip reveal for develop-to-Photos (stills
+    /// parity). Does NOT assert roster identity — Stream publish re-obscures (Layer-2 consent hard).
+    /// Persists the updated timeline and re-enqueues a re-render from the sealed original when a worker
+    /// is available; otherwise updates the poster faces only (tests / headless).
+    @discardableResult
+    func showAnywayTrack(id: UUID, trackID: UUID, reRender: ((UUID) -> Void)? = nil) -> Bool {
+        guard let i = frames.firstIndex(where: { $0.id == id }),
+              var timeline = frames[i].videoTracks else { return false }
+        timeline = timeline.applyingEditorialReveal(trackID: trackID)
+        do {
+            try store.setVideoTracks(id: id, timeline: timeline)
+            frames[i].videoTracks = timeline
+            // Update poster faces immediately so the loupe reflects the editorial reveal.
+            let faces = timeline.tracks.compactMap { track -> FaceRecord? in
+                guard track.id == trackID || track.editorialReveal == true || track.verdict == .keep else {
+                    return frames[i].faces.first(where: { $0.id == track.id })
+                }
+                let first = track.observations.min(by: { $0.frameIndex < $1.frameIndex })
+                guard let obs = first else { return nil }
+                let editorial = track.editorialReveal == true
+                return FaceRecord(id: track.id, rect: obs.rect, isMatch: !editorial && track.verdict == .keep,
+                                  isHidden: false, source: "detected", shape: "rect",
+                                  name: editorial ? nil : track.personName,
+                                  personID: editorial ? nil : track.personID,
+                                  editorialReveal: editorial ? true : nil,
+                                  // AI4 dev diagnostic: the track's cosine, match-gated like the name/personID,
+                                  // so a reopened video marker shows the score after the name in a dev build.
+                                  similarity: (!editorial && track.verdict == .keep) ? obs.similarity : nil)
+            }
+            // Merge: replace matching track faces, keep others.
+            var byID = Dictionary(uniqueKeysWithValues: frames[i].faces.compactMap { f -> (UUID, FaceRecord)? in
+                guard let id = f.id else { return nil }
+                return (id, f)
+            })
+            for f in faces {
+                if let id = f.id { byID[id] = f }
+            }
+            frames[i].faces = Array(byID.values)
+            reRender?(id)
+            return true
+        } catch {
+            lastError = "Couldn't apply Show anyway on that clip. Nothing was changed."
+            print("[LightTable] showAnywayTrack failed for \(id): \(error)")
+            return false
+        }
+    }
+
+    /// Extract an upright still from the OBSCURED render movie at `timeSeconds` (key-photo scrub).
+    /// MUST run off the main actor — uses `DispatchSemaphore.wait` around async image generation.
+    nonisolated private static func keyStillFromRenderMovie(
+        store: EncryptedPocketStore, id: UUID, at timeSeconds: Double
+    ) throws -> CGImage {
+        let data = try store.decryptRenderVideo(id)
+        // A FRESH path per extraction (`LightTablePlaybackTemp`). The old `key-<id>.mov` was one path per
+        // frame, so two concurrent key-still extractions of the same frame shared a file and the first
+        // `defer` below deleted it out from under the second generator — the same collision class as OCD3.
+        let tmp = LightTablePlaybackTemp.url(for: .keyStill, frameID: id, pathExtension: "mov")
+        try data.write(to: tmp, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: tmp))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        let time = CMTime(seconds: timeSeconds, preferredTimescale: 600)
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<CGImage, Error>!
+        generator.generateCGImageAsynchronously(for: time) { image, _, error in
+            if let image { outcome = .success(image) }
+            else { outcome = .failure(error ?? StoreError.codec) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the
+    /// sealed original (privacy / fail-closed). The caller plays it and deletes the temp on dismiss. Throws loud
+    /// if the frame is not a rendered video (no render movie yet) or the decrypt fails.
+    /// Every call returns a DISTINCT path — see `writeRenderMovieTemp`.
+    /// Prefer `renderMovieTempFileURLOffMain` from UI paths — this sync form blocks the calling thread.
+    func renderMovieTempFileURL(for id: UUID) throws -> URL {
+        try Self.writeRenderMovieTemp(store: store, id: id)
+    }
+
+    /// UI path (X38): decrypt the obscured render movie OFF the main actor.
+    func renderMovieTempFileURLOffMain(for id: UUID) async throws -> URL {
+        let store = self.store
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.writeRenderMovieTemp(store: store, id: id)
+        }.value
+    }
+
+    /// Decrypt the OBSCURED render movie onto a temp path that is UNIQUE TO THIS CALL.
+    ///
+    /// It used to be `play-<frame id>.mov` — one path per frame, shared by every decrypt of that frame.
+    /// Two independent readers exist for one frame (the film-strip controller and the loupe controller),
+    /// plus several `syncStripEmbeddedVideo()` triggers that fire in the same beat on open, so whichever
+    /// one tore down first unlinked the file another was playing: OCD3's dead transport, and the same
+    /// symptom again on loupe close. Uniqueness removes the collision at its root — each reader holds its
+    /// own file and owns its own deletion. Orphans left by a crash are reaped by
+    /// `LightTablePlaybackTemp.sweepAtLaunch`; the holder's eager delete stays the primary mechanism.
+    nonisolated private static func writeRenderMovieTemp(store: EncryptedPocketStore, id: UUID) throws -> URL {
+        let data = try store.decryptRenderVideo(id)
+        let url = LightTablePlaybackTemp.url(for: .play, frameID: id, pathExtension: "mov")
+        try FileProtection.writeProtected(data, to: url)
+        return url
+    }
+
+    /// X5 — build paired HEIC + MOV temps from the OBSCURED still + render movie for in-aperture
+    /// `PHLivePhoto` preview. Same pairing spine as develop (`LivePhotoPairing`); NEVER the sealed original.
+    /// Caller must shred both URLs after stop / leave centre / dismiss loupe.
+    /// Prefer `livePhotoPreviewResourceURLsOffMain` from UI — pairing uses semaphore waits that deadlock
+    /// the MainActor when nested inside a MainActor `Task` (X38).
+    func livePhotoPreviewResourceURLs(for id: UUID) throws -> (still: URL, movie: URL) {
+        guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else {
+            throw StoreError.itemNotFound(id)
+        }
+        return try Self.buildLivePhotoPreviewResources(
+            id: id, store: store, keyPhotoTimeSeconds: frames[i].keyPhotoTimeSeconds)
+    }
+
+    /// UI path (X38): pair Live preview temps OFF the main actor.
+    func livePhotoPreviewResourceURLsOffMain(for id: UUID) async throws -> (still: URL, movie: URL) {
+        guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else {
+            throw StoreError.itemNotFound(id)
+        }
+        let keySeconds = frames[i].keyPhotoTimeSeconds
+        let store = self.store
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.buildLivePhotoPreviewResources(
+                id: id, store: store, keyPhotoTimeSeconds: keySeconds)
+        }.value
+    }
+
+    nonisolated private static func buildLivePhotoPreviewResources(
+        id: UUID,
+        store: EncryptedPocketStore,
+        keyPhotoTimeSeconds: Double?
+    ) throws -> (still: URL, movie: URL) {
+        let movieData = try store.decryptRenderVideo(id)
+        // A FRESH set of paths per call (`LightTablePlaybackTemp`). The old `live-prev-<id>.*` were one
+        // set per frame, and the strip aperture and the loupe aperture prepare the same frame
+        // independently — so whichever tore down first shredded the pair the other was previewing. Same
+        // collision as the render-movie play path; same fix.
+        let rawMovie = LightTablePlaybackTemp.url(for: .livePairSource, frameID: id, pathExtension: "mov")
+        let pairedStill = LightTablePlaybackTemp.url(for: .livePair, frameID: id, pathExtension: "heic")
+        let pairedMovie = LightTablePlaybackTemp.url(for: .livePair, frameID: id, pathExtension: "mov")
+        // Obscured preview temps still carry clear-ish media — same NSFileProtectionComplete +
+        // backup-exclusion posture as pocket / Stream receive temps (ADR-0005).
+        try FileProtection.writeProtected(movieData, to: rawMovie)
+        defer { try? FileManager.default.removeItem(at: rawMovie) }
+
+        let contentId = UUID().uuidString
+        let keyTime: CMTime
+        let stillImage: CGImage
+        if let seconds = keyPhotoTimeSeconds {
+            keyTime = CMTime(seconds: seconds, preferredTimescale: 600)
+            stillImage = try keyStillFromRenderMovie(store: store, id: id, at: seconds)
+        } else {
+            keyTime = .zero
+            stillImage = try store.decryptRender(id)
+        }
+        try LivePhotoPairing.writePairedStill(stillImage, contentIdentifier: contentId, to: pairedStill)
+        try LivePhotoPairing.writePairedMovie(from: rawMovie, contentIdentifier: contentId,
+                                              keyPhotoTime: keyTime, to: pairedMovie)
+        try assertPreviewTempProtection(pairedStill)
+        try assertPreviewTempProtection(pairedMovie)
+        return (pairedStill, pairedMovie)
+    }
+
+    /// Pairing helpers write via ImageIO / AVAssetWriter (no `.completeFileProtection` option), so
+    /// re-assert the pocket posture after they land. Fail-loud if attributes cannot be set.
+    nonisolated private static func assertPreviewTempProtection(_ url: URL) throws {
+        try FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.complete],
+            ofItemAtPath: url.path)
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutable.setResourceValues(values)
     }
 
     // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
@@ -296,16 +931,33 @@ final class LightTableSession: ObservableObject {
         pendingShred.remove(id)
         try store.shred(id)
         frames.removeAll { $0.id == id }
+        editHistory.drop(photoID: id)
         clampIndex()
     }
 
     /// Develop: print the grease-penciled keepers to Apple Photos (the store's commit).
     /// Keepers leave the table (originals shredded); undecided frames stay.
-    func develop(using saver: PhotoSaving) async throws {
-        try await store.commit(using: saver)
+    /// Burn collapses each developed item's edit history (ADR-0035) — the store shreds the sidecar,
+    /// so we only drop the in-memory maps here.
+    ///
+    /// VIDEO / LIVE PHOTO (video/Live-Photo spine + #669): a stamped Live Photo develops via
+    /// `livePhotoSaver` (obscured still + paired movie); a stamped plain video via `videoSaver`
+    /// (obscured render movie only — never the sealed original). Savers default from the still saver
+    /// when it conforms (`PhotoLibrarySaver` does both). Missing savers fail loud in the store.
+    func develop(using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                 livePhotoSaver: LivePhotoSaving? = nil) async throws {
+        let burned = frames.filter { $0.state == .stamped }.map(\.id)
+        // Resolve the signed-in account's email HERE (the leak-boundary caller) so the store stays Backend-free;
+        // it becomes the developed photos' accountability stamp (ADR-0025).
+        let email = await photographerEmail()
+        try await store.commit(using: saver,
+                               videoSaver: videoSaver ?? (saver as? VideoSaving),
+                               livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving),
+                               photographerEmail: email)
         // Commit develops the stamped frames and shreds their originals; undecided frames stay — so
         // dropping the stamped frames from `frames` mirrors the store without a full reload.
         frames.removeAll { $0.state == .stamped }
+        for id in burned { editHistory.drop(photoID: id) }
         clampIndex()
     }
 
@@ -313,9 +965,18 @@ final class LightTableSession: ObservableObject {
     /// of the old develop-to-Photos action). Unlike `develop`, the frame STAYS on the table (you may also
     /// Publish it into a Click). Returns true on a successful save, false on any failure (fail-loud via the
     /// returned bool; the caller surfaces the loud caption). The provenance stamp is written on-device.
-    func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving) async -> Bool {
+    /// Edit history is NOT cleared here — the encrypted original remains, so further pre-shred undo is
+    /// still honest. History collapses on `develop` (stamped commit + shred) and on discard shred.
+    func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                        livePhotoSaver: LivePhotoSaving? = nil) async -> Bool {
         do {
-            try await store.saveOneToPhotos(id, using: saver)
+            // Resolve the signed-in account's email at this leak-boundary caller for the accountability stamp
+            // (ADR-0025); the store forwards it onto the provenance stamp without ever persisting it.
+            let email = await photographerEmail()
+            try await store.saveOneToPhotos(id, using: saver,
+                                            videoSaver: videoSaver ?? (saver as? VideoSaving),
+                                            livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving),
+                                            photographerEmail: email)
             return true
         } catch {
             lastError = "Couldn't save that photo to My Photos. Nothing was written."
@@ -341,15 +1002,960 @@ final class LightTableSession: ObservableObject {
     /// strip plate reflects the fix even when dehydrated) and the hydrated full render only if the frame is
     /// currently in-window (wave-lazy-render). A face-fix is always performed on the inspected frame, which is
     /// in-window, so the full render is normally patched too.
-    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace]) throws {
-        let records = faces.map(FaceBridge.record)
-        try store.update(id, render: render, faces: records)
+    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace], styleToken: String? = nil,
+                      dof: Bool? = nil, dofTier: String? = nil) throws {
+        // DURABLE IDENTITY (build-1518 lens ledger fix): a face-set rewrite must never silently drop a
+        // recognised face's `personID`. Inherit the id a previous record for the SAME face carried (exact
+        // identity continuation only), then fill any still-missing ids from the roster — the same two
+        // fail-closed passes `load()` runs, so a persisted photo can only ever gain known identity here,
+        // never lose it. A re-blurred face (`setHidden` cleared `isMatch`) is untouched by both passes.
+        let previous = frames.first(where: { $0.id == id })?.faces ?? []
+        let merged = FaceIdentityHydration.mergingLastKnownGoodIdentity(into: faces.map(FaceBridge.record),
+                                                                        from: previous)
+        let records = FaceIdentityHydration.hydrated(merged, roster: rosterMembersProvider()).faces
+        // Resolve the style token ONCE, then use that SAME value for both the store write and the in-memory patch
+        // below. It must not be re-derived down there: `setStyleOverride` calls us BEFORE it commits
+        // `styleOverrides[id]`, so a second `effectiveStyle(for:)` would read the PREVIOUS style and rebuild the
+        // very disk/memory skew this resolves (#837).
+        let persistedStyleToken = styleToken ?? effectiveStyle(for: id).token
+        try store.update(id, render: render, faces: records,
+                         styleToken: persistedStyleToken,
+                         dof: dof, dofTier: dofTier)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
             frames[i].faces = records
+            // The token the store just recorded, mirrored onto the mounted frame — the frame is what the provenance
+            // pill reads (`ProvenanceOverlaySummary` -> `frame.styleToken ?? legacyStyleToken`), so leaving it stale
+            // rendered "(legacy)" over a photo whose disk record already held the real token, until a relaunch
+            // reloaded it (#837). Display-only: the BAKED stamp reads the disk record via `ProvenanceStamp
+            // .from(record:)` and was never wrong.
+            frames[i].styleToken = persistedStyleToken
+            if let dof { frames[i].dofApplied = dof }
             // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
             // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
             if frames[i].render != nil { frames[i].render = render }
+        }
+        // Reconcile the per-photo removal set from the persisted faces — the SINGLE place removedPhotos is kept
+        // true, whatever path erased (or un-erased) a stranger (the loupe editor's persist-on-close, the
+        // session's `removeStranger`). Removal rides the per-face `isRemoved` flag, so this derives it.
+        if records.contains(where: { $0.isRemoved == true }) { removedPhotos.insert(id) } else { removedPhotos.remove(id) }
+    }
+
+    // MARK: - Per-photo edit undo stack (ADR-0035 Phase 2)
+
+    /// Stack depth for the centred / inspected photo — drives the pill Undo badge. 0 => hidden.
+    func editUndoDepth(for photoID: UUID) -> Int { editHistory.depth(for: photoID) }
+
+    /// Whether photo-level edit Undo is available for this photo (distinct from shred-undo).
+    func isEditUndoAvailable(for photoID: UUID) -> Bool { editHistory.isUndoAvailable(for: photoID) }
+
+    private func persistEditOps(_ photoID: UUID, _ ops: [EditOp]) throws {
+        try store.updateEditOps(photoID, editOps: ops)
+        if let i = frames.firstIndex(where: { $0.id == photoID }) {
+            frames[i].editOps = ops
+        }
+    }
+
+    /// Record one Applied edit after a successful persist. Failures here surface `lastError` but do not
+    /// roll back the already-persisted render (the pixels are correct; only history is incomplete — loud).
+    private func recordAppliedEdit(_ op: EditOp, for photoID: UUID, checkpointRender: CGImage? = nil) {
+        do {
+            try editHistory.append(op, for: photoID, checkpointRender: checkpointRender,
+                                   persist: persistEditOps)
+        } catch {
+            lastError = "Couldn't save the undo history for that edit. The change itself is kept."
+            print("[LightTable] edit-history append failed for \(photoID): \(error).")
+        }
+    }
+
+    /// Loupe-owned removal commit (ADR-0035): push a Removal op + pre-op checkpoint. Called after the
+    /// loupe has already persisted the erased render via `applyFaceFix`.
+    func recordLoupeRemoval(faceID: UUID, on photoID: UUID, checkpointRender: CGImage?) {
+        recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: photoID,
+                          checkpointRender: checkpointRender)
+        removalUndoPayload = nil
+    }
+
+    /// Clear op-list + checkpoints for one photo and persist the empty list (burn while the sidecar still exists).
+    private func burnEditHistory(for photoID: UUID) throws {
+        try editHistory.burn(photoID: photoID, persist: persistEditOps)
+    }
+
+    /// Photo-level Undo: restore the prior picture, then truncate the stack. Fail-closed: if the
+    /// inverse re-derive / persist fails, the op-list and checkpoint stay intact (nothing was changed).
+    @discardableResult
+    func undoEdit(on photoID: UUID) -> Bool {
+        guard let peeked = editHistory.peekUndo(for: photoID) else { return false }
+        // Retire the removal 10s countdown as the take-back path: stack undo is the authority now.
+        removalFlow.clearUndo()
+        removalUndoPayload = nil
+        let ok = applyInverse(of: peeked.op, on: photoID, checkpoint: peeked.checkpoint)
+        guard ok else { return false }
+        do {
+            _ = try editHistory.commitUndo(photoID: photoID, persist: persistEditOps)
+            Haptics.tap()
+            return true
+        } catch {
+            // Pixels were restored but the truncated list failed to persist — loud. The in-memory
+            // stack still holds the op until a later successful commit; next undo would re-apply.
+            lastError = "Couldn't save the undo history. The picture was restored."
+            print("[LightTable] edit-undo persist failed for \(photoID): \(error).")
+            return true
+        }
+    }
+
+    /// Re-derive the picture as it stood before `op` was Applied. Removal uses the pre-op checkpoint when
+    /// present; otherwise re-renders from the encrypted original with the face un-removed.
+    private func applyInverse(of op: EditOp, on photoID: UUID, checkpoint: CGImage?) -> Bool {
+        switch op {
+        case .doF(_, let enabled):
+            // Undo flips DoF back. Use the internal path WITHOUT recording a new stack op.
+            return setDepthOfField(!enabled, for: photoID, recordHistory: false)
+        case .focusStroke(_, _, let previous), .blurStroke(_, _, let previous):
+            return restoreDoFBrush(previous, for: photoID)
+        case .style(_, _, let previousStyleToken):
+            let previous = previousStyleToken.flatMap(ObscureStyle.init(token:))
+            return setStyleOverride(previous, for: photoID, recordHistory: false)
+        case .removal(_, let faceID):
+            return undoRemoval(faceID: faceID, on: photoID, checkpoint: checkpoint)
+        case .lensTweak:
+            // Phase 2 does not yet emit lens tweaks; a restored legacy op is a no-op (loud).
+            lastError = "That edit can't be undone yet."
+            return false
+        }
+    }
+
+    private func restoreDoFBrush(_ brush: PersonBrushMask?, for photoID: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == photoID }) else { return false }
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't undo that edit. Nothing was changed."
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        let previousBrush = dofBrush[photoID]
+        if let brush {
+            dofBrush[photoID] = brush
+        } else {
+            dofBrush.removeValue(forKey: photoID)
+        }
+        let dofOn = isDepthOfField(photoID) || brush != nil
+        let depth = dofOn ? (try? store.decryptDepthMap(photoID)) : nil
+        guard let outcome = rerender(original: original, faces: faces,
+                                     style: effectiveStyle(for: photoID), dof: dofOn,
+                                     brush: brush, depthMap: depth) else {
+            dofBrush[photoID] = previousBrush
+            lastError = "Couldn't undo that edit. Nothing was changed."
+            return false
+        }
+        do {
+            try applyFaceFix(id: photoID, render: outcome.image, faces: faces, dof: dofOn,
+                             dofTier: dofOn ? outcome.dofTier : nil)
+            if dofOn { dofPhotos.insert(photoID) }
+            return true
+        } catch {
+            dofBrush[photoID] = previousBrush
+            lastError = "Couldn't undo that edit. Nothing was changed."
+            return false
+        }
+    }
+
+    private func undoRemoval(faceID: UUID, on photoID: UUID, checkpoint: CGImage?) -> Bool {
+        // Instant path: restore the pre-removal checkpoint when still in memory.
+        if let cached = checkpoint {
+            var faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+            if let i = faces.firstIndex(where: { $0.id == faceID }) {
+                faces[i].isRemoved = false
+                faces[i].isHidden = true
+                faces[i].isMatch = false
+            } else {
+                faces.removeAll { $0.id == faceID }
+            }
+            do {
+                try applyFaceFix(id: photoID, render: cached, faces: faces)
+                return true
+            } catch {
+                lastError = "Couldn't undo that removal. Nothing was changed."
+                return false
+            }
+        }
+        // Cold-launch / evicted checkpoint: re-derive from the encrypted original (correct, slower).
+        guard frames.contains(where: { $0.id == photoID }) else { return false }
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            return false
+        }
+        var faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        if let i = faces.firstIndex(where: { $0.id == faceID }) {
+            faces[i].isRemoved = false
+            faces[i].isHidden = true
+            faces[i].isMatch = false
+        } else {
+            faces.removeAll { $0.id == faceID }
+        }
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: photoID), for: photoID) else {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            return false
+        }
+        do {
+            try applyFaceFix(id: photoID, render: render, faces: faces)
+            return true
+        } catch {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            return false
+        }
+    }
+
+    // MARK: - Per-photo obscure style (Obscure Styles v2, spec section 5 layer 4)
+
+    /// The style THIS photo renders in: its pinned per-photo style if set, else the app default.
+    func effectiveStyle(for id: UUID) -> ObscureStyle {
+        styleOverrides[id] ?? AppSettings.storedObscureStyle(defaults: settingsDefaults)
+    }
+
+    // MARK: - Per-photo depth-of-field option (Obscure Styles spec section 4.1)
+
+    /// Whether this photo currently renders with the fake depth-of-field option.
+    func isDepthOfField(_ id: UUID) -> Bool { dofPhotos.contains(id) }
+
+    /// THE ONE RENDER ROUTER every Light Table edit path uses (style override, manual mask, blur
+    /// toggle, identify — and the loupe editor via this internal entry): routes through the DoF
+    /// renderer when the photo's depth-of-field option is ON, else the plain obscurer — so a face
+    /// edit or restyle can never silently drop (or gain) the lens look. nil = fail-closed: the
+    /// caller changes and persists NOTHING.
+    ///
+    /// SYNCHRONOUS entry — fine for cheap restyles / DoF toggles. The LaMa erase path MUST use
+    /// `rerenderOffMain` so the main actor stays free to paint the "Removing…" spinner (build 1568 F2).
+    /// Decrypts Mode A capture-depth when DoF is on (fail closed to segmentation if absent/bad).
+    func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
+                  for id: UUID, traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil) -> CGImage? {
+        let depth = isDepthOfField(id) ? (try? store.decryptDepthMap(id)) : nil
+        return rerender(original: original, faces: faces, style: style,
+                        dof: isDepthOfField(id), brush: dofBrush[id],
+                        traceErase: traceErase, depthMap: depth)?.image
+    }
+
+    /// Internal sync entry with an explicit DoF flag / brush (used by `setDepthOfField` / `applyDoFBrush`
+    /// before the session's published state has flipped). Same pipeline as the public router.
+    /// Returns the image and (when DoF) the quality tier that burned for provenance `dofTier`.
+    private func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
+                          dof: Bool, brush: PersonBrushMask? = nil,
+                          traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil,
+                          depthMap: CaptureDepthMap? = nil) -> (image: CGImage, dofTier: String?)? {
+        Self.renderPipeline(original: original, faces: faces, style: style,
+                            dof: dof, brush: brush, traceErase: traceErase, depthMap: depthMap,
+                            remover: remover, obscurer: obscurer, dofRenderer: dofRenderer)
+    }
+
+    /// OFF-MAIN twin of `rerender` (build 1568 F2). Runs the heavy CoreImage / LaMa erase + composite +
+    /// obscure on a background executor so SwiftUI can paint `removalFlow.isRemoving` before the work
+    /// blocks. Hop back to MainActor only to publish / persist. Same fail-closed contract: nil = refuse,
+    /// nothing persisted.
+    func rerenderOffMain(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
+                         for id: UUID, traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil) async -> CGImage? {
+        let dof = isDepthOfField(id)
+        let brush = dofBrush[id]
+        let depth = dof ? (try? store.decryptDepthMap(id)) : nil
+        let remover = self.remover
+        let obscurer = self.obscurer
+        let dofRenderer = self.dofRenderer
+        return await Task.detached(priority: .userInitiated) {
+            Self.renderPipeline(original: original, faces: faces, style: style,
+                                dof: dof, brush: brush, traceErase: traceErase, depthMap: depth,
+                                remover: remover, obscurer: obscurer, dofRenderer: dofRenderer)?.image
+        }.value
+    }
+
+    /// THE SHARED RENDER PIPELINE both the sync and off-main entries funnel through. Pure over its
+    /// injected collaborators — no session / MainActor state — so `Task.detached` can run it safely.
+    /// When DoF is on, `dofTier` is `"depth"` or `"seg"` for provenance; otherwise nil.
+    nonisolated private static func renderPipeline(
+        original: CGImage, faces: [ReviewFace], style: ObscureStyle,
+        dof: Bool, brush: PersonBrushMask?,
+        traceErase: (mask: CIImage, keptUnion: CIImage?)?,
+        depthMap: CaptureDepthMap?,
+        remover: any PersonRemoving, obscurer: any ImageObscuring,
+        dofRenderer: any DepthOfFieldRendering
+    ) -> (image: CGImage, dofTier: String?)? {
+        // 1. REMOVAL (spec section 4.2): erase each removed stranger from the base FIRST, inpainting from the
+        //    immutable original. Fail-closed: a removal that can no longer be honoured (segmentation now fails,
+        //    too entangled, the model is gone) returns nil so the caller keeps the PRIOR render — an erased
+        //    stranger must NEVER silently reappear un-removed. Composes with DoF + style below on the erased base.
+        var base = original
+        let removed = faces.filter { $0.isRemoved }
+        if !removed.isEmpty {
+            let keptRects = faces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
+            for face in removed {
+                switch remover.remove(targetFaceRect: face.rect, keptFaceRects: keptRects, from: base) {
+                case .removed(let img): base = img
+                case .refused:          return nil
+                }
+            }
+        }
+        // 1b. BRUSH-TRACED removal (person-removal v2, spec section 4.2): a person the detector MISSED, traced
+        //     from a brushed ROI into a whole-body mask, erased through the mask entry (strict entanglement).
+        //     Same fail-closed contract — a refusal aborts the whole render so nothing under-obscures. This is
+        //     the FIRST erase of a traced person; the persisted synthesized removal face re-derives it (via the
+        //     face-box path above) on a later restyle.
+        if let traceErase {
+            switch remover.remove(targetMask: traceErase.mask, keptUnionMask: traceErase.keptUnion, from: base) {
+            case .removed(let img): base = img
+            case .refused:          return nil
+            }
+        }
+        // 2. The REMAINING faces (removed strangers dropped — they are gone, neither kept nor obscured): DoF or
+        //    plain obscure over the erased base. An empty hidden set returns the erased base unchanged.
+        let remaining = faces.filter { !$0.isRemoved }
+        if dof {
+            // AUTO-FIRST-THEN-BRUSH (spec section 4.1): with no brush engaged, keep every recognised person
+            // sharp (auto). Once the user has brushed, keep ONLY the recognised people the brush resolves and
+            // DROP the unbrushed recognised ones so they MELT into the bokeh as background (fail-closed
+            // default-melt — coverage never shrinks below the safe default). Strangers stay in the set as
+            // hidden faces so the renderer's conditional stranger-obscure still runs; a stranger is NEVER
+            // keepable, so the brush can never make one sharp. An empty brush (no dab landed) is treated as
+            // auto so a stray tap can't blank the frame.
+            let dofFaces: [ReviewFace]
+            // ADR-0039 two-way Refine: strangers the SHARPEN brush touched keep their BODY sharp while their
+            // face stays obscured. Resolved from the brush at render time (state rides in the DoF brush /
+            // edit-op history — not separately persisted, per the deferred-persistence scope), so it re-derives
+            // over the encrypted original on every re-render.
+            var faceOnlyStrangerRects: [CGRect] = []
+            if let brush, !brush.isEmpty {
+                let candidates = remaining.filter { !$0.isRemoved }.map {
+                    PersonBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: !$0.isHidden)
+                }
+                let resolution = PersonBrushResolver.resolve(
+                    brush: brush, candidates: candidates,
+                    imageSize: CGSize(width: base.width, height: base.height))
+                dofFaces = remaining.filter { $0.isHidden || resolution.keptFaceIDs.contains($0.id) }
+                // The refined strangers stay in `dofFaces` as HIDDEN faces (head knocked out + obscured); their
+                // rects ALSO go to the renderer's body-trace set so only the body returns sharp.
+                faceOnlyStrangerRects = remaining
+                    .filter { resolution.refinedToFaceOnlyIDs.contains($0.id) }
+                    .map(\.rect)
+            } else {
+                dofFaces = remaining
+            }
+            guard let outcome = dofRenderer.render(original: base, faces: dofFaces.map(FaceBridge.record),
+                                                   style: style, quality: .develop, depthMap: depthMap,
+                                                   faceOnlyStrangerRects: faceOnlyStrangerRects) else {
+                return nil
+            }
+            return (outcome.image, outcome.tier.rawValue)
+        }
+        let hiddenRects = remaining.filter { $0.isHidden }.map(\.rect)
+        guard let image = obscurer.obscure(base, blurring: hiddenRects, style: style, quality: .develop) else {
+            return nil
+        }
+        return (image, nil)
+    }
+
+    /// Turn the fake depth-of-field OPTION on/off for ONE photo (spec section 4.1): decrypt the
+    /// original, re-render (DoF renderer on; plain obscurer off) with the SAME face set, persist
+    /// render + flag, and pin the set. A deliberate per-photo act — never a default, never
+    /// cascaded (spec section 2). Lossless up to the leak boundary: the encrypted original is
+    /// untouched, so the option flips freely pre-develop; develop locks it. FAIL-CLOSED end to
+    /// end: any failure changes + persists NOTHING and surfaces `lastError` — in particular a
+    /// photo the instance segmenter cannot resolve simply REFUSES the option; it never ships an
+    /// under-blurred or leaky render. Returns true on a successful persist (or a same-state no-op).
+    @discardableResult
+    func setDepthOfField(_ on: Bool, for id: UUID) -> Bool {
+        setDepthOfField(on, for: id, recordHistory: true)
+    }
+
+    /// Internal DoF toggle. `recordHistory:false` is used by photo-level Undo so inverting a DoF op
+    /// does not push a new stack entry.
+    @discardableResult
+    func setDepthOfField(_ on: Bool, for id: UUID, recordHistory: Bool) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        guard on != isDepthOfField(id) else { return true }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't re-render that photo. Nothing was changed."
+            print("[LightTable] dof: could not decrypt original for \(id): \(error). No change.")
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        let depth = on ? (try? store.decryptDepthMap(id)) : nil
+        guard let outcome = rerender(original: original, faces: faces,
+                                     style: effectiveStyle(for: id), dof: on,
+                                     depthMap: depth) else {
+            lastError = on ? "Depth of field isn't available for this photo."
+                           : "Couldn't re-render that photo. Nothing was changed."
+            print("[LightTable] dof: re-render failed for \(id) (on=\(on)). No change (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: outcome.image, faces: faces, dof: on,
+                             dofTier: on ? outcome.dofTier : nil)
+            if on {
+                dofPhotos.insert(id)
+            } else {
+                dofPhotos.remove(id)
+                // Turning DoF off drops any brush correction — it only means anything while DoF is on.
+                dofBrush.removeValue(forKey: id)
+            }
+            if recordHistory {
+                recordAppliedEdit(.doF(id: UUID(), enabled: on), for: id)
+            }
+            return true
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+            print("[LightTable] dof: persist failed for \(id): \(error). No change persisted.")
+            return false
+        }
+    }
+
+    // MARK: - Mutually-exclusive edit modes (redesign 2026-07-08 — item 2)
+
+    // Depth of field and person-Remove are the two per-photo edit MODES, and they are MUTUALLY EXCLUSIVE: you
+    // are never in both. Each opens its own contextual sub-menu under the pill (mirroring the Styles rack), each
+    // holding the shared touch-up brush as a menu button. Entering one cleanly tears the OTHER down — its mode,
+    // its armed brush, and (for Remove) its guarded flow — so a stale brush/sub-menu from the other mode can never
+    // linger. Styles is orthogonal and untouched here. These are the ONE place the switch is enforced, so the
+    // view's pill buttons are thin calls and the exclusivity is unit-tested with no SwiftUI host.
+
+    /// Whether the DEPTH-OF-FIELD edit mode is active for `id` — i.e. the photo carries the DoF option, which is
+    /// also what surfaces its sub-menu. A thin alias over `isDepthOfField` so the view reads "mode" not "option".
+    func isDepthOfFieldMode(_ id: UUID) -> Bool { isDepthOfField(id) }
+
+    /// Apply Focus (X25) — first DoF commit. Disarms Remove UI only; keeps applied removals (X27 coexistence).
+    @discardableResult
+    func applyFocus(for id: UUID) -> Bool {
+        chromeTargetPhotoID = id
+        discardPendingFocusRefinements(for: id)
+        dofBrushMode = false
+        if removeMode || removeBrushMode {
+            deactivateRemoveMode()
+        }
+        guard !isDepthOfField(id) else { return true }
+        return setDepthOfField(true, for: id, recordHistory: true)
+    }
+
+    /// Toggle Refine focus brush (X25). Arming alone never pushes undo.
+    func toggleDoFBrushMode() {
+        if dofBrushMode {
+            discardPendingFocusRefinements(for: chromeTargetPhotoID)
+            dofBrushMode = false
+        } else {
+            guard let id = chromeTargetPhotoID, isDepthOfField(id) else { return }
+            if removeMode || removeBrushMode {
+                discardPendingRemoveBrush()
+                deactivateRemoveMode()
+            }
+            focusRefineBaseline[id] = dofBrush[id]
+            pendingFocusRefineIDs.remove(id)
+            dofBrushMode = true
+        }
+    }
+
+    /// Preview-only DoF brush stroke while Refine is armed (X25). Updates render without undo.
+    @discardableResult
+    func previewDoFBrush(_ brush: PersonBrushMask, for id: UUID) -> Bool {
+        guard dofBrushMode, isDepthOfField(id) else { return false }
+        if focusRefineBaseline[id] == nil {
+            focusRefineBaseline[id] = dofBrush[id]
+        }
+        let ok = applyDoFBrush(brush, for: id, recordHistory: false)
+        if ok {
+            pendingFocusRefineIDs.insert(id)
+            focusRefinePending = true
+        }
+        return ok
+    }
+
+    var hasPendingFocusRefinements: Bool {
+        guard let id = chromeTargetPhotoID else { return false }
+        return pendingFocusRefineIDs.contains(id)
+    }
+
+    /// Commit pending Refine strokes as one undo step (X25 Apply refinements).
+    @discardableResult
+    func applyFocusRefinements(for id: UUID) -> Bool {
+        guard pendingFocusRefineIDs.contains(id), let brush = dofBrush[id] else { return false }
+        let previous = focusRefineBaseline[id] ?? nil
+        recordAppliedEdit(.focusStroke(id: UUID(), brush: brush, previous: previous), for: id)
+        pendingFocusRefineIDs.remove(id)
+        focusRefineBaseline.removeValue(forKey: id)
+        focusRefinePending = !(chromeTargetPhotoID.map { pendingFocusRefineIDs.contains($0) } ?? false)
+        return true
+    }
+
+    /// Discard pending Refine preview; restore baseline brush / render (X25 leave without Apply).
+    func discardPendingFocusRefinements(for id: UUID?) {
+        guard let id else { return }
+        guard pendingFocusRefineIDs.contains(id) || focusRefineBaseline[id] != nil else {
+            pendingFocusRefineIDs.remove(id)
+            focusRefineBaseline.removeValue(forKey: id)
+            return
+        }
+        let baseline = focusRefineBaseline[id] ?? nil
+        pendingFocusRefineIDs.remove(id)
+        focusRefineBaseline.removeValue(forKey: id)
+        focusRefinePending = !(chromeTargetPhotoID.map { pendingFocusRefineIDs.contains($0) } ?? false)
+        _ = restoreDoFBrush(baseline, for: id)
+    }
+
+    /// Toggle the DEPTH-OF-FIELD option for `id` (legacy helper / tests). Prefer `applyFocus` from L2.
+    @discardableResult
+    func toggleDepthOfFieldMode(for id: UUID) -> Bool {
+        if isDepthOfField(id) {
+            discardPendingFocusRefinements(for: id)
+            dofBrushMode = false
+            return setDepthOfField(false, for: id)
+        }
+        return applyFocus(for: id)
+    }
+
+    /// Arm Remove-person tap targeting (X27). Does NOT tear applied DoF. No undo.
+    func armRemovePerson() {
+        discardPendingFocusRefinements(for: chromeTargetPhotoID)
+        dofBrushMode = false
+        removeMode = true
+        removeBrushMode = false
+        discardPendingRemoveBrush()
+    }
+
+    /// Disarm Remove-person / erase brush UI without clearing applied removals.
+    func disarmRemovePerson() {
+        discardPendingRemoveBrush()
+        deactivateRemoveMode()
+    }
+
+    /// Toggle erase brush (X27). Preview strokes only until Apply brush.
+    func toggleRemoveBrushMode() {
+        if removeBrushMode {
+            discardPendingRemoveBrush()
+            removeBrushMode = false
+        } else {
+            discardPendingFocusRefinements(for: chromeTargetPhotoID)
+            dofBrushMode = false
+            if !removeMode { removeMode = true }
+            pendingRemoveBrushMask = PersonBrushMask()
+            removeBrushPending = false
+            removeBrushMode = true
+        }
+    }
+
+    /// Accumulate a preview erase stroke (X27). No undo; no confirm yet.
+    func previewRemoveBrushStroke(_ brush: PersonBrushMask) {
+        guard removeMode, removeBrushMode else { return }
+        pendingRemoveBrushMask = brush
+        removeBrushPending = !brush.strokes.isEmpty
+    }
+
+    var hasPendingRemoveBrush: Bool { removeBrushPending }
+
+    /// Hand pending erase brush to the host for the existing resolve/confirm commit path.
+    func takePendingRemoveBrushForCommit() -> PersonBrushMask? {
+        guard removeBrushPending, let mask = pendingRemoveBrushMask, !mask.strokes.isEmpty else { return nil }
+        pendingRemoveBrushMask = nil
+        removeBrushPending = false
+        return mask
+    }
+
+    func discardPendingRemoveBrush() {
+        pendingRemoveBrushMask = nil
+        removeBrushPending = false
+    }
+
+    /// Toggle REMOVE edit mode. Arming does NOT tear applied DoF (X27 sequential applied effects).
+    func toggleRemoveMode(currentPhotoID: UUID?) {
+        chromeTargetPhotoID = currentPhotoID
+        if removeMode {
+            disarmRemovePerson()
+        } else {
+            armRemovePerson()
+        }
+    }
+
+    /// Fully leave Remove mode: clear the mode flag, the armed brush, the transient rejection notice, and the
+    /// guarded flow (any pending confirm / undo window). Shared by the mode switch + the toggle-off path.
+    private func deactivateRemoveMode() {
+        removeMode = false
+        removeBrushMode = false
+        removalRejectionNotice = nil
+        stripPendingRemoval = nil
+        removalUndoPayload = nil
+        removalFlow.reset()
+    }
+
+    // MARK: - Depth-of-field "auto-first-then-brush" refine (Obscure Styles spec section 4.1)
+
+    /// The recognised, keepable faces on a photo — the ones auto keeps sharp and the brush corrects
+    /// (`!isHidden && !isRemoved`). The overlay seeds a dab over each so brush mode starts as a correction
+    /// of auto, not a blank slate. A stranger (hidden) is deliberately absent — never keepable.
+    func recognisedKeepableFaces(for id: UUID) -> [ReviewFace] {
+        (frames.first(where: { $0.id == id })?.faces ?? [])
+            .map(FaceBridge.face)
+            .filter { !$0.isHidden && !$0.isRemoved }
+    }
+
+    /// Build resolver candidates from the working faces: recognised = `!isHidden && !isRemoved`. An
+    /// already-removed face is not a candidate (it is gone). A hidden face is a stranger candidate so the
+    /// resolver can REJECT a stroke that crosses it (never keeping it) and surface the gentle notice.
+    private func brushCandidates(from faces: [ReviewFace]) -> [PersonBrushResolver.Candidate] {
+        faces.filter { !$0.isRemoved }.map {
+            PersonBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: !$0.isHidden)
+        }
+    }
+
+    /// The auto-kept brush seed for a photo (a dab over each recognised face), so the brush overlay opens
+    /// ALREADY covering the recognised people — the user corrects auto rather than starting from scratch
+    /// (spec section 4.1). Needs the image size; the caller passes the decrypted original's size, or the
+    /// frame's stored render size as a fallback.
+    func seedDoFBrush(for id: UUID, imageSize: CGSize) -> PersonBrushMask {
+        PersonBrushResolver.seed(recognisedFaces:
+            recognisedKeepableFaces(for: id).map {
+                PersonBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: true)
+            }, imageSize: imageSize)
+    }
+
+    /// APPLY a brush correction to a photo's depth-of-field keep-set: resolve the brush against the faces,
+    /// pin the brush (so every later edit re-renders through it), re-render keeping ONLY the resolved
+    /// recognised people (everything else melts), and persist. DoF is turned ON if it wasn't (the brush is
+    /// meaningless without it). FAIL-CLOSED end to end: a decrypt / render / persist failure changes and
+    /// persists NOTHING and surfaces `lastError`; a brush that keeps NOBODY refuses (the option needs a
+    /// sharp subject). A stranger the brush crossed is REJECTED — never kept — and the gentle notice fires.
+    /// Returns true on a successful persist. Positive segmentation is judged on device; this logic is
+    /// unit-tested with an injected renderer.
+    @discardableResult
+    func applyDoFBrush(_ brush: PersonBrushMask, for id: UUID) -> Bool {
+        applyDoFBrush(brush, for: id, recordHistory: true)
+    }
+
+    /// Internal DoF brush apply. `recordHistory:false` is used for X25 Refine preview strokes.
+    @discardableResult
+    func applyDoFBrush(_ brush: PersonBrushMask, for id: UUID, recordHistory: Bool) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't re-render that photo. Nothing was changed."
+            print("[LightTable] dof-brush: could not decrypt original for \(id): \(error). No change.")
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        let imageSize = CGSize(width: original.width, height: original.height)
+
+        // Resolve up front so we can surface the stranger-guard notice and enforce the fail-closed
+        // "keeps nobody" refusal BEFORE touching the render.
+        let resolution = PersonBrushResolver.resolve(
+            brush: brush, candidates: brushCandidates(from: faces.filter { !$0.isRemoved }),
+            imageSize: imageSize)
+        if resolution.didRefineStranger {
+            // ADR-0039: sharpening a stranger no longer REFUSES — it narrows their extent to face-only. Honest
+            // about what happened and what did not: the body returns, the face stays obscured (never a reveal).
+            dofBrushRejectionNotice = "Their body's back — the face stays blurred."
+        }
+        guard !resolution.keepsNobody else {
+            lastError = "Brush over the people you want to keep sharp."
+            dofBrushRejectionNotice = "Brush over the people you want to keep sharp."
+            print("[LightTable] dof-brush: brush kept nobody for \(id). No change (fail-closed).")
+            return false
+        }
+
+        // Pin the brush so `rerender` keeps exactly this set, then render + persist through the ONE router.
+        let previousBrush = dofBrush[id]
+        dofBrush[id] = brush
+        let depth = try? store.decryptDepthMap(id)
+        guard let outcome = rerender(original: original, faces: faces,
+                                     style: effectiveStyle(for: id), dof: true, brush: brush,
+                                     depthMap: depth) else {
+            dofBrush[id] = previousBrush   // roll back the pin — nothing was persisted (fail-closed)
+            lastError = "Depth of field isn't available for this photo."
+            print("[LightTable] dof-brush: re-render failed for \(id). No change (fail-closed).")
+            return false
+        }
+        let render = outcome.image
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces, dof: true,
+                             dofTier: outcome.dofTier)
+            dofPhotos.insert(id)
+            if recordHistory {
+                recordAppliedEdit(
+                    .focusStroke(id: UUID(), brush: brush, previous: previousBrush),
+                    for: id)
+            }
+            return true
+        } catch {
+            dofBrush[id] = previousBrush
+            lastError = "Couldn't save that change. Nothing was changed."
+            print("[LightTable] dof-brush: persist failed for \(id): \(error). No change persisted.")
+            return false
+        }
+    }
+
+    /// The brush fingerprint folded into the centre-plate / destination-lens render keys, so a brush
+    /// correction invalidates the cached render EXPLICITLY (the same covenant `dofApplied` follows). 0
+    /// when no brush is engaged for the photo — the identity is then unperturbed.
+    func dofBrushFingerprint(for id: UUID) -> Int { dofBrush[id]?.fingerprint ?? 0 }
+
+    // MARK: - Per-photo removal option (Obscure Styles spec section 4.2)
+
+    /// Whether this photo currently carries at least one erased stranger.
+    func isRemoved(_ id: UUID) -> Bool { removedPhotos.contains(id) }
+
+    /// The strangers on this photo that the removal tool may highlight for the legacy tap path — the hidden,
+    /// not-yet-removed faces. (Brush-to-trace also targets recognised people via named confirm — build 1568 F3;
+    /// those are not in this highlight set.) An already-erased stranger is gone. The tool-mode UI draws a
+    /// highlight over each of these and routes a tap to `removeStranger(faceRect:on:)`.
+    func removableStrangers(for id: UUID) -> [ReviewFace] {
+        (frames.first(where: { $0.id == id })?.faces ?? [])
+            .map(FaceBridge.face)
+            .filter { $0.isHidden && !$0.isRemoved }
+    }
+
+    // MARK: - Brush-to-trace removal targeting (person-removal v2, spec section 4.2)
+
+    /// The candidate faces a "brush to remove" stroke resolves against (`RemovalBrushResolver`): recognised =
+    /// `!isHidden && !isRemoved` (named-confirm path — build 1568 F3), strangers = hidden + not-yet-removed. An
+    /// already-removed face is gone (not a candidate). Built from a working face set so the loupe can pass its
+    /// live edit copy; the frame's persisted faces are the default.
+    func removalCandidates(from faces: [ReviewFace]) -> [RemovalBrushResolver.Candidate] {
+        faces.filter { !$0.isRemoved }.map {
+            RemovalBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: !$0.isHidden)
+        }
+    }
+
+    /// Trace a brushed region into a whole-body removal target (spec section 4.2) — scopes person segmentation to
+    /// the brushed ROI, snapping to the silhouette when confident else the smoothed brush region. nil (fail-
+    /// closed) when nothing traceable is under the brush. DEVICE-TRUTH: real segmentation needs the iPhone.
+    func traceRemoval(brush: PersonBrushMask, in image: CGImage) -> TracedRemoval? {
+        removalTracer.trace(brush: brush, in: image)
+    }
+
+    /// The recognised-body union mask the removal entanglement gate protects (spec section 4.2): white over every
+    /// recognised person's instance, so the strict gate refuses a trace that overlaps someone you're keeping. nil
+    /// when nobody recognised is present (nothing to protect). DEVICE-TRUTH: real segmentation needs the iPhone.
+    func recognisedBodyMask(in image: CGImage, recognisedRects: [CGRect]) -> CIImage? {
+        recognisedRects.isEmpty ? nil : instanceMasker.keptUnionMask(in: image, keptFaceRects: recognisedRects)
+    }
+
+    /// Confirm + erase a filmstrip-resolved pending removal (#676 / build 1571). Stays on the strip — no loupe.
+    /// Runs the heavy LaMa path OFF the main actor (spinner paints). On success arms the shared ~10s undo window
+    /// with a strip-owned snapshot. Fail-closed: entanglement / decrypt / persist refuse with `lastError`.
+    func confirmStripRemoval() async {
+        let pending = stripPendingRemoval
+        stripPendingRemoval = nil
+        lastError = nil
+        guard let pending else { return }
+        await removalFlow.withRemoving {
+            switch pending {
+            case .face(let photoID, let faceID):
+                await eraseFaceOnStrip(faceID: faceID, photoID: photoID)
+            case .trace(let photoID, let brush):
+                await eraseTraceOnStrip(brush: brush, photoID: photoID)
+            }
+        }
+    }
+
+    /// Cancel a filmstrip pending confirm without erasing.
+    func cancelStripRemoval() {
+        stripPendingRemoval = nil
+        removalRejectionNotice = nil
+    }
+
+    /// Restore the last strip (or session-owned) removal from `removalUndoPayload`. Shared by the strip UI and
+    /// the toolbar Undo when the loupe is not holding its own snapshot.
+    func performSessionRemovalUndo() {
+        defer {
+            removalFlow.clearUndo()
+            removalUndoPayload = nil
+        }
+        guard let snap = removalUndoPayload else { return }
+        do {
+            try applyFaceFix(id: snap.photoID, render: snap.render, faces: snap.faces)
+            Haptics.tap()
+        } catch {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            print("[LightTable] strip removal-undo persist failed for \(snap.photoID): \(error).")
+        }
+    }
+
+    private func eraseFaceOnStrip(faceID: UUID, photoID: UUID) async {
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
+        var faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        guard let i = faces.firstIndex(where: { $0.id == faceID }) else {
+            lastError = "Couldn't find that person to remove. Nothing was changed."
+            return
+        }
+        let preRender = frames.first(where: { $0.id == photoID })?.render
+            ?? frames.first(where: { $0.id == photoID })?.displayRender
+        let snapshotFaces = faces
+        faces[i].isRemoved = true
+        faces[i].isHidden = false
+        guard let out = await rerenderOffMain(original: original, faces: faces,
+                                              style: effectiveStyle(for: photoID), for: photoID) else {
+            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
+            return
+        }
+        do {
+            try applyFaceFix(id: photoID, render: out, faces: faces)
+            // ADR-0035: removal is a stack op; take-back is photo-level Undo (no 10s countdown).
+            let opID = UUID()
+            recordAppliedEdit(.removal(id: opID, faceID: faceID), for: photoID,
+                              checkpointRender: preRender)
+            removalUndoPayload = nil
+            removalFlow.clearUndo()
+            Haptics.shutter()
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+        }
+    }
+
+    private func eraseTraceOnStrip(brush: PersonBrushMask, photoID: UUID) async {
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
+        guard let traced = traceRemoval(brush: brush, in: original) else {
+            lastError = "Couldn't find a person there to remove. Try brushing over them again."
+            return
+        }
+        let faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        let preRender = frames.first(where: { $0.id == photoID })?.render
+            ?? frames.first(where: { $0.id == photoID })?.displayRender
+        let recognisedRects = faces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
+        let keptUnion = recognisedBodyMask(in: original, recognisedRects: recognisedRects)
+        guard let out = await rerenderOffMain(original: original, faces: faces,
+                                              style: effectiveStyle(for: photoID), for: photoID,
+                                              traceErase: (traced.mask, keptUnion)) else {
+            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
+            return
+        }
+        let synth = ReviewFace(rect: traced.bbox, isMatch: false, isHidden: false,
+                               source: .manual, isRemoved: true)
+        do {
+            try applyFaceFix(id: photoID, render: out, faces: faces + [synth])
+            let opID = UUID()
+            recordAppliedEdit(.removal(id: opID, faceID: synth.id), for: photoID,
+                              checkpointRender: preRender)
+            removalUndoPayload = nil
+            removalFlow.clearUndo()
+            Haptics.shutter()
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+        }
+    }
+
+    /// ERASE one tapped stranger from a photo (spec section 4.2): decrypt the original (Flow A — never written),
+    /// find the hidden face at `faceRect`, mark it `isRemoved = true` / `isHidden = false`, re-render (which
+    /// inpaints it out of the base and obscures the rest), and persist render + faces via `applyFaceFix`. A
+    /// deliberate per-photo act — never a default, never cascaded (spec section 2). Lossless up to the leak
+    /// boundary: the encrypted original is untouched, so removal composes freely with style / DoF pre-develop;
+    /// develop locks it. FAIL-CLOSED end to end: a decrypt failure, a face not found at the rect, an ENTANGLED
+    /// refusal ("too close to someone you're keeping"), a missing model, or a persist failure all change +
+    /// persist NOTHING and surface `lastError` — the stranger stays obscured in the current style; the clear
+    /// original is never surfaced. Removal only ever ERASES or REFUSES; it can never reveal anyone. Returns true
+    /// on a successful erase.
+    @discardableResult
+    func removeStranger(faceRect: CGRect, on id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            print("[LightTable] remove: could not decrypt original for \(id): \(error). No change.")
+            return false
+        }
+        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        // Match the hidden stranger under the tap by rect (CGRect equality), mirroring the strip/loupe hit-test.
+        // Only a HIDDEN, not-yet-removed face is a removal target — a recognised subject is never erased.
+        guard let i = faces.firstIndex(where: { $0.rect == faceRect && $0.isHidden && !$0.isRemoved }) else {
+            // No silent nothing (house rule): a tap that lands on no removable stranger tells the user why.
+            lastError = "Couldn't find that person to remove. Nothing was changed."
+            return false
+        }
+        let faceID = faces[i].id
+        let preRender = frames.first(where: { $0.id == id })?.render
+            ?? frames.first(where: { $0.id == id })?.displayRender
+        faces[i].isRemoved = true
+        faces[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
+            // A refusal (entangled / no instance / model absent) is fail-closed: nothing changes, the stranger
+            // stays obscured, and the caller surfaces the honest reason.
+            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping."
+            print("[LightTable] remove: re-render refused for \(id). No change (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces)
+            removedPhotos.insert(id)
+            recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: id,
+                              checkpointRender: preRender)
+            removalUndoPayload = nil
+            removalFlow.clearUndo()
+            return true
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+            print("[LightTable] remove: persist failed for \(id): \(error). No change persisted.")
+            return false
+        }
+    }
+
+    /// Set (or clear, with nil) the per-photo style: decrypt the original, re-obscure the SAME
+    /// hidden-face set in the new style, persist render + token, and pin the map. Lossless up to the
+    /// leak boundary: the encrypted original is untouched, so styles flip freely pre-develop.
+    /// FAIL-CLOSED end to end: any failure changes + persists NOTHING (the previous render stands)
+    /// and surfaces `lastError`. Returns true on a successful persist.
+    @discardableResult
+    func setStyleOverride(_ style: ObscureStyle?, for id: UUID) -> Bool {
+        setStyleOverride(style, for: id, recordHistory: true)
+    }
+
+    @discardableResult
+    func setStyleOverride(_ style: ObscureStyle?, for id: UUID, recordHistory: Bool) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let previousToken = styleOverrides[id]?.token
+        let effective = style ?? AppSettings.storedObscureStyle(defaults: settingsDefaults)
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't restyle that photo. Nothing was changed."
+            print("[LightTable] style: could not decrypt original for \(id): \(error). No restyle.")
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        guard let render = rerender(original: original, faces: faces, style: effective, for: id) else {
+            lastError = "Couldn't restyle that photo. Nothing was changed."
+            print("[LightTable] style: re-obscure failed for \(id). No restyle (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces, styleToken: effective.token)
+            if let style {
+                styleOverrides[id] = style
+            } else {
+                styleOverrides[id] = nil
+            }
+            if recordHistory {
+                recordAppliedEdit(
+                    .style(id: UUID(), styleToken: style?.token, previousStyleToken: previousToken),
+                    for: id)
+            }
+            return true
+        } catch {
+            lastError = "Couldn't save that style. Nothing was changed."
+            print("[LightTable] style: persist failed for \(id): \(error). No restyle persisted.")
+            return false
         }
     }
 
@@ -393,8 +1999,8 @@ final class LightTableSession: ObservableObject {
         let newFace = manualCapture.face(atImagePoint: imagePoint, in: original)
         var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
         faces.append(newFace)
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
             lastError = "Couldn't add the blur to that photo. Nothing was changed."
             print("[LightTable] strip place: re-obscure failed for \(id). No mask placed (fail-closed).")
             return nil
@@ -504,8 +2110,8 @@ final class LightTableSession: ObservableObject {
         // never touches identity. So a blurred-then-unblurred face comes back as a visible unnamed face the user
         // can re-identify, never silently re-asserting an identity the user chose to obscure.
         faces[i].setHidden(hidden)
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
             lastError = "Couldn't update the blur on that photo. Nothing was changed."
             print("[LightTable] strip blur toggle: re-obscure failed for \(id). No change (fail-closed).")
             return false
@@ -569,8 +2175,13 @@ final class LightTableSession: ObservableObject {
         faces[i].isMatch = true
         faces[i].isHidden = false
         faces[i].name = name
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+        // Stamp the ROSTER PERSON ID too (build-1518 lens ledger fix): without it the identified member
+        // persisted as a named match with `personID == nil`, which every consent lookup then fail-closed
+        // obscured (ledger reason "id?") — in every shared copy, forever. The id is the picker's own
+        // parameter: the single stable identity the distribute/publish path keys consent on.
+        faces[i].personID = personID
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
             lastError = "Couldn't reveal that face. Nothing was changed."
             print("[LightTable] strip identify: re-obscure failed for \(id). Face not revealed (fail-closed).")
             return outcome
@@ -593,7 +2204,11 @@ final class LightTableSession: ObservableObject {
     /// inside `currentIndex ± radius` even when the index value itself doesn't move. If the clamp DOES move the
     /// index, the `didSet` reconcile and this one coincide — both idempotent, so the double call is harmless.
     private func clampIndex() {
-        if currentIndex >= negativeFrames.count { currentIndex = max(0, negativeFrames.count - 1) }
+        // X62 — clamp against the PAGEABLE set (undecided + rendering) so `currentIndex` can address a
+        // still-rendering tile at the newest end (it would otherwise be pulled back onto the last undecided
+        // negative the instant it was reached). The hydration window below still indexes `negativeFrames` —
+        // rendering tiles are thumbnail-only placeholders with nothing to hydrate.
+        if currentIndex >= pageableFrames.count { currentIndex = max(0, pageableFrames.count - 1) }
         reconcileHydrationWindow()
     }
 
@@ -647,8 +2262,16 @@ final class LightTableSession: ObservableObject {
     private func hydrate(_ id: UUID) {
         hydrating.insert(id)
         let store = self.store
+        // Capture the key time this load is FOR. A Make Key Photo that lands while decrypt is in flight
+        // must not be clobbered by a late shutter poster (AN-T4 B filmstrip resting still).
+        let keySecondsAtStart = frames.first(where: { $0.id == id })?.keyPhotoTimeSeconds
         Task.detached(priority: .userInitiated) {
-            let render = try? store.decryptRender(id)
+            let render: CGImage?
+            if let keySecondsAtStart {
+                render = try? Self.keyStillFromRenderMovie(store: store, id: id, at: keySecondsAtStart)
+            } else {
+                render = try? store.decryptRender(id)
+            }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.hydrating.remove(id)
@@ -661,6 +2284,11 @@ final class LightTableSession: ObservableObject {
                                                            radius: Self.hydrationWindowRadius)
                 let stillInWindow = windowPositions.contains { negatives[$0].id == id }
                 guard stillInWindow, let i = self.frames.firstIndex(where: { $0.id == id }) else { return }
+                let currentKey = self.frames[i].keyPhotoTimeSeconds
+                guard LoupeKeyPhotoDisplaySync.shouldInstallHydratedRender(
+                    hydratedForKeySeconds: keySecondsAtStart,
+                    currentKeySeconds: currentKey,
+                    hasInMemoryRender: self.frames[i].render != nil) else { return }
                 self.frames[i].render = render
             }
         }

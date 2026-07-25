@@ -181,19 +181,58 @@ public protocol StreamBytesEncrypting: AnyObject {}
 /// protocol-port layer. The UI never inspects its contents; it exists only so the seam's return type
 /// is honest about what `fetch*` yields (a fetch handle, not plaintext pixels).
 public struct StreamBlobCiphertextRef: Hashable, Sendable {
+    /// PROTOCOL §11.2.3 Live-aggregate payload — BOTH decrypted obscured halves + the pairing facts, carried
+    /// together (NEVER stuffed into the single `decryptedJPEG` slot). Present only when the opened publication
+    /// was a `live` (mediaKind == 2); `nil` for a still / video / stub. The view-model reconstitutes a genuine
+    /// Apple Live Photo from this (still + paired movie sharing `contentIdentifier`, with the `still_image_time`
+    /// marker) — both-or-nothing, never a flattened still or a plain video.
+    public struct LivePayload: Hashable, Sendable {
+        /// The obscured KEY STILL JPEG (the poster / Live still resource).
+        public let stillJPEG: Data
+        /// The obscured PAIRED MOVIE bytes (the ~1.5 s Live motion, MOV).
+        public let movie: Data
+        /// `output_content_identifier` — the shared id that pairs the still + movie into one Live asset.
+        public let contentIdentifier: UUID
+        /// `still_image_time` marker `P_output_still` (a CMTime = `value` ticks over `timescale`).
+        public let stillImageTimescale: UInt32
+        public let stillImageTimeValue: UInt64
+        public init(stillJPEG: Data, movie: Data, contentIdentifier: UUID,
+                    stillImageTimescale: UInt32, stillImageTimeValue: UInt64) {
+            self.stillJPEG = stillJPEG
+            self.movie = movie
+            self.contentIdentifier = contentIdentifier
+            self.stillImageTimescale = stillImageTimescale
+            self.stillImageTimeValue = stillImageTimeValue
+        }
+    }
+
     public let blobID: BlobID
     /// A CDN URL string in the real client; a synthetic marker in the mock.
     public let ciphertextURL: String
     /// The DECRYPTED plaintext JPEG bytes, when the real client downloaded + decrypted the ciphertext on
     /// the device (PROTOCOL.md §11.3). `nil` on the mock / stubbed path, where no real bytes exist — the
-    /// view then keeps the honest "Encrypted — decryption pending" placeholder. When present, the view
+    /// view then keeps the honest "Encrypted — decryption pending" placeholder. Also `nil` for a `live`
+    /// aggregate, whose two halves ride in `live` instead (never stuffed here). When present, the view
     /// renders the real photo. The decrypt happens INSIDE the client (it holds the crypto seam); this just
     /// carries the already-opened plaintext out so the view-model can cache + render it. Memory-only; never
     /// written to Photos here.
     public let decryptedJPEG: Data?
-    public init(blobID: BlobID, ciphertextURL: String, decryptedJPEG: Data? = nil) {
+    /// PROTOCOL §11.2.3 Live-aggregate halves + pairing, when the opened publication was a `live`. `nil` for
+    /// still / video / stub.
+    public let live: LivePayload?
+    /// The accountable PHOTOGRAPHER's provenance stamp token, sealed INSIDE the E2EE stream payload at publish
+    /// and decrypted here with the Click group key (ADR-0040 §2.4) — a `ProvenanceStamp.encode()` JSON string.
+    /// The view-model bakes it VERBATIM into the recipient's developed copy; it NEVER re-derives the stamp from
+    /// the recipient's own account (which would name the wrong party). `nil` on the mock/stub path, on a legacy
+    /// pre-field payload, or when no envelope was opened — the develop then carries NO stamp (never the
+    /// recipient's identity). The relay only ever handled ciphertext, so it never saw this token in plaintext.
+    public let provenanceToken: String?
+    public init(blobID: BlobID, ciphertextURL: String, decryptedJPEG: Data? = nil,
+                provenanceToken: String? = nil, live: LivePayload? = nil) {
         self.blobID = blobID
         self.ciphertextURL = ciphertextURL
         self.decryptedJPEG = decryptedJPEG
+        self.provenanceToken = provenanceToken
+        self.live = live
     }
 }

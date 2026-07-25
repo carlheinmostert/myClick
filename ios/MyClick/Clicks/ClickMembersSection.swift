@@ -13,8 +13,14 @@ import SwiftUI
 ///     active members. An admin viewer sees each other member's "Make / Remove admin" toggle inline.
 ///
 /// Each row shows the member's decrypted name (E2EE at rest, migration 0027 — fail-closed to a neutral
-/// "Member <id-stub>"); compact monochrome rights tags (Admin / Capturer). Monochrome (blue = the invite
-/// action; never colour for state); both orientations.
+/// "Member <id-stub>"); compact monochrome rights tags (Admin / Photographer). Monochrome (blue = the
+/// invite action; never colour for state); both orientations.
+///
+/// **The VIEWER's own photographer role is not here.** It moved out to the Photography section on Click
+/// detail (`ClickDetailPhotographySection`), as a three-state toggle beside their other personal dials —
+/// being a photographer is a fact about you, not about the member list, and in here it was two taps down.
+/// What stays is everything about OTHER members: the admin's approve/decline queue, and the "Photographer"
+/// rights tag.
 
 // MARK: - Call-site row
 
@@ -128,7 +134,8 @@ struct ClickMembersSubscreen: View {
     /// section folded IN here: minting is the Members "Add" action (#5).
     @State private var inviteToken: String?
     @State private var inviteFailure: String?
-    @State private var confirmRevoke = false
+    // X45 — the invite REVOKE arm-then-confirms inline (no modal dialog), so its old `confirmRevoke` flag
+    // is gone; `runRevoke()` is called directly from the inline confirm row.
     @State private var isCreatingInvite = false
 
     init(clickID: UUID, category: ClickCategory, viewerIsAdmin: Bool, clickName: String,
@@ -183,7 +190,13 @@ struct ClickMembersSubscreen: View {
                                                              inviterName: inviterDisplayName)) {
                         Label("Share invite", systemImage: "square.and.arrow.up")
                     }
-                    Button("Revoke this invite", role: .destructive) { confirmRevoke = true }
+                    // X45 — arm-then-confirm INLINE (no modal popup): first tap arms, second tap revokes.
+                    InlineConfirmButton(
+                        title: "Revoke this invite",
+                        confirmVerb: "revoke",
+                        message: "The link stops working, so no one new can join with it. It doesn't remove anyone who already joined.",
+                        accessibilityID: "revoke-invite",
+                        action: { runRevoke() })
                 } footer: {
                     Text("Anyone with the link can join this Click as a member. It doesn't bring their people in — opting someone in is a separate step they take themselves.")
                         .onFrostedBackdrop()
@@ -271,7 +284,12 @@ struct ClickMembersSubscreen: View {
                 case .failed(let message):
                     VStack(alignment: .leading, spacing: 6) {
                         Text(message).font(.callout).foregroundStyle(.secondary)
+                        // Opaque blue fill + white label: a tint-following style would inherit the
+                        // `.tint(CardSurfacePalette.panel)` that `translucentCardList()` puts in the
+                        // environment for the nav bar and render this near-black on the near-black card
+                        // plate. Content-width — an inline recovery, not the screen's main action.
                         Button("Try again") { Task { await model.load() } }
+                            .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: false))
                     }
                 case .loaded(let members):
                     if members.isEmpty {
@@ -307,15 +325,6 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.changeFailure ?? "")
         }
-        // A failed "request to be a photographer" fails loud; the viewer's own row reverts (the model did
-        // that already) and we say so.
-        .alert("Couldn't do that",
-               isPresented: Binding(get: { model.requestFailure != nil },
-                                    set: { if !$0 { model.requestFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.requestFailure ?? "")
-        }
         // A failed approve/decline of a photographer request fails loud; the request stays in the queue so
         // the admin can retry.
         .alert("Couldn't do that",
@@ -325,15 +334,30 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.decisionFailure ?? "")
         }
-        // REVOKE INVITE confirm — honest about the one-sided effect: it stops NEW joins, it does not
-        // remove anyone already in (revocation is forward-only).
-        .confirmationDialog("Revoke this invite?",
-                            isPresented: $confirmRevoke, titleVisibility: .visible) {
-            Button("Revoke", role: .destructive) { runRevoke() }
-            Button("Cancel", role: .cancel) {}
+        // RESTORE ACCESS (#495) — both outcomes are alerted, and the SUCCESS one is not decoration.
+        // Re-keying changes nothing the admin can see: the member is on another phone, and this screen
+        // looks identical afterwards. Without a confirmation the admin cannot tell a working fix from a
+        // silent no-op, and would keep tapping.
+        .alert("Couldn't restore their access",
+               isPresented: Binding(get: { model.reKeyFailure != nil },
+                                    set: { if !$0 { model.reKeyFailure = nil } })) {
+            Button("OK", role: .cancel) {}
         } message: {
-            Text("The link stops working, so no one new can join with it. It doesn't remove anyone who already joined.")
+            Text(model.reKeyFailure ?? "")
         }
+        .alert("Access restored",
+               isPresented: Binding(get: { model.reKeyDone != nil },
+                                    set: { if !$0 { model.reKeyDone = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.reKeyDone ?? "")
+        }
+        // X45 — REVOKE INVITE confirms INLINE now (the arm-then-confirm row above), so there is no modal
+        // confirmation dialog here.
+        //
+        // The PHOTOGRAPHER EMAIL DISCLOSURE moved out with the affordance it gated — it now lives on
+        // `ClickDetailPhotographySection`, where the viewer's own role does, and it appears BOTH ways
+        // there: as this same consent gate on the way in, and as a permanent line while the role is held.
         // A failed create / revoke fails loud, on its own alert so the message is exact.
         .alert("Couldn't do that",
                isPresented: Binding(get: { inviteFailure != nil },
@@ -372,22 +396,55 @@ struct ClickMembersSubscreen: View {
                 Button {
                     Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
                 } label: {
-                    // Label-scoped `.primary`: `.foregroundStyle` on the `Button` itself is ignored by
-                    // `.plain` on dark card plates — the text inherits `CardSurfacePalette.panel` tint.
+                    // Explicit `.primary` so the label renders white on the dark card plate under the
+                    // forced dark colorScheme.
+                    //
+                    // This is scoped to the label purely as a style choice — NOT because button-scoped
+                    // would fail. An earlier note here claimed `.foregroundStyle` on the `Button` is
+                    // "ignored by `.plain`" and that the text inherits the `CardSurfacePalette.panel`
+                    // tint; both halves are wrong. `.plain` is precisely the style that does NOT consult
+                    // `.tint` (that is `.automatic` / `.borderless`), and button-scoped `.foregroundStyle`
+                    // does reach a `.plain` label — the "Approve" button in `captureRequestRow(_:)` below
+                    // relies on exactly that and renders correctly. Either placement works here.
                     Text(member.isAdmin ? "Remove admin" : "Make admin")
                         .font(.callout)
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
                 .disabled(model.changing != nil)
+
+                // RESTORE ACCESS (#495) — the remedy the fail-loud banner has always promised and the
+                // app never had. A member who reinstalled or moved phone minted a fresh Enclave key, so
+                // every wrap sealed to their old one is dead and this Click silently stops recognising
+                // anyone for them. Until now the only route was remove-then-re-invite, which rotates
+                // the key for everybody. This re-wraps the CURRENT key to their CURRENT key: one wrap,
+                // no rotation, nobody else touched.
+                //
+                // Always shown rather than gated on a "looks broken" signal, deliberately: the admin's
+                // phone cannot see whether another phone can open its wraps — that is only knowable on
+                // the member's device. Offering it conditionally would mean guessing, and guessing
+                // wrong hides the only fix. It is idempotent, so an unnecessary tap costs nothing.
+                Button {
+                    Task { await model.reKeyMember(member.accountID) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Restore their access")
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                        if model.reKeying == member.accountID { ProgressView() }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(model.reKeying != nil)
+                .accessibilityIdentifier("restore-member-access")
             }
 
-            // PHOTOGRAPHER ROLE — request-and-approve (ADR-0025). On the viewer's OWN row, when they're not
-            // already a photographer: ask to become one (an admin then approves it in the queue above). A
-            // request never grants the role itself — so once asked, the row shows a plain "waiting" note.
-            if member.isSelf && !member.canCapture {
-                captureRequestAffordance(member)
-            }
+            // The viewer's OWN photographer role is NOT here any more. It moved out to the **Photography**
+            // section on Click detail (`ClickDetailPhotographySection`), as a three-state toggle beside
+            // the viewer's other personal dials — being a photographer is a fact about you, not about the
+            // member list, and it was two taps down in here. The admin's approve/decline QUEUE and the
+            // "Photographer" rights tag stay: those are facts about OTHER members, which is what this
+            // surface is for.
 
             // RECEIVE SCOPE — read-only on another member's row for an admin viewer only.
             // The viewer's own receive scope + notifications live under Streaming on Click detail.
@@ -402,63 +459,36 @@ struct ClickMembersSubscreen: View {
         .padding(.vertical, 2)
     }
 
-    /// The viewer's OWN photographer-role affordance (ADR-0025). When they haven't asked yet, a plain text
-    /// button to request it; once asked, a quiet "waiting for an admin" note (a request never grants the
-    /// role — only an admin's approval does). A declined request shows the button again so they can re-ask.
-    /// Plain "photographer" language; the blue action accent for the request button.
-    @ViewBuilder private func captureRequestAffordance(_ member: ClickMembersModel.Member) -> some View {
-        switch member.captureRequestState {
-        case .requested:
-            HStack(spacing: 6) {
-                if model.requestingRole { ProgressView() }
-                Text("Asked to be a photographer — waiting for an admin")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.top, 2)
-        case .none, .declined, .approved:
-            // `.approved` shouldn't reach here (an approved member has canCapture = true, so the affordance
-            // is hidden), but if it ever does we still offer the button rather than render nothing.
-            Button("Request to be a photographer") {
-                Task { await model.requestCapture() }
-            }
-            .font(.callout)
-            .buttonStyle(.borderless)
-            .disabled(model.requestingRole)
-            .padding(.top, 2)
-        }
-    }
-
     /// One member asking to be a photographer, in the admin's approve/decline queue (ADR-0025): their name
     /// (decrypted on-device, fail-closed to the id-stub), and **Decline** / **Approve**. While a decision
     /// is in flight every request row's buttons disable (one at a time). Plain text buttons — Approve in
-    /// the blue action accent, Decline in destructive red — matching the pending-member row.
+    /// the ordinary white row text, Decline in destructive red — matching the other two pending queues.
+    ///
+    /// Wears the shared `PendingApprovalRowLayout`: the actions sit on the SAME row as the name and
+    /// vertically centred against it, re-flowing beneath it (and finally to one action per line) only where
+    /// the name would collapse to a bare ellipsis or the labels would hyphen-break. This is the TIGHTEST of
+    /// the three queues — "Decline"/"Approve" is a wider pair than the other two's "Reject"/"Approve" — so
+    /// it hands off to the stacked shapes a step earlier than they do.
     @ViewBuilder private func captureRequestRow(_ request: ClickMembersModel.CaptureRequest) -> some View {
         let isDecidingThis = model.decidingRequest == request.accountID
         let busy = model.decidingRequest != nil
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(request.displayName).font(.body).foregroundStyle(.primary)
-                Text("Wants to take photos here").font(.caption).foregroundStyle(.secondary)
+        PendingApprovalRowLayout(
+            title: request.displayName,
+            subtitle: "Wants to take photos here",
+            isBusy: isDecidingThis
+        ) {
+            Button("Decline", role: .destructive) {
+                Task { await model.declineRequest(request.accountID) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 24) {
-                Spacer()
-                if isDecidingThis {
-                    ProgressView()
-                } else {
-                    Button("Decline", role: .destructive) {
-                        Task { await model.declineRequest(request.accountID) }
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(busy)
-                    Button("Approve") {
-                        Task { await model.approveRequest(request.accountID) }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.primary)
-                    .disabled(busy)
-                }
+            .buttonStyle(.borderless)
+            .disabled(busy)
+        } approve: {
+            Button("Approve") {
+                Task { await model.approveRequest(request.accountID) }
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .disabled(busy)
         }
         .padding(.vertical, 2)
     }

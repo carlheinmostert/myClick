@@ -25,25 +25,36 @@ struct PublishContext {
     /// The publish model's destination bands read this (not `LightTableFrame.contributingClickIDs`).
     let streamingClickIDs: [UUID]
     /// A FRESH per-Click read of per-CHILD distribution consent, keyed by SERVER person id → `distribute`.
-    /// Given a Click id, returns `[personID: distribute]` for that Click's recognised people. FAIL-CLOSED:
-    /// on ANY error it returns an EMPTY map, so every subject resolves unknown → blurred (over-blur, never a
-    /// leak). The SAME read backs both the seal path (the relay's `distributeByPerson`) and the on-device
-    /// coverage chip, so the green/red band count and the published pixels agree. Defaults to the
-    /// always-empty reader so the mock / repro contexts compile (and read everyone as sharing-off — safe).
-    let distributeByClick: (UUID) async -> [UUID: Bool]
+    /// Given a Click id, returns `[personID: distribute]` for that Click's recognised people — or `nil` when
+    /// the read FAILED (network/server error), which is DISTINCT from a successful read that is genuinely
+    /// empty ("nobody consented" is valid data). The publish model's cache uses this distinction: a failed
+    /// read keeps the last-known-good map (marked stale) instead of clobbering it with an error artefact,
+    /// while a never-loaded Click stays fail-closed (zero coverage, subjects obscured). The SAME underlying
+    /// server read backs the seal path (the relay's `distributeByPerson`, where an error still resolves as
+    /// empty → over-blur, never a leak) and the on-device coverage chip. Defaults to the always-empty
+    /// SUCCESSFUL reader so the mock / repro contexts compile (and read everyone as sharing-off — safe).
+    let distributeByClick: (UUID) async -> [UUID: Bool]?
+    /// OFFLINE LAUNCH HYDRATION (offline hardening, 2026-07-08): the persisted hub snapshot's
+    /// within-tolerance consent maps, read once when the publish model is built and seeded into its
+    /// `distributeCache` as LOADED — so a cold offline launch resolves lens verdicts / coverage chips /
+    /// seals from the last successful reads instead of fail-closed obscuring everything. Defaults to
+    /// empty (mock / repro / test contexts hydrate nothing).
+    let snapshotDistribute: () async -> [UUID: [UUID: Bool]]
 
     init(relay: StreamRelayApiClient,
          clickName: @escaping (UUID) -> String,
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
          blastRadius: [UUID: Int] = [:],
          streamingClickIDs: [UUID] = [],
-         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] }) {
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool]? = { _ in [:] },
+         snapshotDistribute: @escaping () async -> [UUID: [UUID: Bool]] = { [:] }) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
         self.blastRadius = blastRadius
         self.streamingClickIDs = streamingClickIDs
         self.distributeByClick = distributeByClick
+        self.snapshotDistribute = snapshotDistribute
     }
 
     // MARK: - The LIVE Publish context (INV-3) — the default for the real Light Table
@@ -99,13 +110,37 @@ struct PublishContext {
         let clickName: (UUID) -> String = { liveClickName($0) ?? String($0.uuidString.prefix(8)) }
 
         // THE ONE real per-Click distribution read — keyed by SERVER person id → `distribute` — shared by the
-        // seal path (the relay) and the on-device coverage chip (the model), so they never disagree. FAIL-
-        // CLOSED: any thrown read returns an EMPTY map, so every subject resolves unknown and stays blurred
-        // (over-blur, never a leak). `list_click_recognised_people` is member-gated server-side and already
-        // carries `distribute` (migration 0052).
-        let distributeByClick: (UUID) async -> [UUID: Bool] = { clickID in
-            guard let rows = try? await Backend.api.listClickRecognisedPeople(clickID: clickID) else { return [:] }
-            return Dictionary(rows.map { ($0.personID, $0.distribute) }, uniquingKeysWith: { $1 })
+        // seal path (the relay) and the on-device coverage chip (the model), so they never disagree. A read
+        // FAILURE returns nil (distinct from a successful empty map): the model keeps the last-known-good
+        // map for that Click instead of clobbering it with an error artefact (the build-1513 "randomly
+        // wrong per photo" over-blur), while a never-loaded Click stays fail-closed (zero coverage, subjects
+        // obscured). `list_click_recognised_people` is member-gated server-side and already carries
+        // `distribute` (migration 0052).
+        // OFFLINE HARDENING (2026-07-08): the read now write-throughs + falls back via the encrypted hub
+        // snapshot (`DistributeConsentSnapshot`):
+        //   * a SUCCESSFUL live read records its map into the snapshot (so the next cold launch — online
+        //     or offline — starts from the last real data);
+        //   * a FAILED live read falls back to the snapshot copy IFF it is within the 24h tolerance —
+        //     served as a SUCCESS, because it IS the last successful read at an age the in-session cache
+        //     would have served anyway. Beyond tolerance (or never recorded) the failure stays nil: the
+        //     model keeps last-known-good in memory (57be119e) or reads not-loaded (fail-closed).
+        let snapshotConsent = DistributeConsentSnapshot()
+        let distributeByClick: (UUID) async -> [UUID: Bool]? = { clickID in
+            guard let rows = try? await Backend.api.listClickRecognisedPeople(clickID: clickID) else {
+                return await snapshotConsent.usableMap(clickID: clickID)
+            }
+            let map = Dictionary(rows.map { ($0.personID, $0.distribute) }, uniquingKeysWith: { $1 })
+            await snapshotConsent.recordSuccessfulRead(clickID: clickID, map: map)
+            return map
+        }
+        // The SEAL path's view of the same read: an error with NO usable snapshot copy resolves as EMPTY
+        // (every subject unknown → re-blurred at seal — over-blur, never a leak). Within the snapshot's
+        // 24h tolerance the seal DOES accept the persisted last-successful read (offline hardening,
+        // 2026-07-08): it is the same data, at the same freshness bar, as the in-session cache the seal
+        // has always trusted between reads — the offline requirement makes this the honest equivalence,
+        // and beyond tolerance the fallback vanishes and the seal is back to over-blur.
+        let sealDistributeByPerson: (UUID) async -> [UUID: Bool] = { clickID in
+            await distributeByClick(clickID) ?? [:]
         }
 
         if useMockRelay || pocket == nil {
@@ -114,7 +149,8 @@ struct PublishContext {
             let mock = MockStreamRelayApiClient()
             return PublishContext(relay: mock, clickName: { mock.clickName($0) },
                                   isFamilyClick: liveFamilyClick, streamingClickIDs: streamingClickIDs,
-                                  distributeByClick: distributeByClick)
+                                  distributeByClick: distributeByClick,
+                                  snapshotDistribute: { await snapshotConsent.usableMaps() })
         }
 
         let clickWorld: [StreamClick] = contributingClicks.map {
@@ -129,10 +165,11 @@ struct PublishContext {
             crypto: Backend.crypto,
             pocket: pocket,
             captureToPocketID: { $0 },   // StreamCapture.id == frame.id == pocket id
-            distributeByPerson: distributeByClick)   // the REAL per-child read (fail-closed empty on error)
+            distributeByPerson: sealDistributeByPerson)   // the REAL per-child read (fail-closed empty on error at SEAL)
         return PublishContext(relay: relay, clickName: clickName,
                               isFamilyClick: liveFamilyClick, streamingClickIDs: streamingClickIDs,
-                              distributeByClick: distributeByClick)
+                              distributeByClick: distributeByClick,
+                              snapshotDistribute: { await snapshotConsent.usableMaps() })
     }
 }
 
@@ -163,7 +200,8 @@ final class PublishModelHolder: ObservableObject {
     func configure(context: PublishContext?,
                    saveToMyPhotos: @escaping (UUID) async -> Bool,
                    onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
-                   onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in }) {
+                   onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
+                   onRetryArmed: @escaping (_ frameID: UUID) -> Void = { _ in }) {
         // #region agent log
         // LT3-H5: log that the publish model is being built ONCE (the lazy @StateObject seat). The
         // relay's `clickWorld` is built from `contributingClicks` at PublishContext.live call time
@@ -185,6 +223,7 @@ final class PublishModelHolder: ObservableObject {
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
                                            onTeleportEnd: onTeleportEnd,
+                                           onRetryArmed: onRetryArmed,
                                            blastRadius: context.blastRadius,
                                            // The SAME real per-Click distribute read the seal path uses — so the
                                            // on-device coverage chip and the published pixels agree (fail-closed).
@@ -197,6 +236,7 @@ final class PublishModelHolder: ObservableObject {
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
                                            onTeleportEnd: onTeleportEnd,
+                                           onRetryArmed: onRetryArmed,
                                            blastRadius: [:],
                                            // No-host (repro / preview / tests) path: an isolated defaults suite
                                            // so the mock model never reads or writes the real armed intent (K28).
@@ -207,6 +247,18 @@ final class PublishModelHolder: ObservableObject {
         if let model {
             modelObservation = model.objectWillChange.sink { [weak self] _ in
                 self?.objectWillChange.send()
+            }
+        }
+        // OFFLINE LAUNCH HYDRATION (offline hardening, 2026-07-08): seed the fresh model's distribute
+        // cache from the persisted hub snapshot's within-tolerance consent maps. Async (the snapshot read
+        // resolves the account id off-main) and strictly non-clobbering — a live read that lands first
+        // wins; the seed only fills Clicks with no entry yet. On a cold OFFLINE launch this is what makes
+        // lens verdicts, chip coverage counts, and seals work at all (fail-closed over-blur otherwise).
+        if let context, let model {
+            Task { [weak model] in
+                let maps = await context.snapshotDistribute()
+                guard !maps.isEmpty else { return }
+                model?.seedDistributeCache(maps)
             }
         }
     }

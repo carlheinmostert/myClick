@@ -333,6 +333,25 @@ struct ApiClientStoragePort: StoragePort {
             wraps: [.vault(wrappedContentKeyBase64: wrappedContentKey.base64EncodedString())])
     }
 
+    /// Store a person's template slots — one `store_embedding` per slot, in slot order (§6.3, §7.3).
+    /// The single-writer for the per-slot embedding upsert loop shared by `storeOwnedTemplateSet`
+    /// (enrolment) and `restoreOwnedTemplateCiphertexts` (re-seal restore): `templateIndex` is the
+    /// enumeration offset (0-based slot index), the ciphertext is passed as opaque base64, unchanged.
+    /// Pure translation — no cryptography, no key material — like the rest of the port.
+    private func storeEmbeddingSlots(
+        _ ciphertexts: [Data],
+        forPerson personID: UUID,
+        modelVersion: String
+    ) async throws {
+        for (index, ciphertext) in ciphertexts.enumerated() {
+            try await api.storeEmbedding(
+                personID: personID,
+                templateIndex: index,
+                ciphertextBase64: ciphertext.base64EncodedString(),
+                modelVersion: modelVersion)
+        }
+    }
+
     func storeOwnedTemplateSet(
         personID: UUID,
         templateCiphertexts: [Data],
@@ -340,13 +359,7 @@ struct ApiClientStoragePort: StoragePort {
         modelVersion: String
     ) async throws {
         // One store_embedding per slot (opaque base64).
-        for (index, ciphertext) in templateCiphertexts.enumerated() {
-            try await api.storeEmbedding(
-                personID: personID,
-                templateIndex: index,
-                ciphertextBase64: ciphertext.base64EncodedString(),
-                modelVersion: modelVersion)
-        }
+        try await storeEmbeddingSlots(templateCiphertexts, forPerson: personID, modelVersion: modelVersion)
         // A single vault wrap of the person's one content key (§6.3).
         try await api.putContentKeyWraps(
             personID: personID,
@@ -362,13 +375,7 @@ struct ApiClientStoragePort: StoragePort {
         // (re-sealed under the same key), so the existing vault + group wraps still open these
         // ciphertexts; re-putting them would be a wasteful no-op write. The caller has already
         // cleared the stale slots via reenroll_person, so the upsert lands in clean slots.
-        for (index, ciphertext) in templateCiphertexts.enumerated() {
-            try await api.storeEmbedding(
-                personID: personID,
-                templateIndex: index,
-                ciphertextBase64: ciphertext.base64EncodedString(),
-                modelVersion: modelVersion)
-        }
+        try await storeEmbeddingSlots(templateCiphertexts, forPerson: personID, modelVersion: modelVersion)
     }
 
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data? {

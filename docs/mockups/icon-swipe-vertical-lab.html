@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Icon lab — swipe vertical</title>
+<style>
+  :root { --bg: #0b0d12; --tile: #1c1c1e; --ink: #fff; --muted: rgba(255,255,255,0.45); --accent: #7dd3fc; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 32px 80px;
+    background: var(--bg); color: var(--ink);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .lede { color: var(--muted); margin: 0 0 22px; max-width: 62ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+  .card {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 16px;
+    padding: 16px;
+  }
+  .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card h2 { margin: 0 0 4px; font-size: 15px; }
+  .card p { margin: 0 0 14px; font-size: 12px; color: var(--muted); }
+  .sizes { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+  .size { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .size span { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tile {
+    display: grid; place-items: center;
+    background: var(--tile);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 10px;
+    color: #fff;
+  }
+  .tile.s16 { width: 36px; height: 36px; }
+  .tile.s20 { width: 44px; height: 44px; }
+  .tile.s24 { width: 52px; height: 52px; }
+  .tile.s48 { width: 80px; height: 80px; }
+  .tile.s72 { width: 104px; height: 104px; }
+  .tile svg { display: block; }
+  .capsule {
+    margin-top: 14px;
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 12px 7px 9px;
+    border-radius: 999px;
+    background: rgba(12,12,14,0.72);
+    border: 1px solid rgba(255,255,255,0.22);
+    color: #fff;
+    font-size: 13px; font-weight: 700;
+  }
+  .capsule .sub { font-weight: 500; font-size: 12px; color: var(--accent); }
+  .capsule .ic { width: 20px; height: 20px; color: #fff; }
+  button.pick {
+    margin-top: 12px;
+    border: 0; border-radius: 999px;
+    padding: 8px 14px;
+    background: #fff; color: #111;
+    font-weight: 650; font-size: 12px; cursor: pointer;
+  }
+  .card.selected button.pick { background: var(--accent); }
+  .pixel {
+    margin-top: 12px;
+    image-rendering: pixelated;
+  }
+  .pixel canvas {
+    width: 160px; height: 160px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: #1c1c1e;
+  }
+</style>
+</head>
+<body>
+  <h1>Swipe-vertical icon lab</h1>
+  <p class="lede">
+    Custom 24×24 glyph for the zoom capsule (20px) and coach (72px).
+    No stock SF Symbol matches “finger + N/S motion.” Pick the winner — it wires into the G mockup.
+  </p>
+  <div class="grid" id="grid"></div>
+
+<script>
+/**
+ * Optical rules for 24×24:
+ * - Keep mass centered on x=12
+ * - Chevrons + hand share similar visual weight
+ * - At 20px the thumb must still read as a thumb (not a fused blob)
+ * - Prefer integer-ish anchors; avoid hairline strokes
+ */
+const ICONS = {
+  A: {
+    name: 'A — Filled pointer',
+    note: 'Unified filled hand + matched chevron weight. Dense; reads at 20px.',
+    svg(size) {
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M8.2 5.35L12 1.9L15.8 5.35" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path fill="currentColor" d="M10.15 12.7V7.4c0-1.2.97-2.17 2.17-2.17s2.17.97 2.17 2.17v5.05c1.5-.28 2.95.8 2.95 2.4 0 1.4-1.13 2.53-2.53 2.53h-4.2c-1.3 0-2.36-1.06-2.36-2.36v-.85c0-.9.73-1.63 1.63-1.63h.17z"/>
+  <path d="M8.2 18.65L12 22.1L15.8 18.65" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+    },
+  },
+  B: {
+    name: 'B — Outline hand (recommended)',
+    note: 'SF-Symbol stroke language. Index + thumb + N/S chevrons. Tuned for 20px capsule.',
+    svg(size) {
+      // Optical 24×24 · stroke 2 · mass centered on x=12
+      // Hand band y≈6.0–17.8 · chevrons y≈2.0–5.0 / 19.0–22.0
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <g stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8.5 5L12 2L15.5 5"/>
+    <path d="M11.15 13.75V7.7a1.7 1.7 0 0 1 3.4 0v7.45"/>
+    <path d="M14.55 15.15c0 1.55-1.25 2.85-2.85 2.85h-.45c-1.35 0-2.45-1.1-2.45-2.45v-2.05a1 1 0 0 1 2 0v1.6"/>
+    <path d="M14.55 12.7c1.2 0 2.3.8 2.55 1.95.2.9-.1 1.8-.75 2.35"/>
+    <path d="M8.5 19L12 22L15.5 19"/>
+  </g>
+</svg>`;
+    },
+  },
+  C: {
+    name: 'C — Tip + shaft',
+    note: 'Circle fingertip, short shaft, thumb nub. Most “finger” at tiny sizes.',
+    svg(size) {
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M8.25 5.2L12 1.85L15.75 5.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="7.7" r="2.05" fill="currentColor"/>
+  <path fill="currentColor" d="M10.4 8.55h3.2v5.55c0 1.05-.85 1.9-1.9 1.9h-.1c-.9 0-1.65-.7-1.75-1.6V8.55z"/>
+  <path fill="currentColor" d="M13.6 12.15c1.4.25 2.4 1.4 2.4 2.75 0 1.2-.95 2.15-2.15 2.2H13.1v-3.2c0-.6.15-1.2.5-1.75z"/>
+  <path d="M8.25 18.8L12 22.15L15.75 18.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+    },
+  },
+  D: {
+    name: 'D — Motion finger',
+    note: 'Index only (no fist). Chevrons + tapered finger. Least clutter.',
+    svg(size) {
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M8.2 5.1L12 1.75L15.8 5.1" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>
+  <path fill="currentColor" d="M10.05 16.85c0 .9.7 1.6 1.6 1.6h.7c.9 0 1.6-.7 1.6-1.6V8.35c0-1.15-.95-2.1-2.1-2.1s-2.1.95-2.1 2.1v1.85c-.95.2-1.65 1.05-1.65 2.05 0 .85.55 1.55 1.35 1.8v2.8z"/>
+  <path d="M8.2 18.9L12 22.25L15.8 18.9" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+    },
+  },
+  E: {
+    name: 'E — Dual chevron hand',
+    note: 'Filled chevron heads (not strokes) + classic pointing silhouette. Balanced mass.',
+    svg(size) {
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path fill="currentColor" d="M12 1.55l4.6 4.15-1.45 1.35L12 4.05 8.85 7.05 7.4 5.7 12 1.55z"/>
+  <path fill="currentColor" d="M10.1 12.55V7.2c0-1.25 1-2.25 2.25-2.25S14.6 5.95 14.6 7.2v5.1c1.55-.2 3 .9 3 2.55 0 1.45-1.15 2.65-2.6 2.65h-4.35c-1.35 0-2.45-1.1-2.45-2.45v-.9c0-.95.75-1.7 1.7-1.7h.2z"/>
+  <path fill="currentColor" d="M12 16.85l4.6 4.15-1.45 1.35L12 19.35l-3.15 3-1.45-1.35 4.6-4.15z"/>
+</svg>`;
+    },
+  },
+  F: {
+    name: 'F — Touch trail',
+    note: 'Dot (touch) + vertical trail + N/S arrows. Most “gesture diagram,” least literal hand.',
+    svg(size) {
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M8.3 5.15L12 1.8L15.7 5.15" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 6.4v3.1" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+  <circle cx="12" cy="12" r="2.35" fill="currentColor"/>
+  <path d="M12 14.5v3.1" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M8.3 18.85L12 22.2L15.7 18.85" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+    },
+  },
+};
+
+let selected = localStorage.getItem('swipeIconPick') || 'F';
+
+function render() {
+  const grid = document.getElementById('grid');
+  grid.innerHTML = Object.entries(ICONS).map(([key, icon]) => `
+    <article class="card ${key === selected ? 'selected' : ''}" data-key="${key}">
+      <h2>${icon.name}</h2>
+      <p>${icon.note}</p>
+      <div class="sizes">
+        <div class="size"><div class="tile s16">${icon.svg(16)}</div><span>16</span></div>
+        <div class="size"><div class="tile s20">${icon.svg(20)}</div><span>20 capsule</span></div>
+        <div class="size"><div class="tile s24">${icon.svg(24)}</div><span>24</span></div>
+        <div class="size"><div class="tile s48">${icon.svg(48)}</div><span>48</span></div>
+        <div class="size"><div class="tile s72">${icon.svg(72)}</div><span>72 coach</span></div>
+      </div>
+      <div class="capsule">
+        <span class="ic">${icon.svg(20)}</span>
+        <span>1.0×</span>
+        <span class="sub">slide to zoom</span>
+      </div>
+      <div class="pixel"><canvas width="160" height="160" data-pixel="${key}"></canvas></div>
+      <button class="pick" type="button">${key === selected ? 'Selected' : 'Use this'}</button>
+    </article>
+  `).join('');
+
+  grid.querySelectorAll('.card').forEach(card => {
+    card.querySelector('.pick').addEventListener('click', () => {
+      selected = card.dataset.key;
+      localStorage.setItem('swipeIconPick', selected);
+      render();
+    });
+  });
+
+  // Pixel zoom: draw 20px glyph scaled 8× nearest-neighbor
+  requestAnimationFrame(() => {
+    Object.keys(ICONS).forEach(key => {
+      const canvas = document.querySelector(`canvas[data-pixel="${key}"]`);
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const tmp = document.createElement('canvas');
+      tmp.width = 20; tmp.height = 20;
+      const tctx = tmp.getContext('2d');
+      const img = new Image();
+      const svg = ICONS[key].svg(20);
+      const blob = new Blob([svg.replace('currentColor', '#ffffff')], { type: 'image/svg+xml' });
+      const url = URL.createObjectURL(blob);
+      img.onload = () => {
+        tctx.clearRect(0, 0, 20, 20);
+        tctx.fillStyle = '#1c1c1e';
+        tctx.fillRect(0, 0, 20, 20);
+        tctx.drawImage(img, 0, 0, 20, 20);
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, 160, 160);
+        ctx.drawImage(tmp, 0, 0, 20, 20, 0, 0, 160, 160);
+        URL.revokeObjectURL(url);
+      };
+      img.src = url;
+    });
+  });
+}
+
+render();
+</script>
+</body>
+</html>

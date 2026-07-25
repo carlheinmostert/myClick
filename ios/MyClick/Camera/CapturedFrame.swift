@@ -22,23 +22,29 @@ import UIKit
 /// (the Mode A "no recoverable cleartext original ever persists on disk" guarantee is untouched), and the
 /// decoded pixels and obscure fidelity are byte-for-byte what the old eager-decode produced.
 ///
+/// OPTIONAL DEPTH PAYLOAD (Mode A depth-guided DoF): when `AVDepthData` was available at shutter, the capture
+/// path attaches a sealed-ready `CaptureDepthMap.encode()` blob here (still RAM-only until pocket seal). Nil
+/// for SimRig, Mode B, and devices/formats without depth — fail closed to segmentation DoF.
+///
 /// TWO BACKINGS, one decode contract:
-///  - `.compressed(data:orientation:)` — the real capture path. Holds the output's `fileDataRepresentation()`
-///    bytes and the `CGImagePropertyOrientation` that makes the decoded frame upright (the SAME orientation
-///    the live preview applies). `decode()` decodes the bytes and applies that orientation, so the produced
-///    `CGImage` is identical to the old eager `cgImage(from photo:)` result.
-///  - `.seeded(cgImage:)` — the camera-less SimRig path. The rig has no real capture data (it draws a
-///    device-shaped `CGImage`), so it carries that image directly and `decode()` hands it straight back. This
-///    keeps every viewfinder rig + the SimRig seed path driving the real press path end to end with no
-///    `AVCapturePhotoOutput`.
+///  - `.compressed(data:orientation:depthPayload:)` — the real capture path.
+///  - `.seeded(cgImage:depthPayload:)` — the camera-less SimRig path.
 ///
 /// Value type so it copies cheaply (Swift `Data` is copy-on-write; a `CGImage` is a refcounted handle) — the
 /// wrapper itself adds no per-copy pixel cost.
 enum CapturedFrame {
     /// The real capture: the output's compressed bytes + the upright orientation to apply when decoding.
-    case compressed(data: Data, orientation: CGImagePropertyOrientation)
+    case compressed(data: Data, orientation: CGImagePropertyOrientation, depthPayload: Data?)
     /// The SimRig seed: a ready-made device-shaped `CGImage` with no compressed backing.
-    case seeded(cgImage: CGImage)
+    case seeded(cgImage: CGImage, depthPayload: Data?)
+
+    /// Optional Mode A capture-depth envelope (`CaptureDepthMap.encode()`), or nil.
+    var depthPayload: Data? {
+        switch self {
+        case let .compressed(_, _, depthPayload), let .seeded(_, depthPayload):
+            return depthPayload
+        }
+    }
 
     /// Decode to a full-resolution, upright `CGImage`. For `.compressed` this re-decodes the held bytes and
     /// applies the upright orientation — so the caller should call it ONCE where the original is actually
@@ -48,9 +54,9 @@ enum CapturedFrame {
     /// representation) — the caller surfaces that the same fail-closed way a nil capture already takes.
     func decode() -> CGImage? {
         switch self {
-        case let .seeded(cgImage):
+        case let .seeded(cgImage, _):
             return cgImage
-        case let .compressed(data, orientation):
+        case let .compressed(data, orientation, _):
             guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
                 CapturedFrame.log.error(
                     "decode failed: CGImageSourceCreateWithData returned nil (corrupt/empty representation, \(data.count, privacy: .public) bytes)")
@@ -83,9 +89,9 @@ enum CapturedFrame {
     /// fails, in which case the caller passes a tiny stand-in (sizing falls back defensively to `.zero`).
     func placeholderProxy() -> CGImage? {
         switch self {
-        case let .seeded(cgImage):
+        case let .seeded(cgImage, _):
             return cgImage
-        case let .compressed(data, orientation):
+        case let .compressed(data, orientation, _):
             // Decode ONLY a thumbnail straight from the compressed source — `CGImageSourceCreateThumbnailAtIndex`
             // never materialises the full 12MP image, so a rapid burst of placeholders cannot transiently spike
             // memory ahead of the permit gate (a full decode here, even discarded right after, would stack under

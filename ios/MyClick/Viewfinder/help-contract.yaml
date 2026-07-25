@@ -1,0 +1,83 @@
+schema_version: 1
+id: viewfinder
+title: Viewfinder and capture context
+wave: 1
+owns:
+- ios/MyClick/Viewfinder/**/*.swift
+implemented:
+  since_build: current
+  purpose: Show what the camera can recognise before the shutter is pressed.
+  mental_model: The Click chip reports the automatically resolved recognition context; it is not a manual shooting-mode
+    picker.
+  why_it_works_this_way: Visible context and loud offline states make privacy-relevant scope inspectable.
+  facts:
+  - id: contributing-click-chip
+    statement: The viewfinder presents the Clicks currently contributing recognised people.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/ContributingClicksPresentation.swift
+      - ios/MyClick/Viewfinder/ViewfinderView.swift
+      tests:
+      - ios/MyClickTests/ContributingClicksPresentationTests.swift
+  - id: offline-chrome
+    statement: When required online context is unavailable, the camera shows an explicit offline banner instead
+      of silently changing recognition behavior.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/OfflineModeBanner.swift
+      tests:
+      - ios/MyClickTests/ViewfinderModelTests.swift
+  - id: live-preview-is-its-own-state
+    statement: The live preview frame is published on its own, separate from the rest of the camera's state, so
+      the running preview refreshes what it must without repainting the surrounding navigation chrome.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/LivePreviewStore.swift
+      - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      tests:
+      - ios/MyClickTests/ViewfinderModelTests.swift
+  - id: zoom-coach-on-capsule-tap
+    statement: Tapping the viewfinder zoom capsule shows a short coach — drag up to zoom in, down to zoom out
+      anywhere on the viewfinder; double-tap steps through the lenses. Dismiss with Got it, a tap outside, or
+      by starting a real zoom drag. It is a discovery tip shown on capsule tap, not a one-time launch tip.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/ZoomCoachOverlay.swift
+      - ios/MyClick/Viewfinder/ViewfinderView.swift
+      tests:
+      - ios/MyClickTests/Viewfinder/ZoomPillVisibilityTests.swift
+  honest_limits:
+  - The viewfinder model still publishes many properties from one object, so a view that observes it wholesale
+    rather than observing the specific state it needs can still be repainted by unrelated camera changes.
+  failures:
+  - Unavailable premises or roster context is surfaced and recognition fails closed.
+planned:
+  status: proposed
+  references:
+  - Normal Mode is named as roadmap-only in ViewfinderView.swift; it is not projected as implemented Help truth.
+help:
+  atoms:
+  - viewfinder-chip
+  - recognition-set-from-identity
+  concepts: []
+  icons: []

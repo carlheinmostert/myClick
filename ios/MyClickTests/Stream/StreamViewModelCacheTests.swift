@@ -3,6 +3,7 @@ import Combine
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 @testable import MyClick
 
 /// Regression tests for the Stream-speed wiring on `StreamViewModel`:
@@ -332,6 +333,57 @@ final class StreamViewModelCacheTests: XCTestCase {
                        "reload seeds the aspect from disk so the first paint is true-aspect (no decrypt needed)")
     }
 
+    // MARK: VIDEO RECEIVE — protected movie path, never JPEG/poster
+
+    func test_videoPayload_materializesProtectedPlayableMovie_notPosterImage() async throws {
+        let click = UUID()
+        let id = UUID()
+        let movie = try syntheticMovie()
+        let api = CountingFakeRelay(entries: [entry(id, click: click)], plaintext: movie)
+        let cache = try makeCache()
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { vm.decryptedVideoURL(id) != nil }
+
+        let url = try XCTUnwrap(vm.decryptedVideoURL(id))
+        XCTAssertNil(vm.decryptedImage(id), "a video must never be coerced into the JPEG image path")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertFalse(cache.has(id, version: 0), "movies must not enter the persistent JPEG display cache")
+        let asset = AVURLAsset(url: url)
+        let playable = try await asset.load(.isPlayable)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertTrue(playable)
+        XCTAssertFalse(tracks.isEmpty)
+
+        vm.discardAllDecryptedVideos()
+        XCTAssertNil(vm.decryptedVideoURL(id))
+        // X71: this decrypted video was written into the on-disk video cache (auto-created here
+        // because a displayCache is present), so it is cache-owned. discard drops the in-memory URL
+        // but deliberately LEAVES the file — the video cache owns its lifecycle (shred-on-retract +
+        // size-cap sweep), and the bytes are FileProtection-protected at rest. So the cache-backed
+        // temp persists after discard, by design; only the non-cached stream-receive-*.mov temps are
+        // removed by discard.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path),
+                      "cache-backed decrypted video persists after discard — the video cache owns its lifecycle (X71)")
+    }
+
+    func test_nonImageNonVideoPayload_failsLoudly_insteadOfPresentingPoster() async throws {
+        let click = UUID()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click)], plaintext: Data([0x01, 0x02]))
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: try makeCache())
+        await vm.load()
+
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { vm.displayDecryptDidFail(id) }
+
+        XCTAssertTrue(vm.displayDecryptDidFail(id))
+        XCTAssertNil(vm.decryptedImage(id))
+        XCTAssertNil(vm.decryptedVideoURL(id))
+    }
+
     // MARK: helper — poll a condition
 
     private func waitFor(timeout: TimeInterval = 2.0, _ cond: () -> Bool) async throws {
@@ -340,6 +392,37 @@ final class StreamViewModelCacheTests: XCTestCase {
             if Date() > deadline { return }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
+    }
+
+    private func syntheticMovie() throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let size = CGSize(width: 32, height: 24)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video,
+                                       outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
+                                                        AVVideoWidthKey: Int(size.width),
+                                                        AVVideoHeightKey: Int(size.height)])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                          kCVPixelBufferWidthKey as String: Int(size.width),
+                                          kCVPixelBufferHeightKey as String: Int(size.height)])
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? NSError(domain: "StreamVideoReceive", code: 1) }
+        writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else { throw NSError(domain: "StreamVideoReceive", code: 2) }
+        var buffer: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
+            throw NSError(domain: "StreamVideoReceive", code: 3)
+        }
+        adaptor.append(buffer, withPresentationTime: .zero)
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        guard writer.status == .completed else { throw writer.error ?? NSError(domain: "StreamVideoReceive", code: 4) }
+        return try Data(contentsOf: url)
     }
 }
 
@@ -352,30 +435,54 @@ final class StreamViewModelCacheTests: XCTestCase {
 @MainActor
 final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     private let entries: [StreamEntry]
+    /// AF5 regression support — extra entries that "arrive" AFTER the initial load, so a test can prove a fresh
+    /// inbound photo surfaces on the next `reload()`. Additive: empty unless a test calls `simulateArrival`, so
+    /// every existing test sees the exact same immutable feed as before.
+    private var extraArrivals: [StreamEntry] = []
+    private var allEntries: [StreamEntry] { entries + extraArrivals }
+    /// Push a new entry into the feed as though it just landed from the relay; the next `listAllStreams` /
+    /// `listStream` returns it. Used by the AF5 new-arrival test to exercise the literal reload path.
+    func simulateArrival(_ e: StreamEntry) { extraArrivals.append(e) }
+    /// AF95b regression support — fires on every `listAllStreams` with that call's 1-based index. `reload()`
+    /// lists TWICE: once up front (`fetchDisplayEntries`, BEFORE `entries` is replaced) and again for the
+    /// receiver-side reconcile (AFTER `entries` is replaced, BEFORE the sticky-set tail). A test installs this
+    /// to run work at that exact mid-reload instant — the truthful stand-in for the ~1 Hz ViewTime sampler
+    /// ticking while a multi-hundred-ms reload is still in flight. Unset for every other test ⇒ no behaviour
+    /// change.
+    var onListAllStreams: ((Int) -> Void)?
+    private var listAllStreamsCalls = 0
     private let plaintext: Data?
+    /// The photographer's provenance token the relay "decrypted" out of the sealed payload (ADR-0040 §2.4) —
+    /// carried on the ref exactly as `SupabaseStreamRelayApiClient` carries the opened envelope's token. `nil`
+    /// mirrors a pre-field / stub blob (no sealed stamp).
+    private let provenanceToken: String?
     private(set) var fetchCount = 0
     private(set) var fetchedIDs: Set<BlobID> = []
     private var retracted: Set<BlobID> = []
 
-    init(entries: [StreamEntry], plaintext: Data? = nil) {
+    init(entries: [StreamEntry], plaintext: Data? = nil, provenanceToken: String? = nil) {
         self.entries = entries
         self.plaintext = plaintext
+        self.provenanceToken = provenanceToken
     }
 
     func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
-        entries.filter { $0.side == side && !retracted.contains($0.id) }
+        listAllStreamsCalls += 1
+        onListAllStreams?(listAllStreamsCalls)
+        return allEntries.filter { $0.side == side && !retracted.contains($0.id) }
     }
     func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage {
-        let e = entries.filter { $0.clickID == clickID && $0.side == side && !retracted.contains($0.id) }
+        let e = allEntries.filter { $0.clickID == clickID && $0.side == side && !retracted.contains($0.id) }
         return StreamPage(entries: e, waitingCount: e.count, nextCursor: nil, entitlementGated: false)
     }
     func subscribedClicks() async throws -> [StreamClick] {
-        Array(Set(entries.map { $0.clickID })).map { StreamClick(id: $0, name: "Click") }
+        Array(Set(allEntries.map { $0.clickID })).map { StreamClick(id: $0, name: "Click") }
     }
     func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         fetchCount += 1
         fetchedIDs.insert(blobID)
-        return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: "fake://\(blobID)", decryptedJPEG: plaintext)
+        return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: "fake://\(blobID)",
+                                       decryptedJPEG: plaintext, provenanceToken: provenanceToken)
     }
     func retractStreamBlob(blobID: BlobID, expectedVersion: Int) async throws { retracted.insert(blobID) }
 

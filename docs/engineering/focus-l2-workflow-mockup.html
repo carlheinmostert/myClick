@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — Focus L2 workflow (X25)</title>
+  <style>
+    :root {
+      --bg: #070809;
+      --panel: #0c0d0e;
+      --panel2: #14171b;
+      --border: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --ink: #f3f3f1;
+      --ink-dim: #b9bcc0;
+      --ink-faint: #74787e;
+      --accent: #6b9bd1;
+      --accent-dim: rgba(107, 155, 209, 0.22);
+      --ok: #40c47a;
+      --warn: #e6a23c;
+      --pill-bg: rgba(0, 0, 0, 0.86);
+      --pill-stroke: rgba(255, 255, 255, 0.12);
+      --chip-hollow: rgba(255, 255, 255, 0.10);
+      --chip-ring: rgba(255, 255, 255, 0.40);
+      --caption: rgba(255, 255, 255, 0.92);
+      --status: rgba(255, 255, 255, 0.55);
+      --phone-w: 320px;
+      --phone-h: 620px;
+      --safe-top: 44px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f1114;
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--ink-dim); font-size: 13px; max-width: 860px; }
+    .callout {
+      margin: 16px 20px 0;
+      padding: 12px 14px;
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--ink-dim);
+      max-width: 860px;
+    }
+    .callout strong { color: var(--ink); }
+    .callout.ok { border-left-color: var(--ok); background: rgba(64, 196, 122, 0.08); }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .toolbar button {
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-dim);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .toolbar button:hover { border-color: var(--accent); color: var(--ink); }
+    .toolbar button.active {
+      border-color: var(--accent);
+      background: #1a2433;
+      color: var(--ink);
+    }
+    main { padding: 24px 20px 60px; max-width: 960px; margin: 0 auto; }
+    .state-panel { display: none; }
+    .state-panel.active { display: block; }
+    .state-head { margin-bottom: 20px; }
+    .state-head h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+    .state-head p { margin: 0; font-size: 13px; color: var(--ink-dim); max-width: 760px; }
+    .state-head .flow {
+      margin-top: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: var(--phone-w) 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 760px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .phone {
+      width: var(--phone-w);
+      height: var(--phone-h);
+      background: var(--bg);
+      border-radius: 28px;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .phone::before {
+      content: "";
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 88px;
+      height: 24px;
+      background: #000;
+      border-radius: 14px;
+      z-index: 20;
+    }
+    .status-bar {
+      height: var(--safe-top);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-dim);
+      position: relative;
+      z-index: 5;
+    }
+    .lt-strip {
+      position: absolute;
+      inset: var(--safe-top) 0 120px;
+      background:
+        radial-gradient(ellipse 70% 40% at 50% 35%, #2a3340 0%, transparent 55%),
+        linear-gradient(180deg, #0a0c0f 0%, #070809 100%);
+    }
+    .photo-plate {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -52%);
+      width: 220px;
+      height: 280px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+    }
+    .photo-plate .bg {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(135deg, #3d4a5c 0%, #1a2230 40%, #6b7a8f 100%);
+    }
+    .photo-plate .bg.blurred {
+      filter: blur(6px) brightness(0.85);
+    }
+    .photo-plate .subject {
+      position: absolute;
+      left: 50%;
+      bottom: 18%;
+      transform: translateX(-50%);
+      width: 72px;
+      height: 88px;
+      border-radius: 50% 50% 42% 42%;
+      background: linear-gradient(180deg, #d4a574 0%, #8b6914 100%);
+      box-shadow: 0 0 0 3px rgba(255,255,255,0.15);
+    }
+    .photo-plate .subject.sharp { filter: none; }
+    .photo-plate .bg.blurred .subject { filter: none; position: relative; z-index: 2; }
+    .brush-stroke {
+      position: absolute;
+      border: 2px dashed rgba(107, 155, 209, 0.85);
+      border-radius: 50%;
+      background: rgba(107, 155, 209, 0.12);
+      pointer-events: none;
+    }
+    .brush-stroke.s1 { width: 36px; height: 36px; top: 28%; left: 22%; }
+    .brush-stroke.s2 { width: 28px; height: 28px; top: 42%; right: 20%; }
+    .brush-stroke.s3 { width: 32px; height: 32px; bottom: 32%; left: 38%; }
+    .preview-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 3px 6px;
+      border-radius: 4px;
+      background: rgba(107, 155, 209, 0.25);
+      color: #9ec4ef;
+      border: 1px solid rgba(107, 155, 209, 0.4);
+    }
+    .film-rail {
+      position: absolute;
+      bottom: 108px;
+      left: 0;
+      right: 0;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      opacity: 0.45;
+    }
+    .film-rail span {
+      width: 34px;
+      height: 44px;
+      border-radius: 4px;
+      background: var(--panel2);
+      border: 1px solid var(--border);
+    }
+    .film-rail span.on {
+      width: 40px;
+      height: 50px;
+      opacity: 1;
+      border-color: var(--border-strong);
+    }
+    .pill-wrap {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 24px);
+      display: flex;
+      justify-content: center;
+    }
+    .pill {
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-radius: 28px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      max-width: 100%;
+    }
+    .pill-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-row + .pill-row {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .l1-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 44px;
+      background: none;
+      border: none;
+      padding: 0;
+      color: inherit;
+      position: relative;
+    }
+    .l1-chip .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+      font-size: 16px;
+      line-height: 1;
+    }
+    .l1-chip .glyph img {
+      width: 20px;
+      height: 20px;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l1-chip.open .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.open .glyph img { filter: none; opacity: 1; }
+    .l1-chip.applied .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.applied .glyph img { filter: none; opacity: 1; }
+    .l1-chip .applied-dot {
+      position: absolute;
+      top: -1px;
+      right: 4px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      border: 2px solid #111;
+    }
+    .l2-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 88px;
+      gap: 8px;
+      background: none;
+      border: none;
+      padding: 0 2px;
+      color: inherit;
+    }
+    .l2-tile .glyph {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .l2-tile .glyph img {
+      width: 24px;
+      height: 24px;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l2-tile.on .glyph,
+    .l2-tile.primary .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l2-tile.on .glyph img,
+    .l2-tile.primary .glyph img { filter: none; opacity: 1; }
+    .l2-tile.pending .glyph {
+      background: var(--accent-dim);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(107, 155, 209, 0.35);
+    }
+    .l2-tile.disabled { opacity: 0.38; }
+    .l2-tile.hidden { display: none; }
+    .l2-tile .labels {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+    .l2-tile .caption {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--caption);
+      text-align: center;
+      line-height: 1.15;
+    }
+    .l2-tile .status {
+      font-size: 11px;
+      color: var(--status);
+      text-align: center;
+    }
+    .anno {
+      font-size: 13px;
+      color: var(--ink-dim);
+    }
+    .anno h3 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .anno ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+    .anno li { margin: 8px 0; line-height: 1.45; }
+    .anno .undo-yes { color: var(--ok); font-weight: 600; }
+    .anno .undo-no { color: var(--ink-faint); }
+    .anno .tag {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin-left: 4px;
+      vertical-align: middle;
+    }
+    .anno .tag.undo { background: rgba(64, 196, 122, 0.2); color: #7ee0a8; }
+    .anno .tag.no-undo { background: rgba(255,255,255,0.08); color: var(--ink-faint); }
+    .anno .tag.l1 { background: rgba(107, 155, 209, 0.18); color: #9ec4ef; }
+    .anno .tag.l2 { background: rgba(230, 162, 60, 0.18); color: #f0c070; }
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin: 14px 20px 0;
+      font-size: 12px;
+      color: var(--ink-dim);
+    }
+    .legend-row span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 1px solid var(--chip-ring);
+      background: var(--chip-hollow);
+    }
+    .dot.on { background: #fff; border-color: transparent; }
+    footer {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-faint);
+    }
+    footer code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Focus (Depth of field) — L1 / L2 workflow</h1>
+    <p class="meta">X25 design mock. Carl model (2026-07-11): L1 opens branch only — no auto-apply on open. L2 separates initial <strong>Apply Focus</strong>, preparatory <strong>Refine</strong> (multi-stroke preview), and batch <strong>Apply refinements</strong>. Undo only on Apply actions.</p>
+    <div class="toolbar" role="tablist" aria-label="Workflow states">
+      <button type="button" role="tab" data-state="idle" class="active" aria-selected="true">1 · Branch open (idle)</button>
+      <button type="button" role="tab" data-state="applied" aria-selected="false">2 · Focus applied</button>
+      <button type="button" role="tab" data-state="refining" aria-selected="false">3 · Refining (preview)</button>
+      <button type="button" role="tab" data-state="pending" aria-selected="false">4 · Refinements pending</button>
+      <button type="button" role="tab" data-state="collapsed" aria-selected="false">5 · L1 collapsed cue</button>
+    </div>
+  </header>
+
+  <div class="callout ok">
+    <strong>Carl decision (2026-07-11)</strong> — Apply Focus commits the first DoF pass (undo +1). Refine arms brush; strokes are preview-only (no undo per stroke). Apply refinements commits the multi-stroke batch (undo +1). Arming Refine alone never pushes undo.
+  </div>
+
+  <div class="legend-row">
+    <span><i class="dot"></i> L1 branch open (hollow → white when branch expanded)</span>
+    <span><i class="dot on"></i> L2 action ON / primary</span>
+    <span>Dashed circles = preview keep-sharp strokes (uncommitted)</span>
+  </div>
+
+  <main>
+    <!-- State 1 -->
+    <section class="state-panel active" id="panel-idle" data-state="idle">
+      <div class="state-head">
+        <h2>Branch open — pre-apply (idle)</h2>
+        <p>User tapped Focus L1. L2 opens below L1. Photo render unchanged — no melt/sharpen yet. Undo depth unchanged.</p>
+        <p class="flow">L1 Focus (open) → L2: Apply Focus · Refine (disabled until first apply)</p>
+      </div>
+      <div class="layout">
+        <div class="phone" aria-label="Light Table, Focus branch open, pre-apply">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg"></div>
+            <div class="subject"></div>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/paintpalette.png" alt=""></div></div>
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile primary">
+                  <div class="glyph"><img src="floating-toolbar-icons/checkmark_circle_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Apply Focus</span>
+                    <span class="status">Tap to commit</span>
+                  </div>
+                </div>
+                <div class="l2-tile disabled">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Refine</span>
+                    <span class="status">After apply</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>L1 vs L2</h3>
+          <ul>
+            <li><span class="tag l1">L1</span> Focus chip = branch opener only (white disc = branch expanded, not effect ON).</li>
+            <li><span class="tag l2">L2</span> <strong>Apply Focus</strong> = first commit action — not implied by opening the branch.</li>
+            <li><span class="tag l2">L2</span> <strong>Refine</strong> greyed until Focus applied once.</li>
+            <li><span class="tag no-undo">No undo</span> Opening branch or closing without Apply — no stack push.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 2 -->
+    <section class="state-panel" id="panel-applied" data-state="applied">
+      <div class="state-head">
+        <h2>Focus applied — initial commit</h2>
+        <p>User tapped Apply Focus. Recognised subjects sharp; background melted. Undo depth +1. L2 now offers Refine for further adjustment.</p>
+        <p class="flow">Apply Focus (committed) → L2: Refine · Apply Focus shows Applied</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg blurred"></div>
+            <div class="subject sharp"></div>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/paintpalette.png" alt=""></div></div>
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile">
+                  <div class="glyph"><img src="floating-toolbar-icons/checkmark_circle.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Apply Focus</span>
+                    <span class="status">Applied</span>
+                  </div>
+                </div>
+                <div class="l2-tile">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Refine</span>
+                    <span class="status">Tap to arm</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Undo behaviour</h3>
+          <ul>
+            <li><span class="tag undo">Undo +1</span> <strong>Apply Focus</strong> pushed one edit-stack step (.focusApply or equivalent).</li>
+            <li>Undo chip may appear on L1 (badge count) — same grammar as other edits.</li>
+            <li><span class="tag no-undo">No undo</span> Tapping Refine to arm — mode switch only.</li>
+            <li>Closing L2 branch keeps applied DoF on photo until user toggles off or Undo.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 3 -->
+    <section class="state-panel" id="panel-refining" data-state="refining">
+      <div class="state-head">
+        <h2>Refining — brush armed, preview strokes</h2>
+        <p>User tapped Refine. Brush active; each stroke updates live preview but does not commit. Apply refinements hidden until at least one pending stroke.</p>
+        <p class="flow">Refine (armed, ON) → paint keep-sharp dabs → preview only</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg blurred"></div>
+            <div class="subject sharp"></div>
+            <div class="brush-stroke s1"></div>
+            <div class="brush-stroke s2"></div>
+            <span class="preview-badge">Preview</span>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></div></div>
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile">
+                  <div class="glyph"><img src="floating-toolbar-icons/checkmark_circle.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Apply Focus</span>
+                    <span class="status">Applied</span>
+                  </div>
+                </div>
+                <div class="l2-tile on">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Refine</span>
+                    <span class="status">Armed</span>
+                  </div>
+                </div>
+                <div class="l2-tile hidden" id="apply-refine-hidden">
+                  <div class="glyph"><img src="floating-toolbar-icons/checkmark_circle_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Apply refinements</span>
+                    <span class="status">2 strokes</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Preview vs commit</h3>
+          <ul>
+            <li><span class="tag no-undo">No undo</span> Each brush stroke during Refine — preview layer only.</li>
+            <li>Dashed keep-sharp regions show uncommitted adjustments.</li>
+            <li><strong>Apply refinements</strong> tile absent until strokes pending (see state 4).</li>
+            <li>Disarm Refine / close branch without Apply refinements → preview strokes discarded.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 4 -->
+    <section class="state-panel" id="panel-pending" data-state="pending">
+      <div class="state-head">
+        <h2>Refinements pending — batch commit affordance</h2>
+        <p>User painted multiple preview strokes. Apply refinements appears as secondary primary action. Refine stays armed until disarmed or committed.</p>
+        <p class="flow">Strokes pending → Apply refinements visible → tap commits batch (undo +1)</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg blurred"></div>
+            <div class="subject sharp"></div>
+            <div class="brush-stroke s1"></div>
+            <div class="brush-stroke s2"></div>
+            <div class="brush-stroke s3"></div>
+            <span class="preview-badge">3 pending</span>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></div></div>
+              </div>
+              <div class="pill-row">
+                <div class="l2-tile on">
+                  <div class="glyph"><img src="floating-toolbar-icons/paintbrush_pointed_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Refine</span>
+                    <span class="status">Armed</span>
+                  </div>
+                </div>
+                <div class="l2-tile pending primary">
+                  <div class="glyph"><img src="floating-toolbar-icons/checkmark_circle_fill.png" alt=""></div>
+                  <div class="labels">
+                    <span class="caption">Apply refinements</span>
+                    <span class="status">3 strokes</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>Batch commit</h3>
+          <ul>
+            <li><span class="tag undo">Undo +1</span> <strong>Apply refinements</strong> commits all pending strokes as one edit.</li>
+            <li>Status line shows stroke count (mono badge grammar optional on glyph).</li>
+            <li><span class="tag no-undo">No undo</span> Painting additional strokes before Apply — still preview only.</li>
+            <li>After Apply refinements: tile hides; Refine may stay for another round.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- State 5 -->
+    <section class="state-panel" id="panel-collapsed" data-state="collapsed">
+      <div class="state-head">
+        <h2>L1 collapsed — applied constraint cue</h2>
+        <p>Focus L2 closed while effect remains on photo. L1 Focus shows applied/constraint state (filled disc + optional dot) — distinct from branch-open white disc.</p>
+        <p class="flow">Branch closed · DoF still on photo · tap L1 re-opens L2 row</p>
+      </div>
+      <div class="layout">
+        <div class="phone">
+          <div class="status-bar">Light Table</div>
+          <div class="lt-strip"></div>
+          <div class="photo-plate">
+            <div class="bg blurred"></div>
+            <div class="subject sharp"></div>
+          </div>
+          <div class="film-rail"><span></span><span class="on"></span><span></span></div>
+          <div class="pill-wrap">
+            <div class="pill">
+              <div class="pill-row">
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/custom_faces.png" alt=""></div></div>
+                <div class="l1-chip applied">
+                  <div class="glyph"><img src="floating-toolbar-icons/camera_aperture.png" alt=""></div>
+                  <span class="applied-dot" title="Focus applied"></span>
+                </div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/arrow_uturn_backward.png" alt=""></div></div>
+                <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="anno">
+          <h3>VoiceOver + semantics</h3>
+          <ul>
+            <li>L1 announces <em>Focus applied</em> or branch state — not generic On/Off for the effect.</li>
+            <li>Green dot = optional applied cue (same family as X20 constraint badges — mono, not red).</li>
+            <li>Re-open L1 → L2 shows Apply Focus (Applied) + Refine for further edits.</li>
+            <li>Mutual exclusivity with Remove: entering Remove tears down Focus prep without spurious undo (X24 discipline).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Mock only — not production. Source: <code>docs/engineering/focus-l2-workflow-mockup.html</code> · Stack item X25 · floating-toolbar-model #61 / #62
+  </footer>
+
+  <script>
+    const tabs = document.querySelectorAll('.toolbar button[role="tab"]');
+    const panels = document.querySelectorAll('.state-panel');
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        const id = tab.dataset.state;
+        tabs.forEach(t => {
+          t.classList.toggle('active', t === tab);
+          t.setAttribute('aria-selected', t === tab ? 'true' : 'false');
+        });
+        panels.forEach(p => p.classList.toggle('active', p.dataset.state === id));
+      });
+    });
+  </script>
+</body>
+</html>

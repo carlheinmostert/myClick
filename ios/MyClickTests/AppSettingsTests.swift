@@ -42,12 +42,24 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(b.showCameraDiagnostic)
     }
 
-    // The capture threshold seeds from its 0.5 default on first run (an absent key must NOT read back as
+    // The capture threshold seeds from its default on first run (an absent key must NOT read back as
     // 0.0, which would mean "capture every frame"). Not dev-gated: EnrolmentModel reads it in all builds.
+    // DUPC-5: the default is IN LOCKSTEP with `EnrolmentModel.defaultCaptureThreshold` — the single
+    // definition site of the quality-gate number — not a second literal pinned here.
     func test_captureThresholdDefaultsToConstant() {
         let s = AppSettings(defaults: suite())
         XCTAssertEqual(s.captureThreshold, AppSettings.captureThresholdDefault, accuracy: 1e-9)
-        XCTAssertEqual(AppSettings.captureThresholdDefault, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.captureThresholdDefault, EnrolmentModel.defaultCaptureThreshold,
+                       accuracy: 1e-9)
+    }
+
+    // DUPC-5: `RosterStore.correctionQualityGate` deliberately re-declares the enrolment quality gate
+    // rather than importing it (the at-rest store must not depend on the enrolment UI layer — its own
+    // layering note says so). THIS TEST is the synchroniser: if either side moves alone, it fails here.
+    func test_correctionQualityGate_lockstepWithEnrolmentDefault() {
+        XCTAssertEqual(RosterStore.correctionQualityGate, EnrolmentModel.defaultCaptureThreshold,
+                       accuracy: 1e-9,
+                       "PROTOCOL §4.7 step 2: the correction gate must equal the enrolment accept threshold")
     }
 
     func test_captureThresholdPersistsAcrossInstances() {
@@ -162,13 +174,47 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(AppSettings(defaults: d).spokenPosePrompts)
     }
 
+    // Show zoom pill DEFAULT ON (variant G): absent key must NOT read back as false.
+    func test_showZoomPillDefaultsTrue() {
+        XCTAssertTrue(AppSettings(defaults: suite()).showZoomPill)
+        XCTAssertTrue(AppSettings.showZoomPillDefault)
+        XCTAssertTrue(AppSettings.storedShowZoomPill(defaults: suite()))
+    }
+
+    func test_showZoomPillPersistsAcrossInstances() {
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.showZoomPill = false
+        XCTAssertFalse(AppSettings(defaults: d).showZoomPill)
+        XCTAssertFalse(AppSettings.storedShowZoomPill(defaults: d))
+        let b = AppSettings(defaults: d)
+        b.showZoomPill = true
+        XCTAssertTrue(AppSettings(defaults: d).showZoomPill)
+        XCTAssertTrue(AppSettings.storedShowZoomPill(defaults: d))
+    }
+
     #if MYCLICK_DEVELOPER
-    // The dev-only threshold override seeds from the calibrated constant on first run (an absent key must
-    // NOT read back as 0.0, which would be a nonsense threshold), and `effectiveMatchThreshold` mirrors it.
-    func test_matchThresholdOverrideDefaultsToConstant() {
+    // AF87 (single operating point): the dev-only threshold override seeds from the ONE canonical
+    // operating point (`Matcher.defaultThreshold`, 0.47), NOT a separate dev stopgap — an absent key must
+    // NOT read back as 0.0 (a nonsense threshold), and a fresh developer build starts exactly ON the
+    // production cut-off. The old 0.50 `matchThresholdDevDefault` (the second home for the number) is
+    // deleted; there is now ONE constant and the slider is a live deviation from it.
+    func test_matchThresholdOverrideDefaultsToCanonicalOperatingPoint() {
         let s = AppSettings(defaults: suite())
+        XCTAssertEqual(AppSettings.matchThresholdDevSeed, Matcher.defaultThreshold, accuracy: 1e-9)
         XCTAssertEqual(s.matchThresholdOverride, Matcher.defaultThreshold, accuracy: 1e-9)
         XCTAssertEqual(s.effectiveMatchThreshold, Matcher.defaultThreshold, accuracy: 1e-9)
+    }
+
+    // AF87: the recognition operating point is a SINGLE number, 0.47 — the measured genuine-match floor
+    // Carl chose as the one cut-off stills AND video both read. This is the tripwire AF87 was meant to
+    // trip: if it ever moves, that must be a deliberate decision (bench-calibrated), not a silent drift.
+    func test_canonicalOperatingPointIs047() {
+        XCTAssertEqual(Matcher.defaultThreshold, 0.47, accuracy: 1e-9,
+                       "the single recognition operating point must be 0.47 (AF87)")
+        // The dev seed IS the constant now — no separate, higher stopgap. One number.
+        XCTAssertEqual(AppSettings.matchThresholdDevSeed, Matcher.defaultThreshold, accuracy: 1e-9,
+                       "the dev slider seed must be the SAME constant — there is no second home for the number")
     }
 
     func test_matchThresholdOverridePersistsAndStaticReaderMatches() {
@@ -181,7 +227,9 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: d), 0.55, accuracy: 1e-9)
     }
 
-    func test_storedEffectiveMatchThresholdDefaultsToConstantWhenUnset() {
+    // AF87: the construction-time static reader falls back to the SAME canonical operating point when unset
+    // (the pipeline built before an AppSettings instance exists must run at the one cut-off, not 0.0).
+    func test_storedEffectiveMatchThresholdDefaultsToOperatingPointWhenUnset() {
         XCTAssertEqual(AppSettings.storedEffectiveMatchThreshold(defaults: suite()),
                        Matcher.defaultThreshold, accuracy: 1e-9)
     }
@@ -207,6 +255,42 @@ final class AppSettingsTests: XCTestCase {
     func test_storedEffectiveMinFaceRatioDefaultsToConstantWhenUnset() {
         XCTAssertEqual(AppSettings.storedEffectiveMinFaceRatio(defaults: suite()),
                        TiledFaceDetector.defaultMinFaceRatioInTile, accuracy: 1e-9)
+    }
+
+    // DUPC-7: `operatingMatchThreshold` is THE one resolution site for the operating match threshold —
+    // the former per-call-site flag branches (ViewfinderModel.currentThreshold, ViewfinderView.
+    // rosterMatchThreshold, RingNavShell.ringRosterMatchThreshold) all route through it now. Dev-flag
+    // branch parity: it must agree with the construction-time reader for a seeded suite (override set)
+    // and an unset suite (the canonical seed), and the instance delegate the SwiftUI consumers read must
+    // agree with both it and the dev-gated `effectiveMatchThreshold` the views used to read directly.
+    func test_operatingMatchThreshold_parityWithStoredResolver() {
+        // Seeded override: the resolver returns the persisted slider value.
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.matchThresholdOverride = 0.61
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: d),
+                       AppSettings.storedEffectiveMatchThreshold(defaults: d), accuracy: 1e-9)
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: d), 0.61, accuracy: 1e-9)
+        // The instance delegate reads the SAME suite the static resolver does, and stays value-equal to
+        // the dev-gated `effectiveMatchThreshold` (AF87: one live number, wherever it is read from).
+        XCTAssertEqual(a.operatingMatchThreshold, AppSettings.operatingMatchThreshold(defaults: d),
+                       accuracy: 1e-9)
+        XCTAssertEqual(a.operatingMatchThreshold, a.effectiveMatchThreshold, accuracy: 1e-9)
+        // Unset suite: the resolver seeds the single canonical operating point, never 0.0.
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: suite()),
+                       AppSettings.matchThresholdDevSeed, accuracy: 1e-9)
+    }
+    #endif
+
+    #if !MYCLICK_DEVELOPER
+    // DUPC-7 (flagless builds): the resolver symbol exists in EVERY build; without MYCLICK_DEVELOPER it
+    // must collapse to the calibrated constant unconditionally. KNOWN LIMIT: no current build config
+    // compiles without the flag (both app configs and the test target define it), so this branch is owed
+    // a run when a flagless App Store config first exists — it is written now so that config inherits
+    // coverage for free.
+    func test_operatingMatchThreshold_isTheCalibratedConstant_withoutDevFlag() {
+        XCTAssertEqual(AppSettings.operatingMatchThreshold(defaults: suite()),
+                       RecognitionConfig.default.matchThreshold, accuracy: 1e-9)
     }
     #endif
 
@@ -290,5 +374,122 @@ final class AppSettingsTests: XCTestCase {
         a.micEnabled = true
         let b = AppSettings(defaults: d)
         XCTAssertTrue(b.micEnabled)
+    }
+
+    // MARK: - Feel values (AF80) — Settings > Developer > Feel
+    //
+    // These write through to PROCESS-GLOBAL tuning singletons, so every test here restores them afterwards:
+    // a leaked 12.0 blur would be invisible here and confusing three test files away.
+
+    private func restoreFeelDefaults() {
+        GlazeTuning.shared.blur = GlazeTuning.defaultBlur
+        GlazeTuning.shared.dim = GlazeTuning.defaultDim
+        SpineHandleTuning.shared.width = SpineHandleTuning.defaultWidth
+        SpineHandleTuning.shared.fill = SpineHandleTuning.defaultFill
+        SpineHandleTuning.shared.rim = SpineHandleTuning.defaultRim
+        SpineHandleTuning.shared.gloss = SpineHandleTuning.defaultGloss
+        SpineHandleTuning.shared.shadow = SpineHandleTuning.defaultShadow
+    }
+
+    /// A fresh install renders the SHIPPED values. This is the whole safety claim of AF80: exposing the dials
+    /// changed no default, so an untuned install is bit-identical to before.
+    func test_feelValuesDefaultToTheShippedConstants() {
+        defer { restoreFeelDefaults() }
+        let s = AppSettings(defaults: suite())
+        XCTAssertEqual(s.glazeBlur, Double(GlazeTuning.defaultBlur))
+        XCTAssertEqual(s.glazeDim, GlazeTuning.defaultDim)
+        XCTAssertEqual(s.spineHandleWidth, Double(SpineHandleTuning.defaultWidth))
+        XCTAssertEqual(s.spineHandleFill, SpineHandleTuning.defaultFill)
+        XCTAssertEqual(s.spineHandleRim, Double(SpineHandleTuning.defaultRim))
+        XCTAssertEqual(s.spineHandleGloss, SpineHandleTuning.defaultGloss)
+        XCTAssertEqual(s.spineHandleShadow, SpineHandleTuning.defaultShadow)
+    }
+
+    /// The point of persisting rather than holding rig state: a feel value's real question is "can I live with
+    /// it?", which a force-quit must not erase.
+    func test_feelValuesPersistAcrossInstances() {
+        defer { restoreFeelDefaults() }
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.glazeBlur = 7.5
+        a.glazeDim = 0.33
+        a.spineHandleWidth = 42
+        a.spineHandleFill = 0.44
+        a.spineHandleRim = 2.5
+        a.spineHandleGloss = 0.66
+        a.spineHandleShadow = 0.77
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.glazeBlur, 7.5)
+        XCTAssertEqual(b.glazeDim, 0.33)
+        XCTAssertEqual(b.spineHandleWidth, 42)
+        XCTAssertEqual(b.spineHandleFill, 0.44)
+        XCTAssertEqual(b.spineHandleRim, 2.5)
+        XCTAssertEqual(b.spineHandleGloss, 0.66)
+        XCTAssertEqual(b.spineHandleShadow, 0.77)
+    }
+
+    /// Moving a slider must reach the LIVE render with no re-open — the observables are what the real
+    /// `PublishBandRack` / `ScrubberHandle` draw from.
+    func test_feelValuesWriteThroughToTheLiveObservables() {
+        defer { restoreFeelDefaults() }
+        let s = AppSettings(defaults: suite())
+        s.glazeBlur = 11
+        s.glazeDim = 0.5
+        s.spineHandleWidth = 30
+        s.spineHandleFill = 0.6
+        s.spineHandleRim = 3
+        s.spineHandleGloss = 0.7
+        s.spineHandleShadow = 0.8
+        XCTAssertEqual(GlazeTuning.shared.blur, 11)
+        XCTAssertEqual(GlazeTuning.shared.dim, 0.5)
+        XCTAssertEqual(SpineHandleTuning.shared.width, 30)
+        XCTAssertEqual(SpineHandleTuning.shared.fill, 0.6)
+        XCTAssertEqual(SpineHandleTuning.shared.rim, 3)
+        XCTAssertEqual(SpineHandleTuning.shared.gloss, 0.7)
+        XCTAssertEqual(SpineHandleTuning.shared.shadow, 0.8)
+    }
+
+    /// A tuned value must survive the relaunch it was persisted for: `init` seeds the live observables, because
+    /// `didSet` does not fire during init.
+    func test_feelValuesSeedTheLiveObservablesOnInit() {
+        defer { restoreFeelDefaults() }
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.glazeBlur = 9
+        a.spineHandleWidth = 24
+        restoreFeelDefaults()   // simulate a fresh process: the singletons start at their in-code defaults
+        _ = AppSettings(defaults: d)
+        XCTAssertEqual(GlazeTuning.shared.blur, 9)
+        XCTAssertEqual(SpineHandleTuning.shared.width, 24)
+    }
+
+    /// The missing-key trap: `UserDefaults.double(forKey:)` returns 0.0 for an absent key, which for these
+    /// dials is a live value (a 0 handle width is an invisible scrubber). Absence must read as the default.
+    func test_feelValuesTreatAnAbsentKeyAsDefaultNotZero() {
+        defer { restoreFeelDefaults() }
+        let s = AppSettings(defaults: suite())
+        XCTAssertNotEqual(s.spineHandleWidth, 0)
+        XCTAssertNotEqual(s.glazeBlur, 0)
+        XCTAssertEqual(SpineHandleTuning.shared.width, SpineHandleTuning.defaultWidth)
+    }
+
+    /// A real stored ZERO is not absence and must round-trip — the flip side of the trap above. Dim, gloss and
+    /// shadow all have 0 as a legitimate, reachable slider position.
+    ///
+    /// GLOSS IS THE VEHICLE BECAUSE ITS DEFAULT IS NON-ZERO (0.22). Glaze dim used to carry this test and no
+    /// longer can: `GlazeTuning.defaultDim` is itself 0 as of build 1907, so a dim that reads 0 proves nothing —
+    /// an absent key would read 0 too and the assertion would hold even with the seeding logic broken. The dim
+    /// assertions stay as a plain regression guard; gloss is what makes this test able to fail.
+    func test_feelValueOfZeroRoundTripsRatherThanRereadingAsDefault() {
+        defer { restoreFeelDefaults() }
+        let d = suite()
+        let a = AppSettings(defaults: d)
+        a.spineHandleGloss = 0
+        a.glazeDim = 0
+        let b = AppSettings(defaults: d)
+        XCTAssertEqual(b.spineHandleGloss, 0)
+        XCTAssertEqual(SpineHandleTuning.shared.gloss, 0)
+        XCTAssertEqual(b.glazeDim, 0)
+        XCTAssertEqual(GlazeTuning.shared.dim, 0)
     }
 }

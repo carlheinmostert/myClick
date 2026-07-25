@@ -213,6 +213,18 @@ struct EdgeHandle: View {
 
 // MARK: - crossDragStrip — the narrow cross-drag zone wrapped around an edge handle
 
+/// Release thresholds for the cross-drag (see `crossDragStrip`). Named so the gesture feel has one
+/// place to tune, not two literals buried in the `onEnded` handler.
+private enum CrossDragThresholds {
+    /// Points of horizontal finger travel that commit the cross on release even without a fling — a
+    /// slow, deliberate drag past this distance flips to the other room.
+    static let commitDistance: CGFloat = 90
+
+    /// Predicted end-of-gesture horizontal travel (points) above which a quick release counts as a
+    /// "fling" and commits the cross regardless of how far the finger actually moved.
+    static let flingDistance: CGFloat = 220
+}
+
 extension View {
     /// Attach a horizontal cross-drag recognised ONLY within the narrow strip this handle occupies (so it
     /// never competes with the camera's gestures or the Stream feed's vertical scroll). A horizontal drag
@@ -246,11 +258,11 @@ extension View {
                 .onEnded { value in
                     // Commit when the finger crossed a meaningful fraction of the screen OR flung quickly.
                     let dx = value.translation.width
-                    let fling = abs(value.predictedEndTranslation.width) > 220
+                    let fling = abs(value.predictedEndTranslation.width) > CrossDragThresholds.flingDistance
                     let crossed: Bool
                     switch edge {
-                    case .leading:  crossed = dx > 90 || (fling && value.predictedEndTranslation.width > 0)
-                    case .trailing: crossed = dx < -90 || (fling && value.predictedEndTranslation.width < 0)
+                    case .leading:  crossed = dx > CrossDragThresholds.commitDistance || (fling && value.predictedEndTranslation.width > 0)
+                    case .trailing: crossed = dx < -CrossDragThresholds.commitDistance || (fling && value.predictedEndTranslation.width < 0)
                     }
                     commit(crossed)
                 }

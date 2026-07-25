@@ -7,7 +7,8 @@ import SwiftUI
 /// its own seconds (no relative `value/peak` re-normalisation). Pure math + colour, no SwiftUI view needed.
 ///
 /// Tuner values: hotColour = RED, fullyHotSeconds = StreamSettings.keepThresholdSeconds (unified with the heart
-/// keep threshold, Heart Slice A; default 30, tau ≈ 13.03), gamma = 2.45, floor = 0.23.
+/// keep threshold, Heart Slice A — READ the dial, never restate its value here: this line said "default 30"
+/// through both K35's 15s and ccf1d44f's 10s), tau = fullyHotSeconds / 2.303, gamma = 2.45, floor = 0.23.
 /// Model:
 ///   intensity(s) = (s<=0) ? 0 : 1 - exp(-s/tau)
 ///   lift(s)      = floor + (1-floor)*pow(intensity, gamma)   // 0 for s<=0
@@ -72,10 +73,18 @@ final class ViewTimeHeatmapTests: XCTestCase {
         XCTAssertEqual(ViewTimeHeatmap.lift(value: 0), 0, "0 seconds stays pure black — the floor never lifts it")
     }
 
-    func test_lift_twoSeconds_darkRedNearFloor() {
-        // ~2s: intensity ~0.147, shaped tiny (~0.009), lift ~0.24 (just above the floor) — a DARK red.
-        let l = ViewTimeHeatmap.lift(value: 2)
-        XCTAssertEqual(l, 0.24, accuracy: 0.02, "a 2s glance sits just above the floor (~0.24): dark red")
+    func test_lift_aTenthOfThreshold_darkRedNearFloor() {
+        // A brief glance — a TENTH of the way to a keep — sits just above the floor: a DARK red.
+        // Anchored to the live dial rather than a pinned 2s, because the lift at a fixed FRACTION of the threshold
+        // is dial-INVARIANT: intensity(fullyHotSeconds*f) = 1-exp(-2.303*f), so the dial CANCELS and ~0.24 is a
+        // constant of the curve's SHAPE, not a coincidence of one threshold value. At f=1/10: intensity ~0.206,
+        // shaped tiny (~0.021), lift ~0.246 — just above the floor.
+        // (The old test pinned value:2, authored against a 30s threshold. K35's 15s left it scraping through by
+        //  0.0004 — 0.2596 against a 0.26 bound — and ccf1d44f's 10s finally broke it: a FIXED 2s is an ever-larger
+        //  share of a shrinking threshold, so an absolute anchor here can only ever drift. The fraction can't.)
+        let glance = ViewTimeHeatmap.fullyHotSeconds / 10
+        let l = ViewTimeHeatmap.lift(value: glance)
+        XCTAssertEqual(l, 0.24, accuracy: 0.02, "a brief glance sits just above the floor (~0.24): dark red")
         XCTAssertGreaterThan(l, ViewTimeHeatmap.floor, "a real (if brief) view is at least the floor")
     }
 
@@ -201,7 +210,8 @@ final class ViewTimeHeatmapTests: XCTestCase {
         let avgLift = ViewTimeHeatmap.lift(value: ViewTimeHeatmap.bucketAverage(bucket))
         XCTAssertGreaterThan(maxLift, avgLift + 0.3,
                              "the hottest-member bucket glows far brighter than the averaged one (no wash-out)")
-        // And the MAX bucket reads near a full dwell (44s > fullyHotSeconds 29), i.e. bright red.
+        // And the MAX bucket reads near a full dwell (44s is well past `fullyHotSeconds` at any dial value this
+        // ships with — the line used to say "29"), i.e. bright red.
         XCTAssertGreaterThan(maxLift, 0.8, "a 44s hottest member reads bright red")
     }
 

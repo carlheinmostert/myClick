@@ -43,11 +43,32 @@ struct ReviewFace: Identifiable {
     /// fail-closed. Cleared by `setHidden` (AH33 parity): a re-blurred face stops asserting who it is.
     var personID: UUID? = nil
 
+    /// Whether this stranger has been ERASED from the photo by the removal option (Obscure Styles design spec
+    /// section 4.2). A removed face is `isRemoved == true` and `isHidden == false` — it is GONE (inpainted out),
+    /// not obscured, so the render router drops it from the obscure set and inpaints its region instead, and the
+    /// provenance stamp counts it as `removed`, never as `obscured`. Orthogonal to `isHidden`: removal is a
+    /// deliberate per-photo act, never a default (spec section 2). Defaulted false so every call site compiles.
+    var isRemoved: Bool = false
+
+    /// Show-anyway = A (#669): photographer editorial reveal — clear in develop-to-Photos without roster
+    /// identity. Stream publish re-obscures (Layer-2 consent hard). Cleared when re-blurred via `setHidden`.
+    var editorialReveal: Bool = false
+
+    /// DEV DIAGNOSTIC (AI4): the cosine match score this face matched at, carried straight from the pipeline's
+    /// `RecognizedFace.similarity`, so a developer build can show it after the recognised name on the Light
+    /// Table marker (e.g. "mary anne (0.46)"). `nil` for a stranger / manual blur / head fallback / a face
+    /// reopened from a legacy sidecar, or a video track with no per-observation score — those draw the name
+    /// alone (graceful absence). Purely review-UX telemetry; never written into the saved photo, and the
+    /// caption reads it only under `#if MYCLICK_DEVELOPER`.
+    var similarity: Double? = nil
+
     /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
-    /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25).
+    /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25). `similarity`
+    /// likewise has a default (nil) so no existing call site needs the dev-diagnostic score.
     init(rect: CGRect, isMatch: Bool, isHidden: Bool,
          source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
-         id: UUID = UUID(), personID: UUID? = nil) {
+         id: UUID = UUID(), personID: UUID? = nil, isRemoved: Bool = false,
+         editorialReveal: Bool = false, similarity: Double? = nil) {
         self.id = id
         self.rect = rect
         self.isMatch = isMatch
@@ -56,6 +77,9 @@ struct ReviewFace: Identifiable {
         self.shape = shape
         self.name = name
         self.personID = personID
+        self.isRemoved = isRemoved
+        self.editorialReveal = editorialReveal
+        self.similarity = similarity
     }
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.
@@ -79,6 +103,11 @@ struct ReviewFace: Identifiable {
             // distribute/publish path from ever resolving sharing consent for a face the user chose to obscure
             // (and the shared-copy masker already skips hidden faces — they're blurred in the reviewed render).
             personID = nil
+            editorialReveal = false
+        } else if !isMatch && personID == nil {
+            // Show-anyway = A (#669): revealing without identifying is an editorial reveal — clear for
+            // develop-to-Photos, but Stream must re-obscure (no person id / Layer-2 consent).
+            editorialReveal = true
         }
     }
 }

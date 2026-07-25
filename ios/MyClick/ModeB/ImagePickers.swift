@@ -73,11 +73,115 @@ struct ModeBImportBatch {
     /// Load + decode the image at `index` (0..<count) to an upright full-resolution `CGImage`, or nil to
     /// fail-close that single photo. Called once per image from inside the importer loop — never all at once.
     let decode: @Sendable (_ index: Int) async -> CGImage?
+    /// Release whatever SOURCE material this batch still holds ON DISK (AN3/OCD60). The Files picker's
+    /// batch tracks temp copies of the picked originals — cleartext photos, potentially of unconsented
+    /// children — and its `decode` deletes each one eagerly the moment it is read; this closure deletes
+    /// the REMAINDER (photos never reached because the gate blocked or the run was cancelled).
+    /// `ModeBImporter.importImages` invokes it in a `defer`, so EVERY exit path releases the remainder.
+    /// Defaults to a no-op for sources with nothing on disk to release (the Photos picker's item
+    /// providers, the in-memory test batches).
+    let cleanup: @Sendable () -> Void
+
+    init(count: Int,
+         decode: @escaping @Sendable (_ index: Int) async -> CGImage?,
+         cleanup: @escaping @Sendable () -> Void = {}) {
+        self.count = count
+        self.decode = decode
+        self.cleanup = cleanup
+    }
 
     var isEmpty: Bool { count == 0 }
 
     /// An empty batch (a cancelled / empty pick) — a no-op for the importer.
     static let empty = ModeBImportBatch(count: 0, decode: { _ in nil })
+}
+
+/// The owned namespace for the Files pickers' Mode B temp copies, and the holder-side half of their
+/// lifecycle: mint, claim (move + harden), delete. The other half — the launch backstop that reaps a
+/// copy a crash or force-quit stranded — is `LightTablePlaybackTemp.sweepOrphans`, which matches this
+/// namespace's `filenamePrefix` (one reaper for all of the app's owned temp namespaces).
+///
+/// **What these files are.** `UIDocumentPickerViewController(forOpeningContentTypes:asCopy: true)`
+/// hands the delegate app-OWNED temp copies of every picked original — CLEARTEXT photos, potentially
+/// of unconsented children — and iOS never deletes them for us. The system creates that copy BEFORE
+/// the app ever sees the URL, so protection between pick and delegate delivery is OS-controlled; our
+/// bound starts at the delegate. From there the lifecycle is deliberately short: claim (move onto a
+/// minted URL here, set complete file protection + backup exclusion), read once, delete eagerly.
+enum ModeBImportTemp {
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "ModeB.pickerTemp")
+
+    /// The prefix that makes a claimed picker copy OURS. Deliberately distinctive, exactly like
+    /// `LightTablePlaybackTemp.filenamePrefix`: `temporaryDirectory` is shared with system and
+    /// framework machinery, and the launch sweep matches on this prefix — a crash between pick and
+    /// decode still gets the copy reaped next launch.
+    static let filenamePrefix = "myclick-modeb-import-"
+
+    /// Mint a FRESH, never-before-used URL for one claimed copy (minted the way
+    /// `LightTablePlaybackTemp.url` mints): the prefix marks it for the sweep, the UUID makes two
+    /// mints collide never, and the original's extension rides along purely so an orphan is legible
+    /// in a sweep log.
+    static func url(pathExtension: String,
+                    in directory: URL = FileManager.default.temporaryDirectory) -> URL {
+        let name = "\(filenamePrefix)\(UUID().uuidString)" + (pathExtension.isEmpty ? "" : ".\(pathExtension)")
+        return directory.appendingPathComponent(name)
+    }
+
+    /// MOVE one iOS-delivered picker copy onto a minted URL we own, then harden it (complete file
+    /// protection + backup exclusion). Returns the URL the caller must TRACK for deletion: the owned
+    /// URL on success, the DELIVERED original on a failed move — a failed move must never mean an
+    /// untracked cleartext copy, so the original stays in the batch and is deleted after use like
+    /// any other. Fail loud: a failed move is logged at error level, never swallowed.
+    static func claim(_ original: URL,
+                      in directory: URL = FileManager.default.temporaryDirectory) -> URL {
+        let owned = url(pathExtension: original.pathExtension, in: directory)
+        do {
+            try FileManager.default.moveItem(at: original, to: owned)
+        } catch {
+            log.error("Mode B picker temp: could not move a picked copy into the owned namespace (\(error.localizedDescription, privacy: .public)) — keeping the DELIVERED URL tracked so the copy is still deleted after use")
+            harden(original)
+            return original
+        }
+        harden(owned)
+        return owned
+    }
+
+    /// Complete file protection + excluded-from-backup on a tracked copy, matching the
+    /// `LightTablePlaybackTemp` / capture-scratch doctrine for plaintext-on-disk. The file already
+    /// exists (iOS wrote it before the delegate ran), so protection is applied via
+    /// `FileManager.setAttributes` — the write-time `.completeFileProtection` option is not available
+    /// to a move. Each half fails loud on error (logged, then continue) — the eager delete after
+    /// decode is still the primary bound, and a copy that could not be hardened must still be
+    /// imported and deleted rather than stranded.
+    private static func harden(_ url: URL) {
+        do {
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                  ofItemAtPath: url.path)
+        } catch {
+            log.error("Mode B picker temp: could not set complete file protection on \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public) — continuing; the eager delete after decode is still the bound")
+        }
+        var target = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        do {
+            try target.setResourceValues(values)
+        } catch {
+            log.error("Mode B picker temp: could not set backup exclusion on \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public) — continuing; the eager delete after decode is still the bound")
+        }
+    }
+
+    /// Delete one tracked copy if it still exists. A missing file is FINE — `decode`'s eager delete
+    /// and the batch `cleanup` both cover every URL, and whichever runs second finds nothing. A FAILED
+    /// delete of a file that does exist is logged at error level (fail loud, never swallowed); the
+    /// launch sweep reaps it next run.
+    static func delete(_ url: URL) {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: url.path) else { return }
+        do {
+            try manager.removeItem(at: url)
+        } catch {
+            log.error("Mode B picker temp: could not delete \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public) — the launch sweep will reap it")
+        }
+    }
 }
 
 /// Photos picker (camera roll + albums). Returns a LAZY `ModeBImportBatch` — it captures the picked item
@@ -118,7 +222,10 @@ struct PhotosImportPicker: UIViewControllerRepresentable {
 
 /// Files picker (where a photographer's AirDrop / WeTransfer / SD-card delivery lands). Returns a LAZY
 /// `ModeBImportBatch` over the picked file URLs — each image is read + decoded on demand inside the importer
-/// loop, so a large delivery never materialises every decoded bitmap at once (HIGH-2 / #19 OOM fix).
+/// loop, so a large delivery never materialises every decoded bitmap at once (HIGH-2 / #19 OOM fix). The
+/// `asCopy: true` temp copies the delegate receives are claimed into `ModeBImportTemp`'s owned namespace and
+/// never outlive their use: deleted eagerly per photo on decode, remainder released by the batch's `cleanup`
+/// on every importer exit, launch sweep as the crash backstop (AN3/OCD60).
 struct FilesImportPicker: UIViewControllerRepresentable {
     let onPicked: (ModeBImportBatch) -> Void
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
@@ -132,15 +239,46 @@ struct FilesImportPicker: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onPicked: (ModeBImportBatch) -> Void
-        init(onPicked: @escaping (ModeBImportBatch) -> Void) { self.onPicked = onPicked }
+        /// Where claimed copies land. `temporaryDirectory` in production; injected by the lifecycle
+        /// tests so they never plant into (or sweep) the shared tmp root.
+        private let directory: URL
+        init(onPicked: @escaping (ModeBImportBatch) -> Void,
+             movingInto directory: URL = FileManager.default.temporaryDirectory) {
+            self.onPicked = onPicked
+            self.directory = directory
+        }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            // `asCopy: true` gives us app-owned temp copies, so the URLs stay readable for the whole import.
-            // Read + decode each lazily — one image's bytes in memory at a time.
-            let batch = ModeBImportBatch(count: urls.count) { index in
-                guard urls.indices.contains(index) else { return nil }
-                guard let data = try? Data(contentsOf: urls[index]) else { return nil }
+            // `asCopy: true` hands us app-OWNED temp copies of the picked originals — cleartext photos,
+            // potentially of unconsented children, that iOS will never delete for us (AN3/OCD60). Their
+            // lifecycle is therefore OURS, and it is deliberately short: each copy is CLAIMED now (moved
+            // onto a minted `myclick-modeb-import-` URL + hardened, so the launch sweep can recognise a
+            // stranded one), deleted by `decode` the moment its bytes are read, and any remainder is
+            // deleted by `cleanup` when the importer exits on ANY path. A failed move keeps the DELIVERED
+            // URL tracked in the batch — still deleted after use; never an untracked cleartext copy.
+            //
+            // TEMPORARY AN8 probe (#942 follow-up): record the DIRECTORY the OS staged these copies in —
+            // BEFORE `claim` moves them out — so the AN8 launch sweep can be narrowed from its safe
+            // superset to the one real landing dir. Directory + extension + count ONLY; never a filename or
+            // contents. DEBUG-only. Remove this call and `FilesImportLandingProbe` once the dir is pinned.
+            #if DEBUG
+            FilesImportLandingProbe.record(urls)
+            #endif
+            let tracked = urls.map { ModeBImportTemp.claim($0, in: directory) }
+            // Read + decode each lazily — one image's bytes in memory at a time — then delete the copy
+            // immediately: eager delete by the holder is the PRIMARY mechanism, the sweep only a backstop.
+            let batch = ModeBImportBatch(count: tracked.count, decode: { index in
+                guard tracked.indices.contains(index) else { return nil }
+                let url = tracked[index]
+                let data = try? Data(contentsOf: url)
+                // Delete on BOTH read success and failure — the copy has served its one purpose either way.
+                ModeBImportTemp.delete(url)
+                guard let data else { return nil }
                 return ImageDecoding.decode(data)
-            }
+            }, cleanup: {
+                // Whatever `decode` has not already deleted — a blocked gate, a warm-up or mid-batch
+                // cancel — goes now. Missing files are fine: decode got there first.
+                for url in tracked { ModeBImportTemp.delete(url) }
+            })
             onPicked(batch)
         }
     }
@@ -178,7 +316,10 @@ struct PhotosDataPicker: UIViewControllerRepresentable {
     }
 }
 
-/// Data-returning Files picker counterpart for the report.
+/// Data-returning Files picker counterpart for the report. Its `asCopy: true` temp copies are drained
+/// EAGERLY: each one's bytes are read and the copy is deleted before the delegate returns — the report
+/// consumes `[Data]` only (`ProvenanceReportView`), so nothing downstream ever sees the URLs and there
+/// is no later owner to delete them (AN3/OCD60).
 struct FilesDataPicker: UIViewControllerRepresentable {
     let onPicked: ([Data]) -> Void
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
@@ -193,7 +334,14 @@ struct FilesDataPicker: UIViewControllerRepresentable {
         let onPicked: ([Data]) -> Void
         init(onPicked: @escaping ([Data]) -> Void) { self.onPicked = onPicked }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            onPicked(urls.compactMap { try? Data(contentsOf: $0) })
+            // Read each `asCopy: true` temp copy's bytes NOW, then delete the copy — on read success and
+            // failure alike — before the delegate returns. The URLs go nowhere (the report reads metadata
+            // from the bytes), so this delegate is the copies' one and only holder.
+            onPicked(urls.compactMap { url in
+                let data = try? Data(contentsOf: url)
+                ModeBImportTemp.delete(url)
+                return data
+            })
         }
     }
 }

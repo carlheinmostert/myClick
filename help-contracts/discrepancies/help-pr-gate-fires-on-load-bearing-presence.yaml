@@ -1,0 +1,42 @@
+schema_version: 1
+id: help-pr-gate-fires-on-load-bearing-presence
+contract: none - the impact gate's trigger condition is in dispute, not any single contract
+fact: none - no load-bearing fact's content is in dispute
+load_bearing: false
+state: open
+summary: >-
+  The impact gate's help-pr requirement fires on the PRESENCE of a load-bearing fact in an impacted contract,
+  not on a load-bearing fact CHANGING. README.md documents the fact-level reading ("When a load-bearing fact
+  changes, link the reviewable Help evidence/content PR"); validate_impact implements the contract-level one -
+  load_bearing_changed is `any(fact["load_bearing"] for fact in contract...)` over every impacted contract,
+  regardless of what the pull request touched. The error message ("load-bearing contract change requires
+  help-pr") reads contract-level and matches the code; the README reads fact-level and does not. Consequence,
+  and the reason this is worth a decision rather than a shrug: the two exits from validate_impact are
+  asymmetric, and the honest one is the harder one. A pull request that leaves an impacted contract untouched
+  supplies an exemption and returns EARLY, never reaching the help-pr gate at all. A pull request that
+  contracts EVERY impacted domain reaches the gate and is refused unless it links a Help PR - and because 17
+  of the 19 contracts carry at least one load-bearing fact, that is nearly every app pull request, including
+  ones (like AF's) whose every new fact is load_bearing:false. So contracting more of the truth is currently
+  penalised relative to contracting less of it. Observed on feat/polish-light-table at ed2a4715: contracting
+  the six genuinely-changed domains and exempting the seventh passes; additionally contracting the seventh
+  fails, asking for a Help PR that no load-bearing change warrants. Recorded rather than decided silently,
+  because either way out changes what the enforcement gate does, and that is a human decision - the same call
+  as app-shell-owns-glob-over-matches-in-impact.
+code_behavior_evidence:
+- scripts/help_contracts.py
+- help-contracts/README.md
+tests:
+- tests/test_help_contracts.py
+claims:
+- source: help-contracts/README.md
+  claim: A Help PR is owed when a load-bearing FACT changes.
+  observed_ref: feat/polish-light-table at ed2a4715
+- source: scripts/help_contracts.py
+  claim: validate_impact demands a Help PR whenever any impacted contract CONTAINS a load-bearing fact, even
+    if no load-bearing fact changed and every new fact is load_bearing:false.
+  observed_ref: feat/polish-light-table at ed2a4715
+- source: scripts/help_contracts.py
+  claim: The exemption path returns before the help-pr gate, so declining to contract a domain skips a check
+    that contracting it would have to satisfy.
+  observed_ref: feat/polish-light-table at ed2a4715
+resolution:

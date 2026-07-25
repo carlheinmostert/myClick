@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# generate-dev-icon-badge.sh — stamp the dev app icon with CFBundleVersion.
+# generate-dev-icon-badge.sh — stamp the dev app icon with the build number.
 #
 # Debug (.dev) installs use AppIcon-Dev on the home screen and BrandIcon-Dev in the
 # Live Activity extension. Both show the git commit count in the red banner (replacing
@@ -10,11 +10,19 @@
 # (the extension compiles before the app, so both targets run this). Also safe to
 # run standalone before `xcodegen generate` / deploy subagents.
 #
-# Depends on generate-build-info.sh having stamped MyClick/BuildNumber.xcconfig.
+# Depends on generate-build-info.sh having stamped MyClick/BuildNumber.xcconfig. The
+# number is read out of that FILE at run time (see CURRENT_PROJECT_VERSION below), so the
+# badge reflects whatever was last stamped there — i.e. the same value the app draws on
+# screen (BuildInfo.number). Since generate-build-info.sh also runs as XcodeGen's
+# preGenCommand, the bundle's CFBundleVersion is stamped from that same value, so badge,
+# on-screen readout and CFBundleVersion all agree. (Before preGenCommand existed the badge
+# tracked the on-screen number while CFBundleVersion lagged behind — the badge was the
+# more truthful of the two, despite comments here once claiming it showed CFBundleVersion.)
 # Uses overlay-dev-icon-badge.swift (AppKit, no pip deps).
 #
 # Deploy subagents: every Debug device/archive build runs this automatically — do
-# not hand-edit AppIcon-Dev PNGs; the home-screen badge always matches CFBundleVersion.
+# not hand-edit AppIcon-Dev PNGs; the home-screen badge always matches the on-screen
+# build number.
 
 set -eu
 

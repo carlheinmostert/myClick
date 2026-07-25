@@ -31,6 +31,77 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.keeperCount, 0)
     }
 
+    /// X38 — UI open path must load the pocket off the main actor; async result matches sync `load()`.
+    func test_loadFromPocketAsync_matchesSyncLoad() async throws {
+        let s = try store()
+        let a = try s.putUndecided(original: img(), render: img(), faces: [])
+        let b = try s.putUndecided(original: img(), render: img(), faces: [])
+        let syncSession = LightTableSession(store: s)
+        try syncSession.load()
+        let asyncSession = LightTableSession(store: s)
+        await asyncSession.loadFromPocketAsync()
+        XCTAssertEqual(asyncSession.visibleFrames.map(\.id), syncSession.visibleFrames.map(\.id))
+        XCTAssertEqual(asyncSession.visibleFrames.map(\.id), [a, b])
+        XCTAssertNil(asyncSession.lastError)
+    }
+
+    /// X51 — the UI open path lands scrolled to the NEWEST item (the last negative), so a fresh open shows the
+    /// latest capture rather than the oldest (`currentIndex` defaults to 0).
+    func test_loadFromPocketAsync_opensOnNewestNegative() async throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let newest = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        await session.loadFromPocketAsync()
+        XCTAssertEqual(session.currentIndex, session.negativeFrames.count - 1)   // newest, not 0
+        XCTAssertEqual(session.currentNegativeFrame?.id, newest)
+    }
+
+    /// X51 — `focusNewestNegative` points `currentIndex` at the LAST negative (the strip is oldest→newest). The
+    /// sync `load()` (test/harness path) does NOT move the index, so this is the explicit newest-focus seam.
+    func test_focusNewestNegative_landsOnLastCapture() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let newest = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+        XCTAssertEqual(session.currentIndex, 0)                                  // sync load leaves the index put
+        session.focusNewestNegative()
+        XCTAssertEqual(session.currentIndex, session.negativeFrames.count - 1)   // last index
+        XCTAssertEqual(session.currentNegativeFrame?.id, newest)                 // the newest capture, centred
+    }
+
+    /// X62 — a `.rendering` video/Live is the newest CAPTURE, and `focusNewestNegative` now LANDS ON IT (before
+    /// X62 it was skipped for an older, already-rendered negative — the "newest can't be reached while still
+    /// developing" bug). It rides the PAGEABLE set's newest end (`currentPageableFrame`) and shows its X46
+    /// progress; it is NOT a reviewable negative yet (`currentNegativeFrame` is nil there, and the surface
+    /// fail-closed blocks its verdict/brush), and it becomes fully interactive when the render completes.
+    func test_focusNewestNegative_landsOnRenderingTile_whenNewest() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        _ = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s)
+        try session.load()
+        let renderingID = UUID()
+        session.appendRenderingVideo(id: renderingID, placeholder: img())       // newest capture, still rendering
+        XCTAssertTrue(session.hasRenderingVideos)
+        session.focusNewestNegative()
+        XCTAssertEqual(session.currentIndex, session.pageableFrames.count - 1)   // the absolute newest tile
+        XCTAssertEqual(session.currentPageableFrame?.id, renderingID)            // the rendering tile, centred + reachable
+        XCTAssertNil(session.currentNegativeFrame)                              // not a reviewable negative yet
+    }
+
+    /// X51 — an empty strip clamps harmlessly to 0 (no out-of-range index).
+    func test_focusNewestNegative_onEmptyStrip_clampsToZero() throws {
+        let s = try store()
+        let session = LightTableSession(store: s)
+        try session.load()
+        session.focusNewestNegative()
+        XCTAssertEqual(session.currentIndex, 0)
+    }
+
     func test_keep_thenUnkeep_togglesStateAndCount() throws {
         let s = try store()
         let id = try s.putUndecided(original: img(), render: img(), faces: [])
@@ -839,12 +910,14 @@ final class LightTableSessionTests: XCTestCase {
 /// real CoreImage segmentation pipeline in a unit test (the placement's CONTRACT is the hidden-face set + the
 /// persist, not the blur bytes, which the real obscurer covers elsewhere).
 private struct PassthroughObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { image }
 }
 
 /// An obscurer that always FAILS, to drive the fail-closed branch of strip placement.
 private struct FailingObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { nil }
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { nil }
 }
 
 /// Empty detectors so `ManualFaceCapture` always falls to tier 3 (a default ellipse on the tap) — deterministic

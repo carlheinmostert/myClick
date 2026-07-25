@@ -244,6 +244,11 @@ final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
             let bytes = row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
             return try? await Backend.crypto.openOwnedDisplayName(bytes, forOwnedPerson: row.personID, inClick: clickID)
         }
+        // Fallback closures for when no store-backed reads are injected (previews / a bare `init`). They
+        // mint a fresh `RosterStore.production()` per call — a pure warm READ, safe since the destructive
+        // §4.8 reconcile is no longer a construction side effect (DP3). The production path never hits
+        // these: `production(store:)` injects reads over the ONE shared store, avoiding the redundant
+        // construction entirely. `ServerBackedNameSource.production(store:)` is the wired seam.
         let resolveLocal = localName ?? { id in
             RosterStore.production().all().first(where: { $0.id == id })?.name
         }
@@ -254,6 +259,19 @@ final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
         }
         // Seed the cache from the local roster so a name shows before the first successful refresh.
         self.cache = self.localNamesSnapshot()
+    }
+
+    /// The production name source, wired to read the ONE shared `RosterStore` for its local-name
+    /// fallbacks (the seed cache, the legacy-row name, the fail-closed-decrypt fallback). Threading the
+    /// shared store here is what keeps name resolution off the fresh-`RosterStore.production()` path
+    /// (DP3): a hot per-name read never builds a throwaway store — it reads the same object the app
+    /// enrols into.
+    static func production(store: RosterStore) -> ServerBackedNameSource {
+        ServerBackedNameSource(
+            localName: { id in store.all().first(where: { $0.id == id })?.name },
+            localNamesSnapshot: {
+                Dictionary(store.all().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            })
     }
 
     /// The cached snapshot — synchronous, read inline by the roster reconstruction.
@@ -321,7 +339,8 @@ final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
 /// ## The computation (spec §3)
 ///
 /// 1. Signed in? No account id -> `.empty(.signedOut)`.
-/// 2. List my Clicks; keep `canCapture == true && state == .active`. Empty -> `.empty(.noCaptureClick)`.
+/// 2. List my Clicks; keep `canCapture == true && state == .active`. Empty -> `.noCaptureClick` — but
+///    NOT before step 3's premises read, so the snapshot still carries hub placements (see step 3b).
 /// 3. Resolve premises per Click, partition into APPLICABLE vs out-of-scope:
 ///      * no premises  -> always applicable (the unrestricted, warned, always-on case);
 ///      * has premises -> applicable iff the device location is inside an active polygon (§5);
@@ -397,9 +416,11 @@ struct BackendRosterProvider {
             premises: Backend.cachedPremises,
             location: location,
             // #473: names are SERVER-sourced (and reinstall-surviving), not read from the wiped-on-
-            // uninstall local roster. The server source seeds its cache from `store` (so a just-enrolled
-            // or offline person still shows) and rebuilds it from `fetch_my_persons` on every refresh.
-            names: ServerBackedNameSource(),
+            // uninstall local roster. The server source seeds its cache from the SHARED `store` (so a
+            // just-enrolled or offline person still shows) and rebuilds it from `fetch_my_persons` on
+            // every refresh. Wired via `.production(store:)` so its local-name reads use the one shared
+            // store, never a fresh `RosterStore.production()` per lookup (DP3).
+            names: ServerBackedNameSource.production(store: store),
             homeClick: AppSettingsHomeClickStore(),
             localRoster: { store.all() })
     }
@@ -661,9 +682,11 @@ struct BackendRosterProvider {
             return .empty(.decryptFailed)
         }
         let entitled = myClicks.filter { $0.canCapture && $0.state == .active }
-        guard !entitled.isEmpty else {
-            return .empty(.noCaptureClick)
-        }
+        // The "no Click I can capture under" early return does NOT live here. It sits at (3b) below —
+        // AFTER the premises read + the placements closure — so a NON-PHOTOGRAPHER's snapshot still
+        // carries hub placements. `resolvePlacements` was always specified over every ACTIVE non-family
+        // Click, "NOT just capturable ones"; returning here skipped the premises read entirely and left
+        // the My Clicks hub with an empty placement map, which it could only render as a dormant row.
 
         // #480 (corrected, build 892): hide ONLY the FAMILY Click from the Publish bands — NOT every
         // single-member Click. Carl's real ask was "don't show My Family"; the earlier member_count<=1 rule
@@ -705,6 +728,13 @@ struct BackendRosterProvider {
         // tells the camera whether to ask for location at all (spec §5.2). On a read FAILURE we cannot
         // know, so we conservatively report location IS needed (the safe-direction default): the camera
         // keeps location armed so the next pass can re-scope, and the user isn't silently left without it.
+        //
+        // Deliberately keyed on ENTITLED, not on every active Click: location is armed for RECOGNITION,
+        // and an account with no capture right anywhere has no recognition to scope, so it is never
+        // prompted for location just to prettify a hub grouping (§5.2 — the all-unrestricted user is
+        // never prompted either). The cost is honest and visible: with no fix, that account's PLACED
+        // Clicks resolve `.locationUnavailable` ("we can't check your places right now") rather than
+        // naming a place. Its UNRESTRICTED Clicks need no fix and resolve correctly either way.
         let locationNeeded = premisesReadFailed
             || entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
 
@@ -730,6 +760,18 @@ struct BackendRosterProvider {
                 mutedClickIDs: mutedClickIDs,
                 contributingClickIDs: contributing,
                 orphanedClickIDs: orphaned)
+        }
+
+        // (3b) No Click I can CAPTURE under ⇒ nothing to recognise ⇒ fail-closed empty roster. Placed here,
+        //      BELOW the premises read, so the snapshot still carries this account's hub placements: a
+        //      non-photographer (a parent who joined a class Click authenticated-only, with no capture
+        //      right anywhere) still has Clicks in the hub and still deserves to see WHERE each one
+        //      applies. Nothing decrypted, so there is no contributing/orphaned signal to refine with.
+        //      `streamingClickIDs`/`streamingClickRefs` stay EMPTY deliberately: those drive the Light
+        //      Table's publish bands, which only exist behind a capture right this account does not have.
+        guard !entitled.isEmpty else {
+            return RosterSnapshot(roster: [], outcome: .noCaptureClick, locationNeeded: locationNeeded,
+                                  clickPlacements: placements([], []))
         }
 
         let resolved = Self.resolveScope(
@@ -1042,7 +1084,9 @@ struct BackendRosterProvider {
     ///   * UNRESTRICTED (no premises rows) ⇒ always "Here" by place ("Anywhere", the warned case). Then
     ///     refine by mute / contribution / orphan below.
     ///   * PLACED, read FAILED ⇒ `locationUnavailable` (we can't check the places this pass), no label.
-    ///   * PLACED, inside an active polygon now ⇒ "Here" by place (label = the matched premises). Refine.
+    ///   * PLACED, inside an active polygon now ⇒ "Here" by place (label = the matched premises, or nil
+    ///     when that premises is UNNAMED — inside an unnamed place is still HERE, just without a pin;
+    ///     AN10). Refine by the recognition-side signals below.
     ///   * PLACED, NOT inside (or no fix) ⇒ `outOfPremises` (a fix existed but we're outside) vs
     ///     `locationUnavailable` (no fix at all), with a representative place label so the row says WHERE.
     ///
@@ -1078,14 +1122,22 @@ struct BackendRosterProvider {
                 // Unrestricted, always-on ⇒ here by place. No premises label (the "Anywhere" marker stands).
                 hereByPlace = true
                 label = nil
-            } else if let coordinate,
-                      let match = activePremisesLabel(coordinate: coordinate, premises: rows, now: now) {
-                // Inside an active polygon now ⇒ here; the matched premises label is the pin.
-                hereByPlace = true
-                label = match
+            } else if let coordinate {
+                // We have a fix — is it inside an active polygon? The GEOMETRY match alone decides "here";
+                // the label is display-only. AN10: an UNNAMED premises match is still a match (here, label
+                // nil). It used to collapse into the dormant branch below — because the label-returning
+                // helper reported nil both for "inside a blank-labelled premises" AND for "inside nothing" —
+                // so a Click actively recognising you at an unnamed place was misread as `.outOfPremises`
+                // and its `.recognisingHere` state (the AN10 placement) was never produced. Split the two:
+                // insideness governs `hereByPlace`, the optional label is just the pin.
+                let match = activePremisesMatch(coordinate: coordinate, premises: rows, now: now)
+                hereByPlace = match.isInside
+                label = match.isInside ? match.label
+                                       : representativePremisesLabel(premises: rows, now: now)
             } else {
-                // Placed but not inside (or no fix) ⇒ dormant. Show a representative place label so the row
-                // can say WHERE it would light up (the first active/permanent premises, else the first row).
+                // No fix at all (placed, but no coordinate this pass) ⇒ dormant. Show a representative place
+                // label so the row can say WHERE it would light up (first active/permanent premises, else
+                // the first row). Reason resolves to `.locationUnavailable` below (coordinate == nil).
                 hereByPlace = false
                 label = representativePremisesLabel(premises: rows, now: now)
             }
@@ -1116,18 +1168,23 @@ struct BackendRosterProvider {
         }
     }
 
-    /// The label of the FIRST active polygon the coordinate is inside (event-window honoured), or nil if
-    /// inside none — the "pin" for a Click that is here by place. Pure; mirrors `PremisesEvaluator`'s
-    /// per-row active + inside test, but returns the matched row's label rather than a bare bool.
-    static func activePremisesLabel(coordinate: GeoCoordinate, premises: [PremisesRow], now: Date) -> String? {
+    /// Whether the coordinate is inside the FIRST active polygon (event-window honoured) — the geometric
+    /// "here" test — AND, separately, that matched premises' display label (nil when the premises' own
+    /// label is blank/whitespace). The two facts are DELIBERATELY split: `isInside` governs placement
+    /// ("here" vs dormant); `label` is display-only (the pin). AN10 — inside an UNNAMED premises returns
+    /// `(true, nil)`, no longer indistinguishable from `(false, nil)` ("inside nothing"), so a live
+    /// recognition state at an unnamed place survives to the hub instead of being misread as out-of-place.
+    /// Pure; mirrors `PremisesEvaluator`'s per-row active + inside test.
+    static func activePremisesMatch(coordinate: GeoCoordinate, premises: [PremisesRow], now: Date)
+        -> (isInside: Bool, label: String?) {
         for row in premises {
             if row.kind == .event, !PremisesEvaluator.isEventActive(row, now: now) { continue }
             if PremisesEvaluator.isInside(coordinate: coordinate, polygon: row.polygon) {
                 let trimmed = row.label.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : trimmed
+                return (true, trimmed.isEmpty ? nil : trimmed)
             }
         }
-        return nil
+        return (false, nil)
     }
 
     /// A representative place label for a PLACED-but-dormant Click, so the hub row can name WHERE it would

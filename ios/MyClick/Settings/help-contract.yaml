@@ -1,0 +1,116 @@
+schema_version: 1
+id: settings-auth-help
+title: Settings, account and support
+wave: 5
+owns:
+- ios/MyClick/Settings/**/*.swift
+implemented:
+  since_build: current
+  purpose: Expose account access, privacy-relevant defaults, diagnostics and Help entry points.
+  mental_model: Settings change durable preferences and account credentials; diagnostics are explicit support surfaces.
+  why_it_works_this_way: Centralizing durable choices makes current behavior inspectable and avoids hidden defaults.
+  facts:
+  - id: passkey-management
+    statement: Signed-in users can inspect and manage passkey sign-in from Settings.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/PasskeyManagementView.swift
+      - ios/MyClick/Settings/SignInView.swift
+      tests:
+      - ios/MyClickTests/Backend/AuthServiceCallbackTests.swift
+  - id: obscure-style-setting
+    statement: The default obscuring style is selected in Settings and applied by the rendering pipeline.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/ObscureStyleSection.swift
+      tests:
+      - ios/MyClickTests/AppSettingsObscureStyleTests.swift
+  - id: diagnostic-report
+    statement: Support diagnostics are user-invoked and presented as a report rather than uploaded silently.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/ProvenanceReportView.swift
+      - ios/MyClick/Settings/SettingsView.swift
+      tests:
+      - ios/MyClickTests/Provenance/ProvenanceWriterReaderTests.swift
+  - id: stream-autoplay-preference
+    statement: Settings has a Stream section with one switch, "Autoplay in the grid". It is on by default, and
+      turning it off keeps the Stream grid still. Either way you can tap any video or Live Photo to play it, and
+      opening one full-screen always plays it. The change takes effect the next time you open the app.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - settings
+    - home
+    evidence:
+      code:
+      - ios/MyClick/Settings/SettingsView.swift
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayPolicy.swift
+      tests:
+      - ios/MyClickTests/AppSettingsTests.swift
+      - ios/MyClickTests/Stream/StreamAutoplayPolicyTests.swift
+  - id: show-zoom-pill-preference
+    statement: Settings has a Viewfinder section with one switch, "Show zoom pill". It is on by default so the
+      zoom factor stays on the camera. Turn it off to hide the pill when you are not zooming — it can still
+      appear while you drag.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - settings
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Settings/SettingsView.swift
+      - ios/MyClick/Review/AppSettings.swift
+      - ios/MyClick/Viewfinder/ZoomPillVisibility.swift
+      tests:
+      - ios/MyClickTests/AppSettingsTests.swift
+      - ios/MyClickTests/Viewfinder/ZoomPillVisibilityTests.swift
+  - id: developer-tools-ship-hidden
+    statement: The Settings > Developer section is present in the released app and hidden behind a deliberate
+      reveal rather than removed from the build, so what it says about the app is the truth about the app you are
+      running. The multi-account switcher is the exception — it is absent from the released build entirely.
+    load_bearing: true
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/SettingsView.swift
+      - ios/MyClick/Settings/TicksView.swift
+      tests:
+      - ios/MyClickTests/Dev/DevAccountSwitcherTests.swift
+      - ios/MyClickTests/Settings/TickDisablerTests.swift
+  honest_limits:
+  - Some support information is technical and does not change product behavior.
+  - Your own account name is one free-text field. It is not split into a first name and a surname, because
+    we will not guess where someone's surname starts in their own name.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - stuck-where-is-help
+  - what-we-never-do
+  concepts: []
+  icons: []

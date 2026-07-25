@@ -50,6 +50,14 @@ import os
 /// `lock` because it is touched from both the camera background queue and the UI.
 final class EnrolmentModel: NSObject, ObservableObject {
     @Published var name: String = ""
+    /// #813 — the person's SURNAME, captured at the FAMILY alongside the first name (migration 0079) and
+    /// inherited by every Click they later join. Empty is the ordinary resting state: the surname is
+    /// OPTIONAL here and required only where it is earned (a verification-required school Click — a later
+    /// slice), so nothing gates completion, the shutter, or the spoken prompts on it.
+    ///
+    /// Empty string rather than `nil` because it backs a `TextField` binding; it is normalised to `nil` at
+    /// the `EnrolledPerson` boundary so "no surname" is stored as an absent value, not a blank one.
+    @Published var surname: String = ""
     @Published var previewImage: CGImage?
     @Published private(set) var phase: EnrolmentPhase = .harvesting
     @Published private(set) var cameraIsFront: Bool = true
@@ -82,7 +90,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// non-active set's constellation. In-memory ONLY (CGImages), zeroed on every teardown path exactly like
     /// `thumbnails`. The active pass's thumbnails stay in `thumbnails`; this holds only the banked passes.
     @Published private(set) var completedThumbnails: [String?: [EnrolmentPose: CGImage]] = [:]
-    /// A single, calm hint ("Turn your head left"), or nil for a quiet screen. One at a time. Surfaced
+    /// A single, calm hint ("Slowly turn your head to the left"), or nil for a quiet screen. One at a time. Surfaced
     /// only when a real face is present but matches no still-needed slot — never into an empty room.
     @Published private(set) var nudge: String?
 
@@ -110,7 +118,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     #if MYCLICK_DEVELOPER
     /// DEV-ONLY: milliseconds the last armed frame spent in the subject-only blur composite (graph build
     /// + render). Shown on the gated Developer readout line so the per-frame blur cost is measurable on
-    /// device; display-only, compiled out of release like the rest of the readout.
+    /// device; display-only. Gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so it is present in
+    /// the public build but hidden at runtime behind the triple-tap reveal like the rest of the readout — not
+    /// compiled out.
     @Published private(set) var blurMillis: Double?
     #endif
 
@@ -126,7 +136,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// eyewear look), each with its capture count and mean pairwise cosine ("n/a" for a look with <2 captures).
     /// Display/instrumentation only: no gate, no threshold, nothing here steers capture or matching. The view
     /// only renders it behind MYCLICK_DEVELOPER + the "Capture quality readout" toggle (the same gate as the
-    /// existing capture-quality readout), so a public build never shows it. Empty until review is entered.
+    /// existing capture-quality readout, which ships in Release per ADR-0047 but stays hidden at runtime), so a
+    /// public build never shows it unless a developer unlocks that readout. Empty until review is entered.
     @Published private(set) var setCohesionPerLook: [SetCohesionReadout] = []
 
     /// POOLED cross-look set cohesion (#282, Signal A): the mean pairwise cosine over EVERY banked capture
@@ -212,14 +223,17 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// Always-on logger for enrolment engine failures (detect / embed). Errors from Vision / CoreML are
     /// engine-state errors (request failed, model unavailable) and carry no pixel or face-vector content, so
     /// their `.public` descriptions are safe to log; we NEVER interpolate a frame, crop, or embedding here.
-    /// Unlike `windowLog`, this is NOT compiled out of release: a stuck enrolment in the field reads as "the
-    /// user isn't holding the pose", so the failure has to be visible in device logs to be diagnosable.
+    /// Unlike `windowLog` (which is dev-gated), this channel is always on in every build: a stuck enrolment in
+    /// the field reads as "the user isn't holding the pose", so the failure has to be visible in device logs to
+    /// be diagnosable.
     private let log = Logger(subsystem: "camera.myclick", category: "enrolment")
 
     #if MYCLICK_DEVELOPER
     /// DEV-ONLY structured logger for best-of-window instrumentation. One line per committed window records
     /// the seed-vs-best uplift, so the half-second window's value can be measured from device logs. Composite
-    /// scores are not PII, but the whole channel is still compiled out of release for a clean public build.
+    /// scores are not PII, but the whole channel is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047),
+    /// so it is present in the public build yet only exercised under the runtime-hidden Developer surface — a
+    /// clean public build never emits it unless a developer unlocks the readout. Not compiled out.
     private let windowLog = Logger(subsystem: "camera.myclick.ios", category: "enrolment")
     #endif
 
@@ -230,6 +244,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// fill a slot. 0.5 is the working starting point — too high never captures off-axis looks, too low
     /// captures soft frames. The LIVE value (see `captureThreshold` below) is what the loop actually reads
     /// each frame; this constant only seeds it and is the fallback when no settings value is supplied.
+    /// THE SINGLE DEFINITION SITE of the 0.5 quality gate (DUPC-5): `AppSettings.captureThresholdDefault`
+    /// forwards to this constant, and `RosterStore.correctionQualityGate` (deliberately declared there, not
+    /// imported — layering) is held in lockstep by `AppSettingsTests`. Change the number here only.
     static let defaultCaptureThreshold: Double = 0.5
 
     /// Three-quarter turn threshold for the left/right slots. The harvest wants a clearly off-axis view
@@ -580,10 +597,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
     ///   - existingID: pass an existing person's id to run enrolment in *recapture* mode — the finished
     ///     person keeps this id (and the supplied `name`) so the roster replaces their captures in place.
     ///   - name: a fixed starting name. nil mints a fresh "Member XXXX" default (new enrolment).
+    ///   - surname: #813 — an existing person's SURNAME, carried into a RECAPTURE so the finished person
+    ///     keeps it. This matters: `currentPerson()` / `finishedPerson()` rebuild the whole `EnrolledPerson`
+    ///     and the roster replaces the record in place, so a recapture that started with an empty surname
+    ///     field would silently drop a surname the family had already captured. nil for a new enrolment
+    ///     (nothing captured yet) — and still optional throughout.
     ///   - sidecars: the encrypted face-crop sidecar store each committed capture's aligned matcher crop
     ///     is sealed into (ADR-0007). nil disables sidecar persistence (tests).
     init(pipeline: RecognitionPipeline, existingID: UUID? = nil, name: String? = nil,
-         sidecars: CaptureSidecarStoring? = nil) {
+         surname: String? = nil, sidecars: CaptureSidecarStoring? = nil) {
         self.pipeline = pipeline
         self.existingID = existingID
         self.sidecars = sidecars
@@ -591,6 +613,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         super.init()
         camera.delegate = self
         self.name = name ?? Self.defaultName()
+        self.surname = surname ?? ""
     }
 
     /// A unique-ish default label so a just-created, un-renamed person is still distinguishable.
@@ -1128,7 +1151,12 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.activeVariant = nil
             self.completedVariants = []
             self.subjectLockLost = false
-            if !self.isRecapture { self.name = Self.defaultName() }
+            // #813 — clear the surname alongside the name, so a fresh person never inherits the previous
+            // one's surname. A recapture keeps both (it is still the same person).
+            if !self.isRecapture {
+                self.name = Self.defaultName()
+                self.surname = ""
+            }
         }
     }
 
@@ -1174,6 +1202,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.subjectLockLost = false
             self.newPersonID = UUID()          // a fresh record for the next person
             self.name = Self.defaultName()
+            self.surname = ""                  // #813 — a fresh person starts with no surname captured
             // isCapturing deliberately stays true: capture remains armed for the next person.
         }
         // Capture stays armed across "Next", so surface the new sweep's first directed target immediately
@@ -1312,8 +1341,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// number alone hides a cohesive second LOOK (its captures dilute against the base set), so both are
     /// reported. A LOOK with fewer than two captures has no pair and reports "n/a" rather than a fabricated
     /// value. No banner, no gate, no blocking — developer readout only. Embeddings are not pixels; the whole
-    /// channel is compiled out of release. Reuses RecognitionKit's `SetQuality.cohesion`, so the bench and the
-    /// app compute the identical number.
+    /// channel is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047), so it is present in the public
+    /// build but only exercised under the runtime-hidden Developer surface — not compiled out. Reuses
+    /// RecognitionKit's `SetQuality.cohesion`, so the bench and the app compute the identical number.
     private func logSetCohesion(_ captures: [QualityCapture]) {
         #if MYCLICK_DEVELOPER
         guard !captures.isEmpty else { return }
@@ -1534,7 +1564,16 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // the current pass's filled slots — all in capture order.
         let ordered = preserved + banked + Self.allPoses.compactMap { c[$0] }
         guard !ordered.isEmpty, !trimmed.isEmpty else { return nil }
-        return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
+        // #813 — carry the captured surname (nil when none was typed; it is optional and never gates a save).
+        return EnrolledPerson(id: personID, name: trimmed, captures: ordered, surname: trimmedSurname())
+    }
+
+    /// #813 — the captured surname, normalised for the `EnrolledPerson` boundary: a blank/whitespace field
+    /// becomes `nil` ("no surname captured") rather than an empty string, so nothing downstream seals or
+    /// stores an encrypted "". The surname is optional at family capture by design.
+    private func trimmedSurname() -> String? {
+        let trimmed = surname.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// The COMPLETE person (every grid cell). Built from the already-committed captures (embeddings extracted
@@ -1552,7 +1591,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // Preserved other-set captures (a targeted recapture) first, then every pass banked earlier this
         // session (base + finished eyewear variants — Refs #92), then this pass's complete cells.
         let ordered = preserved + banked + Self.allPoses.compactMap { c[$0] }
-        return EnrolledPerson(id: personID, name: trimmed, captures: ordered)
+        // #813 — carry the captured surname (nil when none was typed; optional by design).
+        return EnrolledPerson(id: personID, name: trimmed, captures: ordered, surname: trimmedSurname())
     }
 
     // MARK: - Harvest loop
@@ -1971,7 +2011,8 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // qualifying frame, plus the per-capture alignment path (Signal B, #282: eyesAligned == true means the
         // ArcFace eye-landmark transform ran; false means the square-margin fallback — a silent slide onto the
         // weaker crop is a recall risk worth seeing). Neither composite scores nor the alignment bit are PII;
-        // the channel is still compiled out of release.
+        // the channel is gated on MYCLICK_DEVELOPER, which ships in Release (ADR-0047) — present but only ever
+        // emitted under the runtime-hidden Developer surface, not compiled out.
         windowLog.info(
             "enrol-window slot=\(w.slot.name, privacy: .public) seed=\(stat.seed, format: .fixed(precision: 2), privacy: .public) best=\(stat.best, format: .fixed(precision: 2), privacy: .public) uplift=\(stat.uplift >= 0 ? "+" : "", privacy: .public)\(stat.uplift, format: .fixed(precision: 2), privacy: .public) improved=\(stat.improved, privacy: .public) improvementCount=\(stat.improvementCount, privacy: .public) eyesAligned=\(eyesAligned, privacy: .public)"
         )

@@ -7,6 +7,10 @@
 # Xcode
 build/
 DerivedData/
+# XcodeBuildMCP writes its derived data to a per-worktree `.derived-*` directory
+# (a session default that overrides the per-call path), which `DerivedData/` misses.
+# ~1.3 GB regrows on every build in a worktree, so it must never be committable.
+.derived*/
 *.xcuserstate
 xcuserdata/
 *.xcscmblueprint
@@ -21,11 +25,18 @@ ios/MyClick.xcodeproj/
 # Auto-generated build-number stamp (derived from the git commit count at build time
 # by ios/scripts/generate-build-info.sh; source of truth is BuildInfo.swift.template).
 #
-# These two files ARE tracked, but only as bootstrap defaults (build number 1). They
-# must exist on a clean clone so `xcodegen generate` can validate the configFiles path
-# and the first compile can find BuildInfo. The pre-build script overwrites them with
-# the real git commit count on every build (write-only-on-change, so a real build that
-# changes the number shows as a local modification rather than thrashing the tree).
+# These two files ARE tracked. They must exist on a clean clone so `xcodegen generate`
+# can validate the configFiles path and the first compile can find BuildInfo. Their
+# committed contents are NOT a harmless "1": whatever commit count was current when they
+# were last committed is frozen in, so a fresh worktree starts hundreds behind until the
+# stamp runs.
+#
+# That staleness is why the stamp runs as XcodeGen's `preGenCommand` (ios/project.yml)
+# and not only as a pre-build script phase: Xcode resolves xcconfig files before any
+# script phase runs, so a generate-time stamp is the only one that can reach
+# CFBundleVersion. The scripts rewrite both files on every generate and build
+# (write-only-on-change, so a real build that changes the number shows as a local
+# modification rather than thrashing the tree) — do not commit that churn.
 # Do NOT git-ignore them — that breaks a fresh CI checkout (issue #128 CI failure).
 
 # Swift Package Manager
@@ -71,6 +82,10 @@ secrets.json
 # Node (for any tooling scripts we add later)
 node_modules/
 
+# Python tooling
+__pycache__/
+*.py[cod]
+
 # Claude Code workspace artefacts
 .claude/worktrees/
 
@@ -82,3 +97,7 @@ node_modules/
 
 # Xcode simulator build cache (local only)
 ios/.build-sim/
+
+# Local-only bundled inpainting model (~196MB, uncommitted test build)
+ios/MyClick/Models/LaMa512.mlmodelc/
+ios/MyClick/Models/LaMa512.mlpackage/

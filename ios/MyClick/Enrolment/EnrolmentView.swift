@@ -59,29 +59,9 @@ struct EnrolmentView: View {
     /// `InlineNameField`.)
     @State private var didAutoFocusPersonName = false
 
-    /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
-    /// default so the review screen stays quiet; expands to the quick-picks + custom-name field on tap.
-    @State private var addingVariant = false
-    /// The custom eyewear-variant name being typed in the review picker's free-text field (Refs #92). Lets
-    /// the user name any eyewear ("NASA sunglasses", "reading glasses") beyond the quick-picks. Cleared once
-    /// a variant pass starts.
-    @State private var customVariantName = ""
-    /// Whether the eyewear being added COVERS THE EYES (sunglasses, ski goggles; spec §13, the sunglasses
-    /// trust tier). The user's explicit one-bit declaration — there is no glasses detector and the name is
-    /// open-ended, so the operator tells us. A `true` here holds every capture in that pass to the matcher's
-    /// stricter bar so it can never wave a stranger through. This single toggle governs EVERY pass — both
-    /// quick-picks and the custom free-text name. A quick-pick pre-sets it to a sensible default (Sunglasses
-    /// -> on, Reading glasses -> off) but the operator can still flip it before the pass starts (tinted
-    /// reading glasses, clear "sunglasses" frames). Whatever it reads the instant the pass starts is what we
-    /// pass to `beginVariant`. Reset to `false` whenever the picker is dismissed or a pass starts.
-    @State private var variantOccludesEyes = false
-    /// The quick-pick name the operator has tapped but not yet started (Refs #92). Holds the selection so the
-    /// shared eyes-occluded toggle is visible and overridable before the pass begins, instead of a quick-pick
-    /// firing on the first tap with a hard-coded answer. `nil` when no quick-pick is selected (the custom
-    /// free-text field is the active intent). Cleared once a pass starts or the picker is dismissed.
-    @State private var selectedQuickPick: String?
-    /// App settings, injected at the app root. Read only by the gated developer readout (compiled out of
-    /// release via MYCLICK_DEVELOPER), so the dependency is inert in a public build.
+    /// App settings, injected at the app root. Read only by the gated developer readout, which is gated on
+    /// MYCLICK_DEVELOPER — a flag that ships in Release (ADR-0047), so the readout is present in a public build
+    /// but hidden at runtime behind the triple-tap reveal (not compiled out); the dependency is inert until then.
     @EnvironmentObject private var settings: AppSettings
     /// Dismisses the enrolment screen. Backs the leading "Done" toolbar button, which is exactly the
     /// same exit as the back chevron / interactive-swipe — leaving auto-saves the current person via the
@@ -91,11 +71,15 @@ struct EnrolmentView: View {
 
     /// Which set the REVIEW grid is showing (the set selector, feedback item 4), as a set token:
     /// nil = follow the ACTIVE pass (the default whenever review is entered), otherwise the token of an
-    /// explicitly chosen set (`Self.baseSetToken` for the bare base set, the variant name for an eyewear
-    /// set). A token rather than a bare `String?` so "no explicit choice" and "the base set" stay distinct.
+    /// explicitly chosen set (`ReviewPanel.baseSetToken` for the bare base set, the variant name for an
+    /// eyewear set). A token rather than a bare `String?` so "no explicit choice" and "the base set" stay
+    /// distinct. OWNED HERE (not in `ReviewPanel`) because the `.onChange(of: model.phase)` below resets it
+    /// on EVERY phase change — a reset `ReviewPanel` (mounted only during `.review`) could not observe — so
+    /// the parent keeps it as `@State` and passes it in as a binding, preserving the exact reset timing.
     @State private var selectedSetToken: String?
     /// The slot expanded to a larger look on the review screen (tap-to-expand), or nil when none is.
-    /// The Retake action lives on this expanded view and applies to the SELECTED set.
+    /// The Retake action lives on this expanded view and applies to the SELECTED set. Owned here (reset
+    /// alongside `selectedSetToken` on every phase change) and passed to `ReviewPanel` as a binding.
     @State private var expandedPose: EnrolmentPose?
 
     /// The on-device voice that reads each guided-capture prompt aloud (pose nudge, "Find <name> again",
@@ -105,13 +89,6 @@ struct EnrolmentView: View {
     /// VoiceOver is running. `@State` because it is a reference type that is not an `ObservableObject` (it
     /// publishes nothing the view needs to observe — it only consumes the model's published stream).
     @State private var voice = EnrolmentVoice()
-
-    /// The selector token for the bare base set (its variant is `nil`, which the token must not be).
-    private static let baseSetToken = "\u{0000}base"
-
-    /// The width of the frontal smile's dedicated row-4-centre tile under the compass grid — roughly one
-    /// grid column so the tenth, frontal, look reads at the same scale as the nine compass cells above it.
-    private static let smileCompanionWidth: CGFloat = 104
 
     /// New-enrolment initialiser. The name starts as a "Member XXXX" default the user can rename inline.
     /// There is no Confirm step — the person is auto-saved on every trigger (see `commit()`); "Next" in the
@@ -155,8 +132,11 @@ struct EnrolmentView: View {
          addingNewLook: Bool = false,
          sidecars: CaptureSidecarStoring? = nil,
          onSave: @escaping (EnrolledPerson) -> Void) {
+        // #813 — carry the person's existing SURNAME into the recapture. `finishedPerson()` rebuilds the whole
+        // `EnrolledPerson` and the roster replaces the record in place, so starting with an empty surname
+        // field would silently drop a surname the family had already captured.
         let m = EnrolmentModel(pipeline: pipeline, existingID: person.id, name: person.name,
-                               sidecars: sidecars)
+                               surname: person.surname, sidecars: sidecars)
         if let targetingPose {
             // SINGLE-LOOK redo (a card pose-tile tap): seed the scoped set complete + preserve everything
             // else, then drop+hunt just this look. Reuses the review-grid single-slot machinery — no whole-set
@@ -194,7 +174,7 @@ struct EnrolmentView: View {
             // fixed compass the review grid uses (3x3 of head angles + the frontal smile's row-4-centre tile),
             // a filled cell showing its banked thumbnail and an empty cell a dashed target, the active target
             // cell pulsing in lockstep with the spoken cue.
-            viewportArea
+            CaptureViewport(model: model, singleLookRetakeTarget: singleLookRetakeTarget)
                 .frame(maxWidth: .infinity)
                 .aspectRatio(3.0 / 4.0, contentMode: .fit)
                 .frame(maxWidth: .infinity)
@@ -203,7 +183,12 @@ struct EnrolmentView: View {
 
             // BELOW: the white panel. Everything the operator reads or taps is here, off the face.
             ScrollView {
-                controlPanel
+                ControlPanel(model: model,
+                             addingNewLook: addingNewLook,
+                             selectedSetToken: $selectedSetToken,
+                             expandedPose: $expandedPose,
+                             commit: commit,
+                             isNameTaken: isNameTaken)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
                     .frame(maxWidth: .infinity)
@@ -343,729 +328,6 @@ struct EnrolmentView: View {
         model.beginNextPerson()
     }
 
-    // MARK: - Viewport
-
-    /// The top viewport area, kept deliberately CLEAN. Shows the live feed (or, in review, the picked
-    /// slot's wider snapshot would belong on the grid below — the viewport stays the live feed). Loud
-    /// denied / no-input states render here too; never a forever-spinner.
-    @ViewBuilder
-    private var viewportArea: some View {
-        ZStack {
-            Color.black
-            viewport
-            // The LIVE capture GRID (replacing the old spatial constellation): the SAME fixed compass the
-            // review + person-card grids use — Front dead-centre, every angular look in its 3x3 cell, the
-            // frontal smile in its dedicated row-4-centre tile — so capture and review read identically.
-            // A filled cell shows its banked thumbnail; an empty cell is a dashed target; the directed
-            // ACTIVE target cell pulses (motion-only) in lockstep with the spoken cue. Shown while capturing
-            // OR during the get-ready beat (so the dashed grid is already in place when the harvest arms),
-            // but never in review (the review grid takes over below) or pre-arm.
-            //
-            // MIRROR CONVENTION: this live grid lines up with the MIRRORED selfie preview, so it draws the
-            // UN-flipped `CompassGrid.orderedCellPoses` ordering (the raw ordering the old constellation used)
-            // — NOT the stored-crop grids' `mirroredSlot` flip (#287). The smile tile is centre-column and so
-            // flip-invariant either way.
-            if showConstellation {
-                LiveCaptureGrid(thumbnails: model.thumbnails,
-                                windowingPose: model.windowingPose,
-                                activeRecaptureSlot: activeRecaptureSlot,
-                                activeTargetPose: model.activeTargetPose,
-                                lockedTarget: singleLookRetakeTarget,
-                                onTapFilled: { model.recapture($0) })
-                    .allowsHitTesting(model.isCapturing)
-                    .padding(16)
-            }
-            // One-time get-ready countdown, drawn LARGE and centred over the live preview. Neutral colour,
-            // a subtle per-number scale+fade (motion, not colour). No biometric processing runs while this
-            // shows — it is a pure framing beat before the harvest arms.
-            if let count = model.countdown {
-                countdownOverlay(count)
-            }
-            // Flip-camera affordance during capture (not in review / pre-arm).
-            if model.isCapturing && model.phase != .review {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            Haptics.tap()   // light tap on the camera flip (issue #100)
-                            model.flipCamera()
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath.camera")
-                                .font(.title3).foregroundStyle(.white).padding(10)
-                                .background(.black.opacity(0.35), in: Circle())
-                        }
-                        .accessibilityLabel("Flip camera")
-                        .padding(8)
-                    }
-                    Spacer()
-                }
-            }
-        }
-    }
-
-    /// Whether the live capture grid should overlay the preview right now. Shown while capturing or during
-    /// the get-ready beat (the dashed grid is already in place when the harvest arms), and only when the
-    /// camera is actually feeding frames — never in review (the review grid takes over) or pre-arm.
-    private var showConstellation: Bool {
-        guard model.phase != .review else { return false }
-        guard model.cameraState == .running || model.cameraState == .starting else { return false }
-        return model.isCapturing || model.countdown != nil
-    }
-
-    @ViewBuilder
-    private var viewport: some View {
-        switch model.cameraState {
-        case .denied:
-            cameraDeniedState
-        case .noInput:
-            cameraUnavailableState
-        case .starting, .running:
-            if let img = model.previewImage {
-                Image(decorative: img, scale: 1, orientation: .up).resizable().scaledToFill()
-            } else {
-                startingPlaceholder
-            }
-        }
-    }
-
-    /// The large centred get-ready number over the preview. A small "Get ready" caption sits above it. Each
-    /// number scales+fades in (`.id(count)` re-triggers the transition per tick) so the count feels alive —
-    /// motion only, a single neutral colour, no colour-coding.
-    private func countdownOverlay(_ count: Int) -> some View {
-        VStack(spacing: 8) {
-            Text("Get ready")
-                .font(.headline)
-                .foregroundStyle(.white.opacity(0.9))
-            Text("\(count)")
-                .font(.system(size: 96, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .id(count)   // a fresh identity per number so the transition replays each tick
-                .transition(.scale.combined(with: .opacity))
-        }
-        .shadow(radius: 8)
-        .animation(.easeOut(duration: 0.35), value: count)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Get ready, capture starts in \(count)")
-    }
-
-    // MARK: - Control panel routing
-
-    @ViewBuilder
-    private var controlPanel: some View {
-        if model.phase == .review {
-            reviewPanel
-        } else if model.isCapturing {
-            capturePanel
-        } else if model.countdown != nil {
-            // Get-ready beat: a count is running but biometric processing has NOT started. Show a minimal
-            // "Get ready" panel rather than falling back to the camera-choice panel (the camera is already
-            // chosen) or the live nudge (no harvest is running yet).
-            getReadyPanel
-        } else if model.cameraState != .denied && model.cameraState != .noInput {
-            chooseCameraPanel
-        } else {
-            EmptyView()   // the loud message already fills the viewport above
-        }
-    }
-
-    /// The minimal control-panel state shown WHILE the get-ready countdown runs (after Start, before the
-    /// harvest arms). The big number itself is drawn over the preview; this keeps the panel quiet and stops
-    /// it flashing the camera-choice panel mid-count. Neutral, no colour.
-    private var getReadyPanel: some View {
-        VStack(spacing: 14) {
-            Text("Get ready...")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(minHeight: 26)
-            // The empty capture grid is already overlaid on the preview above, so the panel stays quiet
-            // here — no duplicate strip. Just the progress line for the cells still to fill.
-            Text(progressText)
-                .font(.footnote).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: - Pre-arm camera choice
-
-    /// Pre-Start gate: pick which camera, then Start. Start is disabled until a camera is chosen. No
-    /// colour-coding for selected/unselected — selection reads via fill/weight.
-    private var chooseCameraPanel: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 12) {
-                cameraSelector(.myself, title: "Myself", subtitle: "selfie")
-                cameraSelector(.inFront, title: "In front of me", subtitle: "rear")
-            }
-
-            Button(model.isRecapture ? "Start recapture" : "Start capture") {
-                Haptics.shutter()   // firmer "you took the shot" tap as the harvest begins (issue #100);
-                                    // #129's continuous harvest replaced the old per-frame shutter button,
-                                    // so this Start press is the capture-initiating action the shutter feel
-                                    // belongs to now.
-                model.start()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(model.selectedCamera == nil)
-            .opacity(model.selectedCamera == nil ? 0.5 : 1)
-
-            Text(startGuidance)
-                .font(.footnote)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-
-            // Glasses-aware enrolment (Refs #92): make the no-glasses instruction LOUD and UP FRONT for the
-            // base set. There is no glasses detector, so this is the only guard against someone defaulting
-            // into glasses for their whole base set and silently mislabelling it. For a named eyewear pass
-            // we instead tell them to put that eyewear ON and add glare guidance.
-            if !model.isRecapture {
-                eyewearStartGuidance
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    /// The pre-arm one-liner about what the pass will do. Base set, named variant, and recapture each read
-    /// differently so the operator knows exactly what this pass records.
-    private var startGuidance: String {
-        if addingNewLook {
-            // The add-a-look journey RECORDS a new set; it doesn't replace anything (item 53). Honest copy.
-            return "We'll catch a few quick looks for this new set — just move naturally."
-        }
-        if model.isRecapture {
-            return "We'll catch a few quick looks and replace the old ones — just move naturally."
-        }
-        if let variant = model.activeVariant {
-            return "We'll catch a few quick looks with \(variant) on — just move naturally."
-        }
-        return "We'll catch a few quick looks from every angle to learn this face — just move naturally."
-    }
-
-    /// The loud, up-front eyewear instruction shown on the pre-arm screen for a NEW enrolment. For the base
-    /// set it insists on NO glasses (the canonical recall path); for a named variant it says to put that
-    /// eyewear on and tilt to kill lens glare. Neutral, no colour — emphasis carries by weight + an icon.
-    @ViewBuilder
-    private var eyewearStartGuidance: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "eyeglasses")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            if model.isRecordingBaseSet {
-                Text("Take this first set with **no glasses on**. You can add glasses or sunglasses as extra looks afterwards.")
-                    .font(.footnote)
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.secondary)
-            } else if let variant = model.activeVariant {
-                Text("Put your **\(variant)** on for this set. Tilt your head slightly to keep glare off the lenses.")
-                    .font(.footnote)
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 12)
-    }
-
-    /// One camera-choice chip. Selection is shown by a heavier fill + weight, not by colour.
-    private func cameraSelector(_ facing: Facing, title: String, subtitle: String) -> some View {
-        let selected = (model.selectedCamera == facing)
-        return Button {
-            model.selectCamera(facing)
-        } label: {
-            VStack(spacing: 2) {
-                Text(title).font(.subheadline.weight(selected ? .bold : .regular))
-                Text("(\(subtitle))").font(.caption2)
-            }
-            .foregroundStyle(.primary)
-            .padding(.vertical, 10).padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .background(Color(.secondarySystemBackground)
-                .opacity(selected ? 1.0 : 0.5), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.primary.opacity(selected ? 0.7 : 0.2), lineWidth: selected ? 2 : 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Capture (harvest + targeted recapture)
-
-    private var capturePanel: some View {
-        VStack(spacing: 14) {
-            // A single, calm hint — or a blank line to keep the layout height stable so the screen is quiet.
-            // While the subject lock is lost past its grace (the trigger is silent until the sustained
-            // re-acquisition streak), the line asks for the subject back by name — text only, no colour
-            // (house rule: motion/shape/text carry state), taking precedence over any pose nudge.
-            Text(model.subjectLockLost ? "Find \(model.name) again…" : (model.nudge ?? " "))
-                .font(.title3.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.primary)
-                .frame(minHeight: 26)
-
-            // The captured/empty cells live in the capture grid over the preview above (off the panel),
-            // so the panel keeps only the running count + the dev readout.
-            Text(progressText)
-                .font(.footnote).foregroundStyle(.secondary)
-
-            // Developer-only live score readout. Gated behind the EXISTING "Capture quality readout" toggle
-            // (settings.showCaptureDebug) AND the MYCLICK_DEVELOPER compile flag, so it is off by default
-            // and absent from release builds. Shows the per-frame composite score the harvest loop just
-            // computed against the matching slot, beside the live threshold, so Carl can see frames
-            // approaching the bar while aiming. Small, neutral, no colour scale; lives in the control panel
-            // (off the face). "score --" when no needed slot matches the current pose this frame.
-            #if MYCLICK_DEVELOPER
-            if settings.showCaptureDebug {
-                Text(liveScoreReadout)
-                    .font(.system(size: 12, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            #endif
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    #if MYCLICK_DEVELOPER
-    /// The dev live-score line, e.g. "score 62 / cutoff 50 / blur 3.4ms". The score is the harvest
-    /// loop's per-frame composite for the slot the current pose matches (nil -> "--"); the cutoff is
-    /// the live capture threshold the slider sets; the blur figure is the last armed frame's
-    /// subject-only blur composite cost (absent until the first armed frame). 0...1 values rendered as
-    /// 0-100 integers. Neutral, no colour.
-    private var liveScoreReadout: String {
-        let scoreText = model.liveScore.map { String(Int(($0 * 100).rounded())) } ?? "--"
-        let cutoffText = String(Int((settings.captureThreshold * 100).rounded()))
-        let blurText = model.blurMillis.map { String(format: " / blur %.1fms", $0) } ?? ""
-        return "score \(scoreText) / cutoff \(cutoffText)\(blurText)"
-    }
-    #endif
-
-    private var activeRecaptureSlot: EnrolmentPose? {
-        if case .recapturing(let pose) = model.phase { return pose }
-        return nil
-    }
-
-    private var progressText: String {
-        if case .recapturing(let pose) = model.phase {
-            return "Re-taking \(pose.label.lowercased())"
-        }
-        let count = "\(model.thumbnails.count) of \(EnrolmentModel.allPoses.count) looks"
-        // During an eyewear-variant pass, name the variant so the operator knows these looks are the
-        // eyewear set (Refs #92). The base set reads plainly.
-        if let variant = model.activeVariant {
-            return "\(variant.capitalized) — \(count)"
-        }
-        return count
-    }
-
-    // MARK: - Review
-
-    /// The review grid: each filled slot's WIDER context snapshot, with a dashed marker for the matcher
-    /// crop and the capture score. Tap a slot to redo just that one. No bottom buttons — the person is
-    /// already saved (auto-save on reaching review), and leaving or "Next" (app bar) re-commit idempotently.
-    /// Just the grid, so the review screen fits without scrolling.
-    private var reviewPanel: some View {
-        VStack(spacing: 18) {
-            Text(reviewHeading)
-                .font(.footnote).foregroundStyle(.secondary)
-
-            // The set selector (feedback item 4): one chip per set recorded this session — "Bare" plus
-            // each eyewear variant — switching which set's grid is shown below. Hidden while the session
-            // has only one set (nothing to switch). Selection reads via fill/weight, never colour.
-            if model.reviewSets.count > 1 {
-                setSelectorRow
-            }
-
-            // The review grid adopts the SHARED compass ordering (Carl item 54): Front dead-centre, every
-            // other look in its geometric 3x3 cell (`CompassGrid.orderedCellPoses`), no shuffle — the
-            // IDENTICAL law the person card's pose-grid uses, so a look sits in the same place on both
-            // surfaces. (Before this, the grid iterated raw pose order, which put Front top-left and
-            // scattered the rest.) The frontal `smile` gets its own dedicated row-4-centre tile below the
-            // compass, since a 3x3 holds only the nine angular cells and the smile is the tenth, frontal, look.
-            // The review grid renders STORED true-orientation snapshots, so it adopts the L/R-MIRRORED ordering
-            // (#287): each crop lands in the cell matching its real gaze (an up-right look sits top-LEFT), the
-            // same flip the person card uses, so the two stored-crop surfaces agree. The crop, its stored pose
-            // label, and the tap-to-expand/retake binding are unchanged — only the cell position is flipped, and
-            // only on this stored-crop surface; the live capture overlay keeps its un-flipped mirror-matched ring.
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
-                      spacing: 14) {
-                ForEach(CompassGrid.orderedCellPosesMirrored) { pose in
-                    ReviewThumb(pose: pose,
-                                review: reviewSnapshot(for: pose),
-                                devStat: selectedSetIsActive ? devWindowStat(for: pose) : nil) {
-                        expandedPose = pose   // tap-to-expand; Retake lives on the expanded look
-                    }
-                }
-            }
-            // The frontal smile's DEDICATED tile, row 4 centre — directly beneath the 3x3 (the tenth look,
-            // its own tile per CompassGrid, never co-resident with the centre — see above).
-            HStack {
-                Spacer()
-                ReviewThumb(pose: CompassGrid.smilePose,
-                            review: reviewSnapshot(for: CompassGrid.smilePose),
-                            devStat: selectedSetIsActive ? devWindowStat(for: CompassGrid.smilePose) : nil) {
-                    expandedPose = CompassGrid.smilePose
-                }
-                .frame(width: Self.smileCompanionWidth)
-                Spacer()
-            }
-            // The expanded look: the chosen slot's wider snapshot, larger, with its score and the
-            // per-pose Retake for the SELECTED set (a non-active set's redo swaps that set active and
-            // re-enters capture scoped to it).
-            .sheet(item: $expandedPose) { pose in
-                expandedLookSheet(pose)
-            }
-
-            // Glasses-aware enrolment (Refs #92): after the base set, offer to ADD named eyewear variants —
-            // each one re-runs the same six looks wearing that eyewear and APPENDS its templates (recall for
-            // free, since the matcher takes the max cosine over the whole set). Not offered for recapture
-            // (which overwrites an existing person's full set in place).
-            if !model.isRecapture {
-                eyewearVariantSection
-            }
-
-            // DEV-ONLY per-person window summary, behind the SAME gate as the live score readout
-            // (MYCLICK_DEVELOPER + the "Capture quality readout" toggle). Off by default and absent from
-            // release builds; when off the review screen is unchanged. Neutral caption, no colour.
-            #if MYCLICK_DEVELOPER
-            if settings.showCaptureDebug, let summary = windowSummary {
-                Text(summary)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            // PER-LOOK set-cohesion readout (#282, Signal A) — behind the SAME gate as the capture-quality
-            // readout (MYCLICK_DEVELOPER + the "Capture quality readout" toggle). One line per look ("Cohesion
-            // — base 0.612"), plus a pooled cross-look number as a secondary "how different are the looks"
-            // diagnostic. No gate, no threshold, no blocking — a display-only number off the model's already-
-            // computed per-look readout. Off by default and absent from release; the review screen is unchanged
-            // when off.
-            if settings.showCaptureDebug, let cohesion = cohesionReadout {
-                Text(cohesion)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            #endif
-
-            if nameTaken {
-                Text("Name already in use").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    /// The review-grid heading, naming the SELECTED set when it isn't the plain bare one so the operator
-    /// always knows which set's looks the grid is showing.
-    private var reviewHeading: String {
-        if let variant = selectedSetVariant {
-            return "\(variant.capitalized) — tap a look to see it up close"
-        }
-        return "Tap a look to see it up close"
-    }
-
-    // MARK: - Review set selector (feedback item 4)
-
-    /// The variant of the set the review grid is showing: the explicit chip choice when one was made,
-    /// otherwise the ACTIVE pass (the default whenever review is entered). `nil` = the bare base set.
-    private var selectedSetVariant: String? {
-        guard let token = selectedSetToken else { return model.activeVariant }
-        return token == Self.baseSetToken ? nil : token
-    }
-
-    /// Whether the selected set IS the active pass (whose snapshots live in the model's live stores; a
-    /// banked set's snapshots come from the banked mirrors instead).
-    private var selectedSetIsActive: Bool { selectedSetVariant == model.activeVariant }
-
-    /// The selected set's review snapshot for one slot: the live store for the active pass, the banked
-    /// mirror for any other recorded set.
-    private func reviewSnapshot(for pose: EnrolmentPose) -> SlotReview? {
-        selectedSetIsActive ? model.review(for: pose)
-                            : model.bankedReview(for: pose, variant: selectedSetVariant)
-    }
-
-    /// The display name of a set: "Bare" for the base set, the user-given variant name (first letter
-    /// uppercased, the rest as typed) otherwise. Delegates to the SHARED chip component so the wording
-    /// can never drift between the review selector and the person card (item 8's unification).
-    private static func setDisplayName(_ variant: String?) -> String {
-        SetChipRow.displayName(variant)
-    }
-
-    /// One chip per set recorded this session — the SHARED `SetChipRow` (also the person card's set
-    /// switcher). Selection reads via fill/weight (house rule: no colour-coding); tapping switches the
-    /// grid to that set.
-    private var setSelectorRow: some View {
-        SetChipRow(variants: model.reviewSets, selected: selectedSetVariant) { variant in
-            selectedSetToken = variant ?? Self.baseSetToken
-        }
-    }
-
-    /// The expanded look (tap-to-expand on the review grid): the slot's wider context snapshot drawn
-    /// large, its score, and the per-pose Retake applying to the SELECTED set. Retaking a non-active
-    /// set's pose swaps that set back in as the active pass and re-enters capture scoped to it (the
-    /// model's existing recapture machinery); the selector then follows the active set again.
-    private func expandedLookSheet(_ pose: EnrolmentPose) -> some View {
-        let snapshot = reviewSnapshot(for: pose)
-        return VStack(spacing: 16) {
-            Text("\(Self.setDisplayName(selectedSetVariant)) — \(pose.label.lowercased())")
-                .font(.headline)
-                .padding(.top, 20)
-
-            if let snapshot {
-                Image(decorative: snapshot.image, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(.horizontal, 24)
-                if snapshot.score >= 0 {
-                    Text("Quality \(Int((snapshot.score * 100).rounded()))")
-                        .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
-                }
-            } else {
-                Text("No snapshot for this look.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-
-            Button {
-                let variant = selectedSetVariant
-                expandedPose = nil
-                selectedSetToken = nil   // follow the active set into (and back out of) the redo
-                model.retake(pose, inSet: variant)
-            } label: {
-                Label("Re-take this look", systemImage: "arrow.triangle.2.circlepath.camera")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .padding(.horizontal, 24)
-
-            Button("Close") { expandedPose = nil }
-                .font(.footnote)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 16)
-        }
-        .presentationDetents([.medium])
-    }
-
-    // MARK: - Eyewear variants (review screen, Refs #92)
-
-    /// The review-screen affordance to add named eyewear variants. Collapsed it's a single "Add glasses or
-    /// sunglasses" button; expanded it shows quick-pick chips for the common cases plus a free-text field so
-    /// any eyewear can be named (Carl's ask: reading glasses AND "NASA sunglasses" are separate variants).
-    /// Choosing one starts an additive six-look pass wearing that eyewear — the base set stays untouched.
-    @ViewBuilder
-    private var eyewearVariantSection: some View {
-        VStack(spacing: 10) {
-            // Variants already recorded this session, so the operator sees what's banked (base is implicit).
-            if !model.completedVariants.isEmpty {
-                Text("Added: " + model.completedVariants.joined(separator: ", "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            if addingVariant {
-                eyewearVariantPicker
-            } else {
-                Button {
-                    Haptics.tap()
-                    variantOccludesEyes = false   // start each entry from the safe default (eyes visible)
-                    selectedQuickPick = nil       // nothing pre-selected; the operator picks or types next
-                    addingVariant = true
-                } label: {
-                    Label(model.completedVariants.isEmpty ? "Add glasses or sunglasses"
-                                                           : "Add another eyewear look",
-                          systemImage: "eyeglasses")
-                        .font(.subheadline)
-                }
-                .buttonStyle(.bordered)
-            }
-
-            Text("Wears glasses sometimes? Add each pair as an extra set of looks — recognition then works whether they have them on or not.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
-        }
-        .padding(.top, 4)
-    }
-
-    /// The expanded picker: quick-pick chips for the two common variants plus a free-text field for any custom
-    /// eyewear name. A quick-pick is hidden once that name is already recorded. Tapping a quick-pick SELECTS it
-    /// (pre-setting the shared eyes-occluded toggle to that pick's sensible default) rather than firing the
-    /// pass outright, so the operator can see and override the toggle first; "Start" then begins the pass with
-    /// whatever the toggle currently reads. Starting a variant collapses the picker and clears the field.
-    private var eyewearVariantPicker: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                ForEach(Self.quickVariantNames, id: \.self) { suggestion in
-                    if !model.isVariantNameTaken(suggestion) {
-                        let isSelected = selectedQuickPick == suggestion
-                        Button {
-                            selectQuickPick(suggestion)
-                        } label: {
-                            Text(suggestion)
-                                .font(.subheadline)
-                                .fontWeight(isSelected ? .semibold : .regular)
-                                .padding(.vertical, 8).padding(.horizontal, 12)
-                                .frame(maxWidth: .infinity)
-                                .background(Color(.secondarySystemBackground),
-                                            in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .strokeBorder(isSelected ? Color.accentColor : .clear,
-                                                      lineWidth: isSelected ? 2 : 0)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                TextField("Name another (e.g. ski goggles)", text: $customVariantName)
-                    .textFieldStyle(.roundedBorder)
-                    .submitLabel(.done)
-                    // Typing a custom name is its own intent — drop any quick-pick selection so the toggle
-                    // and "Add" govern the custom pass.
-                    .onChange(of: customVariantName) { _, newValue in
-                        if !newValue.isEmpty { selectedQuickPick = nil }
-                    }
-                    .onSubmit { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
-                Button("Add") { startVariant(customVariantName, occludesEyes: variantOccludesEyes) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selectedQuickPick != nil || !canAddCustomVariant)
-            }
-
-            // The eyes-occluded declaration — one toggle for EVERY pass (quick-pick or custom name). No glasses
-            // detector + an open-ended name ("ski goggles", "NASA sunglasses") means the operator tells us. A
-            // quick-pick pre-sets it (Sunglasses on, Reading glasses off) but it stays overridable. ON holds
-            // this pass to the matcher's stricter bar so a sunglasses template can't wave a stranger through
-            // (spec §13).
-            Toggle(isOn: $variantOccludesEyes) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("These cover the eyes (sunglasses)").font(.subheadline)
-                    Text("Held to a stricter match so they never recognise the wrong person.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-
-            if isCustomVariantDuplicate {
-                Text("That eyewear is already added").font(.caption).foregroundStyle(.secondary)
-            }
-
-            // The start button for a selected quick-pick — begins the pass with whatever the toggle reads now.
-            if let quickPick = selectedQuickPick {
-                Button("Start \(quickPick)") {
-                    startVariant(quickPick, occludesEyes: variantOccludesEyes)
-                }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
-            }
-
-            Button("Cancel") {
-                addingVariant = false
-                customVariantName = ""
-                variantOccludesEyes = false
-                selectedQuickPick = nil
-            }
-            .font(.footnote)
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    /// Select a quick-pick (or deselect it if already selected) and pre-set the shared eyes-occluded toggle to
-    /// that pick's sensible default — Sunglasses on, Reading glasses off (spec §13) — leaving it overridable.
-    /// Selecting clears any half-typed custom name so the two intents don't conflict.
-    private func selectQuickPick(_ name: String) {
-        Haptics.tap()
-        if selectedQuickPick == name {
-            selectedQuickPick = nil
-            return
-        }
-        selectedQuickPick = name
-        customVariantName = ""
-        variantOccludesEyes = Self.quickPickOccludesEyes(name)
-    }
-
-    /// The common eyewear quick-picks offered first. Free text covers everything else.
-    private static let quickVariantNames = ["Reading glasses", "Sunglasses"]
-
-    /// Whether a quick-pick name covers the eyes (spec §13, the sunglasses trust tier). "Sunglasses"
-    /// does; "Reading glasses" (eyes still visible) does not. Only the two built-in quick-picks pass
-    /// through here — any custom name uses the explicit `variantOccludesEyes` toggle instead, never a
-    /// name-sniff, because the free-text name is open-ended.
-    private static func quickPickOccludesEyes(_ name: String) -> Bool {
-        name.caseInsensitiveCompare("Sunglasses") == .orderedSame
-    }
-
-    private var trimmedCustomVariant: String {
-        customVariantName.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    private var isCustomVariantDuplicate: Bool {
-        !trimmedCustomVariant.isEmpty && model.isVariantNameTaken(trimmedCustomVariant)
-    }
-    private var canAddCustomVariant: Bool {
-        !trimmedCustomVariant.isEmpty && !isCustomVariantDuplicate
-    }
-
-    /// Start an additive eyewear-variant pass under `name`: commit the just-finished pass first (so its
-    /// templates are banked to disk before the slots clear), then hand off to the model, collapse the picker,
-    /// and clear the field. `occludesEyes` is the user's explicit eyes-covered declaration (spec §13, the
-    /// sunglasses trust tier) — `true` holds every capture in this pass to the matcher's stricter bar. A
-    /// no-op on a blank/duplicate name (the model guards too).
-    private func startVariant(_ name: String, occludesEyes: Bool) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !model.isVariantNameTaken(trimmed) else { return }
-        commit()   // persist the base/previous pass before its slots are cleared for the new variant
-        Haptics.tap()
-        model.beginVariant(named: trimmed, occludesEyes: occludesEyes)
-        addingVariant = false
-        customVariantName = ""
-        variantOccludesEyes = false
-        selectedQuickPick = nil
-    }
-
-    /// The DEV per-slot window stat to hand a `ReviewThumb`, or nil when the readout is off / not a dev build.
-    /// Returning nil keeps the thumbnail's existing committed-score badge unchanged for end users.
-    private func devWindowStat(for pose: EnrolmentPose) -> WindowStat? {
-        #if MYCLICK_DEVELOPER
-        return settings.showCaptureDebug ? model.windowStat(for: pose) : nil
-        #else
-        return nil
-        #endif
-    }
-
-    #if MYCLICK_DEVELOPER
-    /// A one-line per-person summary across the filled slots' window stats, e.g.
-    /// "4 of 6 better than first frame - avg +12, best +23" (avg/best of the uplifts as 0-100 points; count
-    /// of slots whose window beat its seed). nil when no slot has a stat yet. Dev display only — neutral
-    /// caption, no colour. Uplifts are the in-memory seed-vs-best deltas; nothing here is persisted.
-    private var windowSummary: String? {
-        let stats = EnrolmentModel.allPoses.compactMap { model.windowStat(for: $0) }
-        guard !stats.isEmpty else { return nil }
-        let improvedCount = stats.filter(\.improved).count
-        let uplifts = stats.map { Int(($0.uplift * 100).rounded()) }
-        let avgUplift = uplifts.reduce(0, +) / uplifts.count   // integer-point average
-        let bestUplift = uplifts.max() ?? 0
-        return "\(improvedCount) of \(stats.count) better than first frame - avg +\(avgUplift), best +\(bestUplift)"
-    }
-
-    /// The DEV per-look set-cohesion readout (#282, Signal A): the model's per-look numbers as a headline
-    /// ("Cohesion — base 0.612 · reading glasses 0.588"), with the POOLED cross-look number appended as a
-    /// secondary "how different are the looks" diagnostic when more than one look is on file. nil before review
-    /// is entered (no numbers yet). A look with fewer than two captures reads "n/a". Display-only; the value is
-    /// computed once by the model at review entry and only ever shown behind the dev gate.
-    private var cohesionReadout: String? {
-        let perLook = model.setCohesionPerLook
-        guard !perLook.isEmpty else { return nil }
-        let headline = "Cohesion — " + perLook.map(\.line).joined(separator: " · ")
-        guard perLook.count > 1 else { return headline }
-        let pooled = SetCohesionReadout.fmt(model.pooledCohesion)
-        return headline + "\nAcross looks \(pooled)"
-    }
-    #endif
-
     // MARK: - Shared pieces
 
     /// The measured rendered width of the new-enrolment PERSON-name text, so the dashed underline below it
@@ -1140,46 +402,6 @@ struct EnrolmentView: View {
         // name the pass isn't actually recording under.
         editedLookName = model.activeVariant ?? trimmed
     }
-
-    private var startingPlaceholder: some View {
-        VStack(spacing: 12) {
-            ProgressView().tint(.white)
-            Text("Starting camera...")
-                .font(.subheadline).foregroundStyle(.white.opacity(0.85))
-        }
-    }
-
-    /// Loud "camera access needed" state with an open-Settings button. Fail loud — no silent fallbacks.
-    private var cameraDeniedState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "camera.fill")
-                .font(.system(size: 40)).foregroundStyle(.white.opacity(0.85))
-            Text("Camera access needed")
-                .font(.headline).foregroundStyle(.white)
-            Text("myClick needs the camera to learn a face. Turn it on in Settings to enrol.")
-                .font(.subheadline).multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.85)).padding(.horizontal, 28)
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-            }
-            .buttonStyle(.borderedProminent)
-        }
-    }
-
-    /// Loud "no camera" state — same fail-loud posture as denied, different cause.
-    private var cameraUnavailableState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 40)).foregroundStyle(.white.opacity(0.85))
-            Text("Camera unavailable")
-                .font(.headline).foregroundStyle(.white)
-            Text("myClick couldn't start the camera on this device, so enrolment can't run here.")
-                .font(.subheadline).multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.85)).padding(.horizontal, 28)
-        }
-    }
 }
 
 // MARK: - Live capture grid
@@ -1205,7 +427,7 @@ struct EnrolmentView: View {
 ///
 /// No colour anywhere: filled vs dashed, the pulse motion, and the dim all carry state. Works identically in
 /// both orientations — it is a plain grid (no edge-anchored geometry) and the pulse is a `scaleEffect`.
-private struct LiveCaptureGrid: View {
+struct LiveCaptureGrid: View {
     let thumbnails: [EnrolmentPose: CGImage]
     let windowingPose: EnrolmentPose?
     let activeRecaptureSlot: EnrolmentPose?
@@ -1350,7 +572,7 @@ private struct LiveCaptureCell: View {
 /// build flag AND the "Capture quality readout" toggle are both on (set at the call site); otherwise the
 /// thumbnail shows exactly the existing committed-score badge. When present it REPLACES that badge with a
 /// compact "seed -> best" readout so we can see how often the window beat the first frame. Display-only.
-private struct ReviewThumb: View {
+struct ReviewThumb: View {
     let pose: EnrolmentPose
     let review: SlotReview?
     /// DEV display state only (see type doc). nil in release / when the readout toggle is off.

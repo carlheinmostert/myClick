@@ -1,23 +1,30 @@
 import SwiftUI
 import RecognitionKit
 
-/// **Recognised people** — the dependents screen for a NON-FAMILY Click (peer / school).
-/// Restructured from the old tall two-toggle CARDS into a COMPACT LIST: one short row per dependent
-/// (avatar + name + read-only state pills + chevron) that drills into the dependent's own SUB-PAGE, where
-/// the two switches and their full guidance copy live. The consent model, the model wiring, and every RPC
-/// are unchanged (ADR-0018 / migration 0053): a guardian's opt-in is IMMEDIATE and authoritative (no admin
-/// pre-approval), and an admin curates the roster by REMOVAL. Only the VIEW changed.
+/// **Recognised people** — the dependents screens for a NON-FAMILY Click (peer / school). The consent
+/// model, the model wiring, and every RPC are unchanged (ADR-0018 / migration 0053): a guardian's opt-in is
+/// IMMEDIATE and authoritative (no admin pre-approval), and an admin curates the roster by REMOVAL. Only
+/// the VIEW changed.
 ///
-///   * `ClickRecognisedPeopleRow` — the call-site row ("Recognised people [n]", description, chevron).
-///     Owns the recognised-people model and loads it on appear so the count is live.
-///   * `ClickRecognisedPeopleSubscreen` — the subscreen: a compact LIST of dependent rows (own dependents
-///     for everyone; for an ADMIN, ALL recognised dependents in the Click — yours + others — in ONE list,
-///     no separate "Others recognised here" section), then an "Enrol someone new" link that NAVIGATES in-
-///     app to the My Family enrol flow.
-///   * `ClickDependentDetailView` — the per-dependent sub-page: the two switches (`faceid` Recognise +
-///     `eye` Streamed) with the full category-aware guidance copy. YOUR OWN dependent is editable; an
-///     ADMIN viewing ANOTHER guardian's dependent sees the switches READ-ONLY plus a "Remove from [Click]"
-///     destructive action.
+/// **TWO root entries, not one.** The single "Recognised people [n]" card used to drill into a screen that
+/// then re-split itself into "Your People" and "Shared With You" — a split the viewer had to walk past a
+/// card to discover, with the shared half hidden behind a collapsed count row and a pager. They are two
+/// different KINDS of fact ("people I switched on" vs "people someone else switched on"), so they are two
+/// cards on the Click root, each with its own count and its own screen. No expander, no paging.
+///
+///   * `ClickRecognisedPeopleRows` — the call-site pair ("Your people [n]" + "Shared with you [n]"). Owns
+///     the ONE recognised-people model both cards and both screens read, and loads it once. Both counts
+///     stay `nil` until `.loaded` so neither card flashes a number it is about to correct.
+///   * `ClickYourPeopleSubscreen` — the people the viewer guards who are switched on here: the summary
+///     line, one short row per dependent (avatar + name + read-only state pills + chevron) drilling into
+///     the sub-page, then the "Enrol someone new" link that NAVIGATES in-app to the My Family enrol flow.
+///   * `ClickSharedWithYouSubscreen` — the people OTHER guardians switched on here, view-only. A plain
+///     list, every name shown. An admin's rows drill into the read-only sub-page (which carries the
+///     "Remove from [Click]" lever); a non-admin's rows are inert.
+///   * `ClickDependentDetailView` — the per-dependent sub-page both lists push: the two switches (`faceid`
+///     Recognise + `eye` Streamed) with the full category-aware guidance copy. YOUR OWN dependent is
+///     editable; an ADMIN viewing ANOTHER guardian's dependent sees the switches READ-ONLY plus a "Remove
+///     from [Click]" destructive action.
 ///
 /// THE TWO SWITCHES per dependent (NO pending state anywhere; switch 1 is instant):
 ///   * SWITCH 1 — "Recognise [dependent] in/at [Click]" = the opt-in association. ITEM 3 — ON (from off)
@@ -75,14 +82,47 @@ extension View {
     }
 }
 
-// MARK: - Call-site row
+// MARK: - Shared derivations
 
-struct ClickRecognisedPeopleRow: View {
+/// The two derivations BOTH the call-site card and its subscreen need, defined once so the number on the
+/// card and the list behind it can never disagree. They live here (an extension in the view's own file)
+/// rather than in the model, which stays untouched.
+fileprivate extension ClickRecognisedPeopleModel {
+    /// The viewer's OWN dependents — from the local roster, the same source the opt-in picker reads, so
+    /// names are present without a separate decrypt. When the server-truth guard set (`fetch_my_persons`)
+    /// is non-empty, intersect with it so a stale local entry the server no longer says you guard never
+    /// shows an unactionable row; when it's empty (a fetch blip or not-signed-in), fall back to the local
+    /// roster so the guardian isn't left with no rows.
+    func ownDependents(from local: [EnrolledPerson]) -> [EnrolledPerson] {
+        guard !guardedPersonIDs.isEmpty else { return local }
+        return local.filter { guardedPersonIDs.contains($0.id) }
+    }
+
+    /// The count behind "Your people [n]" — the people you guard who are switched ON in THIS Click. NOT
+    /// every dependent you guard: `ownDependents` alone would count children you've enrolled but never
+    /// opted into this Click, so the card would promise faces this Click's camera does not actually keep
+    /// clear.
+    func ownRecognisedCount(from local: [EnrolledPerson]) -> Int {
+        ownDependents(from: local).filter { isRecognisedHere($0.id) }.count
+    }
+}
+
+// MARK: - Call-site rows
+
+/// The PAIR of call-site cards on the Click root — "Your people [n]" and "Shared with you [n]" — and the
+/// single owner of the model behind both of them and both their screens.
+///
+/// **The model is owned here on purpose.** Two independent cards each holding their own `@StateObject`
+/// would mean two `fetch_my_persons` calls, two `list_click_recognised_people` calls, and a full duplicate
+/// on-device decrypt of every name in the Click — on a 400-person school roster, a doubled decrypt loop for
+/// a screen that shows two numbers. One `@StateObject`, one `load()`, passed to both destinations as an
+/// `@ObservedObject`.
+struct ClickRecognisedPeopleRows: View {
     let clickID: UUID
     /// The Click's decrypted name — for the per-dependent copy + the opt-in sheet.
     let clickName: String
     /// The Click's category (peer / school) — drives the category-aware switch copy. NON-FAMILY only
-    /// (the `!isFamily` guard at the call site keeps this screen off the family Click).
+    /// (the `!isFamily` guard at the call site keeps these screens off the family Click).
     let category: ClickCategory
     /// The signed-in account id — the opt-in's owner. `nil` (no session) hides the per-dependent controls.
     let accountID: UUID?
@@ -91,8 +131,8 @@ struct ClickRecognisedPeopleRow: View {
     /// Whether the viewer is an ACTIVE member — gates switch-1-ON (a pending/left membership holds no
     /// group key, so it can't run a cross-Click opt-in).
     let isActiveMember: Bool
-    /// Whether the viewer is an admin — when true, the list shows ALL recognised dependents (yours +
-    /// others) in ONE list, and the others' sub-pages carry the admin remove lever.
+    /// Whether the viewer is an admin — when true, the "Shared with you" rows drill into the read-only
+    /// sub-page carrying the admin remove lever (a non-admin's are inert).
     let isAdmin: Bool
     /// Called after a successful change so the host (`ClickDetailView`) can refresh the hub's owed-action
     /// counts. Retained from the previous design for parity with `ClickMembersRow`.
@@ -116,7 +156,7 @@ struct ClickRecognisedPeopleRow: View {
 
     #if DEBUG
     /// DEBUG seam: inject a recognised-people model already seeded by a fake so a camera-less rig can
-    /// render the row + drill-in without a live backend.
+    /// render the rows + drill-in without a live backend.
     init(clickID: UUID, clickName: String, category: ClickCategory, accountID: UUID?,
          enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool, isAdmin: Bool,
          model: ClickRecognisedPeopleModel, onChanged: @escaping () -> Void = {}) {
@@ -132,37 +172,145 @@ struct ClickRecognisedPeopleRow: View {
     }
     #endif
 
-    private var count: Int? {
-        if case .loaded(let rows) = model.state { return rows.count }
-        return nil
+    /// "Your people [n]" — `nil` until the roster has LOADED. Before that, `guardedPersonIDs` is still
+    /// empty, so `ownDependents` falls back to the whole local roster and the card would show that number
+    /// and then visibly shrink. `CollectionRow` omits the brackets for a `nil` count, which is the right
+    /// loading appearance.
+    private var yourPeopleCount: Int? {
+        guard case .loaded = model.state else { return nil }
+        return model.ownRecognisedCount(from: enrolledChildren())
+    }
+
+    /// "Shared with you [n]" — the recognised people here the viewer does NOT guard. Gated on `.loaded`
+    /// for the same reason, though this one reads empty rather than wrong before the load.
+    private var sharedWithYouCount: Int? {
+        guard case .loaded = model.state else { return nil }
+        return model.othersRecognisedHere.count
     }
 
     var body: some View {
-        CollectionRow(
-            systemImage: "person.2",
-            pluralName: "Recognised people",
-            count: count,
-            description: "The people your camera recognises in this Click — not the same as its members. Only members can see this, and the server can't read any of it."
-        ) {
-            ClickRecognisedPeopleSubscreen(
-                clickID: clickID, clickName: clickName, category: category, accountID: accountID,
-                enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
-                model: model, onChanged: onChanged)
+        Group {
+            CollectionRow(
+                systemImage: "person.2",
+                pluralName: "Your people",
+                count: yourPeopleCount,
+                description: "The people you've switched on for this Click — your camera keeps them clear here. Only members can see this, and the server can't read any of it."
+            ) {
+                ClickYourPeopleSubscreen(
+                    clickID: clickID, clickName: clickName, category: category, accountID: accountID,
+                    enrolledChildren: enrolledChildren, isActiveMember: isActiveMember,
+                    model: model, onChanged: onChanged)
+            }
+            // The load rides the FIRST card, not the enclosing `Group`: a modifier on a Group is applied to
+            // EACH of its children, so a `.task` there would attach to both cards and run the whole load —
+            // roster read, guard-set read, and every name decrypt — twice. One card, one load.
+            .task { await model.load() }
+
+            CollectionRow(
+                systemImage: "person.line.dotted.person",
+                pluralName: "Shared with you",
+                count: sharedWithYouCount,
+                description: "People other guardians switched on here. Your camera keeps them clear too — only their own guardian can change their settings."
+            ) {
+                ClickSharedWithYouSubscreen(
+                    clickID: clickID, clickName: clickName, category: category, accountID: accountID,
+                    isActiveMember: isActiveMember, isAdmin: isAdmin,
+                    model: model, onChanged: onChanged)
+            }
         }
-        .task { await model.load() }
     }
 }
 
-// MARK: - Subscreen (the compact dependents list)
+// MARK: - Shared subscreen pieces
 
-struct ClickRecognisedPeopleSubscreen: View {
+/// One person in either list. `isOwn` true = the viewer guards them (editable sub-page); false = someone
+/// else's dependent (read-only, and removable by an admin). The id is the person id either way (the
+/// recognition gate's key).
+private struct Dependent: Identifiable {
+    let id: UUID
+    let name: String
+    let isOwn: Bool
+}
+
+/// The two fail-loud alerts BOTH lists carry. They live on the list rather than the per-dependent page so
+/// they surface whether or not that page is open — and either list can reach either failure (a guardian
+/// revoking from "Your people", an admin removing from "Shared with you"), so the pair is factored here
+/// instead of duplicated across the two screens.
+private struct RecognisedPeopleFailureAlerts: ViewModifier {
+    @ObservedObject var model: ClickRecognisedPeopleModel
+
+    func body(content: Content) -> some View {
+        content
+            // A failed distribute toggle fails loud; the optimistic row was already reverted, so the shown
+            // state matches the server (never an over-claimed "streamed"). The guardian can retry.
+            .alert("Couldn't change sharing (streaming)",
+                   isPresented: Binding(get: { model.distributeFailure != nil },
+                                        set: { if !$0 { model.distributeFailure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.distributeFailure ?? "")
+            }
+            // A failed remove (revoke OR admin-remove) fails loud; the person stays so it can be retried.
+            .alert("Couldn't do that",
+                   isPresented: Binding(get: { model.removeFailure != nil },
+                                        set: { if !$0 { model.removeFailure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.removeFailure ?? "")
+            }
+    }
+}
+
+private extension View {
+    func recognisedPeopleFailureAlerts(_ model: ClickRecognisedPeopleModel) -> some View {
+        modifier(RecognisedPeopleFailureAlerts(model: model))
+    }
+}
+
+/// The load-state gate both lists share while the ONE model resolves: the loading card, the failed card,
+/// or the caller's loaded content. Fail-loud (CLAUDE.md): a failed roster read says so and offers a retry,
+/// never an empty list that reads as "no one is here".
+@MainActor @ViewBuilder
+private func recognisedPeopleList<Loaded: View>(
+    _ model: ClickRecognisedPeopleModel,
+    @ViewBuilder loaded: () -> Loaded
+) -> some View {
+    switch model.state {
+    case .loading:
+        Section {
+            HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+        }
+        .cardSurface()
+    case .failed(let message):
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+                // Opaque blue fill + white label: a tint-following style would inherit the
+                // `.tint(CardSurfacePalette.panel)` that `translucentCardList()` puts in the environment
+                // for the nav bar and render this near-black on the near-black card plate. Content-width
+                // — an inline recovery, not the screen's main action.
+                Button("Try again") { Task { await model.load() } }
+                    .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: false))
+            }
+        }
+        .cardSurface()
+    case .loaded:
+        loaded()
+    }
+}
+
+// MARK: - "Your people" subscreen
+
+/// The people the VIEWER guards, each an editable row: the summary line, the dependent list, and the
+/// "Enrol someone new" link at the bottom. Everything here is the viewer's to change — the other
+/// guardians' half of the roster is its own screen now (`ClickSharedWithYouSubscreen`).
+struct ClickYourPeopleSubscreen: View {
     let clickID: UUID
     let clickName: String
     let category: ClickCategory
     let accountID: UUID?
     let enrolledChildren: () -> [EnrolledPerson]
     let isActiveMember: Bool
-    var isAdmin: Bool = false
     var onChanged: () -> Void = {}
 
     @ObservedObject var model: ClickRecognisedPeopleModel
@@ -170,17 +318,10 @@ struct ClickRecognisedPeopleSubscreen: View {
     /// The in-app route to My Family enrol — installed by the hub, inert otherwise (an honest fallback).
     @Environment(\.enrolNewDependent) private var enrolNewDependent
 
-    /// ITEM 5: whether the "Shared With You" external-faces list is expanded. Collapsed by default (just a
-    /// count row), so a 400-person school Click stays sane until the viewer asks to see the names.
-    @State private var sharedExpanded = false
-    /// ITEM 5: how many "Shared With You" names are currently shown — paged so a huge Click never renders
-    /// hundreds of rows at once. Bumped by `sharedPageSize` on "Show more".
-    @State private var sharedShown = ClickRecognisedPeopleSubscreen.sharedPageSize
-    /// The page size for the "Shared With You" name list — how many names a single page reveals.
-    static let sharedPageSize = 25
-
+    // NOTE: no `isAdmin` here, unlike the shared list. Everyone on this screen is someone the viewer
+    // guards, and a guardian's rights over their own dependent don't vary with Click admin rights.
     init(clickID: UUID, clickName: String, category: ClickCategory, accountID: UUID?,
-         enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool, isAdmin: Bool = false,
+         enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool,
          model: ClickRecognisedPeopleModel, onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.clickName = clickName
@@ -188,100 +329,36 @@ struct ClickRecognisedPeopleSubscreen: View {
         self.accountID = accountID
         self.enrolledChildren = enrolledChildren
         self.isActiveMember = isActiveMember
-        self.isAdmin = isAdmin
         self.onChanged = onChanged
         self._model = ObservedObject(wrappedValue: model)
     }
 
-    /// One dependent in the compact list. `isOwn` true = the viewer guards them (editable sub-page +
-    /// optional "yours" marker); false = an admin's view of another guardian's dependent (read-only +
-    /// removable). The id is the person id either way (the recognition gate's key).
-    private struct Dependent: Identifiable {
-        let id: UUID
-        let name: String
-        let isOwn: Bool
-    }
+    /// The viewer's OWN dependents (see `ownDependents` for the local-roster / server-truth reconciliation).
+    private var myDependents: [EnrolledPerson] { model.ownDependents(from: enrolledChildren()) }
 
-    /// The viewer's OWN dependents — from the local roster (`enrolledChildren`), the same source the opt-in
-    /// picker reads, so names are present without a separate decrypt. When the server-truth guard set
-    /// (`fetch_my_persons`) is non-empty, intersect with it so a stale local entry the server no longer says
-    /// you guard never shows an unactionable row; when it's empty (a fetch blip or not-signed-in), fall back
-    /// to the local roster so the guardian isn't left with no rows.
-    private var myDependents: [EnrolledPerson] {
-        let local = enrolledChildren()
-        guard !model.guardedPersonIDs.isEmpty else { return local }
-        return local.filter { model.guardedPersonIDs.contains($0.id) }
-    }
-
-    /// ITEM 5: the "Your People" list — ONLY the dependents the viewer guards (editable sub-pages). The
-    /// people the viewer does NOT guard now live in their OWN "Shared With You" section (`sharedWithYou`),
-    /// view-only for everyone, rather than being folded into this list for an admin. Each carries
-    /// `isOwn: true` so the sub-page stays editable.
+    /// The list — every dependent the viewer guards, carrying `isOwn: true` so the sub-page stays editable.
+    /// A dependent who is enrolled but not yet switched on here still shows: their row is how you switch
+    /// them on, and its pills say "Not recognised" until you do.
     private var dependents: [Dependent] {
         myDependents.map { Dependent(id: $0.id, name: $0.name, isOwn: true) }
     }
 
-    /// ITEM 5: the "Shared With You" people — the recognised people in this Click the viewer does NOT
-    /// guard (other guardians' children), shown to EVERYONE (not just admins) as a view-only list. Names
-    /// come from `model.displayName` (decrypted on-device, fail-closed to a neutral placeholder). An admin
-    /// can still drill in to curate (read-only switches + "Remove from [Click]"); a non-admin's rows are
-    /// inert. Empty for a viewer who guards everyone recognised here.
-    private var sharedWithYou: [Dependent] {
-        model.othersRecognisedHere.map {
-            Dependent(id: $0.personID,
-                      name: model.displayName(forPerson: $0.personID) ?? "Recognised · name not set yet",
-                      isOwn: false)
-        }
-    }
-
     var body: some View {
-        CollectionSubscreen(title: "Recognised people") {
-            switch model.state {
-            case .loading:
-                Section {
-                    HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
-                }
-                .cardSurface()
-            case .failed(let message):
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(message).font(.callout).foregroundStyle(.secondary)
-                        Button("Try again") { Task { await model.load() } }
-                    }
-                }
-                .cardSurface()
-            case .loaded:
-                loadedBody
-            }
+        CollectionSubscreen(title: "Your people") {
+            recognisedPeopleList(model) { loadedBody }
         }
-        // A failed distribute toggle fails loud; the optimistic row was already reverted, so the shown
-        // state matches the server (never an over-claimed "streamed"). The guardian can retry. The detail
-        // page drives the toggle; this alert lives on the list so it shows whether or not the page is open.
-        .alert("Couldn't change sharing (streaming)",
-               isPresented: Binding(get: { model.distributeFailure != nil },
-                                    set: { if !$0 { model.distributeFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.distributeFailure ?? "")
-        }
-        // A failed remove (revoke OR admin-remove) fails loud; the person stays so it can be retried.
-        .alert("Couldn't do that",
-               isPresented: Binding(get: { model.removeFailure != nil },
-                                    set: { if !$0 { model.removeFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.removeFailure ?? "")
-        }
+        .recognisedPeopleFailureAlerts(model)
     }
 
-    /// The loaded list: a top-line summary, then "Your People" (own, editable) with its OWN empty state,
-    /// then "Shared With You" (others' children, view-only, an expandable paged count) when non-empty, then
-    /// the "Enrol someone new" link.
+    /// The loaded screen: the summary line, the dependent list with its own empty state, then the enrol
+    /// link.
     @ViewBuilder private var loadedBody: some View {
         // Only shown to a member with a session (the controls act under the viewer's identity).
         if accountID != nil {
-            // ITEM 5 — TOP-LINE SUMMARY: "your camera keeps N clear — X yours, Y shared". Shown only once
-            // someone is recognised here at all (no "keeps 0 clear" noise on an empty Click).
+            // TOP-LINE SUMMARY. Shown only once someone is recognised here at all (no "keeps 0 clear" noise
+            // on an empty Click). The count is the WHOLE clear set, yours and shared — that is the fact the
+            // sentence states, and it's what the camera actually does. The old "— X yours, Y shared" tail is
+            // gone: the two root cards each carry their own count now, so the breakdown reads there.
             if clearTotal > 0 {
                 Section {
                     Text(summaryLine)
@@ -292,8 +369,6 @@ struct ClickRecognisedPeopleSubscreen: View {
                 .cardSurface()
             }
 
-            // YOUR PEOPLE — the dependents the viewer guards, each an editable row. The empty state is
-            // SCOPED to this section (ITEM 5): it must NOT show when external "Shared With You" faces exist.
             Section {
                 if dependents.isEmpty {
                     Text("No one of yours is recognised here yet. Enrol a face below, then switch a dependent on.")
@@ -303,21 +378,11 @@ struct ClickRecognisedPeopleSubscreen: View {
                         dependentRow(dependent)
                     }
                 }
-            } header: {
-                Text("Your People")
-                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("Tap a dependent to switch recognition on or off and choose whether they appear in this Click's streamed photos. Only members can recognise them, and the server can't read any of it.")
                     .onFrostedBackdrop()
             }
             .cardSurface()
-
-            // SHARED WITH YOU — other guardians' children recognised here, view-only. Shown only when
-            // non-empty (ITEM 5). A count row that expands to a paged name list, so a 400-person school
-            // Click stays sane.
-            if !sharedWithYou.isEmpty {
-                sharedWithYouSection
-            }
         }
 
         // ENROL SOMEONE NEW — navigates IN-APP to the My Family enrol flow when a host installed the route
@@ -346,9 +411,9 @@ struct ClickRecognisedPeopleSubscreen: View {
 
     // MARK: - The compact dependent row
 
-    /// One dependent: avatar/initial + name + (when the list is mixed) a small "yours" marker + the two
-    /// read-only STATE PILLS + a chevron. The whole row pushes the dependent's sub-page, where the actual
-    /// switches live. State (recognised / streamed) reads via the pills' fill + icon, never a colour scale.
+    /// One dependent: avatar/initial + name + the two read-only STATE PILLS + a chevron. The whole row
+    /// pushes the dependent's sub-page, where the actual switches live. State (recognised / streamed) reads
+    /// via the pills' fill + icon, never a colour scale.
     @ViewBuilder private func dependentRow(_ dependent: Dependent) -> some View {
         let recognised = model.isRecognisedHere(dependent.id)
         let distributes = model.distributes(dependent.id)
@@ -389,92 +454,105 @@ struct ClickRecognisedPeopleSubscreen: View {
         .accessibilityIdentifier("dependent-row-\(dependent.id.uuidString)")
     }
 
-    // MARK: - ITEM 5 — top-line summary
+    // MARK: - The top-line summary
 
     /// The count of YOUR dependents recognised here (switch-1 ON among the people you guard).
     private var yoursClearCount: Int {
         dependents.filter { model.isRecognisedHere($0.id) }.count
     }
 
-    /// The count of OTHER guardians' children recognised here (the "Shared With You" set).
-    private var sharedClearCount: Int { sharedWithYou.count }
+    /// The count of OTHER guardians' children recognised here (the "Shared with you" set).
+    private var sharedClearCount: Int { model.othersRecognisedHere.count }
 
     /// The total faces this Click's camera keeps clear for the viewer — yours + shared.
     private var clearTotal: Int { yoursClearCount + sharedClearCount }
 
-    /// The top-line summary: "your camera keeps N clear — X yours, Y shared". Plain pluralisation
-    /// (markdown `inflect:` only works inside a `LocalizedStringKey` literal, not an interpolation).
+    /// "Your camera keeps N people clear here." Plain pluralisation (markdown `inflect:` only works inside
+    /// a `LocalizedStringKey` literal, not an interpolation).
     private var summaryLine: String {
         let n = clearTotal
         let people = n == 1 ? "person" : "people"
-        return "Your camera keeps \(n) \(people) clear here — \(yoursClearCount) yours, \(sharedClearCount) shared."
+        return "Your camera keeps \(n) \(people) clear here."
+    }
+}
+
+// MARK: - "Shared with you" subscreen
+
+/// The people OTHER guardians switched on in this Click — view-only, and shown to EVERY member, not just
+/// admins. A plain list with every name in it: the collapsed count row and the 25-at-a-time pager this
+/// used to hide behind are gone, because the list is now a whole screen of its own rather than a section
+/// competing for room with the viewer's own people.
+///
+/// An ADMIN's rows drill into the read-only sub-page (which carries the "Remove from [Click]" curation
+/// lever); a non-admin's rows are inert, with no chevron — unchanged behaviour on both counts.
+struct ClickSharedWithYouSubscreen: View {
+    let clickID: UUID
+    let clickName: String
+    let category: ClickCategory
+    let accountID: UUID?
+    let isActiveMember: Bool
+    var isAdmin: Bool = false
+    var onChanged: () -> Void = {}
+
+    @ObservedObject var model: ClickRecognisedPeopleModel
+
+    init(clickID: UUID, clickName: String, category: ClickCategory, accountID: UUID?,
+         isActiveMember: Bool, isAdmin: Bool = false,
+         model: ClickRecognisedPeopleModel, onChanged: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.clickName = clickName
+        self.category = category
+        self.accountID = accountID
+        self.isActiveMember = isActiveMember
+        self.isAdmin = isAdmin
+        self.onChanged = onChanged
+        self._model = ObservedObject(wrappedValue: model)
     }
 
-    // MARK: - ITEM 5 — "Shared With You" (other guardians' children, view-only)
+    /// The recognised people here the viewer does NOT guard. Names come from `model.displayName`
+    /// (decrypted on-device, fail-closed to a neutral placeholder — never a leaked or wrong name).
+    private var sharedWithYou: [Dependent] {
+        model.othersRecognisedHere.map {
+            Dependent(id: $0.personID,
+                      name: model.displayName(forPerson: $0.personID) ?? "Recognised · name not set yet",
+                      isOwn: false)
+        }
+    }
 
-    /// The view-only "Shared With You" section: a COUNT row that expands to a PAGED name list, so a
-    /// 400-person school Click never renders hundreds of rows. Collapsed by default. Each name is a
-    /// view-only row (name + recognised/streamed pills, no toggles — these are other guardians' children);
-    /// for an ADMIN it still drills into the read-only detail (with the "Remove from [Click]" lever), for a
-    /// non-admin the row is inert. "Show more" pages another `sharedPageSize` names in.
-    @ViewBuilder private var sharedWithYouSection: some View {
+    var body: some View {
+        CollectionSubscreen(title: "Shared with you") {
+            recognisedPeopleList(model) { loadedBody }
+        }
+        .recognisedPeopleFailureAlerts(model)
+    }
+
+    @ViewBuilder private var loadedBody: some View {
         let people = sharedWithYou
-        let shown = min(sharedShown, people.count)
         Section {
-            // The count row — tap to expand/collapse the name list.
-            Button {
-                withAnimation { sharedExpanded.toggle() }
-            } label: {
-                HStack {
-                    Label {
-                        Text(sharedCountLabel(people.count))
-                            .foregroundStyle(.primary)
-                    } icon: {
-                        Image(systemName: "person.2.fill").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: sharedExpanded ? "chevron.up" : "chevron.down")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("shared-with-you-toggle")
-
-            if sharedExpanded {
-                ForEach(people.prefix(shown)) { dependent in
+            if people.isEmpty {
+                // The card on the Click root shows "[0]" rather than hiding, so this screen is reachable
+                // empty and needs to say something true about why.
+                Text("No one else has shared a person into this Click yet. When another guardian switches someone on here, they'll appear in this list.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("shared-with-you-empty")
+            } else {
+                ForEach(people) { dependent in
                     sharedRow(dependent)
                 }
-                // PAGING — reveal another page of names when the list is longer than what's shown.
-                if shown < people.count {
-                    Button {
-                        sharedShown = min(sharedShown + Self.sharedPageSize, people.count)
-                    } label: {
-                        Text("Show \(min(Self.sharedPageSize, people.count - shown)) more")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("shared-with-you-show-more")
-                }
             }
-        } header: {
-            Text("Shared With You")
-                .onFrostedBackdrop(.header)
         } footer: {
-            Text("Other guardians brought these people into \(clickName) — your camera keeps them clear too. You can't change their settings; only their own guardian can.")
-                .onFrostedBackdrop()
+            // Only alongside actual names — the empty state above already explains the empty case, and this
+            // footer would describe people who aren't there.
+            if !people.isEmpty {
+                Text("Other guardians brought these people into \(clickName) — your camera keeps them clear too. You can't change their settings; only their own guardian can.")
+                    .onFrostedBackdrop()
+            }
         }
         .cardSurface()
     }
 
-    /// The count-row label, plain-pluralised: "N people shared with you" / "1 person shared with you".
-    private func sharedCountLabel(_ count: Int) -> String {
-        count == 1 ? "1 person shared with you" : "\(count) people shared with you"
-    }
-
-    /// One view-only "Shared With You" row. For an ADMIN it drills into the read-only detail (which carries
-    /// the admin "Remove from [Click]" lever); for a non-admin it's a plain inert row (no navigation,
-    /// no toggles). State reads via the same read-only pills as the own-dependent rows.
+    /// One view-only row. For an ADMIN it drills into the read-only detail (which carries the admin
+    /// "Remove from [Click]" lever); for a non-admin it's a plain inert row (no navigation, no toggles).
     @ViewBuilder private func sharedRow(_ dependent: Dependent) -> some View {
         if isAdmin {
             NavigationLink {
@@ -493,8 +571,8 @@ struct ClickRecognisedPeopleSubscreen: View {
         }
     }
 
-    /// The shared row's content: avatar + name + the read-only recognised/streamed pills. No "yours"
-    /// marker (these are never the viewer's own), no toggles.
+    /// The shared row's content: avatar + name + the read-only recognised/streamed pills. No toggles —
+    /// these are never the viewer's to change.
     @ViewBuilder private func sharedRowLabel(_ dependent: Dependent) -> some View {
         let recognised = model.isRecognisedHere(dependent.id)
         let distributes = model.distributes(dependent.id)
@@ -597,10 +675,10 @@ struct ClickDependentDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    /// A pending switch-1-OFF (own dependent) awaiting confirmation.
+    /// A pending switch-1-OFF (own dependent) awaiting the INLINE confirm (X45): true once the guardian
+    /// flips Recognise off, which reveals the in-place "Stop recognising" banner; the banner's confirm /
+    /// cancel (or its window expiring) clears it. Replaces the old modal confirmation dialog.
     @State private var pendingRevoke = false
-    /// A pending admin removal (a non-own dependent) awaiting confirmation.
-    @State private var pendingAdminRemove = false
     /// ITEM 3: the inline RECOGNISE consent checkboxes (no timers). The recognise toggle arms only once all
     /// are `true`. One bool per statement in `recogniseConfirmations`.
     @State private var recogniseConsent = [false, false, false, false]
@@ -652,6 +730,26 @@ struct ClickDependentDetailView: View {
             }
             .cardSurface()
 
+            // SWITCH-1-OFF confirm, INLINE (X45 — no modal popup): flipping Recognise OFF is the ARM; this
+            // in-place banner is the deliberate second confirm. Tapping it stops recognising; Cancel / the
+            // window keeps them (the toggle stays on until confirmed, since its `get` reads server-truth).
+            if pendingRevoke {
+                Section {
+                    InlineConfirmBanner(
+                        message: "They'll be blurred like a stranger in \(clickName) from now on. It doesn't reach photos already taken, and it leaves your other Clicks alone.",
+                        confirmTitle: "Stop recognising \(name)",
+                        confirmSystemImage: "eye.slash",
+                        cancelTitle: "Keep recognising",
+                        accessibilityID: "stop-recognising",
+                        onConfirm: {
+                            pendingRevoke = false
+                            Task { await model.revoke(personID); onChanged() }
+                        },
+                        onCancel: { pendingRevoke = false })
+                }
+                .cardSurface()
+            }
+
             // SWITCH 2 — Appear in the streamed photos. The SAME shared gated opt-in card: turning it ON the
             // first time is gated behind an honest confirmation checklist (shared with everyone in this Click,
             // forward-only revocation), with the switch moved to the BOTTOM. Once it's on, the checklist
@@ -694,11 +792,21 @@ struct ClickDependentDetailView: View {
             // IS the non-own dependent's sub-page.
             if !isOwn {
                 Section {
-                    Button(role: .destructive) {
-                        pendingAdminRemove = true
-                    } label: {
-                        Label("Remove from \(clickName)", systemImage: "person.crop.circle.badge.minus")
-                    }
+                    // X45 — arm-then-confirm INLINE (no modal popup): first tap arms, second tap removes.
+                    InlineConfirmButton(
+                        title: "Remove from \(clickName)",
+                        systemImage: "person.crop.circle.badge.minus",
+                        confirmVerb: "remove",
+                        message: "They'll stop being recognised here. It's forward-only — it doesn't reach photos already taken.",
+                        accessibilityID: "admin-remove-person",
+                        action: {
+                            Task {
+                                await model.adminRemove(personID)
+                                onChanged()
+                                // The dependent is gone from the roster — close the sub-page back to the list.
+                                if model.removeFailure == nil { dismiss() }
+                            }
+                        })
                     .disabled(working)
                 } footer: {
                     Text("Another guardian brought \(name) into \(clickName). Removing them stops this Click recognising them — it's forward-only and doesn't reach photos already taken.")
@@ -767,32 +875,8 @@ struct ClickDependentDetailView: View {
         } message: {
             Text("Someone else in \(clickName) seems to have already brought this child in. Join their record as a co-guardian to keep a single record, or say it's a different child to add a new one.")
         }
-        // SWITCH-1-OFF confirm (the guardian opts their OWN dependent back out) — honest about the one-Click,
-        // forward-only scope.
-        .confirmationDialog("Stop recognising \(name)?",
-                            isPresented: $pendingRevoke, titleVisibility: .visible) {
-            Button("Stop recognising", role: .destructive) {
-                Task { await model.revoke(personID); onChanged() }
-            }
-            Button("Keep recognising", role: .cancel) {}
-        } message: {
-            Text("They'll be blurred like a stranger in \(clickName) from now on. It doesn't reach photos already taken, and it leaves your other Clicks alone.")
-        }
-        // ADMIN-REMOVE confirm (curate a dependent you don't guard out of the roster).
-        .confirmationDialog("Remove \(name) from \(clickName)?",
-                            isPresented: $pendingAdminRemove, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                Task {
-                    await model.adminRemove(personID)
-                    onChanged()
-                    // The dependent is gone from the roster — close the sub-page back to the list.
-                    if model.removeFailure == nil { dismiss() }
-                }
-            }
-            Button("Keep them", role: .cancel) {}
-        } message: {
-            Text("They'll stop being recognised here. It's forward-only — it doesn't reach photos already taken.")
-        }
+        // X45 — SWITCH-1-OFF ("Stop recognising") and ADMIN-REMOVE both confirm INLINE now (the in-place
+        // banner above / the arm-then-confirm row below), so there are no modal confirmation dialogs here.
     }
 
     // MARK: - ITEM 3 — switch-1 gating + inline consent
@@ -901,19 +985,19 @@ struct ClickDependentDetailView: View {
     /// Switch-1 detail — the honest consequence, category-aware.
     private var switch1Detail: String {
         isSchool
-            ? "On, the school's camera recognises \(name) and can keep clear photos of them. Off, they're blurred like a stranger in every school photo — no one sees them."
+            ? "On, the organization's camera recognises \(name) and can keep clear photos of them. Off, they're blurred like a stranger in every organization photo — no one sees them."
             : "On, the group recognises \(name) and whoever takes a photo keeps them clear in their own copy. Off, they're blurred like a stranger in every photo taken for the group — no one sees them."
     }
 
     /// Switch-2 title — category-aware.
     private var switch2Title: String {
-        isSchool ? "Appear in the school's streamed photos" : "Appear in the group's streamed photos"
+        isSchool ? "Appear in the organization's streamed photos" : "Appear in the group's streamed photos"
     }
 
     /// Switch-2 detail when switch 1 is ON — the honest consequence, category-aware.
     private var switch2Detail: String {
         isSchool
-            ? "On, \(name) is clear in the photos the school streams — every parent sees them. Off, only the school sees them; they're blurred for the parents."
+            ? "On, \(name) is clear in the photos the organization streams — every parent sees them. Off, only the organization sees them; they're blurred for the parents."
             : "On, \(name) is clear in the streamed photos — everyone in the group sees them. Off, only the person who took each photo sees them; they're blurred for everyone else."
     }
 

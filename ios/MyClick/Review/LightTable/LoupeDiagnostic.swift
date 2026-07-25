@@ -1,14 +1,21 @@
 #if DEBUG
 import SwiftUI
 import Foundation
+import UIKit
 
-/// DEVICE-TRUTH DUMP for the loupe geometry (issue #153 items 22 / 12 / 25, build-394 device repro).
+/// DEVICE-TRUTH DUMP for the loupe geometry (issue #153 items 22 / 12 / 25, build-394 device repro)
+/// and AN-T4 chrome / Live key-photo face numbers.
 ///
 /// WHY THIS EXISTS. Three loupe symptoms reproduce ONLY on Carl's iPhone 17 Pro and never on the sim, even with
 /// device-shaped seeds on a 16e sim: (22) the photo overflows horizontally at fit; (12) the exit xmark never
 /// renders visibly though the sim measures it present + contrasted; (25) the frame chip seats oddly low. The
 /// hypothesis is that the safe-area / geometry the loupe RECEIVES on device differs from the sim, skewing chrome
 /// placement and the fit pipeline — or the displayed image's reported size differs from what the fit math uses.
+///
+/// AN-T4 ADDITION. The same dump also records the bottom chrome stack (reserve / placement / measured transport
+/// height) and the Live key-photo face spaces (poster vs movie extent, editFaces vs displayFaces, sx/sy, whether
+/// Reset / Make Key Photo just ran). Fresh Live Photos fail the same way as legacy ones — this is the on-device
+/// evidence capture for that path.
 ///
 /// This writes a single JSON file of NUMBERS ONLY (never image pixels / content — privacy law) into the app's
 /// Documents directory when the loupe opens under the `-LoupeDiagnostic` launch argument, so the exact geometry
@@ -29,11 +36,61 @@ enum LoupeDiagnostic {
     /// editor collects from, without exposing the editor's private constant.
     static let loupeSpace: AnyHashable = "loupeContainer"
 
+    /// What caused this write. `loupeOpen` is the settled first layout; the other two overwrite after a
+    /// deliberate key-photo prompt choice so AN-T4 Reset / Make Key Photo can be captured on glass.
+    enum Trigger: String, Codable {
+        case loupeOpen
+        case makeKeyPhoto
+        case reset
+    }
+
+    /// One face sample — id + rect only. Cap at 1–2 faces in the dump builder; never full face sets.
+    struct FaceSample: Codable, Equatable {
+        let id: String
+        let rect: [String: Double]
+    }
+
+    /// Bottom chrome stack numbers that diagnose AN-T4 (hoodie cut by transport / reserve drift).
+    struct ChromeDump: Codable, Equatable {
+        let chromeBottomReserve: Double
+        let stackHeight: Double
+        let photoBottomY: Double
+        let pictureOverlap: Double
+        let transportBottomY: Double?
+        let bandBottomY: Double?
+        /// Constant reserved for the transport row (`LoupeChromeStack.transportHeight`).
+        let reservedTransportHeight: Double
+        /// Measured on-screen transport row height from the preference reporter, when available.
+        let measuredTransportHeight: Double?
+        let hasTransport: Bool
+        let hasBand: Bool
+        let region: [String: Double]
+        /// Portrait / landscape / flat / unknown from the region aspect (not device accelerometer).
+        let regionOrientation: String
+        let interfaceOrientation: String
+    }
+
+    /// Live / video face coordinate spaces — especially the Reset / Make Key Photo rebuild path.
+    struct FacesDump: Codable, Equatable {
+        let posterPx: [String: Double]
+        let movieExtent: [String: Double]?
+        let sx: Double?
+        let sy: Double?
+        let editFaces: [FaceSample]
+        let displayFaces: [FaceSample]
+        let liveScrubParked: Bool
+        /// `makeKeyPhoto` / `reset` when that branch just ran; null on the initial loupe-open dump.
+        let keyPhotoBranch: String?
+        /// True when `displayFaces` came from the track projection (not the editFaces fallback).
+        let usingTrackProjection: Bool
+    }
+
     /// One captured snapshot of every geometry value the loupe seams read. All `Codable` so the whole thing
     /// serialises to JSON in one shot. Rects/sizes/insets are flattened to plain number dictionaries because
     /// CoreGraphics types aren't `Codable` — `r(_:)`, `s(_:)`, `i(_:)` below do the flattening.
     struct Snapshot: Codable {
         let capturedAt: String
+        let trigger: String
 
         // The two safe-area readings — the WHOLE point of the dump. `threadedSafeArea` is what the host passed
         // in (the table's top-level GeometryReader insets); `nestedSafeArea` is what the loupe's OWN nested
@@ -96,6 +153,10 @@ enum LoupeDiagnostic {
 
         // The named geometry constants in play, so the analysis doesn't have to re-derive them from source.
         let constants: [String: Double]
+
+        // AN-T4: bottom chrome stack + face spaces (Reset / Make Key Photo).
+        let chrome: ChromeDump
+        let faces: FacesDump
     }
 
     /// Flatten a CGRect / CGSize / EdgeInsets to a plain `[String: Double]` for Codable JSON. A `.null` /
@@ -113,13 +174,97 @@ enum LoupeDiagnostic {
          "leading": Double(insets.leading), "trailing": Double(insets.trailing)]
     }
 
+    /// Pure chrome dump builder — unit-tested without a device. `placement` nil means neither row is showing.
+    static func chromeDump(chromeBottomReserve: CGFloat,
+                           photoBottomY: CGFloat,
+                           placement: LoupeChromeStack.Placement?,
+                           hasTransport: Bool,
+                           hasBand: Bool,
+                           measuredTransportHeight: CGFloat?,
+                           region: CGRect,
+                           interfaceOrientation: UIInterfaceOrientation) -> ChromeDump {
+        let stackHeight = LoupeChromeStack.stackHeight(hasTransport: hasTransport, hasBand: hasBand)
+        let regionOrientation: String
+        if region.width > region.height + 0.5 {
+            regionOrientation = "landscape"
+        } else if region.height > region.width + 0.5 {
+            regionOrientation = "portrait"
+        } else {
+            regionOrientation = "square"
+        }
+        return ChromeDump(
+            chromeBottomReserve: Double(chromeBottomReserve),
+            stackHeight: Double(stackHeight),
+            photoBottomY: Double(photoBottomY),
+            pictureOverlap: Double(placement?.pictureOverlap ?? 0),
+            transportBottomY: placement.map { Double($0.transportBottomY) },
+            bandBottomY: placement.map { Double($0.bandBottomY) },
+            reservedTransportHeight: Double(LoupeChromeStack.transportHeight),
+            measuredTransportHeight: measuredTransportHeight.map { Double($0) },
+            hasTransport: hasTransport,
+            hasBand: hasBand,
+            region: r(region),
+            regionOrientation: regionOrientation,
+            interfaceOrientation: interfaceOrientationLabel(interfaceOrientation)
+        )
+    }
+
+    /// Pure faces dump builder — unit-tested. Caps each face list at `maxFaces` (default 2) so the JSON stays
+    /// small and readable on a device pull. `movieExtent` nil / zero → no sx/sy (editFaces fallback path).
+    static func facesDump(posterPx: CGSize,
+                          movieExtent: CGSize?,
+                          editFaces: [(id: UUID, rect: CGRect)],
+                          displayFaces: [(id: UUID, rect: CGRect)],
+                          liveScrubParked: Bool,
+                          keyPhotoBranch: String?,
+                          usingTrackProjection: Bool,
+                          maxFaces: Int = 2) -> FacesDump {
+        var sx: Double?
+        var sy: Double?
+        var movieDict: [String: Double]?
+        if let movie = movieExtent, movie.width > 0, movie.height > 0,
+           posterPx.width > 0, posterPx.height > 0 {
+            movieDict = s(movie)
+            sx = Double(posterPx.width / movie.width)
+            sy = Double(posterPx.height / movie.height)
+        }
+        return FacesDump(
+            posterPx: s(posterPx),
+            movieExtent: movieDict,
+            sx: sx,
+            sy: sy,
+            editFaces: sampleFaces(editFaces, max: maxFaces),
+            displayFaces: sampleFaces(displayFaces, max: maxFaces),
+            liveScrubParked: liveScrubParked,
+            keyPhotoBranch: keyPhotoBranch,
+            usingTrackProjection: usingTrackProjection
+        )
+    }
+
+    private static func sampleFaces(_ faces: [(id: UUID, rect: CGRect)], max: Int) -> [FaceSample] {
+        Array(faces.prefix(max)).map { FaceSample(id: $0.id.uuidString, rect: r($0.rect)) }
+    }
+
+    private static func interfaceOrientationLabel(_ o: UIInterfaceOrientation) -> String {
+        switch o {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .unknown: return "unknown"
+        @unknown default: return "unknown"
+        }
+    }
+
     /// Write the snapshot to Documents/loupe-device-truth.json. Loud on failure (print) — this is a dev rig, a
     /// silent write failure would waste a whole device pull. Encodes pretty-printed so the pulled file is human
-    /// readable. Returns the URL written (or nil on failure) for the log line.
+    /// readable. Returns the URL written (or nil on failure) for the log line. Overwrites on every call so a
+    /// later Reset / Make Key Photo dump replaces the loupe-open snapshot.
     @discardableResult
     static func write(_ snapshot: Snapshot) -> URL? {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             print("[LoupeDiagnostic] no Documents directory — dump skipped")
+            LoupeTapDiag.log("device-truth FAILED no Documents directory")
             return nil
         }
         let url = docs.appendingPathComponent(filename)
@@ -133,10 +278,11 @@ enum LoupeDiagnostic {
                                                                           nan: "nan")
             let data = try encoder.encode(snapshot)
             try data.write(to: url, options: .atomic)
-            print("[LoupeDiagnostic] wrote device-truth dump to \(url.path)")
+            print("[LoupeDiagnostic] wrote device-truth dump (\(snapshot.trigger)) to \(url.path)")
             return url
         } catch {
             print("[LoupeDiagnostic] failed to write dump: \(error)")
+            LoupeTapDiag.log("device-truth FAILED encode/write error=\(error.localizedDescription)")
             return nil
         }
     }
@@ -149,6 +295,8 @@ enum LoupeChromeElement: String, Hashable {
     case exit
     case chip
     case photo
+    /// Transport row (Live scrub / video controls) — measured height diagnoses reserve drift (AN-T4).
+    case transport
 }
 
 struct LoupeChromeFramePreference: PreferenceKey {

@@ -1,0 +1,1331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — floating toolbar model</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --surface2: #22262e;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --line: #3a424c;
+      --warn: #e6a23c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--border);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    header h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--muted); font-size: 13px; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    button, select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover, select:hover { border-color: var(--accent); }
+    button.active { border-color: var(--accent); background: #1e2a3a; }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 360px;
+      gap: 0;
+      min-height: calc(100vh - 110px);
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .detail {
+        border-left: none !important;
+        border-top: 1px solid var(--border);
+        max-height: 42vh;
+      }
+    }
+    .main { padding: 16px 20px 40px; overflow: auto; }
+    .detail {
+      border-left: 1px solid var(--border);
+      background: #14171c;
+      padding: 16px 18px;
+      overflow: auto;
+      position: sticky;
+      top: 110px;
+      height: calc(100vh - 110px);
+    }
+    .detail.empty { color: var(--muted); }
+    .detail h2 { margin: 0 0 8px; font-size: 16px; }
+    .detail .id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--accent);
+      margin-bottom: 12px;
+      word-break: break-all;
+    }
+    .detail dl {
+      margin: 0;
+      display: grid;
+      grid-template-columns: 100px 1fr;
+      gap: 6px 10px;
+      font-size: 13px;
+    }
+    .detail dt { color: var(--muted); }
+    .detail dd { margin: 0; }
+    .detail .notes {
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: #c8ced6;
+    }
+    .howto, .locked {
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #c8ced6;
+    }
+    .howto code, .locked code, .detail code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--accent);
+    }
+    .locked summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .locked ul { margin: 10px 0 0; padding-left: 18px; }
+    .locked li { margin: 4px 0; }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-bottom: 16px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .legend-item.off { opacity: 0.35; }
+    .legend-item:hover { color: var(--text); }
+    .swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .section-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 20px 0 8px;
+    }
+    .surface-map {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 700px) {
+      .surface-map { grid-template-columns: 1fr; }
+    }
+    .surface-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .surface-card:hover { border-color: var(--accent); }
+    .surface-card.selected {
+      border-color: var(--accent);
+      background: #1e2a3a;
+    }
+    .surface-card.discuss { border-color: #5a4a18; }
+    .surface-card .name { font-weight: 600; font-size: 15px; }
+    .surface-card .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .tree { list-style: none; margin: 0; padding: 0; }
+    .tree ul { list-style: none; margin: 0; padding: 0 0 0 18px; border-left: 1px solid var(--line); }
+    .node { margin: 2px 0; }
+    .node-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .node-row:hover { background: var(--surface2); }
+    .node-row.selected {
+      background: #1e2a3a;
+      border-color: #3a5a80;
+    }
+    .node-row.dim { opacity: 0.28; }
+    .twist {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 10px;
+      flex-shrink: 0;
+    }
+    .twist.empty { visibility: hidden; }
+    .ref-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      color: #f0c14a;
+      background: #2a2410;
+      border: 1px solid #5a4a18;
+      border-radius: 4px;
+      padding: 1px 6px;
+      min-width: 28px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .node-icon {
+      width: 22px;
+      height: 22px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 5px;
+      background: #12151a;
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .node-icon img {
+      width: 16px;
+      height: 16px;
+      object-fit: contain;
+      display: block;
+    }
+    .node-icon.pair {
+      width: auto;
+      gap: 2px;
+      padding: 0 3px;
+      background: transparent;
+      border: none;
+    }
+    .node-icon.pair span {
+      width: 20px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 4px;
+      background: #12151a;
+      border: 1px solid var(--border);
+    }
+    .node-icon.pair img { width: 14px; height: 14px; }
+    .node-icon.text {
+      width: auto;
+      max-width: 72px;
+      padding: 0 5px;
+      font-size: 9px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .node-icon.unset, .node-icon.none {
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .node-icon.unset { color: var(--warn); }
+    .icon-detail {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 10px 0 4px;
+    }
+    .icon-detail .preview {
+      width: 48px;
+      height: 48px;
+      border-radius: 10px;
+      background: #12151a;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 4px;
+    }
+    .icon-detail .preview img { width: 28px; height: 28px; object-fit: contain; }
+    .icon-detail .preview.pair img { width: 22px; height: 22px; }
+    .icon-detail .meta { font-size: 12px; color: #c8ced6; }
+    .icon-detail code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+    .role {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #12151a;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      flex-shrink: 0;
+    }
+    .kind-pill {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid;
+      line-height: 1.4;
+      flex-shrink: 0;
+    }
+    .flag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .flag.durable { color: #c4a574; border-color: #5a4a28; }
+    .flag.conditional { color: var(--warn); border-color: #5a4a18; }
+    .flag.gated { color: #9b7ed8; border-color: #4a3a68; }
+    .flag.promote { color: #5cb8c8; border-color: #2a5a62; }
+    .flag.promote.on { color: #7ee0f0; border-color: #3a7a88; background: #152428; }
+    .flag.confirm { color: #e07070; border-color: #5a3030; }
+    .flag.discuss { color: #f0c14a; border-color: #5a4a18; background: #2a2410; }
+    .node-row.env-hidden {
+      opacity: 0.28;
+      text-decoration: line-through;
+      text-decoration-color: #5a6068;
+    }
+    .node-row.promote-l2-only {
+      opacity: 0.72;
+    }
+    .sim-env {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .sim-env select { min-width: 110px; }
+    .pres-badge {
+      font-size: 9px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid #3a4550;
+      color: #9aa8b8;
+      letter-spacing: 0.02em;
+      flex-shrink: 0;
+      font-variant: normal;
+      text-transform: none;
+    }
+    .pres-badge.caption-status { color: #8eb4d8; border-color: #3a5570; }
+    .pres-badge.multi-select-cloud { color: #a8c99a; border-color: #4a6340; }
+    .pres-mock {
+      margin-top: 12px;
+      padding: 12px;
+      background: rgba(0,0,0,0.35);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .pres-mock .pres-title {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .pres-mock .l2-tile-preview {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      min-width: 72px;
+      max-width: 96px;
+      padding: 8px 6px 7px;
+      border-radius: 14px;
+      background: rgba(255,255,255,0.10);
+      border: 1px solid rgba(255,255,255,0.18);
+    }
+    .pres-mock .l2-tile-preview .glyph {
+      width: 28px;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pres-mock .l2-tile-preview .glyph img {
+      width: 24px;
+      height: 24px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+    }
+    .pres-mock .l2-tile-preview .glyph .fallback {
+      font-size: 11px;
+      font-weight: 700;
+      color: rgba(255,255,255,0.7);
+    }
+    .pres-mock .l2-tile-preview .labels {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1px;
+      width: 100%;
+    }
+    .pres-mock .l2-tile-preview .caption {
+      font-size: 11px;
+      font-weight: 500;
+      color: rgba(255,255,255,0.92);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pres-mock .l2-tile-preview .status-line {
+      font-size: 10px;
+      font-weight: 400;
+      color: rgba(255,255,255,0.55);
+      line-height: 1.15;
+      text-align: center;
+      white-space: nowrap;
+    }
+    .pres-mock .l2-cloud-preview {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      max-width: 200px;
+    }
+    .pres-mock .cloud-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid rgba(255,255,255,0.40);
+      background: rgba(255,255,255,0.10);
+      color: rgba(255,255,255,0.92);
+    }
+    .pres-mock .cloud-chip.on {
+      background: #fff;
+      border-color: transparent;
+      color: #111;
+      font-weight: 600;
+    }
+    .pres-mock .cloud-hint {
+      margin-top: 6px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .pres-mock .l1-chip-preview {
+      display: inline-flex;
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255,255,255,0.10);
+      border: 1px solid rgba(255,255,255,0.18);
+    }
+    .pres-mock .l1-chip-preview img {
+      width: 22px;
+      height: 22px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+    }
+    .pres-mock .row-label {
+      font-size: 10px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .pres-mock .pres-rows {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: flex-end;
+    }
+    .label { font-weight: 500; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+    .status-dot.implemented { background: #5cb87a; }
+    .status-dot.partial { background: #e6a23c; }
+    .status-dot.planned { background: #6b9bd1; }
+    .status-dot.discuss { background: #f0c14a; }
+    .comp-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .comp-table th, .comp-table td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .comp-table th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #12151a;
+    }
+    .comp-table tr:last-child td { border-bottom: none; }
+    .comp-table tr.clickable { cursor: pointer; }
+    .comp-table tr.clickable:hover td { background: var(--surface2); }
+    .breadcrumb {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      word-break: break-all;
+    }
+    .breadcrumb span { color: var(--text); }
+    .bar-preview {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .bar-chip {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #12151a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .bar-chip:hover { border-color: var(--accent); }
+    .bar-chip.nav { border-color: #5a4a28; color: #c4a574; }
+    .bar-chip.branch { border-color: #3a5a80; color: #6b9bd1; }
+    .bar-chip.toggle { border-color: #2a5a3a; color: #5cb87a; }
+    .bar-chip.action { border-color: #5a4a18; color: #e6a23c; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Floating toolbar model</h1>
+    <div class="meta" id="meta">Loading…</div>
+    <div class="toolbar">
+      <button type="button" id="btnExpand">Expand all</button>
+      <button type="button" id="btnCollapse">Collapse to surfaces</button>
+      <button type="button" id="btnFocus" class="active">Focus: all kinds</button>
+      <label style="color:var(--muted);font-size:13px;display:flex;gap:6px;align-items:center;">
+        Jump
+        <select id="jump"></select>
+      </label>
+      <div class="sim-env" title="Dims visibility-gated chips; shows promote state for placement chips">
+        Simulate env
+        <select id="simSurface" aria-label="Simulate surface">
+          <option value="">—</option>
+          <option value="viewfinder">viewfinder</option>
+          <option value="lightTable">lightTable</option>
+          <option value="stream">stream</option>
+        </select>
+        <select id="simMode" aria-label="Simulate mode" disabled>
+          <option value="">mode —</option>
+          <option value="photo">photo</option>
+          <option value="video">video</option>
+          <option value="live">live</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <div class="main">
+      <div class="howto">
+        <strong>Two-row pill.</strong>
+        L1 always visible. At most one L2 row (exclusive). Deeper levels drill in-place on L2 with a back arrow.
+        Untoggle the L1 parent to collapse. Chevron + bottom card are gone.
+        Cite nodes by yellow <code>#N</code> (or stable <code>dot.path</code> id).
+        Chip icons are the <strong>real SF Symbols</strong> exported from the same names the iOS bar uses
+        (not approximations). Text-only controls show a <code>Aa</code> mark; planned chips with no glyph yet show <code>?</code>.
+        Yellow <span class="flag discuss">discuss</span> = seeded for debate, not locked.
+      </div>
+
+      <details class="locked" open>
+        <summary>Locked decisions</summary>
+        <ul id="lockedList"></ul>
+      </details>
+
+      <div class="legend" id="legend"></div>
+
+      <div class="section-title">Surfaces</div>
+      <div class="surface-map" id="surfaceMap"></div>
+
+      <div class="section-title">Hierarchy</div>
+      <div id="treeRoot"></div>
+
+      <div class="section-title">Composition examples (effective L1)</div>
+      <table class="comp-table" id="compTable">
+        <thead>
+          <tr><th>Example</th><th>Surface</th><th>L1 chips</th><th>Note</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <aside class="detail empty" id="detail">
+      Select a node to inspect kind, durability, confirm rules, and notes.
+    </aside>
+  </div>
+
+  <script>
+    const MODEL_URL = "floating-toolbar-model.json";
+
+    let model = null;
+    let selectedId = null;
+    let kindFilter = null;
+    let simEnv = { surface: "", mode: "" };
+    const expanded = new Set();
+    const nodeIndex = new Map();
+    const parentIndex = new Map();
+
+    function kindById(id) {
+      return (model.chipKinds || []).find(k => k.id === id);
+    }
+
+    function escapeAttr(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function hasVisibilityGate(node) {
+      const v = node.visibility;
+      if (!v) return false;
+      if (v.default === "hidden") return true;
+      return Array.isArray(v.when) && v.when.length > 0;
+    }
+
+    function hasPromotion(node) {
+      const p = node.placement;
+      return !!(p && Array.isArray(p.promoteToL1When) && p.promoteToL1When.length > 0);
+    }
+
+    function predicateMatches(pred, env) {
+      if (!pred || !env) return false;
+      if (pred.surface != null && pred.surface !== env.surface) return false;
+      if (pred.context != null && pred.context !== env.context) return false;
+      if (pred.mode != null) {
+        const modes = Array.isArray(pred.mode) ? pred.mode : [pred.mode];
+        if (!modes.includes(env.mode)) return false;
+      }
+      if (pred.selectionMin != null) {
+        const sel = env.selectionCount != null ? env.selectionCount : 0;
+        if (sel < pred.selectionMin) return false;
+      }
+      if (pred.undoStackNonEmpty != null) {
+        const nonEmpty = !!env.undoStackNonEmpty;
+        if (pred.undoStackNonEmpty !== nonEmpty) return false;
+      }
+      return true;
+    }
+
+    /** Host rule: default + OR(when). Match flips opposite of default. */
+    function isVisibleInEnv(node, env) {
+      const v = node.visibility;
+      if (!v) return true;
+      const def = v.default === "hidden" ? "hidden" : "visible";
+      const when = Array.isArray(v.when) ? v.when : [];
+      if (!env || !env.surface) return def === "visible";
+      const matched = when.some(p => predicateMatches(p, env));
+      if (def === "hidden") return matched;
+      return !matched;
+    }
+
+    /** True when placement.promoteToL1When matches — chip ALSO appears on L1. */
+    function isPromotedToL1(node, env) {
+      if (!hasPromotion(node)) return false;
+      if (!env || !env.surface) return false;
+      return node.placement.promoteToL1When.some(p => predicateMatches(p, env));
+    }
+
+    function simEnvActive() {
+      return !!(simEnv.surface);
+    }
+
+    function kindPill(kindId) {
+      const k = kindById(kindId);
+      if (!k) return "";
+      return `<span class="kind-pill" style="border-color:${k.color};color:${k.color}" title="${escapeAttr(k.semantics)}">${k.short}</span>`;
+    }
+
+    function flagsHtml(node) {
+      const bits = [];
+      if (node.durable) bits.push(`<span class="flag durable">durable</span>`);
+      if (node.conditional) bits.push(`<span class="flag conditional" title="${escapeAttr(node.conditional)}">conditional</span>`);
+      if (hasVisibilityGate(node)) {
+        const tip = escapeAttr(visibilityTip(node));
+        bits.push(`<span class="flag gated" title="${tip}">gated</span>`);
+      }
+      if (hasPromotion(node)) {
+        const tip = escapeAttr(placementTip(node));
+        if (simEnvActive() && simEnv.mode) {
+          const on = isPromotedToL1(node, simEnv);
+          bits.push(`<span class="flag promote${on ? " on" : ""}" title="${tip}">${on ? "L1 now" : "L2 only"}</span>`);
+        } else {
+          bits.push(`<span class="flag promote" title="${tip}">promote</span>`);
+        }
+      }
+      if (node.requiresConfirm) bits.push(`<span class="flag confirm">arm-confirm</span>`);
+      if (node.badge) bits.push(`<span class="flag" title="badge: ${escapeAttr(node.badge)}">badge</span>`);
+      if (node.status === "discuss") bits.push(`<span class="flag discuss">discuss</span>`);
+      if (node.inherits) bits.push(`<span class="flag" title="inherits ${escapeAttr(node.inherits)}">inherits</span>`);
+      return bits.join("");
+    }
+
+    function visibilityTip(node) {
+      const v = node.visibility;
+      if (!v) return "";
+      const lines = [`default: ${v.default || "visible"}`];
+      (v.when || []).forEach((p, i) => {
+        const parts = Object.keys(p).map(k => {
+          const val = Array.isArray(p[k]) ? p[k].join("|") : p[k];
+          return `${k}=${val}`;
+        });
+        lines.push(`when[${i}]: ${parts.join(" ∧ ")}`);
+      });
+      return lines.join("\n");
+    }
+
+    function placementTip(node) {
+      const pl = node.placement;
+      if (!pl) return "";
+      const lines = [`home: ${pl.home || "l2"}`, `parent: ${pl.parent || "—"}`];
+      (pl.promoteToL1When || []).forEach((p, i) => {
+        const parts = Object.keys(p).map(k => {
+          const val = Array.isArray(p[k]) ? p[k].join("|") : p[k];
+          return `${k}=${val}`;
+        });
+        lines.push(`promoteToL1When[${i}]: ${parts.join(" ∧ ")}`);
+      });
+      return lines.join("\n");
+    }
+
+    function visibilityDetailHtml(node) {
+      const v = node.visibility;
+      if (!v && !hasVisibilityGate(node)) return "";
+      if (!v) return `<dt>Visibility</dt><dd>always visible</dd>`;
+      const when = Array.isArray(v.when) ? v.when : [];
+      let whenHtml = "—";
+      if (when.length) {
+        whenHtml = `<ul style="margin:0;padding-left:16px">${when.map(p => {
+          const parts = Object.keys(p).map(k => {
+            const val = Array.isArray(p[k]) ? `[${p[k].join(", ")}]` : String(p[k]);
+            return `<code>${k}</code>=${val}`;
+          });
+          return `<li>${parts.join(" ∧ ")}</li>`;
+        }).join("")}</ul>`;
+      }
+      const composed = simEnvActive()
+        ? (isVisibleInEnv(node, simEnv) ? "would compose" : "filtered out")
+        : "— (set Simulate env)";
+      return `<dt>Visibility</dt><dd>
+        default <code>${escapeAttr(v.default || "visible")}</code><br>
+        when: ${whenHtml}<br>
+        sim: <strong>${composed}</strong>
+      </dd>`;
+    }
+
+    function placementDetailHtml(node) {
+      const pl = node.placement;
+      if (!pl) return "";
+      const when = Array.isArray(pl.promoteToL1When) ? pl.promoteToL1When : [];
+      let whenHtml = "—";
+      if (when.length) {
+        whenHtml = `<ul style="margin:0;padding-left:16px">${when.map(p => {
+          const parts = Object.keys(p).map(k => {
+            const val = Array.isArray(p[k]) ? `[${p[k].join(", ")}]` : String(p[k]);
+            return `<code>${k}</code>=${val}`;
+          });
+          return `<li>${parts.join(" ∧ ")}</li>`;
+        }).join("")}</ul>`;
+      }
+      let simLine = "— (set Simulate env + mode)";
+      if (simEnvActive() && simEnv.mode) {
+        simLine = isPromotedToL1(node, simEnv)
+          ? "promoted onto L1 for this env"
+          : "L2 only for this env (not on L1)";
+      }
+      return `<dt>Placement</dt><dd>
+        home <code>${escapeAttr(pl.home || "l2")}</code>
+        · parent <code>${escapeAttr(pl.parent || "")}</code><br>
+        promoteToL1When: ${whenHtml}<br>
+        sim: <strong>${simLine}</strong><br>
+        <span style="color:var(--muted)">Promotion ≠ visibility — chip always stays under its L2 parent.</span>
+      </dd>`;
+    }
+
+    function presentationBadge(node) {
+      const p = node.presentation;
+      if (!p || !p.l2) return "";
+      const chrome = p.l2.chrome;
+      if (chrome === "multiSelectCloud") {
+        const kind = (p.l2.status && p.l2.status.kind) || "contrastOnly";
+        const tip = escapeAttr(
+          `L2 chrome: multiSelectCloud (wrapping chip cloud)\ncaption: ${p.l2.caption || node.label}\nstatus: ${kind}` +
+          (p.l2.status && p.l2.status.example ? `\nexample: ${p.l2.status.example}` : "") +
+          "\nOn = black-on-white · Off = white-on-black (no On/Off text)"
+        );
+        return `<span class="pres-badge multi-select-cloud" title="${tip}">cloud</span>`;
+      }
+      if (chrome !== "captionStatus") return "";
+      const kind = (p.l2.status && p.l2.status.kind) || "?";
+      const tip = escapeAttr(
+        `L2 chrome: captionStatus\ncaption: ${p.l2.caption || node.label}\nstatus: ${kind}` +
+        (p.l2.status && p.l2.status.example ? `\nexample: ${p.l2.status.example}` : "")
+      );
+      return `<span class="pres-badge caption-status" title="${tip}">cap+${kind}</span>`;
+    }
+
+    function statusLineExample(status) {
+      if (!status) return "—";
+      switch (status.kind) {
+        case "onOff": return "On / Off";
+        case "contrastOnly": return "contrast only (no text)";
+        case "branch": return status.example || "Tap to open";
+        case "action": return status.example || "Idle";
+        case "none": return "—";
+        default: return status.kind || "—";
+      }
+    }
+
+    function presentationDetailHtml(node) {
+      const p = node.presentation;
+      if (!p) return "";
+      const l1 = p.l1 || {};
+      const l2 = p.l2 || {};
+      const caption = l2.caption || node.label;
+      const status = l2.status || {};
+      const statusText = statusLineExample(status);
+      const ic = node.icon;
+      let glyphInner = `<span class="fallback">?</span>`;
+      if (ic && (ic.kind === "custom" || ic.kind === "sfSymbol") && ic.file) {
+        glyphInner = `<img src="${iconSrc(ic.file)}" alt="">`;
+      } else if (ic && ic.kind === "textLabel") {
+        glyphInner = `<span class="fallback">Aa</span>`;
+      } else if (ic && ic.kind === "unset") {
+        glyphInner = `<span class="fallback">…</span>`;
+      }
+
+      const l1Block = l1.chrome === "iconOnly"
+        ? `<div>
+            <div class="row-label">L1 · iconOnly</div>
+            <div class="l1-chip-preview">${glyphInner}</div>
+          </div>`
+        : "";
+
+      let l2Block = "";
+      if (l2.chrome === "captionStatus") {
+        l2Block = `<div>
+            <div class="row-label">L2 · captionStatus · ${escapeAttr(status.kind || "")}</div>
+            <div class="l2-tile-preview">
+              <span class="glyph">${glyphInner}</span>
+              <span class="labels">
+                <span class="caption">${escapeAttr(caption)}</span>
+                <span class="status-line">${escapeAttr(statusText)}</span>
+              </span>
+            </div>
+          </div>`;
+      } else if (l2.chrome === "multiSelectCloud") {
+        const on = status.kind !== "branch";
+        l2Block = `<div>
+            <div class="row-label">L2 · multiSelectCloud · ${escapeAttr(status.kind || "contrastOnly")}</div>
+            <div class="l2-cloud-preview">
+              <span class="cloud-chip${on ? " on" : ""}">${escapeAttr(caption)}</span>
+              <span class="cloud-chip">Other…</span>
+            </div>
+            <div class="cloud-hint">Wrapping cloud · contrast only · no On/Off text</div>
+          </div>`;
+      }
+
+      return `
+        <div class="pres-mock">
+          <div class="pres-title">Presentation chrome</div>
+          <div class="pres-rows">${l1Block}${l2Block}</div>
+        </div>
+        <dl style="margin-top:12px">
+          <dt>L1 chrome</dt><dd><code>${escapeAttr(l1.chrome || "—")}</code></dd>
+          <dt>L2 chrome</dt><dd><code>${escapeAttr(l2.chrome || "—")}</code></dd>
+          <dt>L2 caption</dt><dd>${escapeAttr(caption)}</dd>
+          <dt>L2 status</dt><dd><code>${escapeAttr(status.kind || "—")}</code>${status.example ? ` · example: <code>${escapeAttr(status.example)}</code>` : ""}</dd>
+        </dl>`;
+    }
+
+    function iconDir() {
+      return (model.iconAssets && model.iconAssets.dir) || "floating-toolbar-icons";
+    }
+
+    function iconSrc(file) {
+      return `${iconDir()}/${file}`;
+    }
+
+    function iconHtml(node, { compact = true } = {}) {
+      const ic = node.icon;
+      if (!ic) return `<span class="node-icon unset" title="no icon field">?</span>`;
+      if (ic.kind === "none") {
+        return `<span class="node-icon none" title="${escapeAttr(ic.notes || "not a chip")}">—</span>`;
+      }
+      if (ic.kind === "unset") {
+        return `<span class="node-icon unset" title="${escapeAttr(ic.notes || "glyph not chosen")}">?</span>`;
+      }
+      if (ic.kind === "textLabel") {
+        const tip = escapeAttr((ic.notes || "Text label in UI") + (ic.source ? `\n${ic.source}` : ""));
+        return `<span class="node-icon text" title="${tip}">Aa</span>`;
+      }
+      if (ic.kind === "custom" || ic.kind === "sfSymbol") {
+        const tipParts = [
+          ic.kind === "custom"
+            ? `custom:${ic.toolIconKind || "ToolIconView"}`
+            : (ic.on + (ic.off ? ` / ${ic.off}` : "")),
+          ic.source || null,
+          ic.notes || null
+        ].filter(Boolean);
+        const tip = escapeAttr(tipParts.join("\n"));
+        if (ic.kind === "sfSymbol" && ic.fileOff && !compact) {
+          return `<span class="node-icon pair" title="${tip}">
+            <span><img src="${iconSrc(ic.file)}" alt="${escapeAttr(ic.on)}"></span>
+            <span><img src="${iconSrc(ic.fileOff)}" alt="${escapeAttr(ic.off)}"></span>
+          </span>`;
+        }
+        const alt = ic.toolIconKind || ic.on || node.label;
+        return `<span class="node-icon" title="${tip}"><img src="${iconSrc(ic.file)}" alt="${escapeAttr(alt)}"></span>`;
+      }
+      return `<span class="node-icon unset">?</span>`;
+    }
+
+    function iconDetailHtml(node) {
+      const ic = node.icon;
+      if (!ic) return "";
+      if (ic.kind === "none" || ic.kind === "unset") {
+        return `<div class="icon-detail">
+          <div class="preview">${ic.kind === "none" ? "—" : "?"}</div>
+          <div class="meta"><strong>${ic.kind}</strong><br>${ic.notes || ""}</div>
+        </div>`;
+      }
+      if (ic.kind === "textLabel") {
+        return `<div class="icon-detail">
+          <div class="preview" style="font-size:12px;font-weight:700;color:var(--muted)">Aa</div>
+          <div class="meta">
+            <strong>Text label</strong> (no SF Symbol in code)<br>
+            ${ic.source ? `Source: <code>${escapeAttr(ic.source)}</code><br>` : ""}
+            ${ic.notes || ""}
+          </div>
+        </div>`;
+      }
+      if (ic.kind === "custom") {
+        return `<div class="icon-detail">
+          <div class="preview"><img src="${iconSrc(ic.file)}" alt="${escapeAttr(ic.toolIconKind || "")}"></div>
+          <div class="meta">
+            <strong>Custom ToolIconView</strong> (from ToolIcons.swift)<br>
+            Kind: <code>${escapeAttr(ic.toolIconKind || "")}</code>
+            ${ic.sfFallback ? `<br>SF fallback: <code>${escapeAttr(ic.sfFallback.on || "")}${ic.sfFallback.off ? " / " + escapeAttr(ic.sfFallback.off) : ""}</code>` : ""}
+            ${ic.source ? `<br>Source: <code>${escapeAttr(ic.source)}</code>` : ""}
+            ${ic.notes ? `<br>${escapeAttr(ic.notes)}` : ""}
+          </div>
+        </div>`;
+      }
+      if (ic.kind === "sfSymbol") {
+        const pair = !!ic.fileOff;
+        const imgs = pair
+          ? `<img src="${iconSrc(ic.file)}" alt="${escapeAttr(ic.on)}"><img src="${iconSrc(ic.fileOff)}" alt="${escapeAttr(ic.off)}">`
+          : `<img src="${iconSrc(ic.file)}" alt="${escapeAttr(ic.on)}">`;
+        return `<div class="icon-detail">
+          <div class="preview${pair ? " pair" : ""}">${imgs}</div>
+          <div class="meta">
+            <strong>SF Symbol</strong> (exported from catalog)<br>
+            On/primary: <code>${escapeAttr(ic.on)}</code>
+            ${ic.off ? `<br>Off/alt: <code>${escapeAttr(ic.off)}</code>` : ""}
+            ${ic.source ? `<br>Source: <code>${escapeAttr(ic.source)}</code>` : ""}
+            ${ic.notes ? `<br>${escapeAttr(ic.notes)}` : ""}
+          </div>
+        </div>`;
+      }
+      return "";
+    }
+
+    function indexTree(node, parentId = null) {
+      nodeIndex.set(node.id, node);
+      parentIndex.set(node.id, parentId);
+      (node.children || []).forEach(c => indexTree(c, node.id));
+    }
+
+    function pathToRoot(id) {
+      const parts = [];
+      let cur = id;
+      while (cur) {
+        parts.unshift(cur);
+        cur = parentIndex.get(cur);
+      }
+      return parts;
+    }
+
+    function nodeMatchesFilter(node) {
+      if (!kindFilter) return true;
+      if (node.kind === kindFilter) return true;
+      return (node.children || []).some(nodeMatchesFilter);
+    }
+
+    function defaultExpand() {
+      expanded.clear();
+      [
+        "pill",
+        "pill.durable",
+        "pill.surface",
+        "pill.surface.viewfinder",
+        "pill.surface.lightTable",
+        "pill.surface.lightTable.shared",
+        "pill.surface.lightTable.shared.l1",
+        "pill.surface.lightTable.context",
+        "pill.surface.stream",
+        "pill.surface.stream.l1",
+        "pill.surface.stream.l1.direction",
+        "pill.surface.stream.l1.filters",
+        "pill.surface.stream.l1.misc",
+        "pill.removed"
+      ].forEach(id => {
+        if (nodeIndex.has(id)) expanded.add(id);
+      });
+    }
+
+    function expandAll() {
+      for (const id of nodeIndex.keys()) expanded.add(id);
+      renderTree();
+    }
+
+    function collapseToSurfaces() {
+      defaultExpand();
+      renderTree();
+    }
+
+    function selectNode(id) {
+      selectedId = id;
+      pathToRoot(id).forEach(p => expanded.add(p));
+      renderTree();
+      renderDetail();
+      renderSurfaceMap();
+    }
+
+    function renderLocked() {
+      const el = document.getElementById("lockedList");
+      el.innerHTML = (model.lockedDecisions || []).map(d =>
+        `<li><code>${d.id}</code> — ${d.decision}</li>`
+      ).join("");
+    }
+
+    function renderLegend() {
+      const el = document.getElementById("legend");
+      el.innerHTML = (model.chipKinds || []).map(k => {
+        const off = kindFilter && kindFilter !== k.id ? " off" : "";
+        return `<label class="legend-item${off}" data-kind="${k.id}" title="${escapeAttr(k.label + "\n\n" + k.semantics)}">
+          <span class="swatch" style="background:${k.color}"></span>
+          <span>${k.label}</span>
+        </label>`;
+      }).join("");
+      el.querySelectorAll(".legend-item[data-kind]").forEach(item => {
+        item.addEventListener("click", () => {
+          const id = item.dataset.kind;
+          kindFilter = kindFilter === id ? null : id;
+          document.getElementById("btnFocus").textContent =
+            kindFilter ? `Focus: ${kindById(kindFilter).short}` : "Focus: all kinds";
+          document.getElementById("btnFocus").classList.toggle("active", !kindFilter);
+          renderLegend();
+          renderTree();
+        });
+      });
+    }
+
+    function renderSurfaceMap() {
+      const surfaces = [
+        { id: "pill.surface.viewfinder", name: "Viewfinder", sub: "Capture mode + Misc (Mic promotes on video/live)" },
+        { id: "pill.surface.lightTable", name: "Light Table", sub: "Shared + 3 contexts" },
+        { id: "pill.surface.stream", name: "Stream", sub: "Direction · Select · Filters · Clicks · Misc" }
+      ];
+      const el = document.getElementById("surfaceMap");
+      el.innerHTML = surfaces.map(s => {
+        const node = nodeIndex.get(s.id);
+        const sel = selectedId === s.id || pathToRoot(selectedId || "").includes(s.id) ? " selected" : "";
+        const disc = s.discuss ? " discuss" : "";
+        const ref = node && node.ref != null ? `<span class="ref-num">#${node.ref}</span> ` : "";
+        return `<div class="surface-card${disc}${sel}" data-id="${s.id}">
+          <div class="name">${ref}${s.name}${s.discuss ? ' <span class="flag discuss">discuss</span>' : ""}</div>
+          <div class="sub">${s.sub}</div>
+          <div style="margin-top:8px;font-size:11px;color:var(--muted)">${node ? (node.status || "") : ""}</div>
+        </div>`;
+      }).join("");
+      el.querySelectorAll(".surface-card").forEach(card => {
+        card.addEventListener("click", () => selectNode(card.dataset.id));
+      });
+    }
+
+    function renderNode(node) {
+      const hasKids = (node.children || []).length > 0;
+      const isOpen = expanded.has(node.id);
+      const match = nodeMatchesFilter(node);
+      const dim = kindFilter && !match ? " dim" : "";
+      const envHidden = simEnvActive() && hasVisibilityGate(node) && !isVisibleInEnv(node, simEnv)
+        ? " env-hidden"
+        : "";
+      const promoteL2Only = simEnvActive() && simEnv.mode && hasPromotion(node) && !isPromotedToL1(node, simEnv)
+        ? " promote-l2-only"
+        : "";
+      const sel = selectedId === node.id ? " selected" : "";
+      const twist = hasKids
+        ? `<span class="twist">${isOpen ? "▼" : "▶"}</span>`
+        : `<span class="twist empty">▶</span>`;
+      const kind = node.kind ? kindPill(node.kind) : "";
+      const ref = node.ref != null
+        ? `<span class="ref-num" title="Cite as #${node.ref}">#${node.ref}</span>`
+        : "";
+      const icon = iconHtml(node);
+
+      let html = `<li class="node" data-id="${node.id}">
+        <div class="node-row${sel}${dim}${envHidden}${promoteL2Only}">
+          ${twist}
+          ${ref}
+          ${icon}
+          <span class="role">${node.role || "node"}</span>
+          <span class="label">${node.label}</span>
+          ${kind}
+          ${presentationBadge(node)}
+          ${flagsHtml(node)}
+          <span class="status-dot ${node.status || "planned"}" title="${node.status || "planned"}"></span>
+        </div>`;
+      if (hasKids && isOpen) {
+        html += `<ul>${node.children.map(renderNode).join("")}</ul>`;
+      }
+      html += `</li>`;
+      return html;
+    }
+
+    function renderTree() {
+      const root = document.getElementById("treeRoot");
+      root.innerHTML = `<ul class="tree">${renderNode(model.tree)}</ul>`;
+      root.querySelectorAll(".node-row").forEach(row => {
+        const li = row.closest(".node");
+        const id = li.dataset.id;
+        row.addEventListener("click", (e) => {
+          const twist = e.target.closest(".twist");
+          if (twist && !twist.classList.contains("empty")) {
+            if (expanded.has(id)) expanded.delete(id);
+            else expanded.add(id);
+            renderTree();
+            return;
+          }
+          selectNode(id);
+        });
+      });
+    }
+
+    function renderDetail() {
+      const el = document.getElementById("detail");
+      if (!selectedId) {
+        el.className = "detail empty";
+        el.textContent = "Select a node to inspect kind, durability, confirm rules, and notes.";
+        return;
+      }
+      const node = nodeIndex.get(selectedId);
+      if (!node) return;
+      const path = pathToRoot(selectedId);
+      const crumbs = path.map(id => nodeIndex.get(id).label).join(" › ");
+      const k = node.kind ? kindById(node.kind) : null;
+      el.className = "detail";
+      const refLabel = node.ref != null ? `#${node.ref}` : "—";
+      el.innerHTML = `
+        <div class="breadcrumb">${crumbs}</div>
+        <h2>${node.ref != null ? `<span class="ref-num">#${node.ref}</span> ` : ""}${node.label}</h2>
+        <div class="id">${node.id}</div>
+        ${iconDetailHtml(node)}
+        ${presentationDetailHtml(node)}
+        <dl>
+          <dt>Ref</dt><dd>${refLabel}</dd>
+          <dt>Role</dt><dd>${node.role || "—"}</dd>
+          <dt>Kind</dt><dd>${node.kind ? kindPill(node.kind) + " " + (k ? k.label : "") : "—"}</dd>
+          <dt>Status</dt><dd>${node.status || "planned"}</dd>
+          <dt>Durable</dt><dd>${node.durable ? "yes" : "no"}</dd>
+          <dt>Conditional</dt><dd>${node.conditional ? `<code>${node.conditional}</code>` : "—"}</dd>
+          ${visibilityDetailHtml(node)}
+          ${placementDetailHtml(node)}
+          <dt>Badge</dt><dd>${node.badge ? `<code>${node.badge}</code>` : "—"}</dd>
+          <dt>Arm-confirm</dt><dd>${node.requiresConfirm ? "yes" : "no"}</dd>
+          <dt>Inherits</dt><dd>${node.inherits ? `<code>${node.inherits}</code>` : "—"}</dd>
+        </dl>
+        ${node.notes ? `<div class="notes"><strong>Note:</strong> ${node.notes}</div>` : `<div class="notes" style="color:var(--muted)">No note on this node.</div>`}
+        <div class="notes" style="margin-top:10px">
+          Feedback: <code style="color:#f0c14a">${refLabel} — …</code>
+          · Spec id: <code style="color:var(--accent)">${node.id}</code>
+        </div>
+      `;
+    }
+
+    function chipClass(id) {
+      const n = nodeIndex.get(id);
+      if (!n || !n.kind) return "bar-chip";
+      return `bar-chip ${n.kind === "navigate" ? "nav" : n.kind}`;
+    }
+
+    function renderCompTable() {
+      const tbody = document.querySelector("#compTable tbody");
+      tbody.innerHTML = (model.compositionExamples || []).map(ex => {
+        const chips = (ex.l1 || []).map(id => {
+          const n = nodeIndex.get(id);
+          const label = n ? n.label : id;
+          return `<span class="${chipClass(id)}" data-id="${id}">${label}</span>`;
+        }).join("");
+        return `<tr class="clickable" data-id="${ex.surface ? "pill.surface." + ex.surface : ""}">
+          <td><code>${ex.id}</code></td>
+          <td>${ex.surface}${ex.context ? " · " + ex.context : ""}${ex.mode ? " · mode=" + ex.mode : ""}</td>
+          <td><div class="bar-preview">${chips}</div></td>
+          <td style="color:var(--muted);font-size:12px">${ex.note || ""}</td>
+        </tr>`;
+      }).join("");
+      tbody.querySelectorAll(".bar-chip").forEach(chip => {
+        chip.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectNode(chip.dataset.id);
+        });
+      });
+      tbody.querySelectorAll("tr.clickable").forEach(tr => {
+        tr.addEventListener("click", () => {
+          if (tr.dataset.id) selectNode(tr.dataset.id);
+        });
+      });
+    }
+
+    function fillJump() {
+      const sel = document.getElementById("jump");
+      const ids = [
+        "pill.durable",
+        "pill.surface.viewfinder",
+        "pill.surface.lightTable",
+        "pill.surface.lightTable.shared.l1.styles",
+        "pill.surface.lightTable.shared.l1.misc",
+        "pill.surface.lightTable.context",
+        "pill.surface.stream",
+        "pill.surface.stream.l1.direction",
+        "pill.surface.stream.l1.filters",
+        "pill.surface.stream.l1.misc",
+        "pill.removed"
+      ];
+      sel.innerHTML = `<option value="">—</option>` + ids.map(id => {
+        const n = nodeIndex.get(id);
+        return n ? `<option value="${id}">${n.label}</option>` : "";
+      }).join("");
+      sel.addEventListener("change", () => {
+        if (sel.value) selectNode(sel.value);
+      });
+    }
+
+    function wireSimEnv() {
+      const surf = document.getElementById("simSurface");
+      const mode = document.getElementById("simMode");
+      const sync = () => {
+        simEnv = { surface: surf.value, mode: mode.value };
+        mode.disabled = surf.value !== "viewfinder";
+        if (surf.value !== "viewfinder") mode.value = "";
+        simEnv.mode = mode.value;
+        renderTree();
+        renderDetail();
+      };
+      surf.addEventListener("change", sync);
+      mode.addEventListener("change", sync);
+    }
+
+    async function boot() {
+      const res = await fetch(MODEL_URL);
+      model = await res.json();
+      document.getElementById("meta").textContent =
+        `${model.title} · v${model.version} · updated ${model.updated}`;
+      indexTree(model.tree);
+      defaultExpand();
+      renderLocked();
+      renderLegend();
+      renderSurfaceMap();
+      renderTree();
+      renderCompTable();
+      fillJump();
+      wireSimEnv();
+
+      document.getElementById("btnExpand").addEventListener("click", expandAll);
+      document.getElementById("btnCollapse").addEventListener("click", collapseToSurfaces);
+      document.getElementById("btnFocus").addEventListener("click", () => {
+        kindFilter = null;
+        document.getElementById("btnFocus").textContent = "Focus: all kinds";
+        document.getElementById("btnFocus").classList.add("active");
+        renderLegend();
+        renderTree();
+      });
+    }
+
+    boot().catch(err => {
+      document.getElementById("meta").textContent = "Failed to load model JSON: " + err.message;
+    });
+  </script>
+</body>
+</html>

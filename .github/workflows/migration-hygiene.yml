@@ -1,0 +1,56 @@
+name: Migration hygiene
+
+# Filename inspection only -- NO Docker, NO database, NO network. That is the point:
+# supabase-sql-tests.yml is the full SQL gate (from-zero replay + supabase/tests on
+# ubuntu-latest, on every PR with in-job change detection); this check complements it with
+# instant filename-only hygiene that needs no stack, so it can land now and catch
+# the one failure that has already bitten twice: two migrations sharing an ordinal, which
+# kills `supabase db reset` on the schema_migrations primary key and makes a from-zero
+# replay impossible. 0083 was cleared by hand in f0e48b7f; 0065 is still open (#757/#826).
+#
+# Runs on ubuntu-latest, NOT the self-hosted Mac mini -- this is a few seconds of pure
+# Python and must not queue behind iOS builds or burn 10x-billed macOS minutes.
+#
+# BRANCH PROTECTION -- READ BEFORE MAKING THIS A REQUIRED CHECK:
+#   This workflow has a `paths:` filter, so it does NOT run on PRs that leave supabase/**
+#   untouched. A required check that never runs sits stuck on "Expected" and blocks the PR
+#   forever -- exactly the trap documented at the top of ios-ci.yml, which stranded #391
+#   and PR #418 via #419. So either leave this advisory (red on the PR, merge not blocked),
+#   or, to make it required, first drop the `paths:` filter and move the path test inside
+#   the job the way ios-ci.yml does, so the check always reports under one name.
+
+on:
+  pull_request:
+    paths:
+      - "supabase/**"
+      - "scripts/check-migration-ordinals.py"
+      - ".github/workflows/migration-hygiene.yml"
+  push:
+    branches: [main, staging, integ/light-table-wave-july]
+    paths:
+      - "supabase/**"
+      - "scripts/check-migration-ordinals.py"
+      - ".github/workflows/migration-hygiene.yml"
+
+concurrency:
+  group: migration-hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ordinals:
+    name: Migration ordinals
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Pinned for determinism. The script is stdlib-only, so there is nothing to
+          # install and no dependency cache to key.
+          python-version: "3.12"
+
+      - name: Check migration ordinal prefixes
+        run: python scripts/check-migration-ordinals.py

@@ -33,6 +33,19 @@ struct JoinView: View {
                     }
                 }
         }
+        // PIN THE SHEET DARK. Every other card screen inherits its dark ground from
+        // `translucentCardList()`, which forces this same colorScheme. This one does not: it is
+        // presented bare from `MyClickApp` (no `translucentCardList`, no `FrostedViewfinderBackdrop`
+        // — and it never had one), so without the pin it takes the plain SYSTEM sheet background,
+        // which is white in light mode and black in dark. The copy below would then have to be
+        // legible on white and on black at once, and one appearance would always lose. Pinning makes
+        // "light text on a dark ground" unconditionally true, so the foreground styles below have a
+        // single, known ground to be correct against.
+        //
+        // Not fixed by giving it the frosted backdrop instead: the reported path is a cold launch
+        // from a universal link, which presents this sheet before the camera has published a frame,
+        // so the backdrop would fall through to plain black regardless — same ground, more machinery.
+        .environment(\.colorScheme, .dark)
         .task { await model.load() }
         // Completing sign-in (in the presented SignInView) flips the published account id; re-load
         // so the gate clears and the peek runs. Holds the token across the round-trip.
@@ -101,9 +114,11 @@ struct JoinView: View {
         }
     }
 
-    /// The one prominent action per state. On the frosted invite sheet the system
-    /// `.borderedProminent` + `.tint(.primary)` renders white label on white fill — invisible.
-    /// Use a steady white capsule with panel-grey label (same legibility rule as on-backdrop copy).
+    /// The one prominent action per state. A solid white capsule with a near-black label: on the
+    /// sheet's pinned dark ground (see `body`) it inverts the page, which is what makes it read as
+    /// the single loud thing on the screen. Drawn explicitly rather than with `.borderedProminent`
+    /// so it is accent- and tint-independent — a prominent button takes the inherited tint, and a
+    /// white tint (which the surrounding chrome does use) would put a white label on a white fill.
     @ViewBuilder
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -120,18 +135,20 @@ struct JoinView: View {
         .buttonStyle(.plain)
     }
 
-    /// A quieter action (Close). Outlined panel-grey on the frosted backdrop — accent-independent.
+    /// A quieter action (Close), on the expired-invite and error states. Same capsule as the primary
+    /// but outlined instead of filled — outline-vs-fill is what carries the hierarchy, so both stay
+    /// white on the pinned dark ground and the pair remains monochrome and accent-independent.
     @ViewBuilder
     private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(CardSurfacePalette.panel)
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(CardSurfacePalette.panel, lineWidth: 1)
+                        .strokeBorder(Color.white, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -150,7 +167,7 @@ struct JoinView: View {
     static func kindPhrase(_ category: ClickCategory) -> String {
         switch category {
         case .family: return "a family Click"
-        case .school: return "a school Click"
+        case .school: return "an organization Click"
         case .peer:   return "a peer Click"
         }
     }
@@ -174,7 +191,12 @@ struct JoinView: View {
     }
 
     /// A centred title + body + actions stack — the one layout every state reuses, so spacing and
-    /// alignment stay consistent. Monochrome: emphasis is weight, not colour.
+    /// alignment stay consistent. Monochrome: emphasis is weight and VALUE (a white title over dimmer
+    /// body copy), never colour. Both resolve against the sheet's pinned dark scheme (see `body`), so
+    /// `.primary` is white here in either device appearance — the title must never go back to a
+    /// surface token like `CardSurfacePalette.panel`, which is a dark grey meant for text sitting on
+    /// the BRIGHTENED frosted camera backdrop. This sheet has no such backdrop, so that grey landed on
+    /// near-black at 1.44:1 and the headline was effectively invisible.
     @ViewBuilder
     private func messageStack(
         title: String,
@@ -184,11 +206,11 @@ struct JoinView: View {
         VStack(spacing: 16) {
             Text(title)
                 .font(.title2.weight(.semibold))
-                .foregroundStyle(CardSurfacePalette.panel)
+                .foregroundStyle(.primary)
                 .multilineTextAlignment(.center)
             Text(body)
                 .font(.body)
-                .onFrostedBackdrop()
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             VStack(spacing: 8) { actions() }
                 .padding(.top, 8)

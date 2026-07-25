@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — notification accumulation model</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --surface2: #22262e;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --line: #3a424c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--border);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    header h1 {
+      margin: 0 0 4px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    header .meta { color: var(--muted); font-size: 13px; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    button, select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover, select:hover { border-color: var(--accent); }
+    button.active {
+      border-color: var(--accent);
+      background: #1e2a3a;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      gap: 0;
+      min-height: calc(100vh - 110px);
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .detail {
+        border-left: none !important;
+        border-top: 1px solid var(--border);
+        max-height: 40vh;
+      }
+    }
+    .main { padding: 16px 20px 40px; overflow: auto; }
+    .detail {
+      border-left: 1px solid var(--border);
+      background: #14171c;
+      padding: 16px 18px;
+      overflow: auto;
+      position: sticky;
+      top: 110px;
+      height: calc(100vh - 110px);
+    }
+    .detail.empty { color: var(--muted); }
+    .detail h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+    .detail .id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--accent);
+      margin-bottom: 12px;
+      word-break: break-all;
+    }
+    .detail dl {
+      margin: 0;
+      display: grid;
+      grid-template-columns: 88px 1fr;
+      gap: 6px 10px;
+      font-size: 13px;
+    }
+    .detail dt { color: var(--muted); }
+    .detail dd { margin: 0; }
+    .detail .notes {
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: #c8ced6;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-bottom: 16px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .legend-item.off { opacity: 0.35; }
+    .legend-item:hover { color: var(--text); }
+    .swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      border: 1.5px solid transparent;
+    }
+    .swatch.filled { border-color: transparent; }
+    .swatch.hollow { background: transparent !important; }
+    .swatch.dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+    .swatch.numeral {
+      background: transparent !important;
+      border: none;
+      color: inherit;
+      font-weight: 700;
+      font-size: 11px;
+      width: auto;
+      height: auto;
+    }
+    .swatch.outline {
+      background: transparent !important;
+    }
+    .ring-map {
+      display: grid;
+      grid-template-columns: 1fr 1.2fr 1fr;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .ring-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .ring-card:hover { border-color: var(--accent); }
+    .ring-card.selected {
+      border-color: var(--accent);
+      background: #1e2a3a;
+    }
+    .ring-card .name { font-weight: 600; font-size: 15px; }
+    .ring-card .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .ring-card.home .name::after {
+      content: " home";
+      font-weight: 500;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .tree { list-style: none; margin: 0; padding: 0; }
+    .tree ul { list-style: none; margin: 0; padding: 0 0 0 18px; border-left: 1px solid var(--line); }
+    .node {
+      margin: 2px 0;
+    }
+    .node-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .node-row:hover { background: var(--surface2); }
+    .node-row.selected {
+      background: #1e2a3a;
+      border-color: #3a5a80;
+    }
+    .node-row.dim { opacity: 0.28; }
+    .twist {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 10px;
+      flex-shrink: 0;
+    }
+    .twist.empty { visibility: hidden; }
+    .ref-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      color: #f0c14a;
+      background: #2a2410;
+      border: 1px solid #5a4a18;
+      border-radius: 4px;
+      padding: 1px 6px;
+      min-width: 28px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .role {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #12151a;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      flex-shrink: 0;
+    }
+    .label { font-weight: 500; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+    .status-dot.implemented { background: #5cb87a; }
+    .status-dot.partial { background: #e6a23c; }
+    .status-dot.planned { background: #6b9bd1; }
+    .kind-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-left: 4px;
+    }
+    .kind-pill {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid;
+      line-height: 1.4;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .viz {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .viz-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #e8eaed;
+      box-shadow: 0 0 0 1px rgba(0,0,0,0.35);
+    }
+    .viz-count-circle {
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 50%;
+      border: 1.5px solid #ff6b6b;
+      color: #ff6b6b;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 13px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .viz-count-circle.unseen {
+      border-color: #e8eaed;
+      color: #e8eaed;
+    }
+    .viz-badge {
+      min-width: 16px;
+      height: 14px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: #ff3b30;
+      color: #fff;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 14px;
+      text-align: center;
+    }
+    .viz-badge-stale {
+      min-width: 16px;
+      height: 14px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: transparent;
+      border: 1px solid rgba(255,59,48,0.7);
+      color: rgba(255,59,48,0.7);
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 12px;
+      text-align: center;
+    }
+    .viz-fail {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      background: #e07070;
+    }
+    .viz-push, .viz-toast {
+      font-size: 9px;
+      font-weight: 700;
+      padding: 0 4px;
+      border-radius: 3px;
+      border: 1px solid;
+      line-height: 14px;
+    }
+    .viz-push { border-color: #6b9bd1; color: #6b9bd1; }
+    .viz-toast { border-color: #c4a574; color: #c4a574; }
+    .section-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 20px 0 8px;
+    }
+    .push-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .push-table th, .push-table td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .push-table th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #12151a;
+    }
+    .push-table tr:last-child td { border-bottom: none; }
+    .push-table code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+    .push-table tr.clickable { cursor: pointer; }
+    .push-table tr.clickable:hover td { background: var(--surface2); }
+    .howto {
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #c8ced6;
+    }
+    .howto code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--accent);
+    }
+    .breadcrumb {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      word-break: break-all;
+    }
+    .breadcrumb span { color: var(--text); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Notification accumulation model</h1>
+    <div class="meta" id="meta">Loading…</div>
+    <div class="toolbar">
+      <button type="button" id="btnExpand">Expand all</button>
+      <button type="button" id="btnCollapse">Collapse to surfaces</button>
+      <button type="button" id="btnFocus" class="active">Focus: all kinds</button>
+      <label style="color:var(--muted);font-size:13px;display:flex;gap:6px;align-items:center;">
+        Jump
+        <select id="jump"></select>
+      </label>
+    </div>
+  </header>
+
+  <div class="layout">
+    <div class="main">
+      <div class="howto">
+        <strong>Two layers.</strong>
+        <em>Accumulation kinds</em> (action, stale, review, unseen, fail) are badges/dots/counts on tree nodes.
+        <em>Channels</em> (push, toast) interrupt the user and route into a node — they are not a catch-all badge type.
+        Cite nodes by yellow <code>#N</code>. Hover any pill for its definition.
+      </div>
+
+      <div class="legend" id="legend"></div>
+
+      <div class="section-title">Ring surfaces</div>
+      <div class="ring-map" id="ringMap"></div>
+
+      <div class="section-title">Target hierarchy</div>
+      <div id="treeRoot"></div>
+
+      <div class="section-title">Push routing (delivery channel → target)</div>
+      <table class="push-table" id="pushTable">
+        <thead>
+          <tr><th>Trigger</th><th>Lands on</th><th>Channel</th><th>Accumulation?</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+
+      <div class="section-title">Drill-down examples</div>
+      <div id="examples"></div>
+    </div>
+
+    <aside class="detail empty" id="detail">
+      Select a node to inspect its role, rollup rule, accepted kinds, and notes.
+    </aside>
+  </div>
+
+  <script>
+    const MODEL_URL = "notification-accumulation-model.json";
+
+    let model = null;
+    let selectedId = null;
+    let kindFilter = null; // null = all
+    const expanded = new Set();
+    const nodeIndex = new Map();
+    const parentIndex = new Map();
+
+    function kindById(id) {
+      return (model.kinds || []).find(k => k.id === id)
+        || (model.channels || []).find(k => k.id === id);
+    }
+
+    function channelById(id) {
+      return (model.channels || []).find(k => k.id === id);
+    }
+
+    function swatchHtml(kind, size) {
+      const style = kind.swatchStyle || "filled";
+      if (style === "numeral") {
+        return `<span class="swatch numeral" style="color:${kind.color}">3</span>`;
+      }
+      if (style === "hollow") {
+        return `<span class="swatch hollow" style="border-color:${kind.color}"></span>`;
+      }
+      if (style === "outline") {
+        return `<span class="swatch outline" style="border-color:${kind.color}"></span>`;
+      }
+      if (style === "dot") {
+        return `<span class="swatch dot" style="background:${kind.color}"></span>`;
+      }
+      return `<span class="swatch filled" style="background:${kind.color}"></span>`;
+    }
+
+    function normalizeAccept(entry) {
+      if (typeof entry === "string") return { kind: entry, visual: null };
+      return entry || {};
+    }
+
+    function acceptKinds(node) {
+      return (node.accepts || []).map(normalizeAccept).map(a => a.kind);
+    }
+
+    function visualGlyph(visual, kindId) {
+      const meta = (model.visuals || {})[visual];
+      const title = meta ? meta.label : (visual || "");
+      if (visual === "dot") {
+        return `<span class="viz" title="${title}"><span class="viz-dot"></span></span>`;
+      }
+      if (visual === "count-circle") {
+        const cls = kindId === "unseen" ? "viz-count-circle unseen" : "viz-count-circle";
+        return `<span class="viz" title="${title}"><span class="${cls}">3</span></span>`;
+      }
+      if (visual === "badge") {
+        return `<span class="viz" title="${title}"><span class="viz-badge">3</span></span>`;
+      }
+      if (visual === "badge-stale") {
+        return `<span class="viz" title="${title}"><span class="viz-badge-stale">3</span></span>`;
+      }
+      if (visual === "fail-mark") {
+        return `<span class="viz" title="${title}"><span class="viz-fail"></span></span>`;
+      }
+      if (visual === "push") {
+        return `<span class="viz" title="${title}"><span class="viz-push">push</span></span>`;
+      }
+      if (visual === "toast") {
+        return `<span class="viz" title="${title}"><span class="viz-toast">toast</span></span>`;
+      }
+      return "";
+    }
+
+    function escapeAttr(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function kindTooltip(kindId, visual) {
+      const k = kindById(kindId);
+      if (!k) return "";
+      const viz = visual && model.visuals && model.visuals[visual]
+        ? model.visuals[visual]
+        : null;
+      const lines = [
+        k.label,
+        k.semantics,
+        viz ? `Here: ${viz.label} — ${viz.description}` : (k.visual ? `Visual: ${k.visual}` : null)
+      ].filter(Boolean);
+      return escapeAttr(lines.join("\n\n"));
+    }
+
+    function kindPill(kindId, visual) {
+      const k = kindById(kindId);
+      if (!k) return "";
+      const style = k.swatchStyle;
+      let css = `border-color:${k.color};color:${k.color};`;
+      if (style === "filled") css = `background:${k.color};border-color:${k.color};color:#111;`;
+      if (style === "dot") css = `background:#2a2e36;border-color:${k.color};color:${k.color};`;
+      const viz = visual ? visualGlyph(visual, kindId) : "";
+      return `<span class="kind-pill" style="${css}" title="${kindTooltip(kindId, visual)}">${viz}<span>${k.short}</span></span>`;
+    }
+
+    function acceptPills(node) {
+      return (node.accepts || []).map(normalizeAccept).map(a => kindPill(a.kind, a.visual)).join("");
+    }
+
+    function indexTree(node, parentId = null) {
+      nodeIndex.set(node.id, node);
+      parentIndex.set(node.id, parentId);
+      (node.children || []).forEach(c => indexTree(c, node.id));
+    }
+
+    function pathToRoot(id) {
+      const parts = [];
+      let cur = id;
+      while (cur) {
+        parts.unshift(cur);
+        cur = parentIndex.get(cur);
+      }
+      return parts;
+    }
+
+    function nodeMatchesFilter(node) {
+      if (!kindFilter) return true;
+      if (acceptKinds(node).includes(kindFilter)) return true;
+      return (node.children || []).some(nodeMatchesFilter);
+    }
+
+    function defaultExpand() {
+      expanded.clear();
+      ["app", "ring", "stream", "camera", "lightTable", "ring.toolPill", "camera.myClicksButton", "camera.myClicks"].forEach(id => {
+        if (nodeIndex.has(id)) expanded.add(id);
+      });
+    }
+
+    function expandAll() {
+      for (const id of nodeIndex.keys()) expanded.add(id);
+      renderTree();
+    }
+
+    function collapseToSurfaces() {
+      defaultExpand();
+      renderTree();
+    }
+
+    function selectNode(id) {
+      selectedId = id;
+      // Ensure ancestors expanded
+      pathToRoot(id).forEach(p => expanded.add(p));
+      renderTree();
+      renderDetail();
+      renderRingMap();
+    }
+
+    function renderKindDetail(kindId) {
+      const el = document.getElementById("detail");
+      const k = kindById(kindId);
+      if (!k) return;
+      const rule = k.seenRule;
+      const ruleHtml = rule ? `
+        <div class="notes" style="margin-top:10px">
+          <strong>Seen rule</strong><br>
+          Unseen when: <code style="color:var(--accent)">${rule.unseenWhen}</code><br>
+          Seen when any of:
+          <ul style="margin:6px 0 0;padding-left:18px">
+            ${(rule.seenWhenAny || []).map(x => `<li><code style="color:#f0c14a">${x}</code></li>`).join("")}
+          </ul>
+        </div>` : "";
+      el.className = "detail";
+      el.innerHTML = `
+        <h2>${swatchHtml(k)} ${k.label}</h2>
+        <div class="id">kind:${k.id}</div>
+        <dl>
+          <dt>Short</dt><dd>${k.short}</dd>
+          <dt>Visual</dt><dd>${k.visual || "—"}</dd>
+          <dt>Status</dt><dd>${k.status || "—"}</dd>
+          <dt>Source</dt><dd>${k.source || "—"}</dd>
+        </dl>
+        <div class="notes">${k.semantics || ""}</div>
+        ${ruleHtml}
+      `;
+    }
+
+    function renderLegend() {
+      const el = document.getElementById("legend");
+      const kindItems = (model.kinds || []).map(k => {
+        const off = kindFilter && kindFilter !== k.id ? " off" : "";
+        return `<label class="legend-item${off}" data-kind="${k.id}" title="${escapeAttr(k.label + "\n\n" + k.semantics)}">
+          ${swatchHtml(k)}
+          <span>${k.label}</span>
+        </label>`;
+      }).join("");
+      const channelItems = (model.channels || []).map(c => {
+        return `<span class="legend-item" style="cursor:default;opacity:0.85" title="${escapeAttr(c.label + "\n\n" + c.semantics)}">
+          ${swatchHtml(c)}
+          <span>${c.short} <em style="font-style:normal;color:#6b9bd1">(channel)</em></span>
+        </span>`;
+      }).join("");
+      el.innerHTML = `
+        <div style="width:100%;font-size:11px;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted);margin-bottom:2px">Accumulation kinds (badges / dots / counts)</div>
+        ${kindItems}
+        <div style="width:100%;font-size:11px;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted);margin:8px 0 2px">Delivery channels (not tree badges)</div>
+        ${channelItems}
+      `;
+      el.querySelectorAll(".legend-item[data-kind]").forEach(item => {
+        item.addEventListener("click", () => {
+          const id = item.dataset.kind;
+          kindFilter = kindFilter === id ? null : id;
+          document.getElementById("btnFocus").textContent =
+            kindFilter ? `Focus: ${kindById(kindFilter).short}` : "Focus: all kinds";
+          document.getElementById("btnFocus").classList.toggle("active", !kindFilter);
+          renderLegend();
+          renderTree();
+          if (kindFilter) renderKindDetail(kindFilter);
+          else if (selectedId) renderDetail();
+        });
+      });
+    }
+
+    function renderRingMap() {
+      const surfaces = [
+        { id: "stream", name: "Stream", sub: "Unseen inbound", home: false },
+        { id: "camera", name: "Camera", sub: "Home · My Clicks entry", home: true },
+        { id: "lightTable", name: "Light Table", sub: "Review + publish", home: false }
+      ];
+      const el = document.getElementById("ringMap");
+      el.innerHTML = surfaces.map(s => {
+        const node = nodeIndex.get(s.id);
+        const pills = acceptPills(node);
+        const sel = selectedId === s.id || pathToRoot(selectedId || "").includes(s.id) ? " selected" : "";
+        return `<div class="ring-card${s.home ? " home" : ""}${sel}" data-id="${s.id}">
+          <div class="name"><span class="ref-num">#${node.ref}</span> ${s.name}</div>
+          <div class="sub">${s.sub}</div>
+          <div class="kind-pills" style="margin-top:8px">${pills}</div>
+        </div>`;
+      }).join("");
+      el.querySelectorAll(".ring-card").forEach(card => {
+        card.addEventListener("click", () => selectNode(card.dataset.id));
+      });
+    }
+
+    function renderNode(node) {
+      const hasKids = (node.children || []).length > 0;
+      const isOpen = expanded.has(node.id);
+      const match = nodeMatchesFilter(node);
+      const dim = kindFilter && !match ? " dim" : "";
+      const sel = selectedId === node.id ? " selected" : "";
+      const pills = acceptPills(node);
+      const twist = hasKids
+        ? `<span class="twist">${isOpen ? "▼" : "▶"}</span>`
+        : `<span class="twist empty">▶</span>`;
+
+      const ref = node.ref != null ? `<span class="ref-num" title="Cite as #${node.ref}">#${node.ref}</span>` : "";
+      let html = `<li class="node" data-id="${node.id}">
+        <div class="node-row${sel}${dim}">
+          ${twist}
+          ${ref}
+          <span class="role">${node.role}</span>
+          <span class="label">${node.label}</span>
+          <span class="kind-pills">${pills}</span>
+          <span class="status-dot ${node.status || "planned"}" title="${node.status || "planned"}"></span>
+        </div>`;
+      if (hasKids && isOpen) {
+        html += `<ul>${node.children.map(renderNode).join("")}</ul>`;
+      }
+      html += `</li>`;
+      return html;
+    }
+
+    function renderTree() {
+      const root = document.getElementById("treeRoot");
+      root.innerHTML = `<ul class="tree">${renderNode(model.tree)}</ul>`;
+      root.querySelectorAll(".node-row").forEach(row => {
+        const li = row.closest(".node");
+        const id = li.dataset.id;
+        const node = nodeIndex.get(id);
+        row.addEventListener("click", (e) => {
+          const twist = e.target.closest(".twist");
+          if (twist && !twist.classList.contains("empty")) {
+            if (expanded.has(id)) expanded.delete(id);
+            else expanded.add(id);
+            renderTree();
+            return;
+          }
+          selectNode(id);
+        });
+      });
+    }
+
+    function renderDetail() {
+      const el = document.getElementById("detail");
+      if (!selectedId) {
+        el.className = "detail empty";
+        el.textContent = "Select a node to inspect its role, rollup rule, accepted kinds, and notes.";
+        return;
+      }
+      const node = nodeIndex.get(selectedId);
+      if (!node) return;
+      const path = pathToRoot(selectedId);
+      const crumbs = path.map(id => nodeIndex.get(id).label).join(" › ");
+      const accepts = (node.accepts || []).length
+        ? (node.accepts || []).map(normalizeAccept).map(a => {
+            const k = kindById(a.kind);
+            const v = (model.visuals || {})[a.visual];
+            const vizName = v ? v.label : (a.visual || "—");
+            return `${kindPill(a.kind, a.visual)} <span style="color:var(--muted)">${k.label} · ${vizName}</span>`;
+          }).join("<br>")
+        : "—";
+      el.className = "detail";
+      el.innerHTML = `
+        <div class="breadcrumb">${crumbs}</div>
+        <h2><span class="ref-num">#${node.ref}</span> ${node.label}</h2>
+        <div class="id">${node.id}</div>
+        <dl>
+          <dt>Ref</dt><dd>#${node.ref}</dd>
+          <dt>Role</dt><dd>${node.role}</dd>
+          <dt>Rollup</dt><dd>${node.rollup}</dd>
+          <dt>Status</dt><dd>${node.status || "planned"}</dd>
+          <dt>Accepts</dt><dd>${accepts}</dd>
+        </dl>
+        ${node.notes ? `<div class="notes"><strong>Note:</strong> ${node.notes}</div>` : `<div class="notes" style="color:var(--muted)">No note on this node.</div>`}
+        <div class="notes" style="margin-top:10px">
+          Feedback: <code style="color:#f0c14a">#${node.ref} — …</code>
+          · Spec id: <code style="color:var(--accent)">${node.id}</code>
+        </div>
+      `;
+    }
+
+    function renderPushTable() {
+      const tbody = document.querySelector("#pushTable tbody");
+      tbody.innerHTML = (model.pushRouting || []).map(row => {
+        const target = nodeIndex.get(row.targetId);
+        const label = target ? target.label : row.targetId;
+        const ch = (row.channels || [row.channel || "push"]).map(id => {
+          const c = channelById(id) || kindById(id);
+          return c ? `<span class="kind-pill" style="border-color:${c.color};color:${c.color}" title="${escapeAttr(c.semantics)}">${c.short}</span>` : id;
+        }).join(" ");
+        const acc = row.accumulationKind
+          ? kindPill(row.accumulationKind, null)
+          : `<span style="color:var(--muted)">informational</span>`;
+        const note = row.note ? `<div style="color:var(--muted);font-size:12px;margin-top:4px">${row.note}</div>` : "";
+        return `<tr class="clickable" data-id="${row.targetId}">
+          <td>${row.trigger}${note}</td>
+          <td><code>${row.targetId}</code><br><span style="color:var(--muted)">${label}</span></td>
+          <td>${ch}</td>
+          <td>${acc}</td>
+        </tr>`;
+      }).join("");
+      tbody.querySelectorAll("tr").forEach(tr => {
+        tr.addEventListener("click", () => selectNode(tr.dataset.id));
+      });
+    }
+
+    function renderExamples() {
+      const el = document.getElementById("examples");
+      el.innerHTML = (model.drillDownExamples || []).map(ex => {
+        const k = kindById(ex.kind);
+        const pathLabels = ex.path.map(id => {
+          const n = nodeIndex.get(id);
+          return `<code>${id}</code>`;
+        }).join(" → ");
+        return `<div class="howto" style="margin-bottom:10px">
+          ${swatchHtml(k)} <strong>${k.label}</strong>
+          <div style="margin-top:6px">${pathLabels}</div>
+          <div style="margin-top:6px;color:var(--muted)">${ex.note}</div>
+        </div>`;
+      }).join("");
+    }
+
+    function fillJump() {
+      const sel = document.getElementById("jump");
+      const surfaces = ["stream", "ring.toolPill", "ring.toolPill.unseenFilter", "camera", "lightTable", "camera.myClicks", "camera.myClicks.click", "lightTable.filmStrip", "lightTable.streams"];
+      sel.innerHTML = `<option value="">—</option>` + surfaces.map(id => {
+        const n = nodeIndex.get(id);
+        return n ? `<option value="${id}">${n.label}</option>` : "";
+      }).join("");
+      sel.addEventListener("change", () => {
+        if (sel.value) selectNode(sel.value);
+      });
+    }
+
+    async function boot() {
+      const res = await fetch(MODEL_URL);
+      model = await res.json();
+      document.getElementById("meta").textContent =
+        `${model.title} · v${model.version} · updated ${model.updated}`;
+      indexTree(model.tree);
+      defaultExpand();
+      renderLegend();
+      renderRingMap();
+      renderTree();
+      renderPushTable();
+      renderExamples();
+      fillJump();
+
+      document.getElementById("btnExpand").addEventListener("click", expandAll);
+      document.getElementById("btnCollapse").addEventListener("click", collapseToSurfaces);
+      document.getElementById("btnFocus").addEventListener("click", () => {
+        kindFilter = null;
+        document.getElementById("btnFocus").textContent = "Focus: all kinds";
+        document.getElementById("btnFocus").classList.add("active");
+        renderLegend();
+        renderTree();
+      });
+    }
+
+    boot().catch(err => {
+      document.getElementById("meta").textContent = "Failed to load model JSON: " + err.message;
+    });
+  </script>
+</body>
+</html>

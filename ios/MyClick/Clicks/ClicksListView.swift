@@ -81,10 +81,12 @@ struct ClicksListView: View {
 
     var body: some View {
         List {
-            // CO-GUARDIAN REQUESTS (#339) — the canonical guardian's accept inbox. Renders only when a
-            // second guardian has asked to co-guardian one of your children (zero requests adds no
-            // noise). Accepting shares the one existing record rather than letting a duplicate be made.
-            GuardianshipRequestsSection(onChanged: { Task { await reload() } })
+            // NOTE: the co-guardian accept inbox (#339, `GuardianshipRequestsSection`) used to mount HERE.
+            // It moved to the top of My Family (`RosterListView`) — this screen was replaced in production
+            // by `MyClicksHubView`, so the inbox was reachable only from the DEBUG browse rig and the
+            // accept half of the two-sided co-guardian consent flow had no route in the shipping app.
+            // Do not re-add it here: the inbox has exactly one mount, asserted by
+            // `CoGuardianInboxPlacementTests`.
 
             // ADD A CLICK — pinned to the TOP, the same height as a Click row (item 7). A plain row
             // label (the + glyph + "Add a Click"), NOT an oversized dashed card. It pushes the create flow.
@@ -104,7 +106,7 @@ struct ClicksListView: View {
                 if activeClicks.isEmpty && pendingClicks.isEmpty {
                     // Honest empty state — does NOT promise camera behaviour this slice doesn't deliver.
                     // (The family Click isn't counted here — it's implicit plumbing, not a circle to manage.)
-                    Text("No Clicks yet. Add a class or school Click to start a shared circle.")
+                    Text("No Clicks yet. Add a class or organization Click to start a shared circle.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(activeClicks) { row in
@@ -177,7 +179,8 @@ struct ClicksListView: View {
     /// "No one of yours here yet" when none.
     @ViewBuilder private func clickRow(_ row: MyClickRow) -> some View {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
-                                  seed: MatrixFlowView.clickSeed(for: row.clickID)) {
+                                  seed: MatrixFlowView.clickSeed(for: row.clickID),
+                                  motion: .frozen(at: 0)) {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {

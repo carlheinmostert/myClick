@@ -11,6 +11,11 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
 
+    /// The release ledger, loaded once from the bundle. Backs the user-facing "What's New" row (its unread
+    /// dot + the timeline it pushes). Ships in every build; the pending "Coming next" card inside the timeline
+    /// is the only dev-gated part, and that gating lives in the service.
+    @StateObject private var versionHistory = VersionHistory()
+
     /// The auth session, injected from the app root (same model `onOpenURL` refreshes
     /// after the magic-link callback). Backs the "Sign in / Account" row below so its
     /// label tracks the signed-in state without this view holding any session logic.
@@ -19,23 +24,34 @@ struct SettingsView: View {
     #if MYCLICK_DEVELOPER
     /// The SAME live `RosterStore` the recognition pipeline reads from (injected from the app root via
     /// `viewfinder.store`), so "Export roster" dumps exactly what is enrolled right now. Dev-only: this
-    /// reference exists solely to back the JSON-export affordance below and is compiled out of release.
+    /// reference exists solely to back the JSON-export affordance below; gated on MYCLICK_DEVELOPER, which
+    /// ships in Release (ADR-0047), so it is present in the public build but hidden at runtime — not compiled out.
     let rosterStore: RosterStore
 
     /// The shared viewfinder model, handed to the dev-only "Accounts (dev)" switcher so a switch can
-    /// refresh the camera roster for the now-active recognition context. Dev-only; compiled out of
-    /// release.
+    /// refresh the camera roster for the now-active recognition context. Dev-only; gated on MYCLICK_DEVELOPER,
+    /// which ships in Release (ADR-0047), so it is present in the public build but hidden at runtime — not
+    /// compiled out.
     let viewfinder: ViewfinderModel
+
+    /// The app-wide roster authority, read from the environment (injected at the app root alongside every
+    /// other roster surface). Backs the outstanding-server-purge readout below — the ONLY thing this view
+    /// uses it for. Dev-only, matching the section it renders in.
+    @EnvironmentObject private var roster: RosterAuthority
 
     /// Temp-file URL of the most recent export, set when "Export roster" is tapped. Drives the
     /// `ShareLink` so Carl can AirDrop / Save the file. `nil` until the first successful export.
     @State private var exportURL: URL?
-    /// Surfaced if encoding/writing the export fails — no silent fallback; the dev sees why.
-    @State private var exportError: String?
+    /// The outcome of the last "Export roster (JSON)" — a REFUSAL (empty / undecryptable roster), a
+    /// failure (encode / write threw), or the success line naming who actually went into the file. Every
+    /// outcome is stated: an export of nothing must never look like an export of something, because this
+    /// file becomes the bench's ground truth. No silent fallback; the dev always sees what happened.
+    @State private var exportStatus: String?
 
     /// Drives the `.fileImporter` for "Import roster (JSON)". Symmetric to Export: pick a plaintext
     /// `[EnrolledPerson]` JSON file (the same shape Export writes) and add each person via the encrypting
-    /// `RosterStore.add` so they land encrypted at rest. Dev-only; compiled out of release.
+    /// `RosterStore.add` so they land encrypted at rest. Dev-only; gated on MYCLICK_DEVELOPER, which ships in
+    /// Release (ADR-0047), so it is present in the public build but hidden at runtime — not compiled out.
     @State private var showImporter = false
     /// Outcome of the most recent import — a plain sentence (added N, skipped M duplicates) or a loud
     /// failure reason. No silent fallback; the dev always sees what happened.
@@ -54,10 +70,13 @@ struct SettingsView: View {
 
     #if DEBUG
     /// Presents the three-surface RING navigation prototype (Stream — Camera — Light Table) as a full-screen
-    /// cover, so it is reachable on-device without relaunching with `-RingNav`. DEBUG-only (RingNavShell is
-    /// `#if DEBUG`). See `RingNavShell.swift`.
+    /// cover, so it is reachable on-device without relaunching with `-RingNav`. This ROW is `#if DEBUG`;
+    /// `RingNavShell` itself is NOT — it compiles unconditionally by design (it was deliberately lifted out of
+    /// the `#if DEBUG` `StreamingUIRig` so it can compile into a Release archive; see the header of
+    /// `RingNavShell.swift`). Only the Settings entry point is DEBUG-gated.
     @State private var showRingNav = false
     @State private var ringNavStreamRoute: StreamDeepLink?
+    @StateObject private var ringNavStreamHolder = StreamHolder()
     /// The TRUE GLASS WIDTH for the in-app Ring-nav cover, measured at the cover's ROOT (a fullScreenCover
     /// presents at the window level, so this reader, with `.ignoresSafeArea()` applied before the read, captures
     /// the device-true glass) and injected into `RingNavShell` so its panels + offset full-bleed the camera.
@@ -134,8 +153,71 @@ struct SettingsView: View {
             }
             .cardSurface()
 
-            // Developer tooling. The whole section is compiled out of the public App Store build via the
-            // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
+            // Viewfinder (ships in every build — camera chrome preference, not dev tooling).
+            // Variant G: the zoom factor capsule can stay always-on, or hide at rest and only
+            // appear while the user is actively zooming.
+            Section {
+                Toggle("Show zoom pill", isOn: $settings.showZoomPill)
+            } header: {
+                Text("Viewfinder")
+                    .onFrostedBackdrop(.header)
+            } footer: {
+                Text("Keep the zoom capsule visible on the viewfinder. Off: hide it at rest \u{2014} it only appears while you drag or pinch, then goes away when you let go (even if still zoomed).")
+                    .onFrostedBackdrop(.body)
+            }
+            .cardSurface()
+
+            // Stranger style (Obscure Styles v2) — the app default, picked from live-rendered
+            // swatches on a synthetic sample face (never a real person). Ships in every build.
+            ObscureStyleSection(settings: settings)
+
+            // What's New (ships in every build — a real end-user surface, not dev tooling). Pushes the
+            // version-history timeline; an accent dot marks an unseen latest release and clears when the
+            // screen opens (stamping lastSeenReleaseVersion). Opening the timeline is the single tappable
+            // action, so the dot rides on the (blue) navigation row.
+            Section {
+                NavigationLink {
+                    VersionHistoryView(history: versionHistory)
+                        .onAppear { settings.lastSeenReleaseVersion = versionHistory.latest?.version }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("What's New")
+                        Spacer(minLength: 8)
+                        if versionHistory.hasUnseenRelease(lastSeen: settings.lastSeenReleaseVersion) {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 8, height: 8)
+                                .accessibilityLabel("New")
+                        }
+                    }
+                }
+            }
+            .cardSurface()
+
+            // Stream (ships in every build — a real end-user viewing preference, not dev tooling). Autoplay is a
+            // STANDING preference (Carl's call: it belongs in Settings, not the Stream toolbar which holds per-session
+            // view toggles). Default ON. When off, the Stream grid stops auto-playing motion cells; an explicit tap
+            // still plays one, and full-screen (1-up) playback is unaffected.
+            //
+            // NEXT-LAUNCH, AND THE FOOTER SAYS SO (AF99). Device-tested on build 1919: the flip does NOT reach an
+            // already-running session — the grid's autoplay decision is resolved from the persisted value earlier
+            // than a re-open re-reads it. Carl accepted that behaviour as-is and declined a live binding, so the
+            // honest repair was the COPY, not the wiring: the footer now states the restart plainly rather than
+            // leaving the user to discover it. Do not "fix" this into a live binding without asking him first.
+            Section {
+                Toggle("Autoplay in the grid", isOn: $settings.streamAutoplay)
+            } header: {
+                Text("Stream")
+                    .onFrostedBackdrop(.header)
+            } footer: {
+                Text("Live Photos and videos play automatically, muted, right in the Stream grid. Turn this off to keep the grid still — you can still tap any one to play it, and opening a photo full-screen always plays. Takes effect next time you open the app.")
+                    .onFrostedBackdrop(.body)
+            }
+            .cardSurface()
+
+            // Developer tooling. Gated on MYCLICK_DEVELOPER, which ships in the public App Store build (ADR-0047),
+            // so the whole section is present but HIDDEN AT RUNTIME behind the triple-tap-on-Build reveal — end
+            // users never see capture internals unless they deliberately unlock the section. Not compiled out.
             #if MYCLICK_DEVELOPER
             Section {
                 // Build number (issue #71). Moved here off the viewfinder corner (Carl's request) where it
@@ -157,14 +239,19 @@ struct SettingsView: View {
 
                 if devToolsRevealed {
 
-                // Multi-account switcher (dev only). Lets this one phone hold several signed-in
+                // Multi-account switcher (DEBUG-only). Lets this one phone hold several signed-in
                 // accounts and switch the live one, so the two-user Clicks flow (admit / opt-in /
                 // approve) can be tested on a single device. Each account keeps its own
                 // Secure-Enclave identity key, so a switch genuinely re-keys the principal.
+                // Gated on the dedicated DEBUG-only MYCLICK_ACCOUNT_SWITCHER condition (ADR-0047), NOT
+                // MYCLICK_DEVELOPER: unlike the rest of this section it must NOT ship in Release, because
+                // it changes auth + deep-link behaviour. So this row is genuinely absent from Release.
+                #if MYCLICK_ACCOUNT_SWITCHER
                 NavigationLink("Accounts (dev)") {
                     DevAccountSwitcherView(viewfinder: viewfinder)
                 }
                 devCaption("Hold several signed-in accounts on this one phone and switch the live one, so the two-user Clicks flow (admit / opt-in / approve) can be tested on a single device. Each account keeps its own Secure-Enclave identity key.")
+                #endif
 
                 #if DEBUG
                 // myClick Streaming (live) — the in-app entry into the PRODUCTION Streaming surfaces
@@ -182,12 +269,14 @@ struct SettingsView: View {
                 // Ring nav (prototype) — the three-surface RING navigation (Stream — Camera — Light Table) with
                 // the new PeanutHandle edge handles, presented full-screen so the nav + handles can be FELT on
                 // device without relaunching with `-RingNav`. Throwaway prototype; the default camera path is
-                // untouched. DEBUG-only (RingNavShell is `#if DEBUG`).
+                // untouched. THIS BUTTON is DEBUG-only; `RingNavShell` is not — it compiles unconditionally
+                // (lifted out of `#if DEBUG` deliberately so it can ship in Release). See `showRingNav`.
                 Button("Ring nav (prototype)") { showRingNav = true }
                     .fullScreenCover(isPresented: $showRingNav) {
                         RingNavShell(model: viewfinder,
                                      queue: viewfinder.reviewQueue,
                                      settings: settings,
+                                     streamHolder: ringNavStreamHolder,
                                      pendingStreamRoute: $ringNavStreamRoute,
                                      onClose: { showRingNav = false },
                                      // The TRUE-glass width measured at the cover root below, so the camera
@@ -293,16 +382,21 @@ struct SettingsView: View {
                 }
                 devCaption("Memory breakdown splits the footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler. At peak explains the peak number above; Current (live) walks the present moment. The breakdown is also written to files in the app's Documents so it can be pulled off the device.")
 
-                // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
-                // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
-                // burst's footprint can be watched live on device. DEBUG-only (the watchdog is). Default OFF.
-                Toggle("Peak memory HUD", isOn: $settings.showPeakMemory)
-                devCaption("Rides a small \u{201C}peak NNN MB\u{201D} readout on the bottom-left of the viewfinder, updating ~twice a second, so a rapid-fire burst's footprint can be watched live on device.")
+                // Memory watchdog MASTER SWITCH (wave-lazy-render). When ON, the DEBUG watchdog samples the
+                // process footprint on a ~0.5s background timer, tracks + persists the session peak (survives a
+                // kill), and rides a small "current / peak MB" readout on the bottom-LEFT of the viewfinder and
+                // the Light Table. When OFF the timer is not scheduled at all — no sampling, no VM walks, no
+                // HUD. Flips live (no relaunch). DEBUG-only (the watchdog is). Default OFF.
+                FeelToggle(title: "Memory watchdog", isOn: $settings.memoryWatchdog,
+                           defaultValue: AppSettings.memoryWatchdogDefault, identifier: "dev-memory-watchdog")
+                devCaption("Master switch for the DEBUG memory watchdog. On: it samples the process footprint ~twice a second, tracks and persists the session peak (the value above survives a kill), and rides a small \u{201C}current / peak MB\u{201D} readout on the bottom-left of the viewfinder and the Light Table. Off: it does not run at all. Flips live, no relaunch. The persisted peak is kept across an off/on.")
                 #endif
 
-                Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+                FeelToggle(title: "Capture quality readout", isOn: $settings.showCaptureDebug,
+                           defaultValue: AppSettings.showCaptureDebugDefault, identifier: "dev-capture-quality-readout")
                 devCaption("Shows the per-capture quality breakdown and set summary during enrolment.")
-                Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
+                FeelToggle(title: "Camera diagnostic", isOn: $settings.showCameraDiagnostic,
+                           defaultValue: AppSettings.showCameraDiagnosticDefault, identifier: "dev-camera-diagnostic")
                 devCaption("Shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result.")
 
                 // Camera orientation diagnosis (item 5 — instrument, not blind-fix). The live-preview landscape
@@ -312,7 +406,9 @@ struct SettingsView: View {
                 // rotates; the Cycle button below pins the preview to each of the four candidate orientations in
                 // turn so the correct landscape value can be read off in ONE build. The toggle drives the camera
                 // diagnostics directly; nothing about the default preview changes until the probe is used.
-                Toggle("Camera orientation diagnosis", isOn: $settings.showOrientationDiagnostics)
+                FeelToggle(title: "Camera orientation diagnosis", isOn: $settings.showOrientationDiagnostics,
+                           defaultValue: AppSettings.showOrientationDiagnosticsDefault,
+                           identifier: "dev-camera-orientation-diagnosis")
                     .onChange(of: settings.showOrientationDiagnostics) { _, on in
                         viewfinder.camera.setOrientationDiagnosticsEnabled(on)
                         if !on { orientationProbeLabel = viewfinder.camera.setPreviewOrientationOverride(candidateIndex: nil) }
@@ -329,23 +425,53 @@ struct SettingsView: View {
                     devCaption("Pins the LIVE preview to one of the four candidate orientations and cycles through them (off -> right -> up -> down -> left -> off). Whichever reads upright in landscape is the correct mapping for orientation(for:position:).")
                 }
 
-                Toggle("Shutter latency", isOn: $settings.showShutterLatency)
+                FeelToggle(title: "Shutter latency", isOn: $settings.showShutterLatency,
+                           defaultValue: AppSettings.showShutterLatencyDefault, identifier: "dev-shutter-latency")
                 devCaption("Appends the capture time to the build readout.")
 
-                // Stream zoom-feel gain (#606). The ONE dial on the log-linear pinch ramp: rungs advanced per
-                // finger-distance doubling. Applies LIVE (the next pinch reads it — no Stream re-open).
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Stream zoom gain: \(settings.streamZoomGain, format: .number.precision(.fractionLength(1)))")
-                    Slider(value: $settings.streamZoomGain, in: 1.5...5.0, step: 0.1)
-                    Button("Reset to default (2.0)") {
-                        settings.streamZoomGain = AppSettings.defaultStreamZoomGain
-                    }
-                    .font(.footnote)
+                // FEEL (AF80) — the dials judged by EYE, on real glass, grouped behind one row. Developer is a
+                // flat list and "it is getting far too popular" (Carl): the glaze's 2, the scrubber handle's 5
+                // and the pinch gain are eight rows and climbing, so they group.
+                //
+                // The zoom-gain slider USED to sit right here as a flat row. It MOVED into the group rather
+                // than being duplicated there — it is a feel value, and collecting them is the point. Its
+                // reset button also used to read "Reset to default (2.0)" while the constant said 4.0; the
+                // group's `FeelSlider` derives every reset label from the constant it assigns, so that drift
+                // is now structurally impossible (AF73).
+                NavigationLink("Feel") {
+                    FeelTuningView(settings: settings)
                 }
-                devCaption("How fast the Stream pinch zooms: higher = snappier (less finger travel per column change), lower = calmer (wider, easier-to-hold column stops). Applies to the very next pinch.")
+                devCaption("The feel values, tuned on real glass and persisted: the Light Table's STREAMS glaze (blur, dim), the Stream scrubber handle (width, fill, rim, gloss, shadow), and the Stream pinch gain. Every slider shows its number and applies live — read the value off the screen and report it back to bake it as the default.")
 
-                Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
+                // TICKS (AF99b) — the periodic-ticker A/B rig, grouped behind one row for the same reason Feel
+                // is: Developer is a flat list and "it is getting far too popular" (Carl). Four switches, each
+                // disarming ONE repeating timer, all defaulting ON. Flipped one at a time against a live bean-
+                // handle drag, they identify a rhythmic stutter by elimination instead of by a third guess.
+                NavigationLink("Ticks") {
+                    TicksView(settings: settings)
+                }
+                devCaption("Also holds the Shell render probe — the instrument that NAMES what redraws the whole screen while you drag, instead of narrowing by elimination. Below it, one switch per repeating timer in the app, all on by default: drag a bean handle until you feel the beat, turn one off, drag again. Off stops the timer itself, not just its readout, and every switch applies immediately without a relaunch.")
+
+                FeelToggle(title: "Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic,
+                           defaultValue: AppSettings.showStreamBeansDiagnosticDefault,
+                           identifier: "dev-stream-beans-diagnostic")
                 devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")
+
+                // Lens decision overlay (build-1513 verdict-nondeterminism root-cause). Badges every face
+                // in an ACTIVE destination lens with its live fail-closed verdict + reason, computed by the
+                // SAME pure function the pixels come from. A badge that disagrees with the visible render
+                // means the presented pixels were computed from DIFFERENT inputs than the current ones.
+                FeelToggle(title: "Lens decision overlay", isOn: $settings.lensDecisionOverlay,
+                           defaultValue: AppSettings.lensDecisionOverlayDefault, identifier: "dev-lens-decision-overlay")
+                devCaption("While viewing a destination lens on the Light Table, badges each face with its live verdict — e.g. \"L: member -> keep\", \"L: no-mem -> obscure\", \"L: id? -> obscure\" — plus the destination's consent-map status. On-screen only; the on-disk ledger is armed by the separate toggle below.")
+
+                // Lens decision LEDGER (build-1513) — the ON-DISK companion to the overlay. OFF by default:
+                // its records carry typed display names, and MYCLICK_DEVELOPER ships in Release (ADR-0047),
+                // so the writer must be armed deliberately. The file carries the ADR-0005 scratch posture
+                // (complete-protection + backup-excluded) so it never reaches iCloud.
+                FeelToggle(title: "Lens decision ledger", isOn: $settings.lensDecisionLedger,
+                           defaultValue: AppSettings.lensDecisionLedgerDefault, identifier: "dev-lens-decision-ledger")
+                devCaption("When ON, every lens resolve is appended to lens-decisions.jsonl in Application Support (opaque ids, typed names, keep/obscure verdicts) for a devicectl pull. OFF by default — no name ever reaches disk unless you arm it. The file is complete-protection + excluded from iCloud backup.")
 
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
@@ -353,19 +479,20 @@ struct SettingsView: View {
                 // the process over the Jetsam ceiling; the preview image keeps drawing and capture-time
                 // obscuring is untouched (every captured photo is still fully obscured). OFF restores the
                 // old every-burst-runs-detection behaviour — the A/B baseline. Applies live.
-                Toggle("Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst)
+                FeelToggle(title: "Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst,
+                           defaultValue: AppSettings.pauseDetectionDuringBurstDefault,
+                           identifier: "dev-pause-detection-during-burst")
                 devCaption("Skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured). Turn it off to A/B against the old behaviour.")
 
                 // Match threshold override (dev-only). Live value label + slider over the calibrated
-                // working band, plus a one-tap reset to the 0.40 default. Re-sourced by the camera on its
-                // next open (see ViewfinderModel.start), so there is no per-frame live wiring to do here.
+                // working band, plus a one-tap reset to the single canonical operating point
+                // (`Matcher.defaultThreshold`, 0.47 as of AF87 — the one number stills AND video both read).
+                // Re-sourced by the camera on its next open (see ViewfinderModel.start), so no per-frame
+                // live wiring is needed.
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Match threshold: \(settings.matchThresholdOverride, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.matchThresholdOverride, in: 0.20...0.70, step: 0.01)
-                    Button("Reset to default (0.40)") {
-                        settings.matchThresholdOverride = Matcher.defaultThreshold
-                    }
-                    .font(.footnote)
+                    resetButton(AppSettings.matchThresholdDevSeed) { settings.matchThresholdOverride = $0 }
                 }
                 devCaption("The recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open.")
 
@@ -376,10 +503,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Min face-in-tile: \(settings.minFaceRatioOverride, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.minFaceRatioOverride, in: 0.0...0.30, step: 0.01)
-                    Button("Reset to default (0.06)") {
-                        settings.minFaceRatioOverride = TiledFaceDetector.defaultMinFaceRatioInTile
-                    }
-                    .font(.footnote)
+                    resetButton(TiledFaceDetector.defaultMinFaceRatioInTile) { settings.minFaceRatioOverride = $0 }
                 }
                 devCaption("The smallest a detected face may be relative to its tile before the still path's tiled detector rejects it. Lower = recovers smaller frontal faces (and risks edge-crop false positives). Applies on next camera open.")
 
@@ -389,10 +513,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Recognition confidence: \(settings.captureThreshold, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.captureThreshold, in: 0.0...1.0, step: 0.01)
-                    Button("Reset to default (0.50)") {
-                        settings.captureThreshold = AppSettings.captureThresholdDefault
-                    }
-                    .font(.footnote)
+                    resetButton(AppSettings.captureThresholdDefault) { settings.captureThreshold = $0 }
                 }
                 devCaption("The quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling.")
 
@@ -409,8 +530,8 @@ struct SettingsView: View {
                     }
                 }
 
-                if let exportError {
-                    Text(exportError)
+                if let exportStatus {
+                    Text(exportStatus)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -446,6 +567,18 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 devCaption("A passive count/size line for the encrypted face-crop sidecars (ADR-0007). Reads the journal, decrypts nothing.")
+
+                // Outstanding SERVER purges for deleted people. This is the honest surface for a
+                // fail-open that used to be invisible: when `delete_person` failed, the person vanished
+                // from My Family while staying fully live on the server — still recognised by the camera —
+                // and NOTHING retried, in this launch or any later one. The retry now exists
+                // (`RosterAuthority.reconcilePendingPurges`, driven at launch / foreground / reconnect);
+                // this line is what makes a retry that keeps failing visible rather than an os_log entry
+                // nobody reads. Zero pending is the healthy resting state and says so.
+                Text(pendingPurgeReadout)
+                    .font(.footnote)
+                    .foregroundStyle(roster.unconfirmedPurgeCount == 0 ? .secondary : .primary)
+                devCaption("Deleted people whose server purge has not been confirmed. Retried on every launch, foreground and reconnect; the purge RPC is idempotent, so a retry is safe. Anything other than zero means those people may still be live on the server.")
 
                 }   // end if devToolsRevealed
             } header: {
@@ -489,9 +622,38 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
     }
 
+    /// A reset button whose LABEL IS DERIVED from the very value it assigns (AF73).
+    ///
+    /// The constant is named ONCE, at the call site, and feeds both the title and the action — so they cannot
+    /// disagree. The typed-literal version of this is what had the zoom gain's button announcing "Reset to
+    /// default (2.0)" while `defaultStreamZoomGain` had moved to 4.0: the label was typed, the constant moved,
+    /// and nothing connected them. On dev screens whose whole purpose is judging a value, a dial that misreports
+    /// itself is the worst possible failure. The three thresholds below were TRUTHFUL when this was written —
+    /// this is about making them unable to stop being truthful.
+    ///
+    /// (The `Feel` group's sliders get the same guarantee from `FeelSlider`, which additionally derives its
+    /// readout precision from the slider's own step.)
+    @ViewBuilder private func resetButton(_ value: Double, _ apply: @escaping (Double) -> Void) -> some View {
+        Button("Reset to default (\(value.formatted(.number.precision(.fractionLength(2)))))") { apply(value) }
+            .font(.footnote)
+    }
+
     /// The face-crop sidecar count/size line, e.g. "Face-crop sidecars: 20 crops, 96 KB on disk
     /// (encrypted)". Counts journal records and ciphertext bytes only — nothing is decrypted to render
     /// this. "none wired" appears only if a store was constructed without the sidecar integration.
+    /// The outstanding-server-purge line. States the healthy case explicitly ("none outstanding") rather
+    /// than rendering nothing, so an empty readout can never be confused with a missing one — the same
+    /// reason the export path refuses to report an export of nothing as success. Names the last failure
+    /// when there is one, because "3 pending" without a reason sends the reader back to the log.
+    private var pendingPurgeReadout: String {
+        let count = roster.unconfirmedPurgeCount
+        guard count > 0 else { return "Server purges: none outstanding" }
+        let line = "Server purges: \(count) deleted \(count == 1 ? "person" : "people") NOT yet confirmed purged"
+        guard let failure = roster.lastPurgeFailure else { return line }
+        let when = failure.at.formatted(date: .omitted, time: .shortened)
+        return "\(line) — last attempt \(when) failed: \(failure.reason)"
+    }
+
     private var sidecarReadout: String {
         guard let sidecars = rosterStore.sidecars else { return "Face-crop sidecars: none wired" }
         let (count, bytes) = sidecars.stats()
@@ -501,19 +663,46 @@ struct SettingsView: View {
 
     /// Encode the live roster as pretty-printed `[EnrolledPerson]` JSON — the EXACT shape the test bench
     /// decodes from `fixtures/roster.json` — and write it to a temp file for sharing. Writes nowhere
-    /// durable; fails loud into `exportError` rather than silently.
+    /// durable; fails loud into `exportStatus` rather than silently.
+    ///
+    /// REFUSES rather than exporting an empty or unreadable roster. This used to encode `rosterStore.all()`
+    /// unconditionally, so a store that was empty — or that had FAILED to decrypt and returned `[]` for
+    /// exactly that reason — produced a valid-looking `[]` file and a Share button: an export
+    /// indistinguishable from a successful one. Dropped into `fixtures/roster.json`, that empty file
+    /// silently zeroes every recognition measurement the bench makes, which is how a roster problem stays
+    /// invisible while corrupting the numbers downstream. An export of nothing is never reported as success.
     private func exportRoster() {
-        exportError = nil
+        exportStatus = nil
+        // 1. A roster that EXISTS but could not be decrypted also reports `all() == []`. Never let that
+        //    masquerade as "nobody is enrolled" — the original bytes are preserved aside by the store.
+        if let failure = rosterStore.loadFailure {
+            exportURL = nil
+            exportStatus = "Export refused: this device HAS a roster but it could not be decrypted, so there is nothing truthful to export. Nothing was written. (\(failure.localizedDescription))"
+            return
+        }
+        let people = rosterStore.all()
+        // 2. A genuinely empty roster is not an error, but exporting it IS a trap: a 0-person
+        //    fixtures/roster.json recognises nobody, so every bench verdict silently reads as a miss.
+        //    Refuse, and name which of the two empties this is.
+        guard !people.isEmpty else {
+            exportURL = nil
+            exportStatus = "Export refused: no one is enrolled on this device, so this would write an EMPTY roster (0 people). In the bench that silently zeroes every recognition result. Nothing was written."
+            return
+        }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(rosterStore.all())
+            let data = try encoder.encode(people)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("roster.json")
             try data.write(to: url, options: .atomic)
             exportURL = url
+            // Report who actually went in: the cheapest possible check that this is the roster you meant
+            // to export, BEFORE it becomes the bench's ground truth.
+            let names = people.map(\.name).joined(separator: ", ")
+            exportStatus = "Exported \(people.count) \(people.count == 1 ? "person" : "people"): \(names)."
         } catch {
             exportURL = nil
-            exportError = "Export failed: \(error.localizedDescription)"
+            exportStatus = "Export failed: \(error.localizedDescription)"
         }
     }
 

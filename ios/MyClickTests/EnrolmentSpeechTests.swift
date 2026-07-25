@@ -17,20 +17,20 @@ final class EnrolmentSpeechTests: XCTestCase {
     func test_resolve_countdownBeatsEverything() {
         // A running countdown owns the screen before the harvest arms — it beats a lost lock and a nudge.
         let p = EnrolmentPrompt.resolve(countdown: 3, subjectLockLost: true, name: "Mia",
-                                        nudge: "Turn your head left")
+                                        nudge: "Slowly turn your head to the left")
         XCTAssertEqual(p, .countdown(3))
     }
 
     func test_resolve_lockLostBeatsNudge() {
         let p = EnrolmentPrompt.resolve(countdown: nil, subjectLockLost: true, name: "Mia",
-                                        nudge: "Turn your head left")
+                                        nudge: "Slowly turn your head to the left")
         XCTAssertEqual(p, .findSubject(name: "Mia"))
     }
 
     func test_resolve_nudgeWhenPresent() {
         let p = EnrolmentPrompt.resolve(countdown: nil, subjectLockLost: false, name: "Mia",
-                                        nudge: "Tip your head up")
-        XCTAssertEqual(p, .pose(onScreen: "Tip your head up"))
+                                        nudge: "Slowly tip your head up")
+        XCTAssertEqual(p, .pose(onScreen: "Slowly tip your head up"))
     }
 
     func test_resolve_silentWhenNothing() {
@@ -58,13 +58,14 @@ final class EnrolmentSpeechTests: XCTestCase {
     }
 
     func test_phrasingMapSoftensTerseDirections() {
-        // The spoken form adds the gentle words the ear expects ("to the") that read as clutter on screen.
-        XCTAssertEqual(EnrolmentPrompt.spokenPose(for: "Turn your head left"),
-                       "Turn your head to the left.")
-        XCTAssertEqual(EnrolmentPrompt.spokenPose(for: "Turn your head right"),
-                       "Turn your head to the right.")
-        XCTAssertEqual(EnrolmentPrompt.spokenPose(for: "Turn left and tip your chin up"),
-                       "Turn to the left and tip your chin up.")
+        // The spoken form adds the gentle words the ear expects ("to the") that read as clutter on screen, and
+        // leads with "Slowly" to match the on-screen nudge (AF26).
+        XCTAssertEqual(EnrolmentPrompt.spokenPose(for: "Slowly turn your head to the left"),
+                       "Slowly turn your head to the left.")
+        XCTAssertEqual(EnrolmentPrompt.spokenPose(for: "Slowly turn your head to the right"),
+                       "Slowly turn your head to the right.")
+        XCTAssertEqual(EnrolmentPrompt.spokenPose(for: "Slowly turn left and tip your chin up"),
+                       "Slowly turn to the left and tip your chin up.")
     }
 
     func test_unknownNudgeFallsThroughUnchanged() {
@@ -73,8 +74,8 @@ final class EnrolmentSpeechTests: XCTestCase {
     }
 
     func test_poseSpokenPhrase() {
-        XCTAssertEqual(EnrolmentPrompt.pose(onScreen: "Tip your head down").spokenPhrase,
-                       "Tip your head down.")
+        XCTAssertEqual(EnrolmentPrompt.pose(onScreen: "Slowly tip your head down").spokenPhrase,
+                       "Slowly tip your head down.")
     }
 
     // MARK: - Countdown phrasing
@@ -103,24 +104,24 @@ final class EnrolmentSpeechTests: XCTestCase {
 
     func test_gate_speaksFirstPrompt() {
         var gate = SpeechGate()
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head left")),
-                       .speak("Turn your head to the left."))
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly turn your head to the left")),
+                       .speak("Slowly turn your head to the left."))
     }
 
     func test_gate_doesNotRepeatSamePrompt() {
         var gate = SpeechGate()
-        _ = gate.advance(.pose(onScreen: "Turn your head left"))
+        _ = gate.advance(.pose(onScreen: "Slowly turn your head to the left"))
         // The SAME pose held across frames must NOT re-speak — this is the no-per-frame-babble guarantee.
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head left")), .stay)
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head left")), .stay)
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly turn your head to the left")), .stay)
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly turn your head to the left")), .stay)
     }
 
     func test_gate_speaksOnChange_replacingPrior() {
         var gate = SpeechGate()
-        _ = gate.advance(.pose(onScreen: "Turn your head left"))
+        _ = gate.advance(.pose(onScreen: "Slowly turn your head to the left"))
         // A NEW pose re-speaks (the coordinator cancels/replaces the prior utterance).
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Tip your head up")),
-                       .speak("Tip your head up."))
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly tip your head up")),
+                       .speak("Slowly tip your head up."))
     }
 
     func test_gate_countdownTicksEachSpeak() {
@@ -134,24 +135,24 @@ final class EnrolmentSpeechTests: XCTestCase {
 
     func test_gate_silenceResetsMemory_soRepeatSpeaksAfresh() {
         var gate = SpeechGate()
-        _ = gate.advance(.pose(onScreen: "Turn your head left"))
+        _ = gate.advance(.pose(onScreen: "Slowly turn your head to the left"))
         // A quiet gap clears the memory...
         XCTAssertEqual(gate.advance(.silent), .stay)
         XCTAssertNil(gate.lastSpoken)
         // ...so the SAME phrase after the gap speaks again rather than being suppressed as a duplicate.
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head left")),
-                       .speak("Turn your head to the left."))
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly turn your head to the left")),
+                       .speak("Slowly turn your head to the left."))
     }
 
     func test_gate_lockLostThenSamePose_reSpeaks() {
         // Realistic sweep: a pose, then the lock is lost (find-subject speaks), then the SAME pose returns —
         // it must re-speak because the find-subject line interrupted it.
         var gate = SpeechGate()
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head right")),
-                       .speak("Turn your head to the right."))
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly turn your head to the right")),
+                       .speak("Slowly turn your head to the right."))
         XCTAssertEqual(gate.advance(.findSubject(name: "Mia")), .speak("Find Mia again."))
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head right")),
-                       .speak("Turn your head to the right."))
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly turn your head to the right")),
+                       .speak("Slowly turn your head to the right."))
     }
 
     func test_gate_findSubject_nameChangeReSpeaks() {
@@ -165,12 +166,12 @@ final class EnrolmentSpeechTests: XCTestCase {
 
     func test_gate_resetForgetsLastSpoken() {
         var gate = SpeechGate()
-        _ = gate.advance(.pose(onScreen: "Turn your head left"))
+        _ = gate.advance(.pose(onScreen: "Slowly turn your head to the left"))
         gate.reset()
         XCTAssertNil(gate.lastSpoken)
         // After reset the first prompt speaks again even if it matches the last one from before.
-        XCTAssertEqual(gate.advance(.pose(onScreen: "Turn your head left")),
-                       .speak("Turn your head to the left."))
+        XCTAssertEqual(gate.advance(.pose(onScreen: "Slowly turn your head to the left")),
+                       .speak("Slowly turn your head to the left."))
     }
 
     // MARK: - Directed director (item C): announce each active target once on advance

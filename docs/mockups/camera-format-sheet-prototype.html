@@ -1,0 +1,1140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PROTOTYPE — Camera Format sheet</title>
+  <style>
+    :root {
+      --ink: #f2f3f5;
+      --muted: rgba(242, 243, 245, 0.58);
+      --faint: rgba(242, 243, 245, 0.32);
+      --page: #0b0d12;
+      --phone: #101318;
+      --bezel: #050607;
+      --glass: rgba(14, 16, 20, 0.78);
+      --glass-stroke: rgba(255, 255, 255, 0.12);
+      --chip: rgba(255, 255, 255, 0.10);
+      --chip-on: #f5f5f7;
+      --chip-on-ink: #111318;
+      --accent: #8eb6d9;
+      --rec: #e85d5d;
+      --mask: rgba(0, 0, 0, 0.55);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      color: var(--ink);
+      font-family: "Avenir Next", "SF Pro Text", "Segoe UI", sans-serif;
+      background:
+        radial-gradient(1000px 520px at 18% -8%, #1a2838 0%, transparent 55%),
+        radial-gradient(800px 480px at 92% 8%, #241820 0%, transparent 50%),
+        var(--page);
+    }
+    .page {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 28px 20px 100px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 26px;
+      letter-spacing: -0.03em;
+      font-weight: 650;
+    }
+    .lede {
+      margin: 0 0 16px;
+      max-width: 68ch;
+      color: var(--muted);
+      font-size: 14.5px;
+      line-height: 1.45;
+    }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-bottom: 20px;
+      font-size: 12px;
+      color: var(--faint);
+    }
+    .meta b { color: var(--muted); font-weight: 600; }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(280px, 340px) 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+
+    .controls {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .panel {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 14px;
+      padding: 14px;
+    }
+    .panel h2 {
+      margin: 0 0 10px;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--faint);
+      font-weight: 650;
+    }
+    .seg {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .seg button {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 7px 12px;
+      font: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .seg button.on {
+      background: var(--chip-on);
+      color: var(--chip-on-ink);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .state {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--muted);
+      white-space: pre-wrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .state strong { color: var(--ink); font-weight: 600; }
+
+    .phone-wrap { display: flex; justify-content: center; }
+    .phone {
+      width: min(100%, 340px);
+      aspect-ratio: 9 / 19.2;
+      background: var(--bezel);
+      border-radius: 42px;
+      padding: 12px;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+      position: relative;
+    }
+    .screen {
+      height: 100%;
+      border-radius: 32px;
+      overflow: hidden;
+      background: var(--phone);
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .island {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 96px;
+      height: 28px;
+      background: #000;
+      border-radius: 20px;
+      z-index: 5;
+    }
+
+    /* Viewfinder */
+    .vf {
+      flex: 1;
+      position: relative;
+      background:
+        linear-gradient(160deg, #2a3544 0%, #151a22 45%, #0e1218 100%);
+      overflow: hidden;
+    }
+    .scene {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 70% 45% at 50% 38%, rgba(180, 200, 220, 0.18), transparent 60%),
+        repeating-linear-gradient(
+          90deg,
+          transparent 0 18px,
+          rgba(255, 255, 255, 0.015) 18px 19px
+        ),
+        linear-gradient(180deg, #243041 0%, #121820 100%);
+    }
+    .scene::after {
+      content: "";
+      position: absolute;
+      left: 18%;
+      top: 28%;
+      width: 64%;
+      height: 38%;
+      border-radius: 8px;
+      background: linear-gradient(135deg, rgba(140, 170, 200, 0.35), rgba(60, 80, 100, 0.2));
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .mask-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      background: var(--mask);
+      pointer-events: none;
+      transition: height 180ms ease, width 180ms ease, left 180ms ease, right 180ms ease;
+      z-index: 2;
+    }
+    .mask-bar.top { top: 0; }
+    .mask-bar.bottom { bottom: 0; }
+    .mask-bar.side {
+      top: 0;
+      bottom: 0;
+      width: 0;
+      background: var(--mask);
+    }
+    .mask-bar.left { left: 0; }
+    .mask-bar.right { right: 0; left: auto; }
+    .aspect-frame {
+      position: absolute;
+      z-index: 3;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      pointer-events: none;
+      transition: inset 180ms ease;
+    }
+    .pull {
+      position: absolute;
+      top: 48px;
+      left: 14px;
+      z-index: 4;
+      background: var(--glass);
+      border: 1px solid var(--glass-stroke);
+      border-radius: 999px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      backdrop-filter: blur(16px);
+    }
+    .rec-hud {
+      position: absolute;
+      top: 48px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 4;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      background: var(--glass);
+      border: 1px solid var(--glass-stroke);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      backdrop-filter: blur(16px);
+    }
+    .rec-hud.show { display: flex; }
+    .rec-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--rec);
+      box-shadow: 0 0 0 0 rgba(232, 93, 93, 0.5);
+      animation: pulse 1.2s ease infinite;
+    }
+    @keyframes pulse {
+      50% { box-shadow: 0 0 0 6px rgba(232, 93, 93, 0); }
+    }
+
+    /* Bottom chrome */
+    .bottom {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 6;
+      padding: 0 16px 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.45) 40%);
+      pointer-events: none;
+    }
+    .bottom > * { pointer-events: auto; }
+
+    .pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.86);
+      border: 1px solid var(--glass-stroke);
+      border-radius: 28px;
+      padding: 8px 10px;
+      backdrop-filter: blur(20px);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+    }
+    .l1 {
+      appearance: none;
+      border: none;
+      background: none;
+      color: inherit;
+      padding: 0;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      min-width: 44px;
+    }
+    .l1 .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      font-size: 14px;
+    }
+    .l1.open .glyph,
+    .l1.active .glyph {
+      background: #fff;
+      color: #111;
+      border-color: transparent;
+    }
+    .l1.format .glyph {
+      color: #fff;
+    }
+    .l1.format .glyph svg {
+      width: 18px;
+      height: 18px;
+      display: block;
+    }
+    .l1.format.open .glyph {
+      color: #111;
+    }
+    .l1.locked {
+      opacity: 0.38;
+      cursor: not-allowed;
+    }
+    .icon-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 6px;
+    }
+    .icon-opt {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--ink);
+      border-radius: 12px;
+      padding: 8px 10px;
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      gap: 10px;
+      align-items: center;
+      text-align: left;
+      cursor: pointer;
+      font: inherit;
+    }
+    .icon-opt.on {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+    .icon-opt .preview {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+    }
+    .icon-opt .preview svg {
+      width: 18px;
+      height: 18px;
+    }
+    .icon-opt .copy .name {
+      font-size: 12.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .icon-opt .copy .sf {
+      font-size: 11px;
+      color: var(--faint);
+      margin-top: 2px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .icon-opt .copy .why {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 3px;
+      line-height: 1.3;
+    }
+    .collapse {
+      width: 28px;
+      height: 36px;
+      border-radius: 14px;
+      background: transparent;
+      border: none;
+      color: var(--faint);
+      font-size: 16px;
+    }
+
+    .shutter-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 36px;
+      width: 100%;
+      padding-bottom: 4px;
+    }
+    .flip, .bal {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .bal { visibility: hidden; }
+    .shutter {
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.85);
+      background: transparent;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .shutter-inner {
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      background: #fff;
+      transition: border-radius 120ms ease, background 120ms ease;
+    }
+    .shutter.video .shutter-inner { background: var(--rec); }
+    .shutter.recording .shutter-inner {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      background: var(--rec);
+    }
+    .shutter.live .shutter-inner {
+      background: conic-gradient(from 210deg, #fff, #cde, #fff);
+    }
+
+    /* Format sheet — stacked above pill inside phone */
+    .format-sheet {
+      display: none;
+      width: min(100%, 300px);
+      background: rgba(0, 0, 0, 0.90);
+      border: 1px solid var(--glass-stroke);
+      border-radius: 22px;
+      padding: 12px 12px 10px;
+      backdrop-filter: blur(22px);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+    }
+    .format-sheet.open { display: block; }
+    .format-sheet.locked-ui { opacity: 0.55; }
+    .sheet-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding: 0 4px;
+    }
+    .sheet-head .title {
+      font-size: 13px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .sheet-head .hint {
+      font-size: 11px;
+      color: var(--faint);
+    }
+    .row-label {
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--faint);
+      margin: 0 0 7px 4px;
+    }
+    .row-block + .row-block { margin-top: 12px; }
+
+    /* Variant A — segmented aspect + stacked quality */
+    .aspect-seg {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .aspect-seg button,
+    .quality-list button {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--ink);
+      border-radius: 12px;
+      padding: 10px 8px;
+      font: inherit;
+      cursor: pointer;
+    }
+    .aspect-seg button {
+      font-size: 13px;
+      font-weight: 650;
+    }
+    .aspect-seg button.on,
+    .quality-list button.on {
+      background: var(--chip-on);
+      color: var(--chip-on-ink);
+      border-color: transparent;
+    }
+    .quality-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .quality-list button {
+      text-align: left;
+      padding: 10px 12px;
+      font-size: 13px;
+      font-weight: 550;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .quality-list button .tech {
+      color: inherit;
+      opacity: 0.72;
+      font-weight: 500;
+      font-size: 12px;
+    }
+    .quality-list button.on .tech { opacity: 0.55; }
+
+    /* Variant B — two chip clouds */
+    .chip-cloud {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip-cloud button {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 8px 12px;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+    .chip-cloud button.on {
+      background: var(--chip-on);
+      color: var(--chip-on-ink);
+      border-color: transparent;
+      font-weight: 650;
+    }
+
+    /* Variant C — current value summary + expand */
+    .summary-card {
+      display: grid;
+      gap: 8px;
+    }
+    .summary-card .line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .summary-card .k {
+      font-size: 11px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--faint);
+      font-weight: 650;
+    }
+    .summary-card .v {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .chooser {
+      display: none;
+      margin-top: 8px;
+    }
+    .chooser.open { display: block; }
+
+    .lock-note {
+      display: none;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(232, 93, 93, 0.12);
+      border: 1px solid rgba(232, 93, 93, 0.28);
+      color: #f0c0c0;
+      font-size: 11.5px;
+      line-height: 1.35;
+    }
+    .lock-note.show { display: block; }
+
+    .variant-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      z-index: 50;
+      display: flex;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 999px;
+      background: rgba(10, 12, 16, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(16px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    }
+    .variant-bar button {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 8px 12px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .variant-bar button.on {
+      background: #fff;
+      color: #111;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>Camera Format sheet</h1>
+    <p class="lede">
+      Throwaway prototype for the Format control: L1 <b>icon</b> chip → sheet titled Format (Aspect + Quality).
+      Pick an L1 glyph on the left. Viewfinder shows full sensor with masks; file would crop.
+      While recording, Format is locked.
+    </p>
+    <div class="meta">
+      <span><b>Placement</b> C — Format L1</span>
+      <span><b>L1 chrome</b> icon-only (toolbar default)</span>
+      <span><b>Sheet title</b> Format</span>
+      <span><b>Aspect</b> per-mode · VF mask · file crop</span>
+    </div>
+
+    <div class="layout">
+      <div class="controls">
+        <div class="panel">
+          <h2>Capture mode</h2>
+          <div class="seg" id="modeSeg">
+            <button type="button" data-mode="photo" class="on">Photo</button>
+            <button type="button" data-mode="video">Video</button>
+            <button type="button" data-mode="live">Live</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Recording (Video)</h2>
+          <div class="seg">
+            <button type="button" id="recToggle">Start recording</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Live state</h2>
+          <div class="state" id="stateOut"></div>
+        </div>
+        <div class="panel">
+          <h2>L1 icon options</h2>
+          <div class="icon-grid" id="iconOpts"></div>
+        </div>
+        <div class="panel">
+          <h2>Sheet variants</h2>
+          <p class="state" style="margin:0">
+            A — segmented aspect + stacked quality (closest to locked copy).<br>
+            B — pill clouds for both rows.<br>
+            C — summary lines that expand choosers.
+          </p>
+        </div>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen">
+            <div class="island"></div>
+            <div class="vf">
+              <div class="scene"></div>
+              <div class="mask-bar top" id="maskTop"></div>
+              <div class="mask-bar bottom" id="maskBottom"></div>
+              <div class="mask-bar side left" id="maskLeft"></div>
+              <div class="mask-bar side right" id="maskRight"></div>
+              <div class="aspect-frame" id="aspectFrame"></div>
+              <div class="pull">1× · 0.0</div>
+              <div class="rec-hud" id="recHud"><span class="rec-dot"></span><span>00:12 · 1080p</span></div>
+            </div>
+
+            <div class="bottom">
+              <div class="format-sheet" id="formatSheet">
+                <div class="sheet-head">
+                  <div class="title">Format</div>
+                  <div class="hint" id="sheetHint">Photo</div>
+                </div>
+
+                <!-- Variant A -->
+                <div class="variant-body" data-variant="a">
+                  <div class="row-block">
+                    <div class="row-label">Aspect</div>
+                    <div class="aspect-seg" id="aspectA"></div>
+                  </div>
+                  <div class="row-block">
+                    <div class="row-label">Quality</div>
+                    <div class="quality-list" id="qualityA"></div>
+                  </div>
+                </div>
+
+                <!-- Variant B -->
+                <div class="variant-body" data-variant="b" hidden>
+                  <div class="row-block">
+                    <div class="row-label">Aspect</div>
+                    <div class="chip-cloud" id="aspectB"></div>
+                  </div>
+                  <div class="row-block">
+                    <div class="row-label">Quality</div>
+                    <div class="chip-cloud" id="qualityB"></div>
+                  </div>
+                </div>
+
+                <!-- Variant C -->
+                <div class="variant-body" data-variant="c" hidden>
+                  <div class="summary-card">
+                    <button type="button" class="line" id="sumAspect">
+                      <span class="k">Aspect</span>
+                      <span class="v" id="sumAspectVal">4:3</span>
+                    </button>
+                    <div class="chooser" id="chooserAspect">
+                      <div class="aspect-seg" id="aspectC"></div>
+                    </div>
+                    <button type="button" class="line" id="sumQuality">
+                      <span class="k">Quality</span>
+                      <span class="v" id="sumQualityVal">Standard</span>
+                    </button>
+                    <div class="chooser" id="chooserQuality">
+                      <div class="quality-list" id="qualityC"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="lock-note" id="lockNote">Recording — Format is locked until you stop.</div>
+              </div>
+
+              <div class="pill" id="pill">
+                <button type="button" class="l1" title="Misc" aria-label="Misc">
+                  <span class="glyph">···</span>
+                </button>
+                <button type="button" class="l1 format" id="formatChip" aria-label="Format">
+                  <span class="glyph" id="formatGlyph"></span>
+                </button>
+                <button type="button" class="l1 active" id="modeChip" title="Capture mode">
+                  <span class="glyph" id="modeGlyph">●</span>
+                </button>
+                <button type="button" class="collapse" aria-label="Collapse">ˇ</button>
+              </div>
+
+              <div class="shutter-row">
+                <div class="flip"></div>
+                <button type="button" class="shutter photo" id="shutter" aria-label="Shutter">
+                  <span class="shutter-inner"></span>
+                </button>
+                <div class="bal"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="variant-bar" role="tablist" aria-label="Sheet variants">
+    <button type="button" data-variant="a" class="on">A · Stacked</button>
+    <button type="button" data-variant="b">B · Clouds</button>
+    <button type="button" data-variant="c">C · Summary</button>
+  </div>
+
+  <script>
+    const ASPECTS = ["4:3", "16:9", "1:1"];
+    const PHOTO_Q = [
+      { id: "standard", label: "Standard", tech: "smaller files" },
+      { id: "high", label: "High", tech: "full detail" },
+    ];
+    // Demo of bracket B when MP differs (Pro-like):
+    const PHOTO_Q_PRO = [
+      { id: "standard", label: "Standard", tech: "12 MP" },
+      { id: "high", label: "High", tech: "48 MP" },
+    ];
+    const VIDEO_Q = [
+      { id: "good", label: "Good", tech: "1080p30" },
+      { id: "better", label: "Better", tech: "1080p60" },
+      { id: "best", label: "Best", tech: "4K30" },
+    ];
+
+    // SVG stand-ins for SF Symbols (stroke icons, 18×18 viewBox-ish via 24).
+    const ICONS = [
+      {
+        id: "aspectratio",
+        name: "Aspect ratio",
+        sf: "aspectratio",
+        why: "Apple’s literal aspect glyph — strongest for framing; quality is implied by the sheet.",
+        svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M8 6V4.5M16 6V4.5M8 19.5V18M16 19.5V18"/></svg>`,
+      },
+      {
+        id: "aspectratio.fill",
+        name: "Aspect ratio (fill)",
+        sf: "aspectratio.fill",
+        why: "Same idea, heavier — reads clearer at 18pt on glass chips.",
+        svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7zm3-1.5V4h1.5v1.5H8zm5 0V4H15v1.5h-2zM8 20v-1.5h1.5V20H8zm5 0v-1.5H15V20h-2z"/></svg>`,
+      },
+      {
+        id: "crop",
+        name: "Crop",
+        sf: "crop",
+        why: "Familiar “frame the shot” metaphor; less precise than aspectratio.",
+        svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v15h15"/><path d="M3 6h15v15"/></svg>`,
+      },
+      {
+        id: "rectangle.ratio",
+        name: "Ratio rectangle",
+        sf: "rectangle.ratio.3.to.4",
+        why: "Modern iOS aspect control look — still aspect-first, not quality.",
+        svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="6" y="3.5" width="12" height="17" rx="2"/><path d="M9 8h6M9 12h6M9 16h4" opacity="0.45"/></svg>`,
+      },
+      {
+        id: "square.resize",
+        name: "Resize",
+        sf: "square.resize",
+        why: "Suggests changing the output box — okay for Format, a bit abstract.",
+        svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="10" height="10" rx="1.5"/><path d="M14 10h6v10H10v-6"/><path d="M17 14v3h3"/></svg>`,
+      },
+      {
+        id: "slider",
+        name: "Sliders",
+        sf: "slider.horizontal.3",
+        why: "Reads as “settings / quality” — weak on aspect; easy to confuse with real Settings.",
+        svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor"/><circle cx="14" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="17" r="2" fill="currentColor"/></svg>`,
+      },
+      {
+        id: "nested.frames",
+        name: "Nested frames (custom)",
+        sf: "custom",
+        why: "4:3 + 16:9 + square stacked — teaches Format without words; not a stock SF Symbol.",
+        svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="1.5"/><rect x="5" y="8" width="14" height="8" rx="1" opacity="0.85"/><rect x="8" y="7" width="8" height="10" rx="1" opacity="0.55"/></svg>`,
+      },
+    ];
+
+    const state = {
+      mode: "photo", // photo | video | live
+      recording: false,
+      sheetOpen: false,
+      variant: "b",
+      icon: "slider",
+      aspect: { photo: "4:3", video: "16:9", live: "4:3" },
+      quality: { photo: "standard", video: "good", live: "standard" },
+      photoBrackets: "fallback", // fallback | pro
+      expand: { aspect: false, quality: false },
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function qualityOptions() {
+      if (state.mode === "video") return VIDEO_Q;
+      return state.photoBrackets === "pro" ? PHOTO_Q_PRO : PHOTO_Q;
+    }
+
+    function aspectKey() {
+      return state.mode === "live" ? "photo" : state.mode;
+    }
+
+    function qualityKey() {
+      return state.mode === "live" ? "photo" : state.mode;
+    }
+
+    function currentAspect() {
+      return state.aspect[aspectKey()];
+    }
+
+    function currentQuality() {
+      return state.quality[qualityKey()];
+    }
+
+    function formatLocked() {
+      return state.mode === "video" && state.recording;
+    }
+
+    function qLabel(opt) {
+      return `${opt.label} (${opt.tech})`;
+    }
+
+    function renderAspectButtons(host, style) {
+      host.innerHTML = "";
+      ASPECTS.forEach((a) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = a;
+        if (a === currentAspect()) b.classList.add("on");
+        b.addEventListener("click", () => {
+          if (formatLocked()) return;
+          state.aspect[aspectKey()] = a;
+          if (state.mode === "live") state.aspect.photo = a;
+          render();
+        });
+        host.appendChild(b);
+      });
+    }
+
+    function renderQualityButtons(host, style) {
+      host.innerHTML = "";
+      const opts = qualityOptions();
+      const cur = currentQuality();
+      opts.forEach((opt) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        if (style === "cloud") {
+          b.textContent = qLabel(opt);
+        } else {
+          b.innerHTML = `<span>${opt.label}</span><span class="tech">${opt.tech}</span>`;
+        }
+        if (opt.id === cur) b.classList.add("on");
+        b.addEventListener("click", () => {
+          if (formatLocked()) return;
+          state.quality[qualityKey()] = opt.id;
+          if (state.mode === "live") state.quality.photo = opt.id;
+          state.expand.quality = false;
+          render();
+        });
+        host.appendChild(b);
+      });
+    }
+
+    function updateMasks() {
+      const a = currentAspect();
+      const top = $("maskTop");
+      const bottom = $("maskBottom");
+      const left = $("maskLeft");
+      const right = $("maskRight");
+      const frame = $("aspectFrame");
+
+      // Sensor is 4:3 portrait-ish in this phone mock (taller than wide).
+      // Masks dim outside the chosen capture frame.
+      top.style.height = "0";
+      bottom.style.height = "0";
+      left.style.width = "0";
+      right.style.width = "0";
+
+      let inset = { top: "12%", bottom: "18%", left: "0%", right: "0%" };
+
+      if (a === "4:3") {
+        // Nearly full useful preview; slight letterbox to imply sensor frame
+        inset = { top: "10%", bottom: "16%", left: "0%", right: "0%" };
+        top.style.height = inset.top;
+        bottom.style.height = inset.bottom;
+      } else if (a === "16:9") {
+        // Wider frame → thicker top/bottom masks (true letterbox in VF)
+        inset = { top: "18%", bottom: "24%", left: "0%", right: "0%" };
+        top.style.height = inset.top;
+        bottom.style.height = inset.bottom;
+      } else if (a === "1:1") {
+        // Square → side masks (pillarbox)
+        inset = { top: "14%", bottom: "20%", left: "10%", right: "10%" };
+        top.style.height = inset.top;
+        bottom.style.height = inset.bottom;
+        left.style.width = inset.left;
+        right.style.width = inset.right;
+      }
+
+      frame.style.top = inset.top;
+      frame.style.bottom = inset.bottom;
+      frame.style.left = inset.left;
+      frame.style.right = inset.right;
+    }
+
+    function currentIcon() {
+      return ICONS.find((i) => i.id === state.icon) || ICONS[0];
+    }
+
+    function renderIconPicker() {
+      const host = $("iconOpts");
+      host.innerHTML = "";
+      ICONS.forEach((icon) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "icon-opt" + (icon.id === state.icon ? " on" : "");
+        b.innerHTML =
+          `<span class="preview">${icon.svg}</span>` +
+          `<span class="copy"><div class="name">${icon.name}</div>` +
+          `<div class="sf">${icon.sf}</div>` +
+          `<div class="why">${icon.why}</div></span>`;
+        b.addEventListener("click", () => {
+          state.icon = icon.id;
+          const url = new URL(location.href);
+          url.searchParams.set("icon", state.icon);
+          history.replaceState(null, "", url);
+          render();
+        });
+        host.appendChild(b);
+      });
+    }
+
+    function render() {
+      renderIconPicker();
+      $("formatGlyph").innerHTML = currentIcon().svg;
+
+      // Mode chrome
+      document.querySelectorAll("#modeSeg button").forEach((b) => {
+        b.classList.toggle("on", b.dataset.mode === state.mode);
+      });
+      const shutter = $("shutter");
+      shutter.className = "shutter " + state.mode + (state.recording ? " recording" : "");
+      $("modeGlyph").textContent =
+        state.mode === "photo" ? "●" : state.mode === "video" ? "▶" : "◉";
+
+      $("recHud").classList.toggle("show", state.recording);
+      $("recToggle").textContent = state.recording ? "Stop recording" : "Start recording";
+      $("recToggle").disabled = state.mode !== "video";
+      $("recToggle").style.opacity = state.mode === "video" ? "1" : "0.4";
+
+      const locked = formatLocked();
+      $("formatChip").classList.toggle("open", state.sheetOpen);
+      $("formatChip").classList.toggle("locked", locked && !state.sheetOpen);
+      $("formatSheet").classList.toggle("open", state.sheetOpen);
+      $("formatSheet").classList.toggle("locked-ui", locked);
+      $("lockNote").classList.toggle("show", locked);
+
+      const modeLabel =
+        state.mode === "photo" ? "Photo" : state.mode === "video" ? "Video" : "Live Photo";
+      $("sheetHint").textContent = locked ? modeLabel + " · locked" : modeLabel;
+
+      // Variants
+      document.querySelectorAll(".variant-body").forEach((el) => {
+        el.hidden = el.dataset.variant !== state.variant;
+      });
+      document.querySelectorAll(".variant-bar button").forEach((b) => {
+        b.classList.toggle("on", b.dataset.variant === state.variant);
+      });
+
+      renderAspectButtons($("aspectA"));
+      renderAspectButtons($("aspectB"));
+      renderAspectButtons($("aspectC"));
+      renderQualityButtons($("qualityA"), "list");
+      renderQualityButtons($("qualityB"), "cloud");
+      renderQualityButtons($("qualityC"), "list");
+
+      const qOpt = qualityOptions().find((o) => o.id === currentQuality());
+      $("sumAspectVal").textContent = currentAspect();
+      $("sumQualityVal").textContent = qOpt ? qLabel(qOpt) : "—";
+      $("chooserAspect").classList.toggle("open", state.expand.aspect);
+      $("chooserQuality").classList.toggle("open", state.expand.quality);
+
+      updateMasks();
+
+      $("stateOut").innerHTML =
+        `<strong>mode</strong>  ${state.mode}` +
+        `\n<strong>recording</strong>  ${state.recording}` +
+        `\n<strong>sheet</strong>  ${state.sheetOpen ? "open" : "closed"}` +
+        `\n<strong>variant</strong>  ${state.variant}` +
+        `\n<strong>l1 icon</strong>  ${currentIcon().sf}` +
+        `\n<strong>aspect.photo</strong>  ${state.aspect.photo}` +
+        `\n<strong>aspect.video</strong>  ${state.aspect.video}` +
+        `\n<strong>quality.photo</strong>  ${state.quality.photo}` +
+        `\n<strong>quality.video</strong>  ${state.quality.video}` +
+        `\n<strong>photo brackets</strong>  ${state.photoBrackets}` +
+        `\n<strong>format locked</strong>  ${locked}`;
+    }
+
+    document.querySelectorAll("#modeSeg button").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.mode = b.dataset.mode;
+        if (state.mode !== "video") state.recording = false;
+        state.expand = { aspect: false, quality: false };
+        render();
+      });
+    });
+
+    $("recToggle").addEventListener("click", () => {
+      if (state.mode !== "video") return;
+      state.recording = !state.recording;
+      if (state.recording) {
+        // Keep sheet visible if open, but interactions no-op / show lock
+      } else {
+        // unlocked
+      }
+      render();
+    });
+
+    $("formatChip").addEventListener("click", () => {
+      // Opening while recording is allowed to show the lock message,
+      // but values cannot change.
+      state.sheetOpen = !state.sheetOpen;
+      state.expand = { aspect: false, quality: false };
+      render();
+    });
+
+    $("sumAspect").addEventListener("click", () => {
+      if (formatLocked()) return;
+      state.expand.aspect = !state.expand.aspect;
+      state.expand.quality = false;
+      render();
+    });
+    $("sumQuality").addEventListener("click", () => {
+      if (formatLocked()) return;
+      state.expand.quality = !state.expand.quality;
+      state.expand.aspect = false;
+      render();
+    });
+
+    document.querySelectorAll(".variant-bar button").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.variant = b.dataset.variant;
+        state.expand = { aspect: false, quality: false };
+        const url = new URL(location.href);
+        url.searchParams.set("variant", state.variant);
+        history.replaceState(null, "", url);
+        render();
+      });
+    });
+
+    // Optional: toggle Pro brackets with keyboard "p"
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "p" || e.key === "P") {
+        state.photoBrackets = state.photoBrackets === "pro" ? "fallback" : "pro";
+        render();
+      }
+      if (e.key === "Escape" && state.sheetOpen) {
+        state.sheetOpen = false;
+        render();
+      }
+    });
+
+    const params = new URLSearchParams(location.search);
+    const initialVariant = params.get("variant");
+    if (initialVariant && ["a", "b", "c"].includes(initialVariant)) state.variant = initialVariant;
+    const initialIcon = params.get("icon");
+    if (initialIcon && ICONS.some((i) => i.id === initialIcon)) state.icon = initialIcon;
+
+    render();
+  </script>
+</body>
+</html>

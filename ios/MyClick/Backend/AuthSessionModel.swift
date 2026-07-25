@@ -37,6 +37,28 @@ final class AuthSessionModel: ObservableObject {
     /// sign-out so it can never bleed across accounts.
     @Published private(set) var provisioning: ProvisioningState = .idle
 
+    /// True when the server's single identity-key slot holds ANOTHER device's key — this device is
+    /// a secondary (ADR-0048 Stage 0, #880). Reset on sign-out so it cannot bleed across accounts.
+    ///
+    /// Published because it changes what the user must be TOLD. Every Click looks orphaned on a
+    /// secondary device, which otherwise trips the ADR-0019 Option D banner — and that banner's
+    /// advice ("re-join, or have an admin re-admit you") is the SEQUENTIAL remedy. Following it on
+    /// a second device accomplishes nothing: the registered device's next cold launch re-wraps and
+    /// undoes it. Sending a user round that loop is worse than saying nothing, so the copy has to
+    /// branch on this. See `ViewfinderModel.secondaryDeviceBanner`.
+    ///
+    /// A separate flag rather than a new `ProvisioningState` case, deliberately: this is orthogonal
+    /// to whether provisioning succeeded (it did), and adding a case would force every exhaustive
+    /// switch over that enum to handle a state that is not about progress.
+    @Published private(set) var isSecondaryDevice = false
+
+    /// The outcome of the local-roster → family-Click reconciliation (item 7), published so the
+    /// account screen can show it. This used to be discarded outright (`_ = await importer.run(...)`),
+    /// which is why the founder's family never reaching the cloud was invisible for so long: a roster
+    /// that failed to migrate looked exactly like one that had nothing to migrate. Reset on sign-out so
+    /// a prior account's line can't linger.
+    @Published private(set) var rosterBackfill: RosterCloudBackfill.State = .idle
+
     /// The ROOT-LEVEL sign-in gate state (#14). Distinct from `provisioning`, which is the
     /// fine-grained Slice-0/Slice-1 readout the Settings screen shows. The gate is the coarse,
     /// app-wide "can the user touch the app yet?" verdict the app root branches on:
@@ -47,8 +69,12 @@ final class AuthSessionModel: ObservableObject {
     ///     "tap to retry" state rather than spin forever.
     ///   * `.signedOut`  — no saved session; show the active "Sign in" prompt.
     ///   * `.dismissed`  — provisioned/clickReady (or a mid-app sign-in from Settings); the gate
-    ///     is gone and the main scene is live. Once dismissed it STAYS dismissed for the app's
-    ///     lifetime, so a later sign-in from Settings never re-raises the app-level gate.
+    ///     is gone and the main scene is live. Dismissal is one-way for every SIGN-IN seam — a
+    ///     later sign-in from Settings never re-raises the app-level gate — but it is NOT
+    ///     permanent for the app's lifetime: **sign-out re-arms it** via `raiseGate()`. That is
+    ///     the whole point of the gate (the login-gate design): there is no signed-out state
+    ///     behind it to be stranded in. `beginLaunchGate()` keeps its `.dismissed` early return,
+    ///     so the one-way property still holds for the launch path it guards.
     ///
     /// `nil` until `beginLaunchGate()` runs, so the very first frame doesn't flash a gate before
     /// we know whether a saved session exists.
@@ -109,21 +135,26 @@ final class AuthSessionModel: ObservableObject {
 
     private let auth: AuthService
     private let provisioner: AccountProvisioner
-    /// The idempotent enrolment writer the sign-in back-fill (item 7) reuses to opt locally-enrolled
-    /// people into the family Click — the SAME writer the per-person enrolment dual-write uses, so the
-    /// back-fill rides the proven write path rather than a parallel one. Already-present people return
-    /// `newlyWritten == false` (a no-op), so the back-fill is safe to run on every sign-in.
-    private let enrolmentWriter: EnrolmentWriting
-    /// Reads the device's locally-enrolled people — the back-fill SOURCE. Returns `[]` when there are
-    /// none (nothing to back-fill). Injectable so a test passes a deterministic roster.
-    private let localRoster: @Sendable () -> [EnrolledPerson]
-    /// The embedder model version stamped on a back-filled person's templates (matches the live writer).
-    private let modelVersion: String
+    /// Pushes locally-enrolled people UP into the family Click (item 7) — the idempotent
+    /// reconciliation that migrates anyone enrolled before cloud storage of Clicks shipped, or while
+    /// signed out. Owns its own roster source, writer, guard, and loud surfacing; see
+    /// `RosterCloudBackfill`.
+    ///
+    /// `nil` means NOT WIRED, and that is a defect, not a mode. It exists only so the DEBUG rigs
+    /// (which build a bare `AuthSessionModel()`, never sign in, and never reach the back-fill step)
+    /// don't each have to hand in a store. A real provision that reaches the back-fill step with this
+    /// nil publishes `.notWired` and logs at `.fault` — loud, because the previous shape of this seam
+    /// (a `localRoster` closure defaulting to a FRESH `RosterStore.production()`) is exactly how the
+    /// founder's family silently never reached the cloud: the default read a different store from the
+    /// one the app enrols into, found it empty, and no-op'd in silence. There is deliberately no
+    /// default that can invent a roster.
+    private let backfill: RosterCloudBackfill?
     /// Heal the LOCAL roster from the server on sign-in (Phase 1 RosterAuthority, #473) — the seam the app
     /// root wires to `RosterAuthority.rehydrateFromServerIfNeeded(accountID:)`. Fired ONCE on sign-in,
-    /// account-scoped, right next to `backfillLocalRosterIntoFamilyClick` (after `.clickReady`). Defaults to
-    /// a no-op so a test / preview without an authority is unaffected, and so this stays additive: it never
-    /// throws into the provisioning flow and never blocks sign-in.
+    /// account-scoped, right next to the `backfill` above (after `.clickReady`) — that one pushes local →
+    /// server, this one pulls server → local, and the app root points both at the same one store. Defaults
+    /// to a no-op so a test / preview without an authority is unaffected, and so this stays additive: it
+    /// never throws into the provisioning flow and never blocks sign-in.
     private let rehydrateRoster: @MainActor (UUID) async -> Void
 
     /// Offline-mode entry seam (Feature K14). When a cold-launch restore has a SAVED session but the
@@ -135,41 +166,82 @@ final class AuthSessionModel: ObservableObject {
     /// behaviour (this is purely additive). See docs/engineering/offline-mode-design.md.
     private let engageOfflineIfPossible: @MainActor () -> Bool
 
-    /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the back-fill
-    /// collaborators, item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit
-    /// collaborators are injectable for tests.
+    /// True when the device already holds a usable recognition cache (non-empty local roster).
+    /// Drives the cold-launch restore fast path: dismiss the "Signing you in" gate as soon as
+    /// local keys are bootstrapped, then finish `create_account` / recovery without blocking the
+    /// camera. Read-only — unlike `engageOfflineIfPossible` it does NOT flip connectivity state.
+    /// Defaults to `false` so tests / previews keep waiting for full provision.
+    private let hasLocalCaptureCache: @MainActor () -> Bool
+
+    /// Offline-mode EXIT seam — the symmetric counterpart to `engageOfflineIfPossible`, called by
+    /// `raiseGate()` on sign-out.
+    ///
+    /// WHY SIGN-OUT MUST DISENGAGE. Offline mode means "we hold a saved session but the server is
+    /// unreachable, so run the camera on the last-known Click data". Sign-out destroys the first half
+    /// of that premise: there is no session, the gate is up, and `setSuspendedByAuthGate` has stopped
+    /// the camera — so there is nothing for offline mode to be running on. Leaving it engaged strands
+    /// the app in a contradictory state: the offline indicator on the My Clicks button and the
+    /// publish/stream `OfflineActionGate` stay armed behind a gate that has no user, and a "Try to
+    /// reconnect" tap runs `performReconnect` against a nil account.
+    ///
+    /// It also matters for the gate itself. `refreshAndProvision()` treats offline mode as a REASON TO
+    /// DISMISS (it sets `.dismissed` rather than raising the loud tap-to-retry card when a cache
+    /// exists), so an offline mode left engaged across a sign-out is a standing instruction to
+    /// un-raise the gate we just raised, the moment anything re-enters that path.
+    ///
+    /// Defaults to a no-op so a test / preview / DEBUG rig without a connectivity model is unaffected —
+    /// exactly as `engageOfflineIfPossible` does. See docs/engineering/offline-mode-design.md.
+    private let disengageOffline: @MainActor () -> Void
+
+    /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the roster back-fill,
+    /// item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit collaborators are
+    /// injectable for tests. `backfill` has NO production default on purpose — see its property doc.
     init(auth: AuthService = Backend.auth,
          provisioner: AccountProvisioner = Backend.provisioner,
-         enrolmentWriter: EnrolmentWriting = Backend.enrolmentWriter,
-         localRoster: @escaping @Sendable () -> [EnrolledPerson] = { RosterStore.production().all() },
-         modelVersion: String = Backend.embedderModelVersion,
+         backfill: RosterCloudBackfill? = nil,
          rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in },
-         engageOfflineIfPossible: @escaping @MainActor () -> Bool = { false }) {
+         engageOfflineIfPossible: @escaping @MainActor () -> Bool = { false },
+         hasLocalCaptureCache: @escaping @MainActor () -> Bool = { false },
+         disengageOffline: @escaping @MainActor () -> Void = {}) {
         self.auth = auth
         self.provisioner = provisioner
-        self.enrolmentWriter = enrolmentWriter
-        self.localRoster = localRoster
-        self.modelVersion = modelVersion
+        self.backfill = backfill
         self.rehydrateRoster = rehydrateRoster
         self.engageOfflineIfPossible = engageOfflineIfPossible
+        self.hasLocalCaptureCache = hasLocalCaptureCache
+        self.disengageOffline = disengageOffline
     }
 
-    /// Opt every locally-enrolled person not yet on the family Click into it (item 7) — the idempotent
-    /// back-fill that replaces the old manual one-time import. Reuses the same `LocalRosterImporter` the
-    /// removed button used (the writer is idempotent on `person.id`, so already-present people are no-ops),
-    /// but runs it AUTOMATICALLY on sign-in once the home Click is ensured. FAIL-SOFT by construction: the
-    /// importer never throws (it aggregates per-person failures into a summary), and nothing here surfaces
-    /// or stamps anything — a failed person simply retries on the next sign-in. A no-op when the local
-    /// roster is empty.
-    private func backfillLocalRosterIntoFamilyClick(accountID: UUID) async {
-        let people = localRoster()
-        guard !people.isEmpty else { return }
-        let importer = LocalRosterImporter(
-            writer: enrolmentWriter,
-            // Curated public-facing reason (never the raw error) — only used inside the aggregated summary,
-            // which we don't surface here; the full technical error is logged privately by AuthDiagnostics.
-            reason: { AuthDiagnostics.userFacingMessage(for: $0, context: .provisioning) })
-        _ = await importer.run(people: people, accountID: accountID, modelVersion: modelVersion)
+    /// Run the local-roster → family-Click reconciliation and PUBLISH its outcome (item 7).
+    ///
+    /// Idempotent and cheap to repeat: `RosterCloudBackfill` short-circuits when the same account's
+    /// same set of people already landed, so this is safe on every "signed in and online" seam. Never
+    /// throws — a back-fill blip must not block sign-in — but nothing is swallowed either: the outcome
+    /// lands in `rosterBackfill` for the UI and is logged loudly by the back-fill itself.
+    private func reconcileRoster(accountID: UUID, trigger: RosterCloudBackfill.Trigger) async {
+        guard let backfill else {
+            // A WIRING DEFECT, surfaced rather than silently skipped — the entire point of this fix.
+            // A real provision reached the back-fill step with no shared roster store injected, so
+            // nobody's local roster can ever migrate. See the `backfill` property doc.
+            rosterBackfill = .notWired
+            AuthDiagnostics.log.fault("roster back-fill: no RosterCloudBackfill wired into AuthSessionModel — locally-enrolled people can never reach the cloud on this build")
+            return
+        }
+        rosterBackfill = await backfill.run(accountID: accountID, trigger: trigger)
+    }
+
+    /// Re-run the roster reconciliation on a "we are signed in and online" seam — app foreground, or a
+    /// reconnect that came back fresh (item 3).
+    ///
+    /// The reconciliation used to fire ONLY inside the sign-in provision, so a roster that had not
+    /// migrated (because the source was wrong, or because the write failed) stayed un-migrated until
+    /// the user happened to sign in again. Cloud storage of Clicks is RECENT: anyone enrolled before it
+    /// shipped exists only in the local store, and this is the seam that heals them without asking the
+    /// user to do anything. A no-op when signed out, and free when nothing has changed (the back-fill's
+    /// own settle-stamp short-circuits it without touching the network).
+    func reconcileRosterIfNeeded() async {
+        guard let accountID else { return }
+        await reconcileRoster(accountID: accountID, trigger: .reconcile)
     }
 
     /// Re-read the current session from `AuthService` and publish it. Idempotent and
@@ -181,14 +253,25 @@ final class AuthSessionModel: ObservableObject {
     func refresh() async {
         accountID = await auth.currentAccountID()
         email = await auth.currentSession()?.user.email
-        if accountID == nil { provisioning = .idle }
+        if accountID == nil {
+            provisioning = .idle
+            // Drop the back-fill's settle-stamp too, so the NEXT account genuinely re-reads the roster
+            // rather than inheriting a previous account's "already migrated" verdict.
+            rosterBackfill = .idle
+            backfill?.reset()
+            // ADR-0048 Stage 0: the secondary verdict belongs to the account that was signed in, not
+            // to this device. Leaving it set would tell the NEXT account it was secondary before its
+            // own provisioning had run.
+            isSecondaryDevice = false
+        }
     }
 
     // MARK: - Root sign-in gate (#14)
 
     /// Open the app-level sign-in gate on COLD LAUNCH, before the launch provision runs.
     ///
-    /// This reads the LOCALLY-stored session (no network) to decide the gate's opening state:
+    /// This reads the LOCALLY-stored session blob (`AuthService.currentSession` — Keychain only,
+    /// no JWT refresh) to decide the gate's opening state:
     ///   * a saved session exists  → `.restoring` (calm progress, no button) + arm the timeout;
     ///   * no saved session        → `.signedOut` (active "Sign in" prompt).
     ///
@@ -236,6 +319,63 @@ final class AuthSessionModel: ObservableObject {
         restoreWatchdog?.cancel()
         restoreWatchdog = nil
         gate = .dismissed
+    }
+
+    /// RE-ARM the app-level gate on SIGN-OUT — the counterpart to `dismissGate()`.
+    ///
+    /// Before this existed the gate was one-way in the strict sense: `dismissGate()` was the only
+    /// writer of `.dismissed` and nothing ever wrote back. Sign-out called `signOut()` then
+    /// `refresh()`, and `refresh()` publishes `accountID` / `provisioning` / `rosterBackfill` but has
+    /// never touched `gate` — so a signed-out user stayed pushed inside the Settings navigation stack,
+    /// standing on `SignInView` with the nav title still reading "Account". That husk is the bug the
+    /// login-gate design deletes rather than patches: sign out and you are back at the gate, because
+    /// the gate is what the app IS until you are through it.
+    ///
+    /// Deliberately SELF-SUFFICIENT rather than assuming a call order. The production caller runs
+    /// `signOut()` → `refresh()` → `raiseGate()`, and that `refresh()` already clears the per-account
+    /// state on its `accountID == nil` branch — but this method resets it again anyway so that raising
+    /// the gate is correct from ANY caller, in any order, without a comment telling the next person
+    /// which call has to come first. Cheap (they are plain `@Published` writes that no-op when already
+    /// equal) and it removes an ordering trap.
+    ///
+    /// Three things it must do beyond flipping the state, each one a way the gate would otherwise come
+    /// straight back down or come up dirty:
+    ///
+    ///   1. **Cancel the restore watchdog.** A watchdog armed by a previous `.restoring` would still be
+    ///      asleep; `restoreTimedOut()` guards on `gate == .restoring` so it could not corrupt this
+    ///      state today, but leaving a live timer behind a freshly-raised gate is a trap for whoever
+    ///      next widens that guard.
+    ///   2. **Reset the per-account published state**, so the next account never inherits the previous
+    ///      one's provisioning line, back-fill verdict, or ADR-0048 secondary-device verdict.
+    ///   3. **Disengage offline mode** — see `disengageOffline` for why an offline mode surviving a
+    ///      sign-out is a standing instruction to undo this gate.
+    ///
+    /// It is also where a held Click invite is dropped (`PendingInviteStore.clear()`). Hooked HERE
+    /// rather than at the sign-out button because this is the one funnel every "the user is now out"
+    /// path has to pass through, so the invariant is structural instead of depending on whoever adds
+    /// the next sign-out call site remembering to clear it. See `PendingInviteStore.clear()` for why
+    /// leaving it behind is a cross-account leak rather than untidiness.
+    ///
+    /// Idempotent: raising an already-raised gate re-lands the same `.signedOut` state.
+    func raiseGate() {
+        restoreWatchdog?.cancel()
+        restoreWatchdog = nil
+
+        // A pending invite is a per-ACCOUNT bearer capability, not per-device state. It must not
+        // outlive the session that captured it.
+        PendingInviteStore.clear()
+
+        // Before the flip, not after: offline mode is the one piece of state here that can UNDO the
+        // gate, so dropping it first means there is no window in which the gate is up while offline
+        // mode still stands as an instruction to dismiss it.
+        disengageOffline()
+
+        provisioning = .idle
+        rosterBackfill = .idle
+        backfill?.reset()
+        isSecondaryDevice = false
+
+        gate = .signedOut
     }
 
     /// Retry a timed-out (or failed) cold-launch restore (#14 — "tap to retry"). Re-enters the
@@ -306,8 +446,29 @@ final class AuthSessionModel: ObservableObject {
         let authRef = (await auth.currentSession())?.user.email ?? ""
 
         provisioning = .provisioning
+        // Cold-restore fast path: when a prior session left a recognition cache on disk, open the
+        // camera as soon as local identity keys are loaded — don't hold the "Signing you in" gate
+        // across `create_account` + durability recovery (Simulator → remote Supabase often multi-second).
+        // First-ever sign-in / empty cache still waits for full provision below.
+        var openedFromLocalCache = false
+        if gate == .restoring && hasLocalCaptureCache() {
+            do {
+                try await provisioner.ensureBootstrapped()
+                dismissGate()
+                openedFromLocalCache = true
+                AuthDiagnostics.log.info("sign-in gate: dismissed from local cache; finishing provision in background of launch task")
+            } catch {
+                // Bootstrap failed — keep the gate up and fall through to the normal provision path,
+                // which will surface the same failure loud.
+                AuthDiagnostics.log.error("sign-in gate: local bootstrap before early dismiss failed: \(error.localizedDescription, privacy: .private)")
+            }
+        }
         do {
-            _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+            let outcome = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+            // ADR-0048 Stage 0 (#880). Not an error — sign-in succeeded; the device simply is not the
+            // one holding the account's identity-key slot, so it deliberately skipped the recovery
+            // pass rather than overwrite the registered device's wraps.
+            isSecondaryDevice = (outcome == .secondaryDevice)
             // Issue #609: seed a stored display name from the email local-part when unset, so member-name
             // reconcile has a real name to fan out (the inline "You" default was never persisted).
             await ProfileNameModel.ensureDefaultDisplayName(accountID: accountID, email: authRef)
@@ -319,7 +480,13 @@ final class AuthSessionModel: ObservableObject {
             // and `dismissGate()` cancels the restore watchdog. This is also the seam that handles a
             // mid-app sign-in from Settings: if the gate was never raised (already `.dismissed`),
             // this is a harmless no-op, so a Settings sign-in never flashes the app-level gate.
+            // (Cold restore with a local cache may already have dismissed above.)
             dismissGate()
+            // ADR-0019 Option B — after the gate is down so `list_my_clicks` cannot hold the camera.
+            // Skipped on secondary devices (would overwrite the registered device's wraps).
+            if outcome == .provisioned {
+                await provisioner.recoverDurableGroupKeys(accountID: accountID)
+            }
             // Slice 1: give the account its first family Click + group-key v1 held by self.
             // Idempotent (skips if already stamped) and fail-loud — chained right after
             // provisioning so the identity key is bootstrapped and published first.
@@ -337,15 +504,19 @@ final class AuthSessionModel: ObservableObject {
             // Issue #609: fan the stored display name into every active Click (idempotent, fail-soft).
             await ProfileNameModel.reconcileMemberName(accountID: accountID)
 
-            // Item 7: idempotent local-roster back-fill. Enrolment already auto-opts each person into the
-            // family Click as it is enrolled, so the only gap is people enrolled while SIGNED OUT (no
-            // account to opt under at the time). Now that the home (family) Click is ensured, opt any
-            // locally-enrolled person not yet on the family Click into it — replacing the old manual
-            // one-time "Add to my Click" import button. FAIL-SOFT: this runs AFTER the terminal
-            // `.clickReady` and never throws into the provisioning flow, so a back-fill blip can't block
-            // sign-in; the idempotent writer makes a retry cheap on the next sign-in. The local roster is
-            // NOT retired — it stays the source the camera-side recognition reads names from.
-            await backfillLocalRosterIntoFamilyClick(accountID: accountID)
+            // Item 7: idempotent local-roster back-fill. The gap it closes is anyone enrolled while
+            // SIGNED OUT (no account to opt under at the time) or BEFORE cloud storage of Clicks
+            // shipped — a recent feature, so a long-standing local roster can predate it entirely.
+            // Now that the home (family) Click is ensured, opt any locally-enrolled person not yet on
+            // the family Click into it. FAIL-SOFT: this runs AFTER the terminal `.clickReady` and never
+            // throws into the provisioning flow, so a back-fill blip can't block sign-in; the idempotent
+            // writer makes a retry cheap. The local roster is NOT retired — it stays the source the
+            // camera-side recognition reads names from.
+            //
+            // NOT the only seam any more (item 3): `reconcileRosterIfNeeded()` re-runs this whenever we
+            // are signed in and online, so a roster that didn't migrate here self-heals on a later
+            // foreground instead of waiting for the next sign-in.
+            await reconcileRoster(accountID: accountID, trigger: .provision)
 
             // Phase 1 RosterAuthority (#473): heal the LOCAL roster FROM the server on sign-in and persist
             // what we could genuinely rebuild — so a reinstall (or a first sign-in on a new device) no
@@ -375,6 +546,11 @@ final class AuthSessionModel: ObservableObject {
                 } else {
                     gate = .timedOut
                 }
+            } else if openedFromLocalCache {
+                // We already let the user into the camera from cache; network provision then failed.
+                // Engage offline mode so the UI reflects that we're on last-known data (publish/stream
+                // stay blocked). Do not re-raise the gate.
+                _ = engageOfflineIfPossible()
             }
             throw error
         }

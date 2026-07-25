@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 /// The full-screen LOUPE — the Light Table's inspect + manual face-fix surface for one persisted frame.
 ///
@@ -58,9 +59,10 @@ struct LightTableInspectEditor: View {
     /// Label builders, evaluated live against the resolved frame so they stay correct as the user pages.
     let frameNumberFor: (LightTableFrame) -> String
     let positionLabelFor: (LightTableFrame) -> String
-    /// The frosted backdrop's live frame — the same `ViewfinderModel.displayImage` the table floats over,
-    /// so the loupe's translucency matches the surface it rose from. nil falls back to plain black inside
-    /// `FrostedViewfinderBackdrop` (which still beats the old opaque `Color.black`).
+    /// The frosted backdrop's live frame — the same `ViewfinderModel.livePreview.displayImage` the table
+    /// floats over, so the loupe's translucency matches the surface it rose from. nil falls back to the
+    /// light no-frame frosted grey inside `FrostedViewfinderBackdrop` (in practice a simulator / rig state
+    /// — on device the loupe is always opened off a live camera, so a frame is present).
     let liveFrame: CGImage?
     /// The TABLE's measured safe-area insets, threaded down from `LightTableView`'s top-level GeometryReader
     /// (wave-4 item 13 — the overscan fix). The loupe is mounted as the table's `inspectOverlay`, one level below
@@ -89,20 +91,21 @@ struct LightTableInspectEditor: View {
     /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
     var initialSelection: UUID? = nil
     var onClose: () -> Void
-    /// Item I — the loupe's vertical DECISION swipe at fit, consistent with the strip's swipe-up-cut /
-    /// swipe-down-keep. A decisive swipe UP asks the host to SHRED the current frame (the strip's 4s undo window);
-    /// a decisive swipe DOWN asks it to KEEP the frame onto the drying line. The host performs the keep/cut on
-    /// the current frame and advances the loupe (the live `frame` recomputes) or closes it when none remain.
+    /// Item I — the loupe's vertical DECISION swipe at fit. A decisive swipe UP asks the host to SHRED the
+    /// current frame (4s undo window); a decisive swipe DOWN ADVANCES to the next photo (build 897: the loupe
+    /// neither publishes nor stamps — no model keep runs). The host advances the loupe (the live `frame`
+    /// recomputes) or closes it when none remain.
     /// Zoom-out is double-tap only (the earlier swipe-down-to-zoom-out is retracted). Default no-ops so previews
     /// / rigs that don't wire them stay harmless.
     var onKeepCurrent: () -> Void = {}
     var onCutCurrent: () -> Void = {}
-    /// §13 — the Publish BAND RACK for the loupe ("one large photo" surface). The host passes the same
-    /// `PublishBandRack` it mounts on the strip, so the loupe shows the photo's destination bands along its
-    /// bottom edge. Optional + defaulted to an empty view so existing call sites (previews / the repro harness)
-    /// compile unchanged. At full zoom (pixel-peek) the loupe SUPPRESSES the decision swipe (§13 full-zoom rule),
-    /// so Publish there is via the bands / Action toolbar, never an accidental flick.
-    var bottomBandRack: () -> AnyView = { AnyView(EmptyView()) }
+    /// The loupe's fixed BOTTOM CONTROL BAND slot ("one large photo" surface), fed the live loupe frame. The host
+    /// passes the SAME `LightTableControlBand` it mounts under the strip's centred plate (Lens · Provenance ·
+    /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar under a
+    /// pixel-peeked photo would crowd the pan); defaulted to an empty view so existing call sites (previews / the
+    /// repro harness) compile unchanged. The loupe never mounts the Publish / streams rack — publishing is the
+    /// strip's flick only (build 896).
+    var bottomBandRack: (LightTableFrame) -> AnyView = { _ in AnyView(EmptyView()) }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -204,9 +207,79 @@ struct LightTableInspectEditor: View {
     @State private var editFaces: [ReviewFace] = []
     @State private var seedFingerprint: [FaceFingerprint] = []
     @State private var original: CGImage?
+    /// The DoF "refine focus" brush (Obscure Styles spec section 4.1). Seeded with the auto-kept dabs when
+    /// the brush tool turns on, so the user corrects auto rather than starting blank; on stroke-end it drives
+    /// `session.applyDoFBrush`. Visual feel is device-truth; the seed + resolve logic is unit-tested.
+    @State private var dofBrush = PersonBrushMask()
     @State private var display: CGImage?
     @State private var displayBlurKey: [CGRect] = []
+    /// The style token the cached `display` was rendered in — part of the change key, so a rack
+    /// restyle while the loupe is open rebuilds the render (blur set alone no longer suffices).
+    @State private var displayStyleToken: String = ""
+    /// The DoF state the current `display` was rendered under — the third display-cache key
+    /// (alongside `displayBlurKey` + `displayStyleToken`), so the pill's DoF toggle re-renders
+    /// the open loupe instead of leaving a stale non-DoF (or stale DoF) preview.
+    @State private var displayDoFKey = false
+    /// The DoF brush fingerprint the current `display` was rendered under (item 4) — folded into the display
+    /// cache key so a brush correction (which changes neither the blur set nor the DoF flag) still rebuilds.
+    @State private var displayBrushKey = 0
+    /// The erased-face count the current `display` was rendered under (item 4) — so a removal / undo rebuilds
+    /// the cached render even though the blur set / style / DoF flag are unchanged.
+    @State private var displayRemovedKey = 0
     @State private var selectedFaceId: UUID?
+
+    // MARK: remove-person UX flow state (design spec section 4.2)
+
+    /// Whether the removal ACTIVATION HINT ("Tap someone to remove them", spec a) has been dismissed for the
+    /// current tool-on session — it fades the moment the user first acts (auto-zooms or selects). Re-shown when
+    /// the removal tool is toggled off then on again.
+    @State private var removalHintDismissed = false
+    /// The PRE-REMOVAL snapshot kept for the quick-undo window (spec d/e): the exact `editFaces` + rendered
+    /// display the loupe showed BEFORE the last erase, so Undo restores the person byte-for-byte. Cleared when
+    /// the window is consumed or a fresh removal replaces it.
+    @State private var removalUndoSnapshot: RemovalUndoSnapshot?
+
+    /// v2 (brush-to-trace) — the removal "brush to remove" stroke the user paints over the person to erase. Empty
+    /// until they brush (removal never seeds — the user indicates exactly who). On stroke-end it resolves against
+    /// the faces (`RemovalBrushResolver`): a recognised person REFUSES, a detected stranger becomes a
+    /// `.face` pending removal, an undetected person a `.trace` pending removal. Reuses the SAME `PersonBrushMask`
+    /// family the DoF refine brush uses. Cleared when the tool switches off, the frame changes, or a removal
+    /// resolves/cancels.
+    @State private var removalBrush = PersonBrushMask()
+    /// The removal awaiting confirm (spec section 4.2 change c). nil = nothing pending (the brush is live).
+    /// Non-nil shows the ARM-CONFIRM RING (X54) and hides the brush; a two-tap arm→confirm erases, Cancel clears it.
+    @State private var pendingRemoval: PendingRemoval?
+
+    // MARK: X54 — the removal ARM-CONFIRM ring state (REPLACES the retired centre-screen modal confirm CARD)
+
+    /// Whether the removal tile is ARMED (first tap taken, awaiting the confirm tap). The SHARED `ActionTile`
+    /// ring renders off this + `removalArmProgress`, EXACTLY as the tool-card Develop / Shred actions do — the
+    /// component is reused, never reinvented. Carl: NO modal confirms anywhere.
+    @State private var removalArmed = false
+    /// The armed countdown ring's raced fraction (0→1), driven by `removalArmTask`. Pinned FULL (static) under
+    /// reduce-motion, mirroring the pill.
+    @State private var removalArmProgress: CGFloat = 0
+    /// The wall-clock countdown that races the ring and auto-DISARMS at the end (it never removes on its own —
+    /// only the confirm tap does). Cancelled on confirm / cancel / re-arm / pending-cleared. Mirrors
+    /// `FloatingToolPill.armID`: the host owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    @State private var removalArmTask: Task<Void, Never>?
+
+    /// A resolved-but-not-yet-confirmed removal target (person-removal v2): a detected face (stranger OR
+    /// recognised — the latter gets a named confirm, build 1568 F3), or an undetected person to trace.
+    private enum PendingRemoval: Equatable {
+        case face(UUID)                 // a detected face under the brush — erase that instance after confirm
+        case trace(PersonBrushMask)     // no known face under the brush — trace the brushed region
+    }
+
+    /// A snapshot of the loupe's working state immediately before an erase, so the quick-undo restores exactly
+    /// what was shown (spec d/e). Holds the pre-removal face set + the display render + its cache keys.
+    private struct RemovalUndoSnapshot {
+        let faces: [ReviewFace]
+        let display: CGImage?
+        let blurKey: [CGRect]
+        let styleToken: String
+        let dofKey: Bool
+    }
     /// AH25 — true ONLY when the decrypt genuinely THREW (view-only). The selected manual mask's action-button
     /// row (move/resize/delete) gates on this, NOT on `editable` (`original != nil`). On AUTO-open the loupe seeds
     /// `selectedFaceId` and decrypts `original` in the SAME `seed()` call; gating the buttons on `editable` made the
@@ -229,6 +302,46 @@ struct LightTableInspectEditor: View {
     /// the profile write failed (storage, named as such). PROTOCOL §4.7 — refusals are surfaced, never silently
     /// swallowed. Identical copy to `ReviewView`, so the two surfaces read as one.
     @State private var correctionNote: (title: String, message: String)?
+    /// AI4 — the tap-to-explain popup for a face's match score. Set when a tap lands on a scored face's caption
+    /// band (`scoreCaptionTarget`); presents the founder-approved `RecognitionScoreExplanation` copy. Purely a UI
+    /// overlay — never written into the photo. nil when nothing is being explained.
+    @State private var scoreExplanation: (title: String, message: String)?
+    /// Plain-video playback is embedded directly in the loupe aperture. Live uses key-photo scrub + X5 long-press.
+    @StateObject private var videoSurface = EmbeddedRenderMovieController()
+    /// X5 — in-aperture Live Photo long-press (`PHLivePhotoView`) for the loupe.
+    @StateObject private var liveAperture = LivePhotoApertureController()
+    /// X34 — the Live key-photo SCRUBBER's real player (an `AVPlayer` over the decrypted obscured render movie),
+    /// mirroring `videoSurface`. Backs the scrubber bar's true duration + play-head + seek + play button. Separate
+    /// from `liveAperture` (which stays the X5 press-and-hold motion preview).
+    @StateObject private var liveScrubSurface = EmbeddedRenderMovieController()
+
+    // MARK: - the Live key-photo prompt (the transient offer that replaced the permanent button)
+
+    /// The live offer raised by a scrub-end, or nil at rest. See `LoupeKeyPhotoPrompt`.
+    ///
+    /// The prompt's RECT is deliberately not state beside this: it is a pure function of the chrome-stack
+    /// placement and the glass width (`keyPhotoPromptRect(screen:region:)`), both of which the tap handler
+    /// already has in hand. Deriving it in both places from one function means the hit target cannot drift off
+    /// the pixels that were drawn, and there is no binding to write back during a layout pass.
+    @State private var keyPhotoOffer: LoupeKeyPhotoPrompt.Offer?
+    /// Mounted transport row's LOCAL height (`LoupeTransportMeasuredHeightKey`). Nil until first layout; the
+    /// chrome stack then seats with `LoupeChromeStack.effectiveTransportHeight` so a Dynamic-Type-taller
+    /// caption (device: 72.33 vs reserved 65) lifts the picture instead of riding over it (AN-T4 A).
+    @State private var measuredTransportHeight: CGFloat?
+    /// THE PARKED SCRUB FRAME — what keeps "it stays on the frame I scrubbed to" true.
+    ///
+    /// `liveScrubActive` used to drop the instant the finger lifted (`isPlaying || isScrubbing` both false), so
+    /// the aperture reverted to the static poster. That was invisible only because scrub-end COMMITTED, which
+    /// rewrote the poster to be the scrubbed frame. Now that scrubbing no longer commits, nothing would hold the
+    /// picture there — it would snap back mid-prompt, and the prompt would be offering a frame the user could no
+    /// longer see.
+    ///
+    /// So a scrub-end PARKS the surface: the render-movie layer stays up, showing the frame under the play-head,
+    /// until something legitimately changes the picture. Dismissing the prompt is NOT one of those things — that
+    /// is the founder's explicit ruling, and it is why this outlives `keyPhotoOffer`. The displayed frame and the
+    /// stored key photo are allowed to diverge; only a commit, a Reset, or paging to another frame reconciles
+    /// them.
+    @State private var liveScrubParked = false
 
     // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
 
@@ -261,8 +374,13 @@ struct LightTableInspectEditor: View {
     /// `safeArea` the host passes in (the core hypothesis: the two diverge on device).
     @State private var diagNestedSafeArea: EdgeInsets = EdgeInsets()
     /// One-shot guard so the dump writes exactly once per loupe open (after decrypt + first layout), not on
-    /// every layout pass.
+    /// every layout pass. Cleared after Reset / Make Key Photo so that path can overwrite the JSON.
     @State private var diagWritten = false
+    /// When the first write happened before the transport row reported a measured height, allow exactly one
+    /// upgrade rewrite once that preference lands (never hard-block the first write on transport).
+    @State private var diagTransportUpgraded = false
+    /// Set when a key-photo prompt choice just ran — becomes `faces.keyPhotoBranch` / `trigger` on the next write.
+    @State private var diagKeyPhotoBranch: String? = nil
     #endif
     /// Which handle (if any) the in-flight container drag grabbed at its start, and the selected face's rect at
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
@@ -305,6 +423,52 @@ struct LightTableInspectEditor: View {
     /// against, so markers render for context but do not accept taps/handles (fail-loud, not fake).
     private var editable: Bool { original != nil }
 
+    /// Whether the shared touch-up brush is ARMED for THIS photo right now (build 1568 F6). Armed in EITHER
+    /// edit mode: DoF refine (`dofBrushMode`, only while this photo carries DoF) or removal erase
+    /// (`removeMode && removeBrushMode`). While armed the loupe does NOT mount its one-finger pan/slide at all
+    /// (not merely an unreachable `minimumDistance` — a parent high-priority SimultaneousGesture still starved
+    /// the brush overlay twice), so `PersonBrushOverlay` owns the drag and paints. Two-finger pinch stays
+    /// alive. The two modes are mutually exclusive, so at most one brush is ever armed. This is the SINGLE
+    /// notion of "brush owns this photo's drag" — the strip's `session.editToolArmed` is the coarser sibling
+    /// (any brush mode on, regardless of photo) used only to gate the filmstrip pan.
+    private var brushArmed: Bool {
+        guard editable else { return false }   // view-only (decrypt failed): no brush is mounted — keep pan alive
+        return LoupeBrushGesturePolicy.brushArmed(
+            editable: true,
+            dofBrushMode: session.dofBrushMode,
+            dofOnThisPhoto: session.isDepthOfField(frame.id),
+            removeMode: session.removeMode,
+            removeBrushMode: session.removeBrushMode)
+    }
+
+    /// The loupe's photo render IDENTITY (redesign 2026-07-08 — item 4). The zoomed loupe holds its own drawn
+    /// image (`displayedImage`), and SwiftUI's value diff of a nested `CGImage` did NOT detect a depth-of-field
+    /// toggle (or an erase) while zoomed — the user saw stale pre-DoF pixels until an unrelated re-zoom. Keying
+    /// the photo view on this identity (mirroring `CentrePlateRenderKey`) folds in the drawn pixels' object
+    /// identity PLUS `dofApplied` + the brush fingerprint + the erased count + the style token, so a DoF toggle
+    /// or removal remounts the photo and shows the fresh render IMMEDIATELY at any zoom. The `.onChange` hooks
+    /// that rebuild `display` when DoF / removal state flips are what mint the new pixels this key then remounts.
+    /// A composite token folding the render axes the loupe's cached `display` must react to while open (item 4):
+    /// the DoF flag, the DoF brush fingerprint, and the erased-face count for the inspected frame. A single
+    /// `.onChange(of:)` on this (rather than three separate ones) keeps the body inside the type-checker's budget.
+    private var renderRefreshToken: Int {
+        var h = Hasher()
+        h.combine(session.isDepthOfField(frame.id))
+        h.combine(session.dofBrushFingerprint(for: frame.id))
+        h.combine(editFaces.filter { $0.isRemoved }.count)
+        return h.finalize()
+    }
+
+    private var loupeRenderKey: CentrePlateRenderKey {
+        CentrePlateRenderKey(
+            frameID: frame.id,
+            source: ObjectIdentifier(displayedImage),
+            dofApplied: session.isDepthOfField(frame.id),
+            styleToken: session.effectiveStyle(for: frame.id).token,
+            dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id),
+            removedCount: editFaces.filter { $0.isRemoved }.count)
+    }
+
     /// The blur rects (hidden faces) — the obscurer input, and the change key for the display cache.
     private var blurRects: [CGRect] { editFaces.filter { $0.isHidden }.map { $0.rect } }
 
@@ -328,10 +492,118 @@ struct LightTableInspectEditor: View {
     /// `displayedImageSize` is the genuine full-res extent and the marker projection / tap un-projection hold; the
     /// thumbnail is reachable only when editing is already impossible (privacy: never the raw original).
     private var displayedImage: CGImage {
-        display ?? frame.render ?? (try? session.render(of: frame.id)) ?? frame.thumbnail
+        // Committed movie-res key: resting pixels ARE `frame.render`. Never prefer a re-obscured shutter
+        // `display`, and never fall back to `session.render(of:)` (pocket shutter poster) while a key is set.
+        if LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds) {
+            return frame.render ?? display ?? frame.thumbnail
+        }
+        return display ?? frame.render ?? (try? session.render(of: frame.id)) ?? frame.thumbnail
     }
     private var displayedImageSize: CGSize {
         CGSize(width: displayedImage.width, height: displayedImage.height)
+    }
+    private var isEmbeddedVideo: Bool {
+        frame.isVideo && !frame.isLivePhoto && !frame.isRendering
+    }
+    /// X34 — the Live key-photo scrub surface is actively driving the aperture picture: PLAYING (press play →
+    /// picture animates in sync with the bar), being DRAGGED (the scrubbed frame is WYSIWYG), or PARKED on the
+    /// frame a finished scrub left it at (`liveScrubParked`). While true the loupe shows the `liveScrubSurface`
+    /// render-movie layer over the static re-obscured `display`; when it goes idle the picture reverts to
+    /// `display`. Separate from the X5 press-and-hold PHLivePhotoView preview.
+    ///
+    /// The PARKED term is what makes "scrubbing is looking" possible at all. Without it the picture would snap
+    /// back to the poster the moment the finger lifted, because a scrub-end no longer writes the poster.
+    private var liveScrubActive: Bool {
+        liveScrubSurface.isReady
+            && (liveScrubSurface.isPlaying || liveScrubSurface.isScrubbing || liveScrubParked)
+    }
+
+    /// The render-movie surface currently DRIVING the aperture picture, or nil when the static poster
+    /// (`display`) is what's drawn. Mirrors the picture-source ladder in the aperture body EXACTLY — the same
+    /// order as the `.opacity` gate on the still image: the embedded video layer wins while it is ready, else
+    /// the Live key-photo scrub layer while it is playing / being dragged, else nobody. The face markers read
+    /// this same ladder (`displayFaces`), so the marker source can never disagree with the pixels underneath it.
+    ///
+    /// `liveAperture` (the X5 press-and-hold PHLivePhotoView preview) is deliberately NOT here: PHLivePhotoView
+    /// exposes no playback time, so there is no frame index to track to. Markers HIDE for the duration of that
+    /// press instead (the gate at the end of `markerLayer`) rather than sit frozen over moving pixels.
+    private var trackingSurface: EmbeddedRenderMovieController? {
+        if isEmbeddedVideo, videoSurface.isReady { return videoSurface }
+        if liveScrubActive { return liveScrubSurface }
+        return nil
+    }
+
+    /// THE FACES THE LOUPE DRAWS AND HIT-TESTS — per-frame track boxes while a render movie drives the picture,
+    /// `editFaces` (the still poster's set) at every other moment. This is what makes a video's face marker
+    /// follow its subject instead of sitting frozen at the key-photo position while the baked-in blur moves.
+    ///
+    /// DISPLAY + HIT-TEST ONLY (the invariant this whole property rests on). `editFaces` remains the sole
+    /// mutation target and the sole persistence baseline (`seedFingerprint`). A track face is a per-frame
+    /// PROJECTION of the sealed Pass-1 timeline, not an entry in the working copy: it is recomputed on every
+    /// tick and carries the TRACK's id, so writing one back into `editFaces` would corrupt the persisted face
+    /// set with a rect that was only ever true for one frame. Nothing here mutates.
+    ///
+    /// The track id is nonetheless the BRIDGE to the working copy, not a dead end: `posterFaces` is
+    /// `faces(onFrame: firstObserved)` and both mint `FaceRecord(id: track.id)`, so a tapped track box resolves
+    /// by id to its `editFaces` entry when it has one. `handlePhotoTap`'s track branch uses that to pause and
+    /// open "Who is this?" against the ENTRY (poster space, decrypted still) — never against the track box.
+    /// A track with no such entry (first observed mid-clip) only moves the SELECTION.
+    ///
+    /// VANISH, NOT FREEZE. `faces(onFrame:)` returns empty for a frame no track was observed on, so a marker
+    /// disappears when its subject is occluded and returns when the tracker re-acquires it — no freeze, no
+    /// interpolation (a marker that lags its own blur defeats the purpose). Selection survives the gap for
+    /// free: the ids are TRACK ids, stable across frames, so a reappearing track is still the selected one.
+    ///
+    /// TWO PIXEL SPACES, MEASURED — NEVER ASSUMED EQUAL. The marker projection measures against
+    /// `displayedImageSize`, the POSTER's pixels; `faces(onFrame:)` maps into the MOVIE's upright extent
+    /// (`VideoTrackTimeline.displaySize`). For a plain video those coincide, because the poster is generated
+    /// from the render movie with `appliesPreferredTrackTransform`. For a LIVE PHOTO they genuinely DO NOT:
+    /// `VideoRenderWorker.renderMovie` seals the full-res obscured shutter still as the poster ("full-res
+    /// obscured shutter still when sealed; else movie-res upright poster") while the timeline it seals
+    /// alongside stays in movie space. Treating them as one space would shrink every Live Photo's markers by
+    /// the still/movie ratio and pile them into the top-left corner. So both extents are read from their own
+    /// authority — the poster from the image actually drawn, the movie from the naturalSize + preferredTransform
+    /// the controller loaded off the movie actually playing — and the boxes are scaled between them.
+    ///
+    /// FALLS BACK TO `editFaces`, NEVER TO A GUESS, in the two honest gaps: a legacy clip sealed before the
+    /// timeline existed (`videoTracks == nil`), and the handful of ticks before the controller's async track
+    /// load lands (`nativeVideoSize` still zero). Both draw today's still-poster markers rather than invent
+    /// geometry, and both resolve themselves — the second within a frame or two of the surface going ready.
+    /// That zero-extent guard covers the clock as well as the geometry: the controller assigns duration and
+    /// track size in ONE main-actor hop, so a valid `nativeVideoSize` proves `durationSeconds` is the movie's
+    /// real duration and not the 1-second placeholder the time -> frame mapping would otherwise divide by.
+    ///
+    /// THE RENDER PATH NOW SHARES THIS MAPPING. `VideoRenderWorker.renderMovie`'s poster block applies the same
+    /// two corrections to the boxes it OBSCURES the shutter still with (native -> movie display via
+    /// `VideoTrackTimeline.blurBoxes(onFrame:nativeSize:transform:)`, then movie extent -> poster extent, both
+    /// measured). Before that it obscured with raw native-space boxes, so on a portrait Live Photo the markers
+    /// drawn here and the blur baked into the poster disagreed by 90 degrees. Handedness never enters either
+    /// mapping: the Live Photo's key still is the `AVCapturePhotoOutput` frame, stamped with the same
+    /// un-mirrored `CameraSession.captureUprightOrientation()` the movie's `recordingTransform` consumes
+    /// (`ViewfinderModel.captureLivePhoto`), so the two lanes agree at source. (It used to be the front
+    /// camera's MIRRORED preview frame, un-mirrored at the seal; that correction is gone with its cause.)
+    private var displayFaces: [ReviewFace] {
+        guard let timeline = frame.videoTracks, let surface = trackingSurface else { return editFaces }
+        let native = surface.nativeVideoSize
+        let movieExtent = VideoTrackTimeline.displaySize(nativeSize: native,
+                                                        transform: surface.preferredTransform)
+        let poster = displayedImageSize
+        guard movieExtent.width > 0, movieExtent.height > 0,
+              poster.width > 0, poster.height > 0 else { return editFaces }
+        // Proportional time -> frame mapping (no persisted fps, no migration): the timeline derives its own
+        // frame count from its highest observation index.
+        let frameIndex = timeline.nearestFrameIndex(timeSeconds: surface.currentSeconds,
+                                                    durationSeconds: surface.durationSeconds) ?? 0
+        let sx = poster.width / movieExtent.width
+        let sy = poster.height / movieExtent.height
+        return timeline.faces(onFrame: frameIndex, nativeSize: native, transform: surface.preferredTransform)
+            .map { record in
+                var face = FaceBridge.face(from: record)
+                // `record.rect` is already upright movie-space; carry it the rest of the way into poster space.
+                face.rect = CGRect(x: record.rect.minX * sx, y: record.rect.minY * sy,
+                                   width: record.rect.width * sx, height: record.rect.height * sy)
+                return face
+            }
     }
 
     /// True while the interactive dismiss is in progress (a pinch shrank the whole frame below 1).
@@ -403,32 +675,179 @@ struct LightTableInspectEditor: View {
                 // a no-op centre-in-itself.
                 trueGlass(screen: screen, region: region, geo: geo)
 
+                // X8: the loupe itself is the plain-video playback surface. No sheet or AVKit transport view.
+                // Sibling of `trueGlass` (not a descendant) so the loupe's highPriorityGesture cannot starve
+                // the control. Mount in TRUE-GLASS space (item 22) — same frame + `.position` as
+                // `LoupeTapCatcher` — so the glyph lands on the video aperture and matches
+                // `EmbeddedVideoPlayPauseChrome.loupeControlCenter` for tap swallowing.
+                if EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(
+                    isEmbeddedVideo: isEmbeddedVideo,
+                    surfaceReady: videoSurface.isReady) {
+                    Color.clear
+                        .frame(width: screen.width, height: screen.height)
+                        .overlay {
+                            EmbeddedVideoPlayPauseControl(
+                                isPlaying: videoSurface.isPlaying,
+                                surface: .loupe,
+                                onToggle: { videoSurface.togglePlayPause() }
+                            )
+                        }
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        .allowsHitTesting(true)
+                        .zIndex(20)
+
+                    // The play/scrub transport is the TOP row of the bottom chrome stack, seated against the
+                    // PICTURE's bottom edge like the band below it (`LoupeChromeStack`). It used to hang off the
+                    // SCREEN bottom by `max(safeArea.bottom, 12) + 64` — where the undocumented `+ 64` was the
+                    // Lens/Provenance band's clearance from BEFORE AF4 moved that band onto the picture edge. With
+                    // the band photo-anchored and the transport screen-anchored the two drifted apart, and on a
+                    // letterboxed frame they swapped order outright. One anchor now serves both.
+                    if let stack = chromeStackPlacement(region: region, hasTransport: true) {
+                        seatChromeRow(EmbeddedVideoPlaybackControls(controller: videoSurface)
+                                        .padding(.horizontal, 22)
+                                        .modifier(LoupeTransportFrameReporter()),
+                                      bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                            .zIndex(19)
+                    }
+                }
+
+                // X34 / #669 — Live key-photo scrub. Same sibling mount as video scrub above: inside
+                // `trueGlass` the loupe highPriorityGesture stole the drag and panned the photo (1616).
+                // STAYS MOUNTED during playback (the `&& !liveAperture.isPlaying` gate is gone) so its bar can
+                // sweep the real play-head — the scrubber's own play button drives its AVPlayer, and the X5
+                // long-press motion preview coexists as a separate bottom-of-aperture overlay.
+                if frame.isLivePhoto && !frame.isRendering,
+                   let stack = chromeStackPlacement(region: region, hasTransport: true) {
+                    // X34 — mount EXACTLY like the working video controls above: sibling of `trueGlass`, zIndex
+                    // 19. The bar + its play button ride the real `EmbeddedRenderMovieController` (`liveScrubSurface`),
+                    // and the interactive `ExclusiveScrubSlider` wins its own touch via UIKit control-tracking.
+                    // Same bottom-chrome-stack seating as the video transport, so Live and video place identically.
+                    // This row is EXACTLY `LoupeTransportRow.height` — the same capsule the video transport is,
+                    // and nothing else. It used to grow a second stacked child (a permanent "Use shutter still"
+                    // button), which took it ~19pt past the reserve; seated by its BOTTOM edge that surplus rode
+                    // UP over the picture and lifted the row off the Provenance band below. Carl rejected that on
+                    // device; the button is gone and the prompt that replaced it mounts SEPARATELY below.
+                    seatChromeRow(LivePhotoKeyPhotoScrub(
+                                    controller: liveScrubSurface,
+                                    currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                                    isFullResShutter: frame.keyPhotoIsFullResShutter,
+                                    onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) })
+                                    .padding(.horizontal, 22)
+                                    .modifier(LoupeTransportFrameReporter()),
+                                  bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                        .zIndex(19)
+
+                    // THE TRANSIENT KEY-PHOTO PROMPT — a POSITIONED SIBLING of the row above, not a child of it.
+                    // That separation is the fix: the prompt gets to sit over the picture (fine — it is transient
+                    // and deliberate) without adding a single point to the transport row's height.
+                    if keyPhotoOffer != nil {
+                        let promptRect = LoupeKeyPhotoPrompt.frame(
+                            transportBottomY: stack.transportBottomY,
+                            screenWidth: screen.width,
+                            transportHeight: effectiveTransportHeight)
+                        LoupeKeyPhotoPromptView(
+                            onMakeKeyPhoto: { resolveKeyPhotoPrompt(.makeKeyPhoto) },
+                            onReset: { resolveKeyPhotoPrompt(.reset) })
+                            .position(x: promptRect.midX, y: promptRect.midY)
+                            .frame(width: screen.width, height: screen.height)
+                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                            .transition(.opacity)
+                            .zIndex(21)
+                    }
+                }
+
                 // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
                 // Only at fit: a band rack mounted under a pixel-peeked photo would crowd the pan; at full zoom
                 // the loupe suppresses the publish flick anyway (the bands stay reachable when zoomed out). It is
                 // inset by the threaded safe area so it clears the home indicator. DEVICE-ONLY-TRUTH: its overlap
                 // with the loupe's pan/zoom gesture lanes is first-pass and verified on device.
-                if zoom <= fitZoom + 0.001 {
-                    VStack {
-                        Spacer()
-                        bottomBandRack()
-                            .padding(.bottom, max(safeArea.bottom, 12))
-                    }
-                    .transition(.opacity)
+                if showsBottomBand,
+                   let stack = chromeStackPlacement(region: region, hasTransport: hasBottomTransport) {
+                    // AF4 anchored this band to the PHOTO'S aspect-fit BOTTOM EDGE rather than the screen safe-area
+                    // bottom — right instinct (on a letterboxed frame the picture ends well above the home
+                    // indicator, so a screen-pinned band floated far below the image), but it left the play/scrub
+                    // transport screen-pinned and seated the band's bottom ON the picture edge, so the band always
+                    // sat fully OVER the picture and, on a letterboxed frame, ABOVE the transport it should sit
+                    // under. Both rows now come from ONE clamped, photo-anchored stack (`LoupeChromeStack`), in the
+                    // filmstrip's order: transport first, this band beneath it.
+                    seatChromeRow(bottomBandRack(frame),
+                                  bottomY: stack.bandBottomY, screen: screen, geo: geo)
+                        .transition(.opacity)
+                }
+
+                // THE REMOVE-PERSON UX OVERLAY (design spec section 4.2, brush-to-trace) — the "brush to remove"
+                // surface plus the activation hint (a), the CENTRE-SCREEN confirm card (c), and the quick-undo
+                // with its 10s countdown (d/e). Sized to the TRUE glass (`screen`) and centred in the phantom geo
+                // (the same item-22 fix `trueGlass` uses), so the confirm card lands centre-SCREEN on device —
+                // the earlier region-anchored overlay drifted off the bottom-left under the inflated width.
+                // Present the removal chrome (hint / brush / confirm / undo) at ANY zoom (item 1 — brushing must
+                // work while zoomed in to reach one person). The brush SURFACE inside gates on `removeBrushMode`
+                // so pan/zoom stays free until the user arms it; the confirm card + undo ride any zoom.
+                if session.removeMode, let original {
+                    removalOverlay(screen: screen, region: region,
+                                   imageSize: CGSize(width: original.width, height: original.height))
+                        .frame(width: screen.width, height: screen.height)
+                }
+
+                // THE DoF "refine focus" BRUSH (Obscure Styles spec section 4.1, auto-first-then-brush). Shown
+                // while the brush is ARMED and the inspected photo carries DoF — at ANY zoom now (item 1): the
+                // coordinate map folds in the live zoom/pan so a stroke lands on the right pixels when zoomed in
+                // to brush one person. Seeded with the auto-kept set so the user corrects auto; a stroke marks
+                // people keep-sharp, unbrushed melt, a stranger stroke is refused.
+                if session.dofBrushMode, session.isDepthOfField(frame.id), let original {
+                    // Full-screen frame matches removalOverlay so the brush sibling owns hit-testing over
+                    // trueGlass (build 1572 D4z — without it, zoomed pan stole the drag).
+                    dofBrushOverlay(screen: screen, region: region,
+                                    imageSize: CGSize(width: original.width, height: original.height))
+                        .frame(width: screen.width, height: screen.height)
                 }
             }
+            // Production: widen the chrome reserve when the mounted transport measures taller than the
+            // composed floor (AN-T4 A — measured 72.33 vs reserved 65). Always on, not diagnostic-gated.
+            .onPreferenceChange(LoupeTransportMeasuredHeightKey.self) { height in
+                if measuredTransportHeight != height {
+                    measuredTransportHeight = height
+                }
+            }
+            #if DEBUG
+            // DEVICE-TRUTH DUMP prefs must be collected HERE (outer ZStack), not on `trueGlass` alone.
+            // `LoupeTransportFrameReporter` mounts on the Live/video transport — a SIBLING of `trueGlass` —
+            // so a collector on `trueGlass` never sees `.transport`. Build 2070 waited forever for that key
+            // and wrote nothing on Carl's Live Photo capture attempts.
+            .onPreferenceChange(LoupeChromeFramePreference.self) { frames in
+                if LoupeDiagnostic.enabled {
+                    diagChromeFrames = frames
+                    writeDiagnosticIfReady(geo: geo, region: region)
+                }
+            }
+            .onChange(of: original != nil) { _, _ in
+                if LoupeDiagnostic.enabled { writeDiagnosticIfReady(geo: geo, region: region) }
+            }
+            #endif
         }
         .ignoresSafeArea()
         .onAppear {
             seed()
             growIn()
-            // DEFAULT TO THE MIDDLE LEVEL ON OPEN (#17): a fresh loupe lands one rung in (medium), not at fit.
+            // Open at the default level — `.fit` (100%) since K32; pinch takes it beyond.
             // Set after `seed()` (which resets to fit) so the entry grow swells the frame in WHILE the photo
-            // rests at the medium rung. Centred (pan zero) — the user pinches/double-taps/pans from there.
+            // rests at the default rung. Centred (pan zero) — the user pinches/double-taps/pans from there.
             applyDefaultOpenZoom()
             // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame. Subsequent
             // zoom changes flow through `.onChange(of: zoom)` below.
             loupeZoomBinding?.wrappedValue = zoom
+            #if DEBUG
+            if LoupeDiagnostic.enabled {
+                LoupeTapDiag.log(
+                    "device-truth loupe-open live=\(frame.isLivePhoto) video=\(isEmbeddedVideo) hasTransport=\(hasBottomTransport)"
+                )
+            }
+            #endif
+        }
+        .onDisappear {
+            videoSurface.tearDown()
+            liveAperture.tearDown()
+            liveScrubSurface.tearDown()
         }
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
@@ -436,7 +855,69 @@ struct LightTableInspectEditor: View {
         // Loupe-slide paging swaps `frame` (a new id). Re-seed the working copy + decrypt the new original
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
-        .onChange(of: frame.id) { _, _ in seed() }
+        .onChange(of: frame.id) { _, _ in
+            seed()
+            // Paging to another negative ends any key-photo offer AND its parked frame: the park holds the
+            // PREVIOUS movie's play-head position, which means nothing on the frame now centred.
+            keyPhotoOffer = nil
+            liveScrubParked = false
+        }
+        // REMOVE-PERSON UX (spec section 4.2). The host toolbar's Undo sets `undoRequested` (a one-shot command)
+        // — the editor owns the snapshot + live render, so it consumes the flag and performs the restore here.
+        .onChange(of: session.removalFlow.undoRequested) { _, requested in
+            if requested { performRemovalUndo() }
+        }
+        // Toggling the removal tool OFF tears the flow down and re-arms the activation hint for next time; a
+        // fresh page (a new frame) also clears any stale in-flight selection/undo so it can't act on the wrong
+        // photo. Toggling ON re-shows the hint.
+        .onChange(of: session.removeMode) { _, on in
+            session.removalFlow.reset()
+            removalUndoSnapshot = nil
+            removalHintDismissed = false
+            // v2 (brush-to-trace): clear any half-painted brush / pending confirm so the tool opens clean, and
+            // drop the transient recognised-refusal notice.
+            removalBrush = PersonBrushMask()
+            pendingRemoval = nil
+            session.removalRejectionNotice = nil
+            _ = on
+        }
+        // Disarming the removal brush (the sub-menu's brush button, redesign 2026-07-08 — item 3) clears any
+        // half-painted stroke + pending confirm so re-arming starts clean and pan/zoom resumes cleanly.
+        .onChange(of: session.removeBrushMode) { _, armed in
+            if !armed {
+                removalBrush = PersonBrushMask()
+                pendingRemoval = nil
+                session.removalRejectionNotice = nil
+            }
+        }
+        // X54 — CENTRAL teardown for the arm-confirm ring: whenever the pending removal clears (confirm, cancel,
+        // tool off, brush disarm, or a page change), tear down the armed state + its countdown so no orphaned
+        // timer can fire against a stale target. The confirm/cancel paths also disarm eagerly; this is the
+        // belt-and-braces catch-all for the clears that happen elsewhere.
+        .onChange(of: pendingRemoval) { _, pending in
+            if pending == nil { disarmRemoval() }
+        }
+        // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
+        // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
+        .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }
+        // ITEM 4 — a DoF toggle / brush / erase from the pill rewrites the frame's persisted render, but the
+        // loupe's cached `display` would otherwise stay the pre-change pixels while zoomed (SwiftUI never
+        // re-derived it). One composite token folds those axes together (kept a single `.onChange` so the body
+        // stays inside the type-checker's budget); a change rebuilds the cache so `displayedImage` — and the
+        // render key that remounts the photo — reflect the fresh render immediately at any zoom.
+        .onChange(of: renderRefreshToken) { _, _ in refreshDisplay() }
+        // DoF "refine focus" brush (spec section 4.1): turning the tool ON SEEDS the brush with the auto-kept
+        // set (a dab over each recognised face), so the user corrects auto rather than starting from a blank
+        // mask; turning it OFF (or paging to a new frame) clears the working brush + its transient notice.
+        .onChange(of: session.dofBrushMode) { _, on in
+            if on, let original {
+                dofBrush = session.seedDoFBrush(
+                    for: frame.id, imageSize: CGSize(width: original.width, height: original.height))
+            } else {
+                dofBrush = PersonBrushMask()
+                session.dofBrushRejectionNotice = nil
+            }
+        }
         // AH22 — keep the handle-buzz player WARM while a manual mask is selected (a drag always follows a
         // selection), and tear it down when nothing editable is selected, so the buzz fires on the first
         // millimetre and ends instantly with no cold-start / trailing.
@@ -485,6 +966,10 @@ struct LightTableInspectEditor: View {
         } message: {
             Text(correctionNote?.message ?? "")
         }
+        // AI4 — the tap-to-explain popup for a face's match score (loupe). A standard `.alert` (framework-first,
+        // renders identically in portrait + landscape); the copy is the shared `RecognitionScoreExplanation`.
+        // Factored into `scoreExplanationAlert` so this large body stays under the type-checker's ceiling.
+        .scoreExplanationAlert($scoreExplanation)
     }
 
     // MARK: the true-glass container (issue #153 item 22 wave-6 — the single coordinate basis)
@@ -514,6 +999,9 @@ struct LightTableInspectEditor: View {
             // while the photo is zoomed. Both ride above the frame, trailing-aligned against the TRUE glass width
             // (the chrome HStack's `Spacer()` now runs to `screen.width`, not the phantom geo width).
             chrome
+
+            // Live key-photo scrub mounts as a SIBLING of this container (see body) — same pattern as
+            // `EmbeddedVideoPlaybackControls` — so the loupe's highPriorityGesture cannot steal the drag.
         }
         // THE CONTAINER IS THE TRUE GLASS (item 22), NOT `geo.size`. Sizing the inner stack to `screen` here — and
         // establishing the named space + gestures + reporters on THIS sized stack below, before the `.position` —
@@ -533,21 +1021,11 @@ struct LightTableInspectEditor: View {
         }
         #if DEBUG
         // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Capture this nested GeometryReader's OWN safe-area
-        // reading (the hypothesis: it diverges from the threaded `safeArea` on device), collect the chrome element
-        // frames the loupe reports IN THE TRUE-GLASS SPACE, and write the one-shot JSON dump after the original
-        // decrypts + the first layout settles. All gated on the launch arg inside the helpers — no-op in normal
-        // builds.
+        // reading (the hypothesis: it diverges from the threaded `safeArea` on device). Chrome preference
+        // collection + dump write live on the OUTER ZStack (parent of this container AND the transport sibling)
+        // — see body — so Live/video transport height is not invisible to the dump.
         .onAppear { if LoupeDiagnostic.enabled { diagNestedSafeArea = geo.safeAreaInsets } }
         .onChange(of: geo.safeAreaInsets) { _, new in if LoupeDiagnostic.enabled { diagNestedSafeArea = new } }
-        .onPreferenceChange(LoupeChromeFramePreference.self) { frames in
-            if LoupeDiagnostic.enabled {
-                diagChromeFrames = frames
-                writeDiagnosticIfReady(geo: geo, region: region)
-            }
-        }
-        .onChange(of: original != nil) { _, _ in
-            if LoupeDiagnostic.enabled { writeDiagnosticIfReady(geo: geo, region: region) }
-        }
         #endif
         // GESTURE EXCLUSIVITY. A full-screen hit shape under a high-priority gesture set means the container owns
         // EVERY touch — nothing leaks to the strip's pan/hit-band underneath while the loupe is up. The host also
@@ -556,10 +1034,19 @@ struct LightTableInspectEditor: View {
         // ONE drag gesture (not two): the slide and the pan are the SAME one-finger drag, branched on the live
         // `zoom` inside the handler (at fit -> loupe-slide; zoomed -> pan). A single drag combined SIMULTANEOUSLY
         // with the magnify keeps pinch + drag both alive; the double-tap is independent so it always resolves.
+        //
+        // Build 1568 F6: while a brush is ARMED for this photo, the container's one-finger drag is masked to
+        // `.subviews` so it does NOT claim the touch — the brush overlay's own high-priority drag paints.
+        // (An unreachable `minimumDistance` on a still-mounted parent SimultaneousGesture starved the brush
+        // twice.) Magnify stays on `.all` so two-finger pinch still works while brushing. Same GestureMask
+        // pattern the filmstrip uses for `editToolArmed`.
         .contentShape(Rectangle())
-        // The gestures map screen-space touches into the aperture against the TRUE glass (item 22), so the
-        // pinch/tap anchor lands where the finger actually is.
-        .highPriorityGesture(dragAndPinchGesture(screen: screen, region: region))
+        .highPriorityGesture(loupeMagnifyGesture(screen: screen, region: region))
+        .highPriorityGesture(loupeDragGesture(screen: screen, region: region),
+                             including: brushArmed ? .subviews : .all)
+        .onChange(of: brushArmed) { _, armed in
+            BrushGestureDiag.log("fit-drag.policy brushArmed=\(armed) paging=\(!armed) zoom=\(String(format: "%.3f", Double(zoom)))")
+        }
         // K16, FOURTH FIX — BOTH the single tap AND the double tap are now UIKit `UITapGestureRecognizer`s on a
         // transparent sibling overlay (`LoupeTapCatcher`), NOT SwiftUI gestures. The device `loupe-tap-diag.txt`
         // proved the third fix's fatal flaw: a `.simultaneousGesture(DragGesture(minimumDistance:0))` has its
@@ -572,7 +1059,21 @@ struct LightTableInspectEditor: View {
         .overlay {
             LoupeTapCatcher(
                 onTap: { local in handleCatcherTap(local, screen: screen, region: region) },
-                onDoubleTap: { local in handleCatcherDoubleTap(local, screen: screen, region: region) }
+                onDoubleTap: { local in handleCatcherDoubleTap(local, screen: screen, region: region) },
+                onLivePressChanged: { pressing in
+                    guard LivePhotoApertureChrome.loupePressEnabled(
+                        isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering) else { return }
+                    // Don't steal Live press while a brush is painting.
+                    if pressing, LoupeBrushGesturePolicy.brushArmed(
+                        editable: true,
+                        dofBrushMode: session.dofBrushMode,
+                        dofOnThisPhoto: session.isDepthOfField(frame.id),
+                        removeMode: session.removeMode,
+                        removeBrushMode: session.removeBrushMode) { return }
+                    liveAperture.setPressing(pressing)
+                },
+                livePressEnabled: LivePhotoApertureChrome.loupePressEnabled(
+                    isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering)
             )
             // Fill the SAME true-glass container so a tap's overlay-local point IS loupe-space (item 22): the
             // catcher lays out against `screen`, centred in the phantom geo exactly like `trueGlass`.
@@ -662,15 +1163,27 @@ struct LightTableInspectEditor: View {
         // feed the fit rect ALSO defines the marker projection and the tap un-projection, so they can never
         // disagree about the photo's dimensions.
         let shown = displayedImage
-        NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
+        // The on-photo top-right counter is hoisted into the bottom control band whenever that band is shown (at
+        // fit), exactly as the strip empties its plate number when its band is up. Zoomed in (band hidden) the
+        // on-photo chip returns so the `index / total` position is never lost.
+        let bandCarriesCounter = zoom <= fitZoom + 0.001
+        NegativeTrimFrame(frameNumber: bandCarriesCounter ? "" : frameNumber, positionLabel: positionLabel,
+                          captureMode: CaptureMode.forLightTableMedia(
+                            isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
                           trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
             GeometryReader { ap in
+                // AN-T4: reserve the chrome stack at the bottom of the well (same height `apertureSize` /
+                // `chromeStackPlacement` use) so the photo lifts instead of the play/scrub capsule riding up
+                // over it. The GeometryReader still fills the NegativeTrimFrame well; the photo aperture is
+                // the top slice.
+                let reserve = chromeBottomReserve
+                let photoAp = CGSize(width: ap.size.width, height: max(0, ap.size.height - reserve))
                 // The aspect-fit rect of the photo inside the aperture at fit — the marker basis and the
                 // pan-clamp basis. Measured against the ONE honest size (`displayedImageSize`).
-                let fit = aspectFitRect(imageSize: displayedImageSize, in: ap.size)
+                let fit = aspectFitRect(imageSize: displayedImageSize, in: photoAp)
                 ZStack {
                     // ASPECT-FIT (not fill): the whole photo must be inspectable, and the marker basis is
                     // `aspectFitRect`, so the displayed geometry MUST match it.
@@ -692,18 +1205,57 @@ struct LightTableInspectEditor: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: fit.width, height: fit.height)
+                        // ITEM 4 — key the drawn photo on its render identity so a DoF toggle / erase while ZOOMED
+                        // remounts it immediately (SwiftUI's nested-CGImage value diff missed it — the stale-pixels
+                        // bug). `loupeRenderKey` folds in the drawn pixels' identity + dofApplied + brush + erased
+                        // count + style, mirroring `CentrePlateRenderKey`.
+                        .id(loupeRenderKey)
                         // DEVICE-TRUTH DUMP (issue #153 item 22). Report the photo layer's ACTUAL on-screen extent
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
+                        .opacity((isEmbeddedVideo && videoSurface.isReady)
+                                 || liveAperture.isPlaying || liveScrubActive ? 0 : 1)
+                    if isEmbeddedVideo, let player = videoSurface.player {
+                        EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
+                            .frame(width: fit.width, height: fit.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    // X34 — the Live key-photo SCRUBBER's render-movie layer, over the SAME `EmbeddedRenderMovieLayer`
+                    // the video loupe uses. Shown only while the scrub surface is PLAYING or being DRAGGED, so
+                    // pressing play animates the picture in sync with the bar and dragging shows the frame at the
+                    // scrub position (WYSIWYG key-photo pick). Idle → this is gone and the static `display` shows.
+                    if liveScrubActive, let player = liveScrubSurface.player {
+                        EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
+                            .frame(width: fit.width, height: fit.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    // X5 — long-press Live playback in loupe aperture (PHLivePhotoView); release stops.
+                    // Press is driven by LoupeTapCatcher (UIKit); this host is visual-only. Gated OFF while the
+                    // scrub surface is playing so the two motion layers never draw at once (X34) — the
+                    // press-and-hold PHLivePhotoView preview and the scrubber-play AVPlayer stay mutually exclusive.
+                    if LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
+                                                                isRendering: frame.isRendering),
+                       !liveScrubSurface.isPlaying {
+                        LivePhotoAperturePressHost(controller: liveAperture,
+                                                   surface: .loupe,
+                                                   videoGravityFill: false)
+                            .frame(width: fit.width, height: fit.height)
+                    }
                     // K17 — WHILE MOVING / RESIZING a manual blur, reveal the face UNDER it so the element can be
                     // placed accurately: the unobscured original, clipped to the live dashed ellipse, drawn over
                     // the baked-in blur render for exactly the duration of the handle drag. It clears the instant
                     // the drag ends (`activeHandle` back to nil), and `applyHandleDrag(.end)` re-obscures against
                     // the released rect — so the blur reappears on release with no per-tick re-render cost.
                     revealLayer(fit: fit)
-                    // The SwiftUI marker layer, in the photo's display space. Interactive only once the
-                    // original is in hand (fail-loud on decrypt — no fake editor).
+                    // The SwiftUI marker layer, in the photo's display space. The MUTATING interactions (toggle
+                    // obscure, place / move / resize a mask, teach an identity) still need the original in hand
+                    // and fail loud without it — no fake editor. SELECTION is the exception, and deliberately:
+                    // a track marker on a video whose original is nil by design accepts a tap and highlights,
+                    // because a surface that swallowed every touch would read as broken rather than as
+                    // view-only (`handlePhotoTap`'s track branch, which runs ahead of the `editable` guard).
                     markerLayer(fit: fit)
                 }
                 // ANCHOR THE ZOOM AGAINST THE APERTURE BOX, NOT THE FIT BOX (issue #153 item 33 — the
@@ -720,14 +1272,16 @@ struct LightTableInspectEditor: View {
                 // and the tap un-projection are exact inverses at any zoom — the tap lands on the real pixel and
                 // the detected branch fires at fit AND zoomed. The fit-sized `markerLayer` stays centred inside
                 // this aperture box (`aspectFitRect` already centres the photo there), so markers are unmoved.
-                .frame(width: ap.size.width, height: ap.size.height)
+                //
+                // APERTURE = photo well minus chrome reserve (AN-T4), not the full NegativeTrimFrame well.
+                .frame(width: photoAp.width, height: photoAp.height)
                 // THE PHOTO ZOOM/PAN. Anchored at the pinch point so the zoom grows AROUND it; the offset
                 // pans the zoomed photo. The FRAME does not carry this — only the aperture content does.
                 .scaleEffect(zoom, anchor: pinchAnchor)
                 .offset(pan)
                 // Clip to the aperture so the zoomed photo never spills onto the film rebate / gutter — the
                 // picture zooms INSIDE the static frame's window, exactly as a real loupe over a negative.
-                .frame(width: ap.size.width, height: ap.size.height)
+                .frame(width: photoAp.width, height: photoAp.height)
                 .clipped()
                 // K16 — the face-fix single tap is NO LONGER a descendant `.onTapGesture` here. A descendant tap
                 // sits UNDER the container's `.highPriorityGesture(dragAndPinchGesture)`, whose pan/slide
@@ -740,6 +1294,8 @@ struct LightTableInspectEditor: View {
                 // routed through `routeSingleTap`. The `.contentShape` stays so the aperture is the hit region
                 // (a rebate tap adds no face).
                 .contentShape(Rectangle())
+                // Top-align the reserved photo aperture so the chrome stack owns the bottom strip.
+                .frame(width: ap.size.width, height: ap.size.height, alignment: .top)
             }
         }
         // The frame fills the REGION: full region width, and a region height that puts the perforation rows
@@ -754,6 +1310,8 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
         NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f),
+                          captureMode: CaptureMode.forLightTableMedia(
+                            isVideo: f.isVideo, isLivePhoto: f.isLivePhoto),
                           trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             GeometryReader { ap in
@@ -770,7 +1328,11 @@ struct LightTableInspectEditor: View {
     private let neighbourGap: CGFloat = 16
 
     private func neighbour(at index: Int) -> LightTableFrame? {
-        let f = session.negativeFrames
+        // X62 — the PAGEABLE set (undecided + still-rendering), so a loupe-slide can PEEK the newest rendering
+        // tile as a static neighbour. The slide is prevented from COMMITTING onto a rendering tile (see the
+        // `onEnded` guard) and `clampIndex(_:)` bounds the index to editable negatives, so the loupe's ACTIVE
+        // frame is always a reviewable negative — fail-closed, a rendering placeholder is never edited here.
+        let f = session.pageableFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
     }
@@ -783,6 +1345,8 @@ struct LightTableInspectEditor: View {
     /// ellipses draw a dashed white oval and, when selected, a move/resize/delete handle row. Counter-scaled
     /// by the live zoom so the strokes + handles hold a constant on-screen size. The whole layer rides
     /// INSIDE the aperture content, so the photo's `scaleEffect`/`offset` carry the markers with the picture.
+    /// Its face set is `displayFaces` — the still working copy on a photo, the CURRENT FRAME's track boxes
+    /// while a render movie drives the picture — so a video's markers travel with their subjects.
     /// K17 — the temporary FACE-REVEAL while a manual blur is being moved/resized. Draws the UNOBSCURED original
     /// (the same pixels, at the same `fit` rect as the displayed image) clipped to the SELECTED manual mask's LIVE
     /// ellipse, so the face shows through the element you are positioning. Present ONLY while `activeHandle != nil`
@@ -812,31 +1376,39 @@ struct LightTableInspectEditor: View {
     private func markerLayer(fit: CGRect) -> some View {
         let imageSize = displayedImageSize
         ZStack(alignment: .topLeading) {
-            ForEach(editFaces) { face in
-                let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
-                // THE MARKERS TOGGLE (fail-closed). `session.showMarkers` gates whether the marker STROKE
-                // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
-                // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
-                // so hiding markers can NEVER reveal a face. Distinct from the per-face "Show anyway" reveal.
-                //
-                // ITEM E (the just-placed mask must be visible): the SELECTED manual mask ALWAYS draws its dashed
-                // outline, even with Face Markers toggled OFF. Otherwise placing a manual mask while markers are
-                // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
-                // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
-                // you are actively placing/editing is exempt so you can always see + grab it.
-                let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
-                if session.showMarkers || isActiveManualMask {
-                    MarkerShape(face: face,
-                                rect: r,
-                                selected: selectedFaceId == face.id,
-                                zoom: zoom,
-                                caption: caption(for: face))
-                        // Markers are PURELY VISUAL now (issue #153 item 17): selection + toggle are hit-tested by
-                        // the aperture tap router (`handlePhotoTap`), which un-projects the live zoom/pan and checks
-                        // EXISTING regions first in image space — reliable at any zoom, where a marker-local tap
-                        // gesture was starved/mis-placed under the scale. So the marker takes no touches; only the
-                        // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
-                        .allowsHitTesting(false)
+            // `displayFaces`, not `editFaces`: while a render movie drives the picture these are the CURRENT
+            // frame's track boxes, so the marker travels with its subject (and vanishes on a frame the track
+            // was not observed on). Everywhere else it IS `editFaces`, unchanged. Deliberately un-animated —
+            // the boxes step at the surface's 30Hz observer cadence, because smoothing would make the marker
+            // lag the blur it is describing.
+            ForEach(displayFaces) { face in
+                // Erased faces are gone from the photo — never draw a marker over the inpainted hole.
+                if !face.isRemoved {
+                    let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
+                    // THE MARKERS TOGGLE (fail-closed). `session.showMarkers` gates whether the marker STROKE
+                    // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
+                    // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
+                    // so hiding markers can NEVER reveal a face. Distinct from the per-face "Show anyway" reveal.
+                    //
+                    // ITEM E (the just-placed mask must be visible): the SELECTED manual mask ALWAYS draws its dashed
+                    // outline, even with Face Markers toggled OFF. Otherwise placing a manual mask while markers are
+                    // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
+                    // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
+                    // you are actively placing/editing is exempt so you can always see + grab it.
+                    let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
+                    if session.showMarkers || isActiveManualMask {
+                        MarkerShape(face: face,
+                                    rect: r,
+                                    selected: selectedFaceId == face.id,
+                                    zoom: zoom,
+                                    caption: caption(for: face))
+                            // Markers are PURELY VISUAL now (issue #153 item 17): selection + toggle are hit-tested by
+                            // the aperture tap router (`handlePhotoTap`), which un-projects the live zoom/pan and checks
+                            // EXISTING regions first in image space — reliable at any zoom, where a marker-local tap
+                            // gesture was starved/mis-placed under the scale. So the marker takes no touches; only the
+                            // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             // AH25 — the SELECTED manual mask's action-button row (move / resize / delete). It draws for ANY
@@ -864,9 +1436,351 @@ struct LightTableInspectEditor: View {
         // the two coincide and the marker positions (`displayRect` returns fit-LOCAL coords) land on their
         // faces with no extra offset. (An `.offset(fit.minX, fit.minY)` here would DOUBLE-shift off centre.)
         .frame(width: fit.width, height: fit.height)
+        // X5 — the press-and-hold Live preview is the ONE surface that plays WITHOUT a readable playhead
+        // (PHLivePhotoView exposes no time), so no marker can track it. Hide them for the press rather than
+        // leave poster-position boxes stranded over moving pixels; they return on release. Same condition as
+        // the still image's own opacity gate in the aperture body, for the same reason.
+        .opacity(liveAperture.isPlaying ? 0 : 1)
     }
 
     private var selectedFace: ReviewFace? { editFaces.first { $0.id == selectedFaceId } }
+
+    // MARK: - remove-person UX overlays (design spec section 4.2)
+
+    /// The DoF "refine focus" brush overlay (Obscure Styles spec section 4.1). Presents the reusable
+    /// `PersonBrushOverlay` over the fitted photo, seeded with the auto-kept set; on stroke-end it applies the
+    /// correction via `session.applyDoFBrush` (which re-renders keeping only the brushed recognised people,
+    /// melts the rest, and refuses a stranger stroke with a gentle notice) and rebuilds the loupe render.
+    /// DEVICE-TRUTH: the on-photo feel + positive segmentation are judged on the iPhone.
+    private func dofBrushOverlay(screen: CGSize, region: CGRect, imageSize: CGSize) -> some View {
+        // The overlay covers the whole APERTURE (region — rebate/gutter are 0 in the loupe) so a touch lands
+        // anywhere the zoomed photo can reach; the coordinate map folds in the live zoom/pan/anchor so the
+        // stroke maps to the right pixels (item 1). At fit these all reduce to the plain aspect-fit projection.
+        ZStack {
+            PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
+                               zoom: zoom, pan: pan,
+                               anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $dofBrush) { mask in
+                applyDoFBrushStroke(mask, imageSize: imageSize)
+            }
+            .frame(width: region.width, height: region.height)
+            .position(x: region.midX, y: region.midY)
+
+            // Hint / stranger-refusal / keeps-nobody notice (build 1572 D2 — fail-closed must not look silent).
+            VStack {
+                Text(session.dofBrushRejectionNotice
+                     ?? session.lastError
+                     ?? "Brush the people to keep sharp")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("dofBrush.hint")
+                Spacer()
+                brushSizeControl                                   // item 4 — adjust the brush thickness
+                    .padding(.bottom, max(safeArea.bottom, 12) + 8)
+            }
+            .padding(.top, region.minY + 46)
+        }
+        .frame(width: screen.width, height: screen.height)
+        .animation(.easeOut(duration: 0.2), value: session.dofBrushRejectionNotice)
+        .animation(.easeOut(duration: 0.2), value: session.lastError)
+    }
+
+    /// Stroke-end for the loupe DoF brush (build 1572 D2). Applies + refreshes the photo. On success the
+    /// overlay strokes CLEAR (the photo change is the feedback — leaving the blue path looked like a no-op).
+    /// On failure, restore the auto-kept seed dabs and surface the reason in the hint.
+    private func applyDoFBrushStroke(_ mask: PersonBrushMask, imageSize: CGSize) {
+        session.lastError = nil
+        // X25 — Refine strokes are preview-only until Apply refinements.
+        let ok = session.previewDoFBrush(mask, for: frame.id)
+        if ok {
+            refreshDisplay()
+            Haptics.tap()
+            dofBrush = PersonBrushMask()
+        } else {
+            dofBrush = session.seedDoFBrush(for: frame.id, imageSize: imageSize)
+        }
+    }
+
+    /// THE BRUSH-SIZE CONTROL (item 4) — a compact slider that sets the shared `session.brushRadiusFraction`
+    /// (clamped in the session). Used by BOTH brush surfaces (DoF refine + removal) so the "brush to indicate
+    /// people" family has one size the user tunes. A minus/plus glyph flanks the slider so the direction reads at
+    /// a glance; the track is narrow so it never covers the photo. DEVICE-TRUTH: the on-photo feel is judged on
+    /// the iPhone; the mask-radius plumbing is unit-tested.
+    private var brushSizeControl: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.white.opacity(0.8))
+            Slider(value: $session.brushRadiusFraction,
+                   in: PersonBrushOverlay.minRadiusFraction...PersonBrushOverlay.maxRadiusFraction)
+                .frame(width: 150)
+                .tint(.white)
+                .accessibilityIdentifier("brush.size")
+            Image(systemName: "circle.fill").font(.system(size: 15)).foregroundStyle(.white.opacity(0.8))
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(.black.opacity(0.62), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+    }
+
+    /// THE REMOVE-PERSON OVERLAY (design spec section 4.2, brush-to-trace). Laid out in TRUE-glass (`screen`)
+    /// coordinates — the caller frames this to `screen`, which the parent ZStack centres in the phantom geo (the
+    /// item-22 fix `trueGlass` uses), so the CENTRE-SCREEN confirm card actually lands centre-screen on device.
+    /// It hosts, in time order: the "brush to remove" surface + hint (while brushing), brush-size control, the
+    /// confirm card (once a target resolves), and the processing spinner. Undo is toolbar L1 only (X32).
+    /// At most one of confirm/spinner is up at a time.
+    @ViewBuilder
+    private func removalOverlay(screen: CGSize, region: CGRect, imageSize: CGSize) -> some View {
+        let flow = session.removalFlow
+        // The aperture (rebate/gutter are 0 in the loupe, so aperture == region) in screen-local coords. The
+        // brush overlay COVERS the aperture so a touch lands anywhere the zoomed photo can reach; the coordinate
+        // map folds in the live zoom/pan/anchor so a stroke maps to the right pixels at any zoom (item 1).
+        let topY = region.minY + 46
+        let bottomY = region.maxY - max(safeArea.bottom, 12) - 44
+        ZStack {
+            // THE BRUSH SURFACE — only while the erase brush is ARMED (the sub-menu's brush button; never auto —
+            // item 3), nothing is pending confirm, and no undo window is open. Dragging over the person paints the
+            // removal brush; on stroke-end it resolves (recognised -> refuse; stranger -> pending face; undetected
+            // -> pending trace). Reuses the shared `PersonBrushOverlay` family. When the brush is NOT armed the
+            // surface is absent, so pan/zoom stays free until the user reaches for the brush.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
+                PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
+                                   zoom: zoom, pan: pan,
+                                   anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $removalBrush) { mask in
+                    resolveRemovalBrush(mask)
+                }
+                .frame(width: region.width, height: region.height)
+                .position(x: region.midX, y: region.midY)
+            }
+
+            // (a) ACTIVATION HINT / recognised-refusal notice — shown while the brush is armed + brushing (nothing
+            // pending). Founder voice, subtle. The refusal notice replaces the hint text when it fires.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving && !removalHintDismissed {
+                Text(session.removalRejectionNotice ?? "Brush over a stranger to remove them")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                    .position(x: screen.width / 2, y: topY)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("remove.hint")
+            }
+
+            // The shared BRUSH-SIZE control (item 4) — only while the erase brush is armed + idle (no pending
+            // confirm, not mid-erase), so it never sits over the confirm card or the spinner.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
+                brushSizeControl
+                    .position(x: screen.width / 2, y: bottomY)
+                    .transition(.opacity)
+            }
+
+            // (c) ARM-CONFIRM RING (X54) — REPLACES the retired centre-screen modal confirm CARD. Once a removal
+            // target resolves, the SHARED `ActionTile` ring appears centred (the SAME two-tap arm→confirm the
+            // tool-card Develop / Shred actions use — reused, never reinvented). The first tap ARMS it (the ring
+            // races a ~3s countdown + the NAMED "Tap again to remove Alex" cue — build 1568 F3's named confirm
+            // preserved); a second tap within the window CONFIRMS and runs the erase; the window elapsing auto-
+            // DISARMS (it never removes on its own). Entanglement refusals still apply at confirm time inside
+            // `confirmRemoval`. A plain Cancel sits below — the brush surface is hidden while a removal is pending,
+            // so this is the honest escape hatch (no silent trap). Centred by the UNIT-TESTED pure
+            // `RemovalFlowController.confirmFrame`. Carl: NO modal confirms anywhere.
+            if pendingRemoval != nil {
+                let ringCentre = RemovalFlowController.confirmFrame(
+                    cardSize: CGSize(width: 120, height: 150), container: screen, safeArea: safeArea)
+                VStack(spacing: 12) {
+                    ActionTile(tool: removalActionTile,
+                               isArmed: removalArmed,
+                               armProgress: removalArmProgress,
+                               reduceMotion: reduceMotion,
+                               onTap: handleRemovalTileTap)
+                    Button { cancelRemoval() } label: {
+                        Text("Cancel")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .padding(.horizontal, 18).padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("remove.cancel")
+                }
+                .position(x: ringCentre.midX, y: ringCentre.midY)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                .accessibilityIdentifier("remove.confirmRing")
+            }
+
+            // (b) PROCESSING SPINNER (item 2) — while the erase runs, a centre-screen spinner replaces the confirm
+            // card so the user sees the app is working, not frozen. `pendingRemoval` is already cleared by the time
+            // this shows, so the spinner and the confirm card are never up together.
+            if flow.isRemoving {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                        .scaleEffect(1.2)
+                    Text("Removing…")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 26).padding(.vertical, 22)
+                .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(.white.opacity(0.16), lineWidth: 1))
+                .position(x: screen.width / 2, y: screen.height / 2)
+                .transition(.opacity)
+                .accessibilityIdentifier("remove.spinner")
+            }
+
+            // FAIL-LOUD REFUSAL IN THE LOUPE (build 1568 F3 follow-up). A Confirm that refuse-closed used to set
+            // `session.lastError` under the full-screen inspect overlay — Carl saw "nothing happened". Surface it
+            // here too (tap to dismiss). The host banner is also remounted above the loupe as belt-and-braces.
+            if let message = session.lastError, !flow.isRemoving, pendingRemoval == nil {
+                Text(message)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(.white.opacity(0.2), lineWidth: 1))
+                    .padding(.horizontal, 28)
+                    .position(x: screen.width / 2, y: topY)
+                    .transition(.opacity)
+                    .onTapGesture { session.lastError = nil }
+                    .accessibilityIdentifier("remove.refusal")
+            }
+
+            // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only
+            // (`performRemovalUndo` still consumes host `undoRequested`). Brush-size slider stays above.
+        }
+        .animation(.easeOut(duration: 0.2), value: session.removeMode)
+        .animation(.easeOut(duration: 0.2), value: pendingRemoval)
+        .animation(.easeOut(duration: 0.2), value: session.removalFlow.isRemoving)
+        .animation(.easeOut(duration: 0.2), value: session.removalRejectionNotice)
+    }
+
+    /// The recognised person's name under the pending removal, or nil (a stranger, an undetected trace, or
+    /// nothing pending). Names the arm-confirm cue ("Tap again to remove Alex") — build 1568 F3's NAMED confirm,
+    /// preserved through the arm-confirm ring (X54) that REPLACED the centre-screen modal card.
+    private var removalTargetName: String? {
+        switch pendingRemoval {
+        case .face(let id):
+            return editFaces.first(where: { $0.id == id }).flatMap { face -> String? in
+                let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
+            }
+        case .trace, nil:
+            return nil
+        }
+    }
+
+    /// The removal ARM-CONFIRM tile (X54) — a `PillTool` action fed to the SHARED `ActionTile` ring, the SAME
+    /// two-tap arm→confirm affordance the tool-card Develop / Shred actions use. It REPLACES the modal confirm
+    /// card: no centre-screen dialog, just tap-to-arm then tap-to-remove. `activate` is empty on purpose — the
+    /// host (`handleRemovalTileTap`) runs `confirmRemoval()` on the gate's FIRE transition, so the tile is a pure
+    /// renderer. The count-free confirm cue carries the named copy ("Tap again to remove Alex").
+    private var removalActionTile: PillTool {
+        PillTool(id: "loupe.removePerson",
+                 glyph: "person.slash.fill",
+                 label: "Remove",
+                 kind: .action,
+                 requiresConfirm: true,
+                 isEnabled: { true },
+                 confirmCuePrefix: RemovalConfirmCopy.armedCue(personName: removalTargetName),
+                 activate: {})
+    }
+
+    /// Resolve a finished removal brush (person-removal v2, spec section 4.2 / build 1568 F3). A detected face
+    /// (recognised OR stranger) becomes a `.face` pending removal — recognised people get a NAMED confirm, not a
+    /// hard refuse; an undetected person becomes a `.trace` pending removal. Either way the ARM-CONFIRM RING
+    /// (X54) appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
+    private func resolveRemovalBrush(_ brush: PersonBrushMask) {
+        session.removalRejectionNotice = nil
+        session.lastError = nil
+        let candidates = session.removalCandidates(from: editFaces)
+        switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: displayedImageSize) {
+        case .targetFace(let id):
+            removalHintDismissed = true
+            pendingRemoval = .face(id)
+        case .traceRegion:
+            removalHintDismissed = true
+            pendingRemoval = .trace(brush)
+        case .empty:
+            // A stroke that painted nothing (a stray tap while armed): clear it and re-show the gentle nudge
+            // rather than a silent nothing (item 3 — no silent no-op).
+            removalBrush = PersonBrushMask()
+            removalHintDismissed = false
+        }
+    }
+
+    /// Cancel a pending removal (spec c) — drop the confirm and clear the brush so the surface is live again.
+    private func cancelRemoval() {
+        disarmRemoval()
+        pendingRemoval = nil
+        removalBrush = PersonBrushMask()
+        session.removalRejectionNotice = nil
+    }
+
+    // MARK: X54 — the removal ARM-CONFIRM ring handlers (the SHARED ActionGate/ActionTile two-tap gate)
+
+    /// A tap on the removal arm-confirm tile. Routes through the SAME pure `ActionGate` the pill uses: the first
+    /// tap ARMS (starts the countdown ring), a second tap within the window FIRES `confirmRemoval()`. The tile is
+    /// always enabled while pending (a resolved target is, by definition, actionable).
+    private func handleRemovalTileTap() {
+        switch ActionGate.tap(isArmed: removalArmed, isEnabled: true) {
+        case .ignore:
+            return
+        case .arm:
+            armRemoval()
+        case .fire:
+            disarmRemoval()
+            Haptics.shutter()
+            confirmRemoval()
+        }
+    }
+
+    /// ARM the removal tile: light haptic, race the ring over the ~3s window, auto-DISARM at the end (it NEVER
+    /// removes on its own — only the confirm tap does). Reduce-motion pins the ring FULL (static). Mirrors
+    /// `FloatingToolPill.armID`; the host owns the timer BY DESIGN so `ActionGate` stays a pure, testable law.
+    private func armRemoval() {
+        disarmRemoval()
+        removalArmed = true
+        Haptics.tap()
+        if reduceMotion {
+            removalArmProgress = 1
+            removalArmTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(ActionGate.armWindowSeconds))
+                guard !Task.isCancelled else { return }
+                disarmRemoval()
+            }
+            return
+        }
+        removalArmProgress = 0
+        removalArmTask = Task { @MainActor in
+            let steps = 60
+            let total = ActionGate.armWindowSeconds
+            let stepNanos = UInt64(total / Double(steps) * 1_000_000_000)
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNanos)
+                if Task.isCancelled { return }
+                withAnimation(.linear(duration: total / Double(steps))) {
+                    removalArmProgress = CGFloat(i) / CGFloat(steps)
+                }
+            }
+            if !Task.isCancelled { disarmRemoval() }
+        }
+    }
+
+    /// Tear down the armed state + its countdown (confirm / cancel / window elapsed / re-arm / pending-cleared).
+    private func disarmRemoval() {
+        removalArmTask?.cancel()
+        removalArmTask = nil
+        removalArmed = false
+        removalArmProgress = 0
+    }
 
     #if DEBUG || MYCLICK_DEVELOPER
     /// BUG A diagnostic — logs, on the render pass, that the SELECTED manual mask's handle row is actually being
@@ -905,7 +1819,10 @@ struct LightTableInspectEditor: View {
         // AH21 — the recognised person's name sits under the marker like the viewfinder does, whether the face is
         // revealed OR still blurred (a SwiftUI overlay only — never written into the saved photo), so you can see
         // who a blurred recognised face is and tap to manage them.
-        (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : ""
+        let base = (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : ""
+        // AI4 dev diagnostic: in a developer build the caption also carries the cosine match score after the name
+        // (e.g. "mary anne (0.46)") via the shared composer; release builds return the name alone.
+        return RecognitionMarkerCaption.compose(name: base, score: face.similarity)
     }
 
     // MARK: chrome
@@ -938,12 +1855,10 @@ struct LightTableInspectEditor: View {
     ///         updates `session.currentIndex` so the strip underneath stays synced), else snaps back;
     ///         rubber-bands at the ends. A clearly-vertical drag at fit is ignored.
     ///       * ZOOMED -> a PAN of the photo, clamped to content so it can't be dragged off its own edges.
-    private func dragAndPinchGesture(screen: CGSize, region: CGRect) -> some Gesture {
+    /// Two-finger pinch — always mounted (build 1568 F6 keeps it alive while the brush owns one-finger drag).
+    private func loupeMagnifyGesture(screen: CGSize, region: CGRect) -> some Gesture {
         let aperture = apertureSize(in: region.size)
-        // `MagnifyGesture` (iOS 17+) reports `startAnchor` — the pinch's centroid as a UnitPoint in the
-        // gesture view's (the full-screen container's) space — so we can anchor the photo zoom AT the pinch
-        // point (the spec's anchored zoom), not the centre. `magnification` is the scalar (1 at the start).
-        let magnify = MagnifyGesture()
+        return MagnifyGesture()
             .onChanged { value in
                 if reduceMotion { return }   // RM: zoom is a discrete double-tap action, not a live pinch
                 let raw = committedZoom * value.magnification
@@ -966,14 +1881,19 @@ struct LightTableInspectEditor: View {
                 frameScale = frameFitScale
                 snapToLevel(level, anchor: pinchAnchor, aperture: aperture)
             }
+    }
 
+    /// One-finger drag: at fit = loupe-slide / cut-keep; zoomed = pan. Masked to `.subviews` while `brushArmed`
+    /// so the brush overlay owns the drag (build 1568 F6).
+    private func loupeDragGesture(screen: CGSize, region: CGRect) -> some Gesture {
+        let aperture = apertureSize(in: region.size)
         // AH28's zero-distance TOUCH-DOWN GRAB was REMOVED (it caused a critical regression). As a
         // `minimumDistance: 0` member of this HIGH-PRIORITY gesture set on the full-screen container, it claimed
         // every touch-down the instant a finger landed and STARVED all descendant taps — face-marker menus, the
         // close / reset chrome buttons, and manual-mask place/select all went dead. The grab buzz fires from the
         // 6pt `drag` below instead (its `onChanged` calls `beginHandleDrag` on the first tick that lands on a
         // handle), which is the prior behaviour; re-doing the earlier buzz WITHOUT eating taps is a separate change.
-        let drag = DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.loupeSpace))
+        return DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
                 // ITEM 14 — A DRAG THAT STARTS ON A HANDLE OWNS IT. On the first tick we decide once whether
                 // the drag began inside the selected face's MOVE or RESIZE handle; if so EVERY tick routes the
@@ -994,6 +1914,13 @@ struct LightTableInspectEditor: View {
                     applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .changed)
                     return
                 }
+                // Build 1572 D4z: while a brush is armed, do NOT pan/page — F6's `.subviews` mask still lets
+                // touches on the photo (a subview of trueGlass) claim this high-priority drag. The brush
+                // overlay owns one-finger drags; pinch stays on the separate magnify gesture.
+                if brushArmed {
+                    BrushGestureDiag.log("zoom-drag.pan suppressed brushArmed=true zoom=\(String(format: "%.2f", zoom))")
+                    return
+                }
                 if zoom > fitZoom + 0.001 {
                     // ZOOMED -> pan the photo (clamped).
                     pan = CGSize(width: committedPan.width + value.translation.width,
@@ -1001,6 +1928,8 @@ struct LightTableInspectEditor: View {
                     clampPan(aperture: aperture)
                 } else if !dismissing {
                     // AT FIT -> HORIZONTAL is the loupe-slide; VERTICAL is the cut/keep decision swipe (item I).
+                    // Build 1568 F6 diag: this path only runs when the drag mask is `.all` (brush disarmed).
+                    BrushGestureDiag.log("fit-drag.paging brushArmed=false dx=\(Int(value.translation.width)) dy=\(Int(value.translation.height))")
                     // One axis at a time: whichever dominates this tick owns the gesture and the other resets,
                     // so the frame never slides and lifts at once.
                     if abs(value.translation.height) > abs(value.translation.width) {
@@ -1043,6 +1972,8 @@ struct LightTableInspectEditor: View {
                     endHandleDrag()
                     return
                 }
+                // Build 1572 D4z: brush owns the drag — do not commit pan/slide/decision from this gesture.
+                if brushArmed { return }
                 if zoom > fitZoom + 0.001 {
                     committedPan = pan
                 } else if !dismissing {
@@ -1061,20 +1992,19 @@ struct LightTableInspectEditor: View {
                         return
                     }
                     let commit = region.size.width * slideCommitFraction
-                    if value.translation.width <= -commit, neighbour(at: session.currentIndex + 1) != nil {
+                    // X62 fail-closed — a still-rendering neighbour may PEEK during the slide but the loupe never
+                    // COMMITS onto it (there is no reviewable render to edit): rubber-band back instead.
+                    if value.translation.width <= -commit,
+                       let next = neighbour(at: session.currentIndex + 1), !next.isRendering {
                         commitSlide(direction: 1, in: region.size)
-                    } else if value.translation.width >= commit, neighbour(at: session.currentIndex - 1) != nil {
+                    } else if value.translation.width >= commit,
+                              let prev = neighbour(at: session.currentIndex - 1), !prev.isRendering {
                         commitSlide(direction: -1, in: region.size)
                     } else {
                         snapSlideBack()
                     }
                 }
             }
-
-        // ONE drag combined SIMULTANEOUSLY with the magnify keeps pinch + drag both alive; a STATIONARY tap (no
-        // 6pt travel) never engages this high-priority set, so it falls through to the descendant taps — face
-        // markers, the chrome close / reset buttons, and manual-mask place/select.
-        return magnify.simultaneously(with: drag)
     }
 
     /// AH28 — THE TOUCH-DOWN GRAB BUZZ, scoped by hit-test, attached as a SIMULTANEOUS gesture so it never eats a
@@ -1127,6 +2057,47 @@ struct LightTableInspectEditor: View {
     /// then route the tap through `handlePhotoTap` (place / select / identity). Fully logged.
     private func handleCatcherTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
         LoupeTapDiag.log("single-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel))")
+        // THE LIVE KEY-PHOTO PROMPT'S OUTSIDE-TAP DISMISSAL, decided FIRST and by the same authority every other
+        // loupe tap goes through.
+        //
+        // WHY HERE AND NOT A DISMISSAL LAYER. The obvious shape — a full-glass `Color.clear` behind the prompt
+        // with an `.onTapGesture` — is the exact thing `LightTableOverlayHitGate` exists because of ("SwiftUI
+        // `Color.clear` + `contentShape` is flaky as a hit target under simultaneous gesture graphs"), and a real
+        // hit-testable layer would swallow the loupe's pinch/pan the way `LoupeTapCatcher`'s retired fourth fix
+        // did (K32: pinch went dead). The catcher is already a pure WINDOW-LEVEL OBSERVER that intercepts
+        // nothing, and `handleCatcherTap` is already the loupe's sole tap authority with a swallow-first
+        // convention (video play/pause, then the marker controls). The prompt joins that convention: no new
+        // layer, no new recogniser, nothing added to the gesture graph.
+        //
+        // `.passThrough` — the no-prompt case — falls straight into the existing routing untouched, so with no
+        // prompt up NOTHING about loupe tap handling changes. Face markers keep working exactly as before.
+        switch LoupeKeyPhotoPrompt.route(tapAt: local,
+                                         offer: keyPhotoOffer,
+                                         promptRect: keyPhotoPromptRect(screen: screen, region: region)) {
+        case .insidePrompt:
+            // The prompt's own SwiftUI buttons own this touch. Returning WITHOUT dismissing is load-bearing: the
+            // window recogniser and the button both see the same tap, so tearing the prompt down here could
+            // remove the button before its action ran and eat the commit silently.
+            LoupeTapDiag.log("key-photo prompt swallow single-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        case .dismiss:
+            // Outside the prompt: dismiss and SWALLOW, so this tap does not also place a mask / open an identity
+            // menu / deselect underneath. The picture STAYS on the scrubbed frame (`liveScrubParked` survives).
+            LoupeTapDiag.log("key-photo prompt outside-tap dismiss loc=\(LoupeTapDiag.p(local))")
+            dismissKeyPhotoPrompt()
+            return
+        case .passThrough:
+            break
+        }
+        // X8 — play/pause is a sibling UIButton above trueGlass; the window catcher still observes the same
+        // touch. Swallow here so play does not also place a mask / open identity / deselect.
+        if isEmbeddedVideo, videoSurface.isReady,
+           EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
+               local,
+               controlCenter: EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)) {
+            LoupeTapDiag.log("video-play-pause swallow single-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
         // BUG B (K16 unification) — CONTROL TAPS FIRST, and they NEVER fall through to place/select. The catcher
         // is the SOLE tap authority: a tap on the DELETE button (reported rect grown to a >=44pt target plus the
         // handle slop) deletes; a tap on the move/resize handles is a deliberate no-op (they are drag
@@ -1150,6 +2121,14 @@ struct LightTableInspectEditor: View {
     /// toggle: zoomed past fit (via pinch) => back to FIT/100%; at fit/100% => DISMISS to the film strip (the same
     /// exit the bar out-handle does). `local` is loupe-space; anchor the zoom-in-to-fit-from-zoom on it.
     private func handleCatcherDoubleTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
+        // X8 — do not dismiss / snap-to-fit when the double-tap lands on play/pause.
+        if isEmbeddedVideo, videoSurface.isReady,
+           EmbeddedVideoPlayPauseChrome.shouldSwallowTap(
+               local,
+               controlCenter: EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)) {
+            LoupeTapDiag.log("video-play-pause swallow double-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
         let aperture = apertureSize(in: region.size)
         if zoom > fitZoom + 0.001 {
             // Zoomed beyond 100% (via pinch): a double-tap returns to fit/100% first (stay in the loupe).
@@ -1438,8 +2417,8 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// DEFAULT THE PHOTO TO THE MIDDLE LEVEL ON OPEN (#17). Lands the photo on the `defaultOpenLevel` rung
-    /// (medium), CENTRED — no anchor, pan zero — so a fresh inspect opens one rung in. Set directly (not through
+    /// Open at the default level — `.fit` (100%) since K32; pinch takes it beyond. Lands the photo on the
+    /// `defaultOpenLevel` rung, CENTRED — no anchor, pan zero — so a fresh inspect opens at fit. Set directly (not through
     /// `snapToLevel`'s anchored animate) because on open there is no tap/pinch point to grow around and the entry
     /// `growIn` already carries the visible swell; under Reduce Motion this lands instantly, exactly like fit did.
     private func applyDefaultOpenZoom() {
@@ -1607,11 +2586,12 @@ struct LightTableInspectEditor: View {
     /// values.) `region.size` is the screen-shaped frame, NOT the whole screen.
     private let frameRebate: CGFloat = 0
     private let frameGutter: CGFloat = 0
-    /// One sprocket-hole's height — mirrors `NegativeTrimFrame.holeSize.height` (private to that view). The
-    /// perforation row is centred in the rebate, so its INNER edge (the edge nearest the picture) sits
-    /// `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13 extends the inter-frame
-    /// black band up to that inner edge — matching the external strip, where the black runs to the perforations.
-    private let frameHoleHeight: CGFloat = 14
+    /// One sprocket-hole's height — `NegativeTrimGeometry.holeSize.height`, the single source
+    /// (NegativeTrimFrame.swift). The perforation row is centred in the rebate, so its INNER edge (the edge
+    /// nearest the picture) sits `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13
+    /// extends the inter-frame black band up to that inner edge — matching the external strip, where the
+    /// black runs to the perforations.
+    private let frameHoleHeight: CGFloat = NegativeTrimGeometry.holeSize.height
     /// THE LOUPE FRAME-NUMBER CHIP top inset (issue #153, rig S1 + item 25). The chip rides TOP-TRAILING in the
     /// loupe just as it does in the strip (Carl item 25: "the photo number is top right in the strip mode" — the
     /// loupe must match), so the only loupe-specific adjustment is to DROP it below the 46pt top chrome ROW so it
@@ -1637,14 +2617,201 @@ struct LightTableInspectEditor: View {
     private var interFrameBandInset: CGFloat {
         LoupeFrame.interFrameBandInset(rebate: frameRebate, holeHeight: frameHoleHeight)
     }
+    /// Seat height for the transport slot — composed floor, or measured when taller (AN-T4 A).
+    private var effectiveTransportHeight: CGFloat {
+        LoupeChromeStack.effectiveTransportHeight(measured: measuredTransportHeight)
+    }
+
+    /// Bottom strip reserved for the loupe chrome stack (transport + Lens/Provenance), matching
+    /// `LoupeChromeStack.stackHeight`. Same numbers the overlay seats with — photo and chrome cannot drift.
+    private var chromeBottomReserve: CGFloat {
+        LoupeChromeStack.stackHeight(hasTransport: hasBottomTransport, hasBand: showsBottomBand,
+                                     transportHeight: effectiveTransportHeight)
+    }
+
+    /// Photo aperture inside the film region — FULL width (minus gutter), height SHORTENED by the chrome
+    /// reserve so a portrait Live Photo / video lifts to leave the play/scrub + Lens/Provenance stack snug
+    /// below the picture (AN-T4). Pinch, pan, markers and `chromeStackPlacement` all read this size.
     private func apertureSize(in regionSize: CGSize) -> CGSize {
-        CGSize(width: max(0, regionSize.width - frameGutter * 2),
-               height: max(0, regionSize.height - frameRebate * 2))
+        let fullHeight = max(0, regionSize.height - frameRebate * 2)
+        return CGSize(width: max(0, regionSize.width - frameGutter * 2),
+                      height: max(0, fullHeight - chromeBottomReserve))
     }
     /// The aperture's origin ON THE FULL SCREEN (top-left): the region's own origin plus the per-frame
     /// rebate/gutter inset. A screen-space touch maps into aperture-local space by subtracting this.
     private func apertureOrigin(region: CGRect) -> CGPoint {
         CGPoint(x: region.minX + frameGutter, y: region.minY + frameRebate)
+    }
+
+    // MARK: - the bottom chrome stack (transport + Lens/Provenance band on ONE photo-relative anchor)
+
+    /// Does the Lens/Provenance band show right now? Only at fit: a band rack mounted under a pixel-peeked photo
+    /// would crowd the pan, and at full zoom the loupe suppresses the publish flick anyway.
+    private var showsBottomBand: Bool { zoom <= fitZoom + 0.001 }
+
+    /// Is a play/scrub transport row mounted above the band right now — the UNION of the two transport gates in
+    /// `body` (a ready embedded video, or a settled Live photo)? The band has to know, because the stack's clamp
+    /// reserves the transport's height before deciding where the band's bottom edge lands.
+    private var hasBottomTransport: Bool {
+        EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: isEmbeddedVideo,
+                                                         surfaceReady: videoSurface.isReady)
+            || (frame.isLivePhoto && !frame.isRendering)
+    }
+
+    /// Where this frame's bottom chrome rows sit — the ONE anchor shared by the transport and the band.
+    ///
+    /// The picture's bottom edge comes from the SAME aspect-fit geometry the marker layer and the pan clamp read
+    /// (`aspectFitRect` inside the rebate/gutter-free aperture), so the stack tracks the real picture bottom at
+    /// ANY aspect with no hard-coded offset. FAIL-SAFE: a degenerate image size (mid-render) falls back to the
+    /// region bottom, which is already inside the safe inset, so the chrome is never placed over the home
+    /// indicator. Returns `nil` when neither row is showing.
+    private func chromeStackPlacement(region: CGRect, hasTransport: Bool) -> LoupeChromeStack.Placement? {
+        let bandAperture = apertureSize(in: region.size)
+        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
+        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
+        return LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
+                                          hasTransport: hasTransport, hasBand: showsBottomBand,
+                                          transportHeight: effectiveTransportHeight)
+    }
+
+    // MARK: - the Live key-photo prompt
+
+    /// Where the prompt sits right now, in true-glass screen space — or `nil` when there is no transport row to
+    /// hang it above. Derived, never stored: the body positions the prompt with this and `handleCatcherTap`
+    /// hit-tests with this, so the target and the pixels are the same rect by construction.
+    private func keyPhotoPromptRect(screen: CGSize, region: CGRect) -> CGRect? {
+        guard let stack = chromeStackPlacement(region: region, hasTransport: true) else { return nil }
+        return LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY,
+                                         screenWidth: screen.width,
+                                         transportHeight: effectiveTransportHeight)
+    }
+
+    /// A scrub ended. PARK the surface on that frame (so the picture stays where the user left it — the poster is
+    /// no longer rewritten on scrub-end) and raise the offer.
+    private func raiseKeyPhotoPrompt(at seconds: Double) {
+        liveScrubParked = true
+        withAnimation(.easeOut(duration: 0.18)) {
+            keyPhotoOffer = LoupeKeyPhotoPrompt.offer(scrubEndedAt: seconds)
+        }
+    }
+
+    /// One of the prompt's two buttons was pressed. The decision is `LoupeKeyPhotoPrompt`'s; this performs it.
+    private func resolveKeyPhotoPrompt(_ choice: LoupeKeyPhotoPrompt.Choice) {
+        switch LoupeKeyPhotoPrompt.effect(of: choice, offer: keyPhotoOffer) {
+        case .commitKeyPhoto(let seconds):
+            // `setKeyPhoto` persists the pick and extracts the movie-res key still into `frame.render`.
+            // `syncLoupeAfterKeyPhotoChange` MUST then draw THAT still (not re-obscure the full-res shutter),
+            // or dropping the park snaps the picture and piles movie-res face boxes into the top-left (AN-T4 B).
+            _ = session.setKeyPhoto(id: frame.id, timeSeconds: seconds)
+            Haptics.shutter()
+            liveScrubParked = false
+            syncLoupeAfterKeyPhotoChange(playheadSeconds: seconds)
+            #if DEBUG
+            scheduleKeyPhotoDiagnosticRewrite(branch: LoupeDiagnostic.Trigger.makeKeyPhoto.rawValue)
+            #endif
+        case .restoreShutterStill:
+            // The only route back to the full-res shutter still now that the permanent button is gone. Restores
+            // the poster, so the park must drop too — otherwise the movie layer would keep showing the scrubbed
+            // frame over the very still we just restored.
+            _ = session.setKeyPhoto(id: frame.id, timeSeconds: nil)
+            liveScrubSurface.seek(to: 0)
+            Haptics.tap()
+            liveScrubParked = false
+            syncLoupeAfterKeyPhotoChange(playheadSeconds: 0)
+            #if DEBUG
+            scheduleKeyPhotoDiagnosticRewrite(branch: LoupeDiagnostic.Trigger.reset.rawValue)
+            #endif
+        case .dismissKeepingFrame, .none:
+            break
+        }
+        dismissKeyPhotoPrompt()
+    }
+
+    #if DEBUG
+    /// After Reset / Make Key Photo, clear the one-shot guard so the next settled layout overwrites
+    /// `loupe-device-truth.json` with the post-branch chrome + face numbers.
+    private func scheduleKeyPhotoDiagnosticRewrite(branch: String) {
+        guard LoupeDiagnostic.enabled else { return }
+        diagKeyPhotoBranch = branch
+        diagWritten = false
+        diagTransportUpgraded = false
+    }
+    #endif
+
+    /// After Make Key Photo / Reset: rebuild `editFaces` in the pixel space of the still the loupe will draw,
+    /// and install that still into `display`. See `LoupeKeyPhotoDisplaySync` — the AN-T4 B defect was rewriting
+    /// faces into the movie-res key still's size then calling `refreshDisplay()` which stamped full-res
+    /// `display` over it (`displayedImage` prefers `display` over `frame.render`).
+    private func syncLoupeAfterKeyPhotoChange(playheadSeconds: Double) {
+        display = nil
+        displayBlurKey = []
+        let keyStill = frame.render
+        let keyStillSize = keyStill.map { CGSize(width: $0.width, height: $0.height) }
+        switch LoupeKeyPhotoDisplaySync.plan(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds,
+                                             keyStillPixelSize: keyStillSize) {
+        case .drawKeyStill(let posterSize):
+            if let seconds = frame.keyPhotoTimeSeconds,
+               let timeline = frame.videoTracks,
+               liveScrubSurface.nativeVideoSize.width > 0 {
+                editFaces = StripTrackMarkers.faces(
+                    posterFaces: frame.faces,
+                    timeline: timeline,
+                    surface: StripTrackMarkers.Surface(
+                        nativeVideoSize: liveScrubSurface.nativeVideoSize,
+                        preferredTransform: liveScrubSurface.preferredTransform,
+                        currentSeconds: seconds,
+                        durationSeconds: max(liveScrubSurface.durationSeconds, playheadSeconds, 0.01)),
+                    posterPixelSize: posterSize
+                ).map(FaceBridge.face)
+            } else {
+                editFaces = frame.faces.map(FaceBridge.face)
+            }
+            seedFingerprint = editFaces.map(FaceFingerprint.init)
+            // Draw the committed key still. Do NOT refreshDisplay() — that re-obscures the full-res original
+            // and breaks the marker/pixel invariant (movie-res boxes on a full-res plate → top-left pile).
+            if let keyStill {
+                display = keyStill
+                displayBlurKey = blurRects
+                displayStyleToken = session.effectiveStyle(for: frame.id).token
+                displayDoFKey = session.isDepthOfField(frame.id)
+                displayBrushKey = session.dofBrushFingerprint(for: frame.id)
+                displayRemovedKey = editFaces.filter(\.isRemoved).count
+            }
+            // Re-pair X5 long-press temps for the new key still (prepare identity includes key time).
+            loadLiveAperture()
+        case .drawShutterPoster:
+            editFaces = frame.faces.map(FaceBridge.face)
+            seedFingerprint = editFaces.map(FaceFingerprint.init)
+            if original != nil { refreshDisplay() }
+            loadLiveAperture()
+        }
+    }
+
+    /// Dismiss the prompt. Deliberately does NOT clear `liveScrubParked`: dismissing is not cancelling, and the
+    /// picture stays on the frame the user scrubbed to. That is the founder's explicit ruling — the displayed
+    /// frame and the stored key photo are allowed to diverge.
+    private func dismissKeyPhotoPrompt() {
+        withAnimation(.easeOut(duration: 0.18)) { keyPhotoOffer = nil }
+    }
+
+    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space: a `[0, bottomY]`-tall
+    /// wrapper pins the row to its own bottom, then a full screen-tall wrapper pinned to the TOP places that edge
+    /// exactly at `bottomY`. The trailing `.position` is the same true-glass centring every other loupe surface
+    /// uses (item 22), so screen-space Ys map straight through the phantom `geo` — the rows line up with the
+    /// photo, not with the phantom width.
+    ///
+    /// Pinning by the BOTTOM (rather than the top) is deliberate: it is what keeps the clamp's promise — chrome
+    /// never runs off the bottom of the screen — even if a row's intrinsic height ever drifts from the constant.
+    /// That is a BACKSTOP, not a licence: the reserve is fixed and every row mounted here must measure
+    /// `LoupeTransportRow.height`. A taller row does not fall off the bottom, but it does ride up over the
+    /// picture and lift itself off the band below, which is exactly the defect the Live scrubber shipped with.
+    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
+                                        screen: CGSize, geo: GeometryProxy) -> some View {
+        row
+            .frame(width: screen.width)
+            .frame(width: screen.width, height: max(0, bottomY), alignment: .bottom)
+            .frame(width: screen.width, height: screen.height, alignment: .top)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
     }
 
     /// Map an anchor from the CONTAINER's unit space (full screen) into the APERTURE's unit space, so the
@@ -1689,31 +2856,51 @@ struct LightTableInspectEditor: View {
     /// in image space, topmost first: a manual region under the finger SELECTS it (its handle row appears); a
     /// detected region TOGGLES hide/show. A new blur is added ONLY when the tap genuinely hits no existing
     /// region. Only acts while editable.
-    private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
-        guard editable, original != nil else {
-            LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
-            return
+    /// AI4 — the recognised, scored face whose SCORE CAPTION band contains `location` (aperture-local), or nil.
+    /// The band sits just under each scored face's on-screen box, projected with the SAME forward transform the
+    /// caption is drawn through (`displayRect` scale x live zoom, `LoupeProjection.displayPoint` for the centre),
+    /// so it lands where the caption actually sits at any zoom / pan and in either orientation. A tap that also
+    /// lands inside ANY face's CORE on-screen box defers to that face (returns nil), so a lower neighbour still
+    /// selects rather than opening an upper face's explanation. Only faces that actually show a score qualify.
+    private func scoreCaptionTarget(at location: CGPoint, imageSize: CGSize, fit: CGRect,
+                                    anchorPt: CGPoint) -> ReviewFace? {
+        func onScreenBox(_ face: ReviewFace) -> (centre: CGPoint, halfW: CGFloat, halfH: CGFloat) {
+            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
+            let centre = LoupeProjection.displayPoint(
+                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
+                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
+            return (centre, r.width / 2 * zoom, r.height / 2 * zoom)
         }
-        // THE ONE honest size again (item 22): the un-projection MUST measure against the SAME image the `fit`
-        // rect was built from — `displayedImageSize` — not a separately-fetched `original.width/height`. The
-        // obscurer preserves the original's extent, so this equals the original's pixel space (where `editFaces`
-        // rects and `addManualFace`'s reverse-detect live); reading it from the drawn image instead means the
-        // fit, the projection, and the hit-test can never silently disagree about the photo's dimensions.
-        let imageSize = displayedImageSize
-        let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+        // A tap on any face's CORE box (no tolerance) belongs to that face — never treated as a caption tap.
+        let onCoreFace = editFaces.contains { face in
+            guard !face.isRemoved else { return false }
+            let b = onScreenBox(face)
+            return abs(location.x - b.centre.x) <= b.halfW && abs(location.y - b.centre.y) <= b.halfH
+        }
+        guard !onCoreFace else { return nil }
+        return editFaces.first { face in
+            guard face.source == .detected, !face.isRemoved, face.isMatch,
+                  !face.name.isEmpty, face.similarity != nil else { return false }
+            let b = onScreenBox(face)
+            let halfW = max(b.halfW, 65)      // min ~130pt wide so the name + score are an easy target
+            let band = CGRect(x: b.centre.x - halfW, y: b.centre.y + b.halfH + 6, width: halfW * 2, height: 30)
+            return band.contains(location)
+        }
+    }
 
-        // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees). The device log
-        // showed a tap the user placed ON a mask un-projecting ~498px away from it, then routing to addManual: the
-        // INVERSE projection drifts on device, so a select computed only from the un-projected image point misses.
-        // The cure is to hit-test each mask by projecting its rect FORWARD to the displayed aperture point with the
-        // EXACT transform the marker layer draws it with (`LoupeProjection.displayPoint`) — the same forward map,
-        // never its fragile inverse — and measuring the tap against that on-screen rect (grown by the on-screen
-        // tolerances). Whatever the user taps ON is what gets selected, because we compare in the pixels they see.
-        // Topmost (last-added) first so a newer manual ellipse over an older detected box wins the overlap.
-        let onScreenHit = editFaces.reversed().first { face in
+    /// K16 SELECT — which drawn face (if any) is under an aperture-space tap. Hit-tested in ON-SCREEN space by
+    /// projecting each face's rect FORWARD with the EXACT transform the marker layer draws it with, never by
+    /// inverting that transform: the inverse drifts on device, and a select computed from an un-projected image
+    /// point missed masks the user had tapped squarely (a ~498px miss in the device log). Whatever they tap ON
+    /// is what matches, because the comparison happens in the pixels they can see. Topmost (last-added) first,
+    /// so a newer manual ellipse over an older detected box wins the overlap. Erased faces are holes and never
+    /// match. Shared by the still router below and the video-track branch above it, so the two surfaces can
+    /// never drift apart on what "under the finger" means.
+    private func onScreenHit(at location: CGPoint, among faces: [ReviewFace],
+                             imageSize: CGSize, fit: CGRect, anchorPt: CGPoint) -> ReviewFace? {
+        faces.reversed().first { face in
+            guard !face.isRemoved else { return false }
             let r = displayRect(face.rect, imageSize: imageSize, fit: fit)   // fit-LOCAL, as drawn
-            // Project the mask's fit-local centre + corners to the displayed aperture point (forward transform),
-            // then test the tap against the on-screen ellipse/box grown by the select tolerance.
             let centre = LoupeProjection.displayPoint(
                 fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
                 imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
@@ -1722,7 +2909,127 @@ struct LightTableInspectEditor: View {
             let halfH = r.height / 2 * zoom + tapHitTolerance
             return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
         }
-        if let hit = onScreenHit {
+    }
+
+    private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
+        // TRACK MARKERS ARE HIT-TESTED FIRST — ahead of the `editable` guard below, which an EMBEDDED VIDEO
+        // loupe can never pass: `seed()` deliberately leaves `original` nil and latches `decryptFailed` for one
+        // (a movie is not a still editing source), so every tap on one would otherwise be dropped and a paused
+        // tap could never select the track you are looking at. A LIVE PHOTO does pass it — it takes `seed()`'s
+        // still path — which is what makes the identity branch below reachable there and only there.
+        //
+        // HIT-TEST WHAT IS DRAWN. The faces under the finger are `displayFaces` — the CURRENT frame's track
+        // boxes while a render movie drives the picture. Hit-testing `editFaces` here instead (the poster's
+        // first-observed boxes) is the mid-scrub defect: the moment a subject walks more than its own box
+        // half-width from its poster position, a tap on the marker you can SEE matches nothing, falls through
+        // to `PhotoTapRouter`, and with Blur mode ON drops a stray manual mask. `TrackMarkerTapRouter` owns the
+        // decision from here and cannot place a mask, so that fall-through is structurally gone.
+        //
+        // A track face is still never a MUTATION target. It carries the TRACK's id, it is recomputed every
+        // frame, and nothing writes it back (see `displayFaces`). What the shared track id DOES buy is the
+        // identity branch: `posterFaces` is `faces(onFrame: firstObserved)` and both mint
+        // `FaceRecord(id: track.id)`, so a track box tapped mid-clip resolves to the SAME `editFaces` entry the
+        // paused surface would have hit — and that entry, in poster space against the decrypted still, is what
+        // "Who is this?" teaches from. A track first observed MID-CLIP has no such entry (the kept photo never
+        // saw them); it highlights and opens nothing.
+        //
+        // Because the ids are track ids, the selection is stable across frames: a track that vanishes behind an
+        // occlusion and reappears comes back STILL SELECTED. A brush owns the surface when armed, so this
+        // defers to the same mode gate the still path uses.
+        if !session.removeMode, !brushArmed, frame.videoTracks != nil, let surface = trackingSurface {
+            let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+            let hitID = onScreenHit(at: location, among: displayFaces,
+                                    imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
+            // Erased faces are excluded: their rect marks an inpainted hole, and `tapDetected` would drop the
+            // menu on its own `isRemoved` guard — a silent dead end. They route to `.select` instead.
+            //
+            // A LEGACY SIDECAR DEGRADES SAFELY, not silently-wrongly. `FaceRecord.id` is optional (it postdates
+            // the earliest sidecars) and `FaceBridge.face` mints a FRESH id for a nil one, so an old frame's
+            // `editFaces` ids are unrelated to its track ids and nothing matches. That yields select-only —
+            // the menu is lost on a clip that old, but the tap still never reaches the still router. Losing the
+            // menu is acceptable; painting a stray mask on the photo is not.
+            let stillIDs = Set(editFaces.filter { !$0.isRemoved }.map(\.id))
+            let action = TrackMarkerTapRouter.route(hitTrackID: hitID,
+                                                    identifiableStillFaceIDs: stillIDs,
+                                                    selectedID: selectedFaceId,
+                                                    canIdentify: editable)
+            switch action {
+            case .identify(let id):
+                // PAUSE BEFORE THE MENU, always. What you see must be what you act on: with the surface still
+                // running, the picture would keep moving between the tap and the choice, and the face you were
+                // looking at would no longer be where you tapped by the time you named it. Stopping BOTH drivers
+                // (`isPlaying` and `isScrubbing`) drops `liveScrubActive`, so `trackingSurface` goes nil, the
+                // aperture reverts to the static re-obscured poster, and `displayFaces` reverts to `editFaces` —
+                // i.e. the surface lands in exactly the PAUSED state, where this menu already behaves correctly.
+                surface.pause()
+                surface.setScrubbing(false)
+                // Deliberately does NOT touch `selectedFaceId`: the paused still path opens the menu without
+                // selecting, and this branch exists to reproduce that outcome, not a variant of it.
+                tapDetected(id: id)
+            case .select(let id):
+                selectedFaceId = id
+            case .deselect:
+                selectedFaceId = nil
+            case .none:
+                break
+            }
+            LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) canIdentify=\(editable) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+            return
+        }
+        // AN14 FAIL-SAFE (privacy). The track branch above requires a `videoTracks` timeline; if a render-movie
+        // surface is DRIVING or PARKED on the picture but this frame has NO timeline, that branch was skipped and
+        // the still router below would un-project this tap against the POSTER's pixels while the user is looking
+        // at a MOVIE frame — a coordinate mismatch that could drop a manual mask in the wrong place. This is
+        // unreachable in production (a scrubbable/parked movie always co-carries a timeline — see `LoupeTapSafety`
+        // and `EncryptedPocketStore.setVideoRender`); REFUSE the tap rather than mis-place a privacy mask if the
+        // invariant is ever violated. Fail safe, one direction only.
+        if LoupeTapSafety.refusesMaskPlacement(hasTrackingSurface: trackingSurface != nil,
+                                               hasTimeline: frame.videoTracks != nil) {
+            LoupeTapDiag.log("route REFUSED movie-driven surface without timeline (AN14 fail-safe) loc=\(LoupeTapDiag.p(location))")
+            assertionFailure("AN14 invariant violated: a movie-driven/parked loupe surface must carry a videoTracks timeline")
+            return
+        }
+        guard editable, original != nil else {
+            LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
+            return
+        }
+        // REMOVE TOOL MODE (Obscure Styles spec section 4.2, brush-to-trace) OWNS the surface via the brush
+        // overlay, not the tap: while removal is on, a stray tap does NOTHING (it never places masks or opens the
+        // identity menu). Targeting is the brush; confirm is the X54 arm-confirm ring. One mode at a time.
+        //
+        // Likewise while ANY touch-up brush is ARMED (item 1): the brush overlay owns the drag, but a stationary
+        // dab could otherwise fall through to this router (SwiftUI/UIKit tap arbitration) and place a stray manual
+        // mask. Fail safe — a tap while brushing does nothing; only the brush paints.
+        if session.removeMode || brushArmed { return }
+        // THE ONE honest size again (item 22): the un-projection MUST measure against the SAME image the `fit`
+        // rect was built from — `displayedImageSize` — not a separately-fetched `original.width/height`. The
+        // obscurer preserves the original's extent, so this equals the original's pixel space (where `editFaces`
+        // rects and `addManualFace`'s reverse-detect live); reading it from the drawn image instead means the
+        // fit, the projection, and the hit-test can never silently disagree about the photo's dimensions.
+        let imageSize = displayedImageSize
+        let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+
+        // AI4 — a tap on a recognised face's SCORE CAPTION (the pill BELOW the marker) opens the plain-English
+        // explanation of the number, not the identity toggle. Checked BEFORE the face hit-test below, whose
+        // `tapHitTolerance` grows each box downward and would otherwise swallow a tap in the caption zone just
+        // under it. `scoreCaptionTarget` projects the band with the SAME forward transform the caption draws
+        // through, so it tracks the face at any zoom/pan and in either orientation, and defers to any face's core
+        // box so a lower neighbour still selects. Gated on `showMarkers` (a hidden caption is not a target).
+        if session.showMarkers,
+           let scored = scoreCaptionTarget(at: location, imageSize: imageSize, fit: fit, anchorPt: anchorPt) {
+            LoupeTapDiag.log("route score-caption id=\(LoupeTapDiag.id(scored.id)) loc=\(LoupeTapDiag.p(location))")
+            scoreExplanation = (title: RecognitionScoreExplanation.title,
+                                message: RecognitionScoreExplanation.message(forName: scored.name))
+            return
+        }
+
+        // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees), via the shared
+        // forward projection in `onScreenHit` (which carries the full rationale). `editFaces`, deliberately: the
+        // faces below this line feed the MUTATING router (toggle / place / teach), and only the working copy may
+        // reach it. A per-frame track box is never a mutation target, and the video branch at the top of this
+        // method has already returned by the time we get here.
+        let hit = onScreenHit(at: location, among: editFaces, imageSize: imageSize, fit: fit, anchorPt: anchorPt)
+        if let hit {
             let action = ManualPlacementGate.resolve(
                 hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
                 modeOn: session.manualObscureMode)
@@ -1739,7 +3046,10 @@ struct LightTableInspectEditor: View {
         // THE ROUTING DECISION is the pure, regression-checked `PhotoTapRouter` (item 33): a tap inside a
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
-        let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
+        let regions = editFaces.map {
+            PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual,
+                                  isRemoved: $0.isRemoved)
+        }
         // K16 — a fixed ON-SCREEN hit tolerance mapped into image pixels through the live display scale (points per
         // image-pixel = fit-scale × zoom). At fit (level-1) the scale is small so the image-space slop is generous,
         // making a small mask an easy target; zoomed-in the slop shrinks to near nothing. This stops a near-miss tap
@@ -1764,6 +3074,141 @@ struct LightTableInspectEditor: View {
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
+    }
+
+    /// CONFIRM the pending removal — the X54 arm-confirm ring's second tap calls this. Dispatches
+    /// on the resolved target: a detected stranger erases via the face-box instance path; an undetected person via
+    /// the brushed-region trace. On success the erase lands as a photo-level stack op (ADR-0035) and take-back is
+    /// toolbar Undo; a refusal is surfaced and nothing changes. Clears the pending state + brush.
+    private func confirmRemoval() {
+        let pending = pendingRemoval
+        pendingRemoval = nil
+        removalBrush = PersonBrushMask()
+        session.lastError = nil
+        guard pending != nil else { return }
+        // ITEM 2 / build 1568 F2 — PROCESSING FEEDBACK. The LaMa erase is real, seconds-long work; hold the
+        // processing flag over it (the removal overlay shows a spinner while it's set) so the user isn't left
+        // staring at a frozen, silent photo. `withRemoving` flips the flag on, yields once so SwiftUI mounts the
+        // spinner, then the erase runs OFF the main actor via `rerenderOffMain` (so the spinner actually paints),
+        // and ALWAYS clears the flag on the way out (success OR refusal).
+        Task { @MainActor in
+            await session.removalFlow.withRemoving {
+                switch pending {
+                case .face(let id):
+                    guard let face = editFaces.first(where: { $0.id == id }) else {
+                        session.lastError = "Couldn't find that person to remove. Nothing was changed."
+                        return
+                    }
+                    await attemptRemoval(of: face)
+                case .trace(let brush):
+                    await attemptTraceRemoval(brush: brush)
+                case nil:
+                    return
+                }
+            }
+        }
+    }
+
+    /// Attempt to erase the DETECTED person `face` (spec section 4.2 — stranger OR recognised-with-named-confirm).
+    /// Mutates a TRIAL copy of `editFaces`, re-renders OFF the main actor through the session's ONE router
+    /// (which inpaints the whole body out and re-obscures the rest, composing with style + DoF). On success the
+    /// trial becomes the live edit + display and is persisted immediately. On a REFUSAL — entangled with a kept
+    /// subject, no person instance, or no model — NOTHING changes and the honest reason is surfaced. Fail-closed,
+    /// one direction only.
+    private func attemptRemoval(of face: ReviewFace) async {
+        guard let original, let i = editFaces.firstIndex(where: { $0.id == face.id }) else {
+            // No silent nothing (item 3): a decrypt-less photo or a target that vanished says so.
+            session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
+        let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
+                                           styleToken: displayStyleToken, dofKey: displayDoFKey)
+        var trial = editFaces
+        trial[i].isRemoved = true
+        trial[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
+        // Build 1568 F2: heavy LaMa erase runs OFF the main actor so the spinner paints.
+        guard let out = await session.rerenderOffMain(original: original, faces: trial,
+                                                      style: session.effectiveStyle(for: frame.id),
+                                                      for: frame.id) else {
+            session.lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
+            return
+        }
+        commitRemoval(trial: trial, render: out, undoFaceID: face.id, snapshot: snapshot)
+    }
+
+    /// Attempt to erase an UNDETECTED person the user brushed (spec section 4.2, brush-to-trace). Traces the
+    /// brushed region into a whole-body target mask (`session.traceRemoval`), builds the recognised-body union to
+    /// protect, and erases via the mask entry through the ONE router (`traceErase`) OFF the main actor. Persists a
+    /// SYNTHESIZED removal face at the traced bounding box so a later restyle re-derives the erase. Fail-closed: a
+    /// nil trace or a refused erase changes nothing and surfaces the honest reason.
+    private func attemptTraceRemoval(brush: PersonBrushMask) async {
+        guard let original else {
+            session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            return
+        }
+        guard let traced = session.traceRemoval(brush: brush, in: original) else {
+            session.lastError = "Couldn't find a person there to remove. Try brushing over them again."
+            return
+        }
+        let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
+                                           styleToken: displayStyleToken, dofKey: displayDoFKey)
+        // Entanglement protects every OTHER recognised person (not the one being erased). For a traced
+        // (undetected) erase there is no recognised target, so the full recognised union stays protected.
+        let recognisedRects = editFaces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
+        let keptUnion = session.recognisedBodyMask(in: original, recognisedRects: recognisedRects)
+        // Build 1568 F2: heavy LaMa erase runs OFF the main actor so the spinner paints.
+        guard let out = await session.rerenderOffMain(original: original, faces: editFaces,
+                                                      style: session.effectiveStyle(for: frame.id),
+                                                      for: frame.id,
+                                                      traceErase: (traced.mask, keptUnion)) else {
+            session.lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
+            return
+        }
+        let synth = ReviewFace(rect: traced.bbox, isMatch: false, isHidden: false,
+                               source: .manual, isRemoved: true)
+        commitRemoval(trial: editFaces + [synth], render: out, undoFaceID: synth.id, snapshot: snapshot)
+    }
+
+    /// Commit a successful erase (shared by the detected + traced paths): promote the trial to the live edit +
+    /// display, persist, and push a Removal op onto the photo-level undo stack (ADR-0035 — no 10s countdown).
+    private func commitRemoval(trial: [ReviewFace], render out: CGImage, undoFaceID: UUID,
+                               snapshot: RemovalUndoSnapshot) {
+        editFaces = trial
+        display = out
+        displayBlurKey = blurRects
+        displayStyleToken = session.effectiveStyle(for: frame.id).token
+        displayDoFKey = session.isDepthOfField(frame.id)
+        do {
+            try session.applyFaceFix(id: frame.id, render: out, faces: editFaces)
+            seedFingerprint = editFaces.map(FaceFingerprint.init)   // this render is now the persisted baseline
+            Haptics.shutter()
+            // ADR-0035: removal is a stack op; take-back is photo-level Undo for as long as pre-burn.
+            session.recordLoupeRemoval(faceID: undoFaceID, on: frame.id,
+                                       checkpointRender: snapshot.display)
+            removalUndoSnapshot = nil
+            session.removalFlow.clearUndo()
+        } catch {
+            print("[LightTable] inspect: removal persist failed for \(frame.id): \(error). Kept in-memory only.")
+        }
+    }
+
+    /// UNDO via the photo-level stack (ADR-0035). Driven by the host toolbar (L1 Undo / `undoRequested`).
+    /// On-photo Undo chrome was removed (X32). The 10s countdown path is retired — stack undo is the authority.
+    private func performRemovalUndo() {
+        defer {
+            session.removalFlow.clearUndo()
+            removalUndoSnapshot = nil
+        }
+        guard session.undoEdit(on: frame.id) else { return }
+        // Refresh the loupe's working copy from the session's restored frame.
+        if let restored = session.frames.first(where: { $0.id == frame.id }) {
+            editFaces = restored.faces.map(FaceBridge.face)
+            display = restored.displayRender
+            displayBlurKey = blurRects
+            displayStyleToken = session.effectiveStyle(for: frame.id).token
+            displayDoFKey = session.isDepthOfField(frame.id)
+            seedFingerprint = editFaces.map(FaceFingerprint.init)
+        }
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the
@@ -1810,15 +3255,13 @@ struct LightTableInspectEditor: View {
         return face.id
     }
 
-    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). An OBSCURED face routes to the
-    /// "Who is this?" picker so the user can identify-and-teach the person rather than only blanket-revealing
-    /// them — the §4.7 correction contract, now reachable on the live surface. Fallbacks keep a tap from ever
-    /// being a dead end: with an EMPTY roster (nobody to offer) it falls straight through to the plain reveal
-    /// toggle, exactly as `ReviewView`'s `onWhoIsThis` does; and a tap on an ALREADY-REVEALED face just
-    /// re-obscures it (the picker is for revealing/identifying, not for hiding a kept face). Only acts while
-    /// editable (the original decrypted), so a teach always has the in-memory frame to crop against.
+    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). While editable, a tap on a detected
+    /// face ALWAYS opens the "Who is this?" menu (roster picker + current identity + Blur/Unblur — AH21, so a
+    /// stray tap never flips the blur), the §4.7 correction contract reachable on the live surface; only the
+    /// view-only path (the original couldn't decrypt) falls back to the plain toggle. Acts only while editable
+    /// (the original decrypted), so a teach always has the in-memory frame to crop against.
     private func tapDetected(id: UUID) {
-        guard editFaces.contains(where: { $0.id == id }) else { return }
+        guard let face = editFaces.first(where: { $0.id == id }), !face.isRemoved else { return }
         // AH21 — a tap on a detected face ALWAYS opens the menu (it carries the roster picker, the current
         // identity, AND the Blur/Unblur action), so a tap can never silently flip the blur. Only VIEW-ONLY (the
         // original couldn't decrypt) falls back to the plain toggle, since the menu's actions need the original.
@@ -1864,15 +3307,15 @@ struct LightTableInspectEditor: View {
         case .noop:
             break   // no correction collaborator wired / face vanished — nothing to surface.
         case .taughtAndUnblurred:
-            unblur(faceIndex: i, name: name)   // un-blurred and learned; nothing to surface.
+            unblur(faceIndex: i, name: name, personID: personID)   // un-blurred and learned; nothing to surface.
         case .unblurredOnly:
-            unblur(faceIndex: i, name: name)
+            unblur(faceIndex: i, name: name, personID: personID)
             // Honest about the limit: kept in this photo, but too blurry to improve the saved profile.
             let who = name.isEmpty ? "this person's" : "\(name)'s"
             correctionNote = (title: "Added to this photo",
                               message: "Kept in this photo — too blurry to add to \(who) profile.")
         case .storageFailed:
-            unblur(faceIndex: i, name: name)
+            unblur(faceIndex: i, name: name, personID: personID)
             // A storage failure is a storage failure — never dressed up as "too blurry" (fail loud).
             let who = name.isEmpty ? "this person's" : "\(name)'s"
             correctionNote = (title: "Added to this photo",
@@ -1884,11 +3327,16 @@ struct LightTableInspectEditor: View {
     /// `ReviewQueue.identify`'s un-blur half against the editor's working copy: flip it to a match, reveal it,
     /// and stamp the member's name so the marker caption reads it. The re-obscure drops it from the blur set;
     /// the change is persisted on close like every other face-fix.
-    private func unblur(faceIndex i: Int, name: String) {
+    private func unblur(faceIndex i: Int, name: String, personID: UUID) {
         guard editFaces.indices.contains(i) else { return }
         editFaces[i].isMatch = true
         editFaces[i].isHidden = false
         editFaces[i].name = name
+        // Stamp the ROSTER PERSON ID too (build-1518 lens ledger fix): without it the identified member
+        // persisted (on close/page) as a named match with `personID == nil`, which every consent lookup
+        // then fail-closed obscured in every shared copy (ledger reason "id?"). The id is the picker's
+        // own selection — the stable identity per-Click sharing consent is keyed on.
+        editFaces[i].personID = personID
         refreshDisplay()
     }
 
@@ -1919,10 +3367,75 @@ struct LightTableInspectEditor: View {
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
+    private func loadEmbeddedVideoSurface() {
+        guard isEmbeddedVideo else {
+            videoSurface.tearDown()
+            return
+        }
+        let id = frame.id
+        // X38 — decrypt off MainActor (same hang class as strip open / Live pairing).
+        Task { @MainActor in
+            do {
+                let url = try await session.renderMovieTempFileURLOffMain(for: id)
+                guard frame.id == id, isEmbeddedVideo else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                videoSurface.load(url: url, frameID: id)
+            } catch {
+                videoSurface.tearDown()
+                print("[LightTable] loupe embedded video: could not decrypt render movie for \(id): \(error)")
+            }
+        }
+    }
+
+    /// Prefetch X5 Live long-press resources for the loupe aperture; tear down when not a Live item.
+    private func loadLiveAperture() {
+        guard LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
+                                                        isRendering: frame.isRendering) else {
+            liveAperture.tearDown()
+            return
+        }
+        liveAperture.prepare(frameID: frame.id, session: session,
+                             placeholderImage: displayedImage,
+                             keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
+    }
+
+    /// X34 — back the loupe Live key-photo SCRUBBER with a real player over the obscured render movie, decrypted
+    /// on the SAME off-main path the loupe video surface uses (`renderMovieTempFileURLOffMain`). Restored at the
+    /// frame's current key time so the bar opens on the pick, then follows the real play-head as it sweeps. Loud
+    /// on failure (no silent 1.0s fallback). The X5 press-and-hold preview loads separately in `loadLiveAperture`.
+    private func loadLiveScrubSurface() {
+        guard LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
+                                                        isRendering: frame.isRendering) else {
+            liveScrubSurface.tearDown()
+            return
+        }
+        let id = frame.id
+        let restore = frame.keyPhotoTimeSeconds ?? 0
+        // X38 — decrypt off MainActor (same hang class as the loupe video surface / Live pairing).
+        Task { @MainActor in
+            do {
+                let url = try await session.renderMovieTempFileURLOffMain(for: id)
+                guard frame.id == id, frame.isLivePhoto, !frame.isRendering else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                liveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
+            } catch {
+                liveScrubSurface.tearDown()
+                print("[LightTable] loupe live scrub: could not decrypt render movie for \(id): \(error)")
+            }
+        }
+    }
+
     /// Seed the working copy + decrypt the original (loud on failure), then build the first edit render.
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
     /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
     private func seed() {
+        videoSurface.tearDown()
+        liveAperture.tearDown()
+        liveScrubSurface.tearDown()
         handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
         feedHaptics.prepare()     // AH26/#277 — warm the sustained feed-buzz engine so the up-feed shred is felt with no spin-up
         display = nil
@@ -1942,13 +3455,47 @@ struct LightTableInspectEditor: View {
         // so its dashed outline + handles show on open. A plain double-tap open has `initialSelection == nil`.
         selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
         seedFingerprint = editFaces.map(FaceFingerprint.init)
+        // v2 (brush-to-trace): a fresh frame opens with a clean removal brush + no pending confirm, so a
+        // half-painted stroke or a stale confirm never carries across a page.
+        removalBrush = PersonBrushMask()
+        pendingRemoval = nil
+        if isEmbeddedVideo {
+            // The video original is a movie, not a still editing source. Keep the persisted poster under the
+            // embedded obscured render movie and make this a playback-only loupe.
+            decryptFailed = true
+            dofBrush = PersonBrushMask()
+            loadEmbeddedVideoSurface()
+            liveAperture.tearDown()
+            liveScrubSurface.tearDown()
+            return
+        }
         do {
-            original = try session.original(of: frame.id)
-            refreshDisplay()
+            let decrypted = try session.original(of: frame.id)
+            original = decrypted
+            // Shutter default only. A committed movie-res key is installed after the scrub surface loads
+            // (below) — blind refreshDisplay() here would stamp the full-res shutter over the key still
+            // every loupe re-open / page (device 2082 AN-T4 B).
+            if !LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds) {
+                refreshDisplay()
+            }
+            // Build 1572 D2: if DoF refine is already armed (opened from strip, or paged while armed),
+            // seed the auto-kept dabs — `.onChange(dofBrushMode)` alone misses this path.
+            if session.dofBrushMode, session.isDepthOfField(frame.id) {
+                let size = CGSize(width: decrypted.width, height: decrypted.height)
+                dofBrush = session.dofBrush[frame.id] ?? session.seedDoFBrush(for: frame.id, imageSize: size)
+            } else {
+                dofBrush = PersonBrushMask()
+            }
         } catch {
             original = nil
             decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
+            dofBrush = PersonBrushMask()
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
+        }
+        loadLiveAperture()
+        loadLiveScrubSurface()
+        if let keySeconds = frame.keyPhotoTimeSeconds {
+            syncLoupeAfterKeyPhotoChange(playheadSeconds: keySeconds)
         }
     }
 
@@ -1957,15 +3504,31 @@ struct LightTableInspectEditor: View {
     private func refreshDisplay() {
         guard let original else { return }
         let rects = blurRects
-        guard rects != displayBlurKey || display == nil else { return }
+        let styleToken = session.effectiveStyle(for: frame.id).token
+        let dof = session.isDepthOfField(frame.id)
+        // ITEM 4 — fold the DoF brush fingerprint + the erased-face count into the change key. A brush
+        // correction (or an erase) rewrites the render WITHOUT changing the blur set / style / DoF flag, so
+        // without these the guard would skip the rebuild and leave the loupe showing the pre-brush pixels.
+        let brushFingerprint = session.dofBrushFingerprint(for: frame.id)
+        let removedCount = editFaces.filter { $0.isRemoved }.count
+        guard rects != displayBlurKey || styleToken != displayStyleToken
+                || dof != displayDoFKey || brushFingerprint != displayBrushKey
+                || removedCount != displayRemovedKey || display == nil else { return }
         #if DEBUG
         // LANE A rig hook (issue #153 item 14): count the REAL heavy renders — past the change-key guard, so a
         // no-op skip does not tick. The rig asserts this rises by exactly one across a continuous handle drag.
         ObscureInvocationCounter.record()
         #endif
-        if let out = obscurer.obscure(original, blurring: rects) {
+        // Route through the session's ONE render router (Obscure Styles spec section 4.1): a DoF
+        // photo re-renders WITH the lens look; a plain photo takes the plain obscurer path.
+        if let out = session.rerender(original: original, faces: editFaces,
+                                      style: session.effectiveStyle(for: frame.id), for: frame.id) {
             display = out
             displayBlurKey = rects
+            displayStyleToken = styleToken
+            displayDoFKey = dof
+            displayBrushKey = brushFingerprint
+            displayRemovedKey = removedCount
         } else {
             print("[LightTable] inspect: re-obscure failed for \(frame.id) — keeping the previous render.")
         }
@@ -1989,7 +3552,9 @@ struct LightTableInspectEditor: View {
     private func persistIfChanged(for target: LightTableFrame) {
         guard let original else { return }   // view-only: nothing was editable, nothing to persist
         guard editFaces.map(FaceFingerprint.init) != seedFingerprint else { return }
-        guard let finalRender = obscurer.obscure(original, blurring: blurRects) else {
+        guard let finalRender = session.rerender(original: original, faces: editFaces,
+                                                 style: session.effectiveStyle(for: target.id),
+                                                 for: target.id) else {
             print("[LightTable] inspect: final re-obscure failed for \(target.id) — face-fix NOT persisted.")
             return
         }
@@ -2022,12 +3587,30 @@ struct LightTableInspectEditor: View {
     /// dimensions (labelled by source), the aspect-fit rect, the rest-state transforms, and the resolved chrome
     /// frames — into one JSON file. NUMBERS ONLY (never image content). Called from the body's preference / appear
     /// hooks; all gated on `LoupeDiagnostic.enabled` at the call sites.
+    ///
+    /// AN-T4: also records bottom chrome stack placement + Live face spaces. After Reset / Make Key Photo,
+    /// `scheduleKeyPhotoDiagnosticRewrite` clears `diagWritten` so this overwrites the JSON with that branch.
+    ///
+    /// NEVER hard-wait on transport prefs. Build 2070's wait (`hasBottomTransport && transport == nil`) silently
+    /// no-op'd the dump on Live Photos while tap-diag still wrote — Carl's attempts 1–2 produced no JSON.
+    /// Write as soon as the photo layer reports; upgrade once if measured transport height arrives later.
     private func writeDiagnosticIfReady(geo: GeometryProxy, region: CGRect) {
-        guard !diagWritten else { return }
-        // Wait until the photo layer has reported a frame (proof the picture has laid out) so the dump captures a
-        // settled geometry, not a pre-layout zero state.
-        guard diagChromeFrames[.photo] != nil else { return }
-        diagWritten = true
+        guard diagChromeFrames[.photo] != nil else {
+            LoupeTapDiag.log(
+                "device-truth wait photoPrefs missing keys=\(diagChromeFrames.keys.map(\.rawValue).sorted()) hasTransport=\(hasBottomTransport)"
+            )
+            return
+        }
+        let transportMeasured = diagChromeFrames[.transport] != nil
+        if diagWritten {
+            // One upgrade rewrite when transport measure lands after the first write.
+            guard !diagTransportUpgraded, hasBottomTransport, transportMeasured else { return }
+            diagTransportUpgraded = true
+        } else {
+            diagWritten = true
+            // If transport is not mounted, or already measured, no upgrade pass is needed.
+            diagTransportUpgraded = !(hasBottomTransport && !transportMeasured)
+        }
 
         let aperture = apertureSize(in: region.size)
         let fit = aspectFitRect(imageSize: displayedImageSize, in: aperture)
@@ -2042,8 +3625,50 @@ struct LightTableInspectEditor: View {
         let chipLoupe = diagChromeFrames[.chip] ?? .null
         let photoLoupe = diagChromeFrames[.photo] ?? .null
 
+        let bandAperture = apertureSize(in: region.size)
+        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
+        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
+        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
+                                                   hasTransport: hasBottomTransport, hasBand: showsBottomBand)
+        let measuredTransport = diagChromeFrames[.transport].map(\.height)
+        let chrome = LoupeDiagnostic.chromeDump(
+            chromeBottomReserve: chromeBottomReserve,
+            photoBottomY: photoBottomY,
+            placement: placement,
+            hasTransport: hasBottomTransport,
+            hasBand: showsBottomBand,
+            measuredTransportHeight: measuredTransport,
+            region: region,
+            interfaceOrientation: UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation ?? .unknown
+        )
+
+        let poster = displayedImageSize
+        let movieExtent: CGSize? = {
+            guard let surface = trackingSurface else { return nil }
+            let native = surface.nativeVideoSize
+            guard native.width > 0, native.height > 0 else { return nil }
+            return VideoTrackTimeline.displaySize(nativeSize: native, transform: surface.preferredTransform)
+        }()
+        let usingTrackProjection = frame.videoTracks != nil
+            && trackingSurface != nil
+            && (movieExtent?.width ?? 0) > 0
+            && (movieExtent?.height ?? 0) > 0
+            && poster.width > 0 && poster.height > 0
+        let faces = LoupeDiagnostic.facesDump(
+            posterPx: poster,
+            movieExtent: movieExtent,
+            editFaces: editFaces.prefix(2).map { ($0.id, $0.rect) },
+            displayFaces: displayFaces.prefix(2).map { ($0.id, $0.rect) },
+            liveScrubParked: liveScrubParked,
+            keyPhotoBranch: diagKeyPhotoBranch,
+            usingTrackProjection: usingTrackProjection
+        )
+        let trigger = diagKeyPhotoBranch ?? LoupeDiagnostic.Trigger.loupeOpen.rawValue
+
         let snapshot = LoupeDiagnostic.Snapshot(
             capturedAt: isoFmt.string(from: Date()),
+            trigger: trigger,
             screen: LoupeDiagnostic.s(geo.size),
             resolvedScreen: LoupeDiagnostic.s(resolvedScreen(geo.size)),
             threadedSafeArea: LoupeDiagnostic.i(safeArea),
@@ -2077,9 +3702,14 @@ struct LightTableInspectEditor: View {
                 "loupeChipGap": Double(loupeChipGap),
                 "loupeChipTopInset": Double(loupeChipTopInset),
                 "chromeTopPadding": Double(safeArea.top + safeEdgeMargin)
-            ]
+            ],
+            chrome: chrome,
+            faces: faces
         )
-        LoupeDiagnostic.write(snapshot)
+        let url = LoupeDiagnostic.write(snapshot)
+        LoupeTapDiag.log(
+            "device-truth \(url != nil ? "wrote" : "FAILED") trigger=\(trigger) live=\(frame.isLivePhoto) transportMeasured=\(transportMeasured) measuredH=\(measuredTransport.map { LoupeTapDiag.f($0) } ?? "nil") photoBottomY=\(LoupeTapDiag.f(photoBottomY)) reserve=\(LoupeTapDiag.f(chromeBottomReserve)) facesEdit=\(faces.editFaces.count) facesDisplay=\(faces.displayFaces.count) sx=\(faces.sx.map { LoupeTapDiag.f($0) } ?? "nil")"
+        )
     }
     #endif
 }
@@ -2105,6 +3735,39 @@ private struct LoupePhotoFrameReporter: ViewModifier {
         #else
         content
         #endif
+    }
+}
+
+/// Preference the loupe transport row publishes with its LOCAL rendered height. Lives here (SwiftUI), not in
+/// `LightTableLayout` (pure CoreGraphics), so the chrome stack can widen its reserve when the mounted row
+/// measures taller than `LoupeTransportRow.height` (AN-T4 A — device dump reserved 65 / measured 72.33).
+struct LoupeTransportMeasuredHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat? { nil }
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// Reports the transport row's LOCAL height so the loupe can widen `LoupeChromeStack`'s reserve when the
+/// mounted row exceeds the composed floor (AN-T4 A). Uses local size — not `loupeSpace` — because the
+/// transport is a sibling of `trueGlass`. Always on in production; also feeds the DEBUG diagnostic dump.
+private struct LoupeTransportFrameReporter: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background(
+            GeometryReader { g in
+                #if DEBUG
+                Color.clear
+                    .preference(key: LoupeTransportMeasuredHeightKey.self, value: g.size.height)
+                    .preference(key: LoupeChromeFramePreference.self,
+                                value: LoupeDiagnostic.enabled
+                                    ? [.transport: CGRect(origin: .zero, size: g.size)]
+                                    : [:])
+                #else
+                Color.clear
+                    .preference(key: LoupeTransportMeasuredHeightKey.self, value: g.size.height)
+                #endif
+            }
+        )
     }
 }
 
@@ -2143,19 +3806,70 @@ private struct MarkerShape: View {
                 // name like "Lauren" truncates to "L…". `.fixedSize()` lets the pill render at its natural width
                 // (there is plenty of room in the loupe); `.lineLimit(1)` keeps it a single line. Mirrors the
                 // strip's `StripMarkerLayer` `.fixedSize()` treatment, but at the loupe's full `.caption` size.
-                Text(caption)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .scaleEffect(1 / max(zoom, 0.0001))
-                    .offset(y: rect.height + 12 / max(zoom, 0.0001))
+                //
+                // AI4 — a trailing info glyph marks the score as tappable. The tap is routed by the aperture tap
+                // handler (`handlePhotoTap`), which hit-tests a caption band, so the glyph stays purely visual
+                // here (markers are `.allowsHitTesting(false)`). Shown only when a score is actually present.
+                HStack(spacing: 3) {
+                    Text(caption)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if face.similarity != nil {
+                        Image(systemName: "info.circle")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                .fixedSize()
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(.black.opacity(0.45), in: Capsule())
+                .scaleEffect(1 / max(zoom, 0.0001))
+                .offset(y: rect.height + 12 / max(zoom, 0.0001))
             }
         }
         .frame(width: rect.width, height: rect.height, alignment: .top)
         .position(x: rect.midX, y: rect.midY)
+    }
+}
+
+/// In-loupe seek bar for the embedded obscured movie. Exclusive touch keeps it out of the photo-pan lane.
+private struct EmbeddedVideoPlaybackControls: View {
+    @ObservedObject var controller: EmbeddedRenderMovieController
+    @State private var scrubSeconds: Double = 0
+    @State private var isScrubbing = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ExclusiveScrubSlider(
+                value: $scrubSeconds,
+                range: 0...max(controller.durationSeconds, 0.01),
+                onEditingChanged: { editing in
+                    isScrubbing = editing
+                    controller.setScrubbing(editing)
+                },
+                onValueChanged: { controller.seek(to: $0) }
+            )
+            .frame(height: 36)
+
+            HStack {
+                Text(String(format: "%.1fs", scrubSeconds))
+                Spacer()
+                Text(String(format: "%.1fs", controller.durationSeconds))
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.8))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.5), in: Capsule())
+        .accessibilityIdentifier("loupe.video.scrub")
+        .onChange(of: controller.currentSeconds) { _, seconds in
+            if !isScrubbing { scrubSeconds = seconds }
+        }
+        .onChange(of: controller.loadedFrameID) { _, _ in
+            scrubSeconds = 0
+        }
     }
 }
 
@@ -2186,8 +3900,9 @@ private struct HandleFramePreference: PreferenceKey {
 /// drags did nothing while the rig's taps slipped through. Now they are PURELY VISUAL (`.allowsHitTesting(false)`)
 /// and report their on-screen frames via `HandleFramePreference`; the loupe container's own drag reads those
 /// frames and, when a drag STARTS inside one, drives the move/resize continuously through the live zoom into
-/// image space. DELETE stays a real tap (a discrete action the container drag never needs to own), so it keeps
-/// its own `.onTapGesture` above the aperture's tap router.
+/// image space. DELETE is likewise visual-only: the UIKit `LoupeTapCatcher` is the single tap authority and
+/// routes a tap on the reported delete frame to `deleteSelected()` (BUG B — the old descendant `.onTapGesture`
+/// double-fired).
 private struct MarkerHandles: View {
     let rect: CGRect
     let zoom: CGFloat
@@ -2271,3 +3986,4 @@ private struct FaceFingerprint: Equatable {
     let isHidden: Bool
     init(_ f: ReviewFace) { rect = f.rect; isHidden = f.isHidden }
 }
+

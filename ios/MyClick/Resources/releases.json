@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "releases": [
+    {
+      "version": "0.1",
+      "build": 355,
+      "date": "2026-06-14",
+      "sha": "bf345acb2ec809b075ec12fefb54eb05f00991bb",
+      "channel": "closed-beta",
+      "significance": "major",
+      "headline": "The first myClick",
+      "new": [
+        "A private camera that recognises your own people and gently obscures everyone else.",
+        "On-device face recognition, end-to-end encrypted. No cloud photo storage — your photos go straight to your library."
+      ],
+      "fixed": []
+    }
+  ]
+}

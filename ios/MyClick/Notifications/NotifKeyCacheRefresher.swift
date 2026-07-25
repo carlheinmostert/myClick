@@ -68,41 +68,63 @@ final class NotifKeyCacheRefresher {
     /// Warm the NSE cache for every active streaming Click — blocks until each Click is written or fails
     /// loud. Use on Stream `.task` before display-cache-only warming (which never unwraps group keys).
     /// Concurrent callers coalesce into one in-flight pass (cold-launch notification tap can hit this from
-    /// launch, RingNavShell, and StreamView at once).
+    /// launch, RingNavShell, and StreamView at once). Returns immediately when signed out.
     nonisolated static func warmCacheForStreamClicks(
         api: ApiClient = Backend.api,
         crypto: CryptoCore = Backend.crypto,
+        auth: AuthService = Backend.auth,
         syncHubFirst: Bool = true
     ) async {
+        // A signed-out device holds no group keys, so there is genuinely nothing to warm — this is
+        // the correct outcome, not a degraded fallback. Without it the pass runs anyway and spends
+        // 10s polling `waitForBootstrap` for a crypto bootstrap no account can satisfy, which is
+        // the window the coalescing defect above needed in order to run away.
+        guard await auth.isSignedIn() else {
+            Self.log.notice("warmCacheForStreamClicks: signed out — nothing to warm")
+            return
+        }
         await coalescedWarm(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
     }
 
+    /// Runs one warm pass at a time. A caller arriving mid-flight waits for the pass already running
+    /// and asks the leader for one more afterwards — it never starts a pass itself, and it never
+    /// re-enters this function.
+    ///
+    /// That last rule is load-bearing. The follower branch used to recurse, and because the
+    /// recursive call was awaited, no frame in the chain ever unwound: a follower set
+    /// `needsFollowUpWarm`, immediately read back the flag it had just set, cleared it, and called
+    /// itself — re-entering while the leader still held `inFlightWarm`, so it took the same branch
+    /// again. On a signed-out launch `performWarmCacheForStreamClicks` holds `inFlightWarm` for a
+    /// full 10s (it polls for a crypto bootstrap that can never complete without an account), which
+    /// left a wide window for all six launch call sites to pile into that branch. Async frames
+    /// accumulated until iOS jetsammed the app for exceeding its per-process memory cap — the
+    /// iPhone 12 mini launch kill, and the sustained main-thread CPU burn on larger-cap devices.
     @MainActor
     private static func coalescedWarm(
         api: ApiClient,
         crypto: CryptoCore,
         syncHubFirst: Bool
     ) async {
-        if inFlightWarm != nil {
+        if let leader = inFlightWarm {
+            // Follower: ask for a follow-up pass, wait for the leader, return. Hold the task in a
+            // local so the await does not re-read a static that the leader may have cleared.
             needsFollowUpWarm = true
-            await inFlightWarm?.value
-            if needsFollowUpWarm {
-                needsFollowUpWarm = false
-                await coalescedWarm(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
-            }
+            await leader.value
             return
         }
-        needsFollowUpWarm = false
-        let task = Task {
-            await performWarmCacheForStreamClicks(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
-        }
-        inFlightWarm = task
-        await task.value
-        inFlightWarm = nil
-        if needsFollowUpWarm {
+        repeat {
+            // Cleared before the pass, so only callers arriving DURING it can request a follow-up.
             needsFollowUpWarm = false
-            await coalescedWarm(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
-        }
+            let task = Task {
+                await performWarmCacheForStreamClicks(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
+            }
+            inFlightWarm = task
+            await task.value
+            // Cleared before the follow-up test (no suspension point between the two on @MainActor),
+            // so a caller arriving from here on becomes the next leader rather than awaiting a task
+            // that has already finished. Terminates because each arrival buys at most one more pass.
+            inFlightWarm = nil
+        } while needsFollowUpWarm
     }
 
     nonisolated private static func performWarmCacheForStreamClicks(
@@ -406,27 +428,27 @@ final class NotifKeyCacheRefresher {
         return lines.joined(separator: "\n")
     }
 
+    /// Same one-pass-at-a-time contract as `coalescedWarm`, and the same rule: a follower waits and
+    /// returns, it never re-enters. This path carried the identical unbounded-recursion defect, but
+    /// was far less likely to run away in practice — `refresh()` guards on `crypto.isBootstrapped`
+    /// and returns immediately rather than polling for it, so the in-flight window a follower could
+    /// arrive in is narrow. Corrected the same way regardless; see `coalescedWarm` for the full
+    /// account of why re-entry was unbounded.
     private static func coalescedRefresh() async {
-        if inFlightRefresh != nil {
+        if let leader = inFlightRefresh {
             needsFollowUpRefresh = true
-            await inFlightRefresh?.value
-            if needsFollowUpRefresh {
-                needsFollowUpRefresh = false
-                await coalescedRefresh()
-            }
+            await leader.value
             return
         }
-        needsFollowUpRefresh = false
-        let task = Task { @MainActor in
-            await NotifKeyCacheRefresher().refresh()
-        }
-        inFlightRefresh = task
-        await task.value
-        inFlightRefresh = nil
-        if needsFollowUpRefresh {
+        repeat {
             needsFollowUpRefresh = false
-            await coalescedRefresh()
-        }
+            let task = Task { @MainActor in
+                await NotifKeyCacheRefresher().refresh()
+            }
+            inFlightRefresh = task
+            await task.value
+            inFlightRefresh = nil
+        } while needsFollowUpRefresh
     }
 
     /// Wrap recovered group keys under the notification public key and upsert into the App Group cache.

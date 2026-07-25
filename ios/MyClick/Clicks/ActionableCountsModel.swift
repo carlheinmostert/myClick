@@ -7,6 +7,14 @@ import Foundation
 /// total for the My Clicks button's summed badge. A badge means "an action you owe"; it counts things
 /// still undone and decrements only on resolution (§7) — never on a glance.
 ///
+/// ## Two scopes, deliberately separate
+///
+/// Most owed actions are CLICK-KEYED (an admit or an opt-in approval belongs to one Click), and they
+/// live in `totalByClick`. Co-guardianship requests are ACCOUNT-SCOPED — `list_guardianship_requests_for_me`
+/// spans every child the caller guards, across Clicks — so they get their OWN published count
+/// (`coGuardianRequests`) rather than being folded into a Click-keyed map they have no key for. Both roll
+/// up into `grandTotal` so the My Clicks button badge still means "everything waiting on you in here".
+///
 /// ## Freshness (§8) and offline (§9)
 ///
 /// The hub recomputes on three moments: app-foreground, the surface appearing, and optimistically right
@@ -25,45 +33,65 @@ final class ActionableCountsModel: ObservableObject {
     /// fresh. Drives the hub's greyed/hollow stale badge styling (§9). Cleared on the next successful load.
     @Published private(set) var isStale = false
 
+    /// The ACCOUNT-SCOPED count of pending co-guardianship requests (#339) — second guardians asking to
+    /// co-guardian a child the caller already guards. Not Click-keyed (the RPC spans every child the
+    /// caller guards), so it cannot ride `totalByClick`. Drives the attention badge on the hub's My Family
+    /// row, which is where the accept/decline inbox lives (top of `RosterListView`).
+    @Published private(set) var coGuardianRequests = 0
+
     /// True once a load has resolved at least once (success or a fail that kept last-known), so the hub
     /// doesn't render a badge state before the first fetch settles.
     @Published private(set) var hasLoaded = false
 
-    private let api: ActionableCountsApi
+    private let api: ActionableCountsApi & GuardianshipRequestApi
 
-    init(api: ActionableCountsApi = Backend.api) {
+    init(api: ActionableCountsApi & GuardianshipRequestApi = Backend.api) {
         self.api = api
     }
 
-    /// The summed owed-action total across every admin Click — the number on the My Clicks button's
-    /// badge. `0` is a real value (nothing owed) ONLY when not stale; when `isStale` the hub treats a
-    /// remembered non-zero as last-known rather than a confident clear.
-    var grandTotal: Int { totalByClick.values.reduce(0, +) }
+    /// The summed owed-action total across every admin Click PLUS the account-scoped co-guardian requests
+    /// — the number on the My Clicks button's badge. Co-guardian requests are included because the badge
+    /// is a drill-down promise: the button leads to the hub, the hub's My Family row leads to the inbox.
+    /// Leaving them out would make the button read `0` while a row inside it reads `1`.
+    ///
+    /// `0` is a real value (nothing owed) ONLY when not stale; when `isStale` the hub treats a remembered
+    /// non-zero as last-known rather than a confident clear.
+    var grandTotal: Int { totalByClick.values.reduce(0, +) + coGuardianRequests }
 
-    /// The TOTAL actionable count for the app-icon badge (#362a): the social owed total (`grandTotal` —
-    /// admits + approvals across admin Clicks) PLUS the Light Table's unresolved-capture count, which lives
-    /// on `ViewfinderModel.onTableCount` and so is passed in rather than owned here (this model stays the
-    /// social-only source — §6). The App scene sums the two and writes it to the app icon on background.
-    /// Never negative; a `lightTableCount` < 0 is clamped to 0 so a bad caller can't underflow the badge.
-    func totalActionable(lightTableCount: Int) -> Int {
-        grandTotal + max(0, lightTableCount)
+    /// The TOTAL actionable count for the app-icon badge (#362a / notification accumulation #1): the social
+    /// action total (`grandTotal` — admits + approvals across admin Clicks) PLUS the Light Table's unresolved-
+    /// capture count PLUS inbound Stream unseen. Light Table and Stream counts are passed in rather than owned
+    /// here (this model stays the social-only source — §6). Never negative; negative inputs are clamped to 0.
+    func totalActionable(lightTableCount: Int, streamUnseenCount: Int = 0) -> Int {
+        grandTotal + max(0, lightTableCount) + max(0, streamUnseenCount)
     }
 
     /// The owed-action total for one Click — its per-row badge number (0 = no badge).
     func total(forClick clickID: UUID) -> Int { totalByClick[clickID] ?? 0 }
 
-    /// Fetch the server-blind counts and rebuild the map. Fail-soft per §9: a thrown error keeps the
-    /// last-known map and flips `isStale` rather than blanking it — never a false zero offline.
+    /// Fetch the server-blind Click counts AND the account-scoped co-guardian request count, in parallel,
+    /// and rebuild both. Fail-soft per §9: a thrown error keeps that source's last-known value and flips
+    /// `isStale` rather than blanking it — never a false zero offline. `isStale` is the OR of the two:
+    /// either source failing means what's on screen is last-known, not confirmed-now.
     func load() async {
-        do {
-            let rows = try await api.myActionableCounts()
+        let api = self.api
+        // `try?` here is the documented §9 fail-soft, not a swallowed error: the only correct response to
+        // an unreachable count is to keep the last-known one and say so via `isStale`. Both reads are in
+        // flight together so the badge doesn't pay two round-trips in series.
+        async let countRows = try? await api.myActionableCounts()
+        async let requestRows = try? await api.listGuardianshipRequestsForMe()
+        let (rows, requests) = await (countRows, requestRows)
+
+        if let rows {
             totalByClick = Dictionary(rows.map { ($0.clickID, $0.total) }, uniquingKeysWith: { _, last in last })
-            isStale = false
-        } catch {
-            // Fail-soft (§9): keep the last-known counts, mark them stale. The hub shows them greyed; it
-            // never shows a confident `0` it can't stand behind. A later successful load clears `isStale`.
-            isStale = true
         }
+        if let requests {
+            coGuardianRequests = requests.count
+        }
+        // Keep the last-known values and mark them stale when EITHER read failed. The hub shows them
+        // greyed; it never shows a confident `0` it can't stand behind. A later fully successful load
+        // clears `isStale`.
+        isStale = (rows == nil || requests == nil)
         hasLoaded = true
     }
 

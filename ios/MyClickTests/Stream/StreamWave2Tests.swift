@@ -185,13 +185,17 @@ final class StreamWave2Tests: XCTestCase {
 
     // MARK: - PEEK — enter / flip / exit-preserves-zoom + exclusive ViewTime
 
-    func test_peek_enter_setsPeekedAndSelected() {
+    func test_peek_enter_setsPeekedAndSelected_andRecordsDeliberateReview() {
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         let a = UUID()
         vm.peek(a)
         XCTAssertEqual(vm.peekedID, a)
         XCTAssertEqual(vm.selectedID, a, "peek keeps the card's one-photo target in step")
-        XCTAssertTrue(vm.readState.isSeen(a), "peeking marks the photo seen")
+        // C13 (reverses the earlier "peek must not mark seen" rule): a 1-up open is a DELIBERATE re-view, so peek
+        // now records `readState.seen`. This is the event that clears an own just-published photo out of Unseen —
+        // it is exempt from passive grid accrual until you deliberately look at it. (For inbound it is redundant
+        // with the ViewTime the peek then funnels 100% to it, but it also covers a glance too quick to accrue.)
+        XCTAssertTrue(vm.readState.isSeen(a), "a 1-up open records a deliberate re-view (C13)")
     }
 
     func test_peek_exit_preservesZoom() async throws {
@@ -247,6 +251,9 @@ final class StreamWave2Tests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("peek-vt-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = try StreamDisplayCacheStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        // §8.22 — the sampler flushes dwell to the durable user-state store; build one so the ViewTime path runs.
+        let userState = try StreamUserStateStore(directory: dir.appendingPathComponent("userstate"),
+                                                 keyProvider: InMemoryStoreKeyProvider())
         let click = UUID()
         let now = Date()
         let a = UUID(), b = UUID()
@@ -256,7 +263,7 @@ final class StreamWave2Tests: XCTestCase {
             entry(a, click: click, side: .inbound, at: now),
             entry(b, click: click, side: .inbound, at: now.addingTimeInterval(-10)),
         ], plaintext: try tinyJPEG())
-        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache, userState: userState)
         await vm.load()
         // Feed BOTH photos full on-screen area (as a two-row feed would), so without a peek both would accrue.
         vm.setVisibleBlocks([ViewTimeBlockShare(members: [a], share: 0.5, height: 100),
@@ -306,6 +313,54 @@ final class StreamWave2Tests: XCTestCase {
         XCTAssertEqual(saver.savedCount, 2, "the batch develops EVERY selected photo")
         try await waitFor(timeout: 4) { vm.selection.isEmpty }
         XCTAssertTrue(vm.selection.isEmpty, "the selection drains as each photo develops")
+    }
+
+    // MARK: - ADR-0040 §2.4 — the recipient bakes the PHOTOGRAPHER's sealed stamp verbatim, never re-stamps
+
+    func test_streamDownload_bakesSealedPhotographerStamp_neverRecipientIdentity() async throws {
+        // The copy a recipient develops carries the PHOTOGRAPHER's provenance stamp — sealed at publish, inherited
+        // verbatim. The recipient NEVER re-stamps with their own identity. The relay hands the sealed token on the
+        // ref (exactly as the live client does after opening the E2EE envelope); assert the developed copy carries
+        // the photographer's email, the single target Click, and the PUBLISH-time counts / app version — not the
+        // signed-in recipient's.
+        let click = UUID()
+        let photographerToken = try ProvenanceStamp(
+            mode: .capture, clickIDs: [click], kept: 3, obscured: 1,
+            timestamp: Date(timeIntervalSince1970: 1_750_000_000), appVersion: "900 · staging",
+            photographerEmail: "photographer@myclickapp.com").encode()
+        let saver = CountingPhotoSaver()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click, side: .inbound, at: Date())],
+                                    plaintext: try tinyJPEG(), provenanceToken: photographerToken)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), photoSaver: saver)
+        await vm.load()
+        vm.download(id)
+        try await waitFor(timeout: 4) { saver.savedCount >= 1 }
+        let baked = try XCTUnwrap(saver.savedStamps.first ?? nil, "the develop wrote a provenance stamp")
+        XCTAssertEqual(baked.photographerEmail, "photographer@myclickapp.com",
+                       "the developed copy carries the PHOTOGRAPHER's email verbatim, never the recipient's")
+        XCTAssertEqual(baked.clickIDs, [click], "the sealed single target Click rides the stamp verbatim")
+        XCTAssertEqual(baked.kept, 3)
+        XCTAssertEqual(baked.obscured, 1)
+        XCTAssertEqual(baked.appVersion, "900 · staging", "the PUBLISHER's app version, sealed at publish")
+    }
+
+    func test_streamDownload_noSealedStamp_developsWithoutStamp_neverRecipientIdentity() async throws {
+        // A blob sealed before the provenance field (legacy / stub / mock) carries no token: the recipient
+        // develops WITHOUT a stamp rather than synthesising its own identity — gracefully absent (ADR-0040 §5).
+        let click = UUID()
+        let saver = CountingPhotoSaver()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click, side: .inbound, at: Date())],
+                                    plaintext: try tinyJPEG(), provenanceToken: nil)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), photoSaver: saver)
+        await vm.load()
+        vm.download(id)
+        try await waitFor(timeout: 4) { saver.savedCount >= 1 }
+        XCTAssertEqual(saver.savedCount, 1, "the copy still develops (the stamp is a marker, not a gate)")
+        let baked = saver.savedStamps.first
+        XCTAssertNotNil(baked, "save was called exactly once")
+        XCTAssertNil(baked ?? nil, "no sealed stamp -> develop with NO stamp, never the recipient's identity")
     }
 
     // MARK: - Polish 2 — SELECT mode disables Focus/peek but KEEPS the grid pinch ramp
@@ -563,8 +618,14 @@ final class StreamWave2Tests: XCTestCase {
 @MainActor
 final class CountingPhotoSaver: PhotoSaving {
     private(set) var savedCount = 0
+    /// Every stamp handed to `save`, in order — so a test can assert WHAT provenance the develop wrote (the
+    /// sealed photographer stamp, verbatim; never the recipient's identity — ADR-0040 §2.4).
+    private(set) var savedStamps: [ProvenanceStamp?] = []
     nonisolated init() {}
     nonisolated func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {
-        await MainActor.run { self.savedCount += 1 }
+        await MainActor.run {
+            self.savedCount += 1
+            self.savedStamps.append(stamp)
+        }
     }
 }

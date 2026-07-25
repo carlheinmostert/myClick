@@ -9,9 +9,8 @@ name: iOS CI
 # the single job decides whether to run the heavy build+test (iOS files changed)
 # or to complete green immediately (no iOS files changed). The check always
 # reports under the same name, so non-iOS PRs are unblocked natively with no
-# branch-protection change. The dedicated SQL/pgTAP gate for supabase/** is a
-# separate, future workflow blocked on Docker availability on the runner — see
-# #419 (this is its A-core half) and the follow-up #429.
+# branch-protection change. The dedicated SQL gate for supabase/** is
+# supabase-sql-tests.yml, which uses the same always-runs + in-job-detection pattern.
 on:
   pull_request:
     branches: [staging, main]

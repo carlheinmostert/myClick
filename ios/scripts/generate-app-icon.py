@@ -8,10 +8,11 @@ the same ridge lines turning dark -- the face emerges from the print; nothing is
 drawn on top. The centre art is the committed 2026-06-22 procedural fingerprint;
 only the outer shutter was upgraded to the physical six-blade iris.
 
-Designed with Carl, 2026-06-22. Deliberately GRAYSCALE: it commits no signature
-colour ahead of the brand sprint with Cat. To recolour after the sprint, change
-the COLOURS block below (e.g. make the aperture/seams/features the signature
-colour) and re-run -- everything else is parametric.
+Designed with Carl, 2026-06-22. Recoloured 2026-07-24: the face features (eyes,
+nose, smile ridges) now carry the locked signature blue #2F6BFF via RIDGE_DARK.
+Everything else stays neutral (mechanical ground, iris blades, seams, white face,
+red DEV band). The mark is parametric: to adjust, change the COLOURS block below
+and re-run.
 
 Requires: numpy, Pillow  (pip install numpy pillow)
 Run:      python3 ios/scripts/generate-app-icon.py
@@ -29,7 +30,7 @@ BLADE_ALT   = (61, 61, 70)     # subtle blade overlay
 BEVEL       = (154, 154, 164)  # iris blade seam / cutting edge lines
 FACE        = (255, 255, 255)  # the round opening / skin (original icon)
 RIDGE_GRAY  = (200, 201, 210)  # subtle fingerprint ridges (original icon)
-RIDGE_DARK  = (34, 34, 42)     # ridges darkened to form the facial features
+RIDGE_DARK  = (47, 107, 255)   # signature blue #2F6BFF — the face-feature ridges (eyes/nose/smile)
 BORDER      = (120, 120, 130)  # app-icon card hairline
 DEV_BAND    = (214, 40, 40)    # red DEV banner (the .dev build only) — deliberately
                                # off-brand so a dev build is unmistakable on the phone

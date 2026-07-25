@@ -31,6 +31,23 @@ enum PillSurface: String, CaseIterable {
         guard inspecting else { return .table }
         return zoom > fitZoom ? .loupeZoomed : .loupeAtFit
     }
+
+    /// Collapse memory group (model v14/v15): Viewfinder / Light Table / Stream — loupe contexts share
+    /// Light Table memory with the strip.
+    var collapseGroup: PillCollapseGroup {
+        switch self {
+        case .viewfinder: return .viewfinder
+        case .table, .loupeAtFit, .loupeZoomed: return .lightTable
+        case .stream: return .stream
+        }
+    }
+}
+
+/// Per-surface-family collapse memory key (Viewfinder · Light Table · Stream). Loupe rungs share `.lightTable`.
+enum PillCollapseGroup: String, CaseIterable, Equatable {
+    case viewfinder
+    case lightTable
+    case stream
 }
 
 /// THE THREE DISCRETE LOUPE ZOOM LEVELS (#17). The loupe no longer zooms continuously from fit to max — it
@@ -214,6 +231,24 @@ struct PillRest: Codable, Equatable {
 /// resolve round-trip is unit-testable. All points are in the surface's own space; `safe` is the device-true
 /// safe frame the host threads in (already inset out of the shutter / power bands).
 enum PillFloat {
+    /// L2 expansion direction (X26). Prefer south (grow down from a frozen top edge); fall back to north
+    /// (grow up from a frozen bottom edge) when south would clip. Dynamic Island is a north obstruction only.
+    enum L2ExpandDirection: Equatable {
+        case south
+        case north
+    }
+
+    /// Frozen L1 edge for one L2-open session (X26). Direction chosen at open; L1 X/Y stay put until close.
+    struct L2ExpandSession: Equatable {
+        var direction: L2ExpandDirection
+        /// Absolute X of the chrome's leading edge (frozen for the open).
+        var frozenLeadingX: CGFloat
+        /// Absolute Y of the L1 TOP edge when expanding south, or L1 BOTTOM edge when expanding north.
+        var frozenEdgeY: CGFloat
+        /// L1-only height at the moment of open (used to keep the frozen edge on the L1 row).
+        var l1Height: CGFloat
+    }
+
     /// Clamp a desired CENTRE so the whole bar (half its size + margin) stays inside the safe frame. A
     /// degenerate frame returns its centre, harmlessly.
     static func clampCentre(_ c: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGPoint {
@@ -224,6 +259,24 @@ enum PillFloat {
         let x = safe.width  >= hw * 2 ? min(max(safe.minX + hw, c.x), safe.maxX - hw) : safe.midX
         let y = safe.height >= hh * 2 ? min(max(safe.minY + hh, c.y), safe.maxY - hh) : safe.midY
         return CGPoint(x: x, y: y)
+    }
+
+    /// Clamp using the full rendered size, then return the corresponding top-leading frame. Keeping the centre
+    /// and origin conversion together prevents a multi-row toolbar from being clamped as 86pt tall but positioned
+    /// as though it were still the original 46pt single row.
+    static func clampedFrame(
+        around desiredCentre: CGPoint,
+        in safe: CGRect,
+        size: CGSize,
+        margin: CGFloat
+    ) -> CGRect {
+        let centre = clampCentre(desiredCentre, in: safe, size: size, margin: margin)
+        return CGRect(
+            x: centre.x - size.width / 2,
+            y: centre.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
     }
 
     /// Normalize a clamped centre to 0...1 of the safe frame for persistence (BOTH axes — free float).
@@ -238,6 +291,129 @@ enum PillFloat {
         guard safe.width > 0, safe.height > 0 else { return CGPoint(x: safe.midX, y: safe.midY) }
         let raw = CGPoint(x: safe.minX + u.x * safe.width, y: safe.minY + u.y * safe.height)
         return clampCentre(raw, in: safe, size: size, margin: margin)
+    }
+
+    /// Resolve a persisted centre fraction and return its full, safely clamped rendered frame.
+    static func resolveFrame(anchorUnit u: CGPoint, in safe: CGRect, size: CGSize, margin: CGFloat) -> CGRect {
+        let centre = resolve(anchorUnit: u, in: safe, size: size, margin: margin)
+        return CGRect(
+            x: centre.x - size.width / 2,
+            y: centre.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    /// Pick L2 expand direction from L1 frame + needed chrome height (X26). Prefers south when the space
+    /// below L1 can hold the growth; otherwise north. `northObstructionMaxY` (e.g. Dynamic Island bottom)
+    /// reduces available north room — Island in the way ⇒ south, never resize/clamp/scroll.
+    static func chooseL2ExpandDirection(
+        l1Frame: CGRect,
+        expandedHeight: CGFloat,
+        in safe: CGRect,
+        margin: CGFloat,
+        northObstructionMaxY: CGFloat? = nil
+    ) -> L2ExpandDirection {
+        let growth = max(0, expandedHeight - l1Frame.height)
+        let southRoom = max(0, safe.maxY - margin - l1Frame.maxY)
+        if growth <= southRoom + 0.5 {
+            return .south
+        }
+        let northCeiling = max(safe.minY + margin, northObstructionMaxY ?? (safe.minY + margin))
+        let northRoom = max(0, l1Frame.minY - northCeiling)
+        if growth <= northRoom + 0.5 {
+            return .north
+        }
+        // Always room N or S by toolbar position — prefer the side with more free space.
+        return southRoom >= northRoom ? .south : .north
+    }
+
+    /// The COLUMN COUNT for the L2 caption-tile GRID (2026-07-15 grid redesign). The drilled caption menus
+    /// (the Filter items, the Direction options, the Styles families / variants) render as a `LazyVGrid`
+    /// rather than one tall single column that ate the whole screen height. TWO columns is the FLOOR — the
+    /// founder-approved minimum that roughly halves the menu height; THREE is the CEILING, used only when the
+    /// pill is wide enough to seat three `tileWidth` tiles plus their gaps. Pure so BOTH the view
+    /// (`PillL2Row.captionBody`) and the panel-height estimate below derive the SAME column count from the
+    /// SAME content width and can never disagree (measured height then refines the estimate once laid out).
+    static func captionGridColumns(contentWidth: CGFloat, tileWidth: CGFloat = 88, spacing: CGFloat = 6) -> Int {
+        let fits = Int((contentWidth + spacing) / (tileWidth + spacing))
+        return min(3, max(2, fits))
+    }
+
+    /// Conservative L2 panel height for X26 direction choice at open (before layout measures).
+    /// Prefer slight over-estimate: under-estimating falsely picks south and clips near the bottom edge.
+    static func estimateL2PanelHeight(
+        nodeCount: Int,
+        chrome: PillL2Chrome,
+        canGoBack: Bool,
+        hasClear: Bool = false,
+        capsuleWidth: CGFloat = 300
+    ) -> CGFloat {
+        switch chrome {
+        case .captionStatus:
+            // 2026-07-15 grid redesign — caption menus render as a 2-or-3-column GRID (`captionGridColumns`),
+            // and the back chevron (when drilled) / AF23 "Clear" control (Filters root) is the grid's FIRST
+            // CELL, not a width-stealing inline header. So it counts toward the cell total, and
+            // rows = ceil(cells / columns). `tileH` stays a slight over-estimate (46 glyph + 8 gap + ~28
+            // two-line labels + 20 vertical pad ≈ 102); the measured `ChromeL2PanelHeightKey` refines it once
+            // laid out. Over-estimating beats under-estimating: under would falsely pick south and clip.
+            let tileH: CGFloat = 102
+            let tileW: CGFloat = 88
+            let spacing: CGFloat = 6
+            let lineSpacing: CGFloat = 10
+            let hPad: CGFloat = 20
+            let contentW = max(tileW, capsuleWidth - hPad)
+            let columns = captionGridColumns(contentWidth: contentW, tileWidth: tileW, spacing: spacing)
+            let controlCell = (canGoBack || hasClear) ? 1 : 0
+            let cells = max(1, max(0, nodeCount) + controlCell)
+            let rows = max(1, (cells + columns - 1) / columns)
+            return CGFloat(rows) * tileH + CGFloat(max(0, rows - 1)) * lineSpacing
+        case .multiSelectCloud:
+            // One cloud row baseline; wrapped clouds run taller — over-estimate so we prefer north when tight.
+            return 96
+        case .formatClouds:
+            // Title + hint + two labeled chip clouds + optional lock note. Over-estimate for north preference.
+            return 220
+        }
+    }
+
+    /// Freeze an L2-open session from the current L1-only frame (X26). Call once when a branch opens.
+    static func beginL2ExpandSession(
+        l1Frame: CGRect,
+        expandedHeight: CGFloat,
+        in safe: CGRect,
+        margin: CGFloat,
+        northObstructionMaxY: CGFloat? = nil
+    ) -> L2ExpandSession {
+        let direction = chooseL2ExpandDirection(
+            l1Frame: l1Frame,
+            expandedHeight: expandedHeight,
+            in: safe,
+            margin: margin,
+            northObstructionMaxY: northObstructionMaxY
+        )
+        return L2ExpandSession(
+            direction: direction,
+            frozenLeadingX: l1Frame.minX,
+            frozenEdgeY: direction == .south ? l1Frame.minY : l1Frame.maxY,
+            l1Height: l1Frame.height
+        )
+    }
+
+    /// Place the full chrome while an L2 session is frozen — L1 edge stays put; height grows south or north.
+    /// X is never recentred. Does not clamp under Island or scroll L2.
+    static func resolveFrame(
+        session: L2ExpandSession,
+        size: CGSize
+    ) -> CGRect {
+        let y: CGFloat
+        switch session.direction {
+        case .south:
+            y = session.frozenEdgeY
+        case .north:
+            y = session.frozenEdgeY - size.height
+        }
+        return CGRect(x: session.frozenLeadingX, y: y, width: size.width, height: size.height)
     }
 }
 
@@ -265,11 +441,12 @@ enum PillIdentity {
 /// `ToggleSpec` owns BOTH its `onGlyph`/`offGlyph` for the small surfaces AND its `cardIcon` for the card), so
 /// renaming or re-iconing a toggle still touches exactly one place.
 enum ToolIconKind: Equatable {
-    case manualObscure   // a face being blurred under a fingertip
-    case faceMarkers     // a face inside a marker box, under a fingertip
-    case keepAll         // photos pegged to a washing line
+    case faces           // shared FaceGlyph only (no frame) — L1 Faces branch (#49)
+    case manualObscure   // a face being blurred under a fingertip / Face blur (#13)
+    case faceMarkers     // a face inside a marker box, under a fingertip / Face markers (#14)
+    case keepAll         // RETIRED (#20) — photos pegged to a washing line; case kept for exhaustiveness only
     case shredAll        // a photo fed up through a dotted laser into strips
-    case developAll      // a pegged print released DOWN off the line into the developing tray (out to Photos)
+    case developAll      // RETIRED (#20) — a pegged print released DOWN off the line into the developing tray; case kept for exhaustiveness only
 }
 
 /// THE SINGLE SOURCE OF TRUTH FOR A TOGGLE'S IDENTITY (item 8 — the structural fix behind the Markers/HUD
@@ -307,6 +484,12 @@ struct ToggleSpec: Equatable {
     /// The rich, custom-drawn CARD glyph for this toggle (items D / H), or nil to fall back to the SF Symbol on
     /// the card too. The small surfaces (HUD / merged toolbar) ignore this and always use `onGlyph`/`offGlyph`.
     var cardIcon: ToolIconKind? = nil
+
+    /// PANEL-OPEN toggles (the Styles rack) mark their ON state with the blue action ACCENT instead
+    /// of the monochrome white fill — per the Obscure Styles spec ("icon-only, blue when active"):
+    /// this chip's ON means "a panel is open", an action-mode, not a data state. Every ordinary
+    /// toggle leaves this false and keeps the one monochrome rule.
+    var accentWhenOn: Bool = false
 
     /// The glyph to draw for a given state — filled when on, outline when off (the one consistent rule).
     func glyph(on: Bool) -> String { on ? onGlyph : offGlyph }
@@ -348,17 +531,73 @@ struct ToggleSpec: Equatable {
         onMeaning: "Tap a face to fix who it is",   // the transient pop-up shown on toggle (AH17)
         offMeaning: "Markers hidden",
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
+
+    /// The Light Table's local, presentation-only provenance pill (As Taken–style chrome). It is deliberately
+    /// in Misc rather than Faces: it describes the reviewed photo; it neither changes face visibility nor writes pixels.
+    static let provenance = ToggleSpec(
+        id: "provenance",
+        name: "Provenance",
+        onGlyph: "checkmark.seal.fill",
+        offGlyph: "checkmark.seal",
+        onMeaning: "Photo provenance shown",
+        offMeaning: "Provenance hidden")
+
+    /// The Light Table STYLES rack toggle (Obscure Styles v2). ON = the style rack is open, grown
+    /// from the pill; the rack restyles the CURRENT photo's strangers live, pre-develop.
+    static let styles = ToggleSpec(
+        id: "styles",
+        name: "Styles",
+        onGlyph: "paintpalette.fill",
+        offGlyph: "paintpalette",
+        onMeaning: "Pick how strangers look in this photo",
+        offMeaning: "Styles closed",
+        accentWhenOn: true)
+
+    /// The Light Table DEPTH-OF-FIELD option toggle (Obscure Styles spec section 4.1). A
+    /// deliberate PER-PHOTO OPTION — never a default, never cascaded (spec section 2): ON
+    /// re-renders THIS photo with recognised people tack sharp over a lens-bokeh scene; stranger
+    /// heads keep anonymity-grade obscuring regardless (PROTOCOL.md section 7.10). Blue when ON
+    /// (`accentWhenOn`) — an option-active accent alongside Styles' panel-open accent, per the
+    /// spec's "icon-only toggles alongside the Styles button". `camera.aperture` has no filled
+    /// variant, so one glyph serves both states and the accent fill carries the state.
+    static let depthOfField = ToggleSpec(
+        id: "depthOfField",
+        name: "Depth of field",
+        onGlyph: "camera.aperture",
+        offGlyph: "camera.aperture",
+        onMeaning: "Background melted — your people stay sharp",
+        offMeaning: "Depth of field off",
+        accentWhenOn: true)
+
+    /// The Light Table REMOVE tool-mode toggle (Obscure Styles design spec section 4.2, Apple Clean-Up style).
+    /// A pill-TOGGLED tool mode — never a per-stranger long-press (rejected at the workshop): ON puts the
+    /// inspected photo into removal mode (removable strangers highlight; tapping one erases them via LaMa
+    /// inpaint), OFF just browses. Blue when ON (`accentWhenOn`) — a tool-mode accent alongside Styles' panel-
+    /// open accent, per the spec's "icon-only toggles alongside the Styles button". `person.slash` has no
+    /// distinct filled variant, so one glyph serves both states and the accent fill carries the state. Per-
+    /// photo, never cascaded, never a default (spec section 2).
+    static let remove = ToggleSpec(
+        id: "remove",
+        name: "Remove",
+        onGlyph: "person.slash",
+        offGlyph: "person.slash",
+        onMeaning: "Brush over a stranger to remove them",
+        offMeaning: "Remove off",
+        accentWhenOn: true)
+
+    // The flat "Refine focus" toggle spec (`refineFocus`) was RETIRED in the 2026-07-08 redesign (item 3): the
+    // touch-up brush is no longer a flat, always-visible pill chip. It now lives ONLY inside the Depth-of-field
+    // and Remove contextual sub-menus (`BrushSubMenu`), as a menu button the user taps to arm. The DoF brush
+    // armed state is still `LightTableSession.dofBrushMode`; only its surfacing changed from a pill chip to the
+    // sub-menu button, so no spec catalogue entry is needed for it any more.
 }
 
-/// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that
-/// now ride the FAR LEFT of the floating toolbar so they are reachable on every surface the pill spans, not
-/// just the viewfinder's old top menu. Ordered left-to-right on the bar: myClick, then Settings, then (across
-/// the divider / left zone) the surface's own toggles and the chevron-down anchor on the right.
+/// System routes shared by every floating-toolbar surface. Redesigned chrome renders My Clicks directly on L1
+/// immediately before collapse and places Settings under Misc L2. Reachable legacy bars may still render both.
 ///
 /// A pure value type carrying only display state + closures, so the pill stays decoupled from the viewfinder
-/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. Left nil on
-/// surfaces that don't vend these controls (the Light Table / Stream pills), where the bar renders exactly as
-/// before. The myClick button preserves ALL four behaviours the viewfinder button carried: the member/contributing
+/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. The myClick
+/// button preserves ALL four behaviours the viewfinder button carried: the member/contributing
 /// COUNT, opening the Clicks hub, the K14 OFFLINE indicator (a `wifi.slash` glyph), and the tap-to-reconnect
 /// route (a tap while offline offers reconnect instead of opening the hub — the host wires `onMyClick` to branch).
 struct PillSystemControls {
@@ -418,8 +657,8 @@ struct PillTool: Identifiable {
     let showsBarChip: Bool
     /// Whether an ACTION needs the two-tap arm-confirm gate before it fires. TRUE for destructive / irreversible
     /// finalizers (Shred all crypto-shreds; develop crossed the leak boundary) — the default. FALSE for a SAFE,
-    /// reversible bulk action (Keep all just moves prints onto the on-device drying line, undoable per-print and
-    /// never a leak), which fires on a SINGLE tap. Ignored for toggles (always one tap).
+    /// reversible action that fires on a single tap (Keep all formerly used this; it was removed in #20 with the
+    /// drying line). Ignored for toggles.
     let requiresConfirm: Bool
     let isOn: () -> Bool              // LIVE read for toggles (on/off state cue); ignored for actions
     let isEnabled: () -> Bool         // LIVE read — a DISABLED action is inert (cannot arm, no confirm hint)
@@ -502,8 +741,11 @@ struct PillTool: Identifiable {
     var confirmCue: String? {
         guard isEnabled() else { return nil }
         guard let prefix = confirmCuePrefix else { return nil }
-        let n = confirmCueCount?() ?? 0
-        return "\(prefix)\(n)\(confirmCueSuffix ?? "")"
+        // A COUNT-FREE cue (no `confirmCueCount`) is just the prefix + optional suffix — used by an action whose
+        // stakes are NOT a number (person-removal's "Tap again to remove Alex", X54). The counted actions
+        // (develop / shred) still weave their LIVE N in; a nil count must NOT stamp a stray "0".
+        guard let count = confirmCueCount else { return prefix + (confirmCueSuffix ?? "") }
+        return "\(prefix)\(count())\(confirmCueSuffix ?? "")"
     }
 }
 
@@ -558,6 +800,12 @@ struct StreamPillChrome {
     /// SHOW HIDDEN PHOTOS (Row E): when true, photos hidden from the timeline reappear dimmed for unhide.
     var showHiddenPhotos: Bool
     var setShowHiddenPhotos: (Bool) -> Void
+
+    /// UNSEEN FILTER (notification accumulation #51): when true, show only inbound photos still unseen.
+    /// `unseenCount` is the destination rollup (all inbound unseen), shown as a count circle on the control.
+    var unseenFilterOn: Bool
+    var unseenCount: Int
+    var setUnseenFilter: (Bool) -> Void
 
     // TRULY-CONTINUOUS ZOOM (2026-06-30): the zoom ladder labels + index + `setZoom` were REMOVED from the chrome.
     // The Stream zoom is a continuous size axis driven only by the pinch — there is no discrete level to surface in

@@ -3,42 +3,305 @@ import UIKit
 import RecognitionKit
 
 /// Live white markers over the recognised faces in the viewfinder (the "trust display"). For each
-/// recognised face it maps the face rect (image-pixel coords) to the on-screen scaledToFit rect via
-/// `faceOverlayRect` (the SAME mapping the review screen uses), then draws a thin white rounded-rect
-/// outline hugging the face and the person's name in white just below it, with a subtle dark backing
-/// for legibility. Restrained on purpose (thin line, small label) so several recognised faces don't
-/// clutter. `.allowsHitTesting(false)` so it never intercepts the shutter tap. This is overlay UI over
-/// already-computed per-frame data — it adds NO detection or embedding to the frame loop, and is never
-/// baked into the saved photo.
+/// recognised face it maps the face rect (image-pixel coords) into the Format presentation rect
+/// (export-crop → full-width active frame) — or classic `scaledToFit` when no Format aspect is set —
+/// then draws a thin white rounded-rect outline hugging the face and the person's name in white just
+/// below it, with a subtle dark backing for legibility. When a Format aspect is active, boxes are
+/// clipped to that center crop (same geometry as the preview masks / export crop) so markers never
+/// sit in the dimmed letterbox. Restrained on purpose (thin line, small label) so several recognised
+/// faces don't clutter. `.allowsHitTesting(false)` so it never intercepts the shutter tap. This is
+/// overlay UI over already-computed per-frame data — it adds NO detection or embedding to the frame
+/// loop, and is never baked into the saved photo.
 private struct RecognisedFaceOverlay: View {
     let faces: [RecognisedFace]
     let imageSize: CGSize
+    /// Active Format aspect. Nil keeps full-sensor markers (hosts / tests without Format).
+    var aspect: CaptureAspectRatio? = nil
 
     var body: some View {
         GeometryReader { proxy in
             let display = proxy.size
-            ForEach(Array(faces.enumerated()), id: \.offset) { _, face in
-                let r = faceOverlayRect(faceRect: face.rect, imageSize: imageSize, in: display)
-                // Thin white outline hugging the face (a soft rounded rect, not a per-frame contour).
-                // No coral anywhere (issue #135): the trust-display markers are white, not coral.
-                RoundedRectangle(cornerRadius: min(r.width, r.height) * 0.18, style: .continuous)
-                    .stroke(Color.white, lineWidth: 2)
-                    .frame(width: r.width, height: r.height)
-                    .position(x: r.midX, y: r.midY)
-                // Name in white, small, just below the box, with a subtle dark backing for legibility.
-                if !face.name.isEmpty {
-                    Text(face.name)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.black.opacity(0.45), in: Capsule())
-                        .fixedSize()
-                        .position(x: r.midX, y: r.maxY + 12)
+            let visibleFaces: [RecognisedFace] = {
+                guard let aspect else { return faces }
+                return CaptureAspectFaceMarkers.facesInActiveFrame(
+                    faces, imageSize: imageSize, aspect: aspect)
+            }()
+            let presentation: (presentedImage: CGRect, active: CGRect) = {
+                guard let aspect else {
+                    let fitted = CaptureAspectMaskGeometry.fittedImageRect(
+                        imageSize: imageSize, in: display)
+                    return (fitted, CGRect(origin: .zero, size: display))
+                }
+                return CaptureAspectMaskGeometry.presentation(
+                    imageSize: imageSize, viewSize: display, aspect: aspect)
+            }()
+            ZStack {
+                ForEach(Array(visibleFaces.enumerated()), id: \.offset) { _, face in
+                    let r: CGRect = {
+                        if aspect != nil {
+                            return CaptureAspectMaskGeometry.displayRect(
+                                forImageRect: face.rect,
+                                imageSize: imageSize,
+                                presentedImage: presentation.presentedImage)
+                        }
+                        return faceOverlayRect(
+                            faceRect: face.rect, imageSize: imageSize, in: display)
+                    }()
+                    // Thin white outline hugging the face (a soft rounded rect, not a per-frame contour).
+                    // No coral anywhere (issue #135): the trust-display markers are white, not coral.
+                    RoundedRectangle(cornerRadius: min(r.width, r.height) * 0.18, style: .continuous)
+                        .stroke(Color.white, lineWidth: 2)
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                    // Name in white, small, just below the box, with a subtle dark backing for legibility.
+                    if !face.name.isEmpty {
+                        Text(face.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.black.opacity(0.45), in: Capsule())
+                            .fixedSize()
+                            .position(x: r.midX, y: r.maxY + 12)
+                    }
                 }
             }
+            .frame(width: display.width, height: display.height, alignment: .topLeading)
+            .clipShape(Path(presentation.active))
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// THE LIVE PREVIEW — the obscured camera frame plus the trust-display overlay over the recognised faces.
+///
+/// A SEPARATE view that owns the observation of `LivePreviewStore`, exactly like `ShellRenderReadout` owns
+/// the probe's and `FrostedBackdropFromStore` owns `LiveFrameStore`'s. That is the whole point of the split
+/// (AF99c): this data changes once per delivered camera frame (18 fps cap), so whoever observes it repaints
+/// at 18 fps. Confining that to this small view means the per-frame repaint no longer reaches
+/// `ViewfinderView`'s body — and, crucially, never reaches `RingNavShell`, which wraps the camera plus BOTH
+/// overlay surfaces and was measured re-rendering once per frame during a bean-handle drag.
+///
+/// Format presentation (full-width active frame + export-crop zoom) owns framing when
+/// `formatAspect` is set; otherwise classic `scaledToFit`. The NO-FRAME branch used to be an
+/// unconditional spinner, so a denied camera showed a spinner on black forever, with the explanation
+/// and the route to Settings living in a modal alert that vanished on the first dismissal and never
+/// came back. The no-frame branch now switches on `cameraState` and draws the message inline, where
+/// it cannot be dismissed away.
+///
+/// Internal rather than private so `LivePreviewContentTests` can host it directly and assert the message
+/// actually reaches pixels — the denied state is otherwise unreachable from a test host, and on a Simulator
+/// (which has no camera) `SimRig` seeds a frame that frame-first would correctly draw instead.
+struct LivePreviewLayer: View {
+    @ObservedObject var store: LivePreviewStore
+    /// WHERE THE CAMERA IS — a plain `let`, deliberately NOT an `@ObservedObject` of `ViewfinderModel`.
+    /// Observing the model here would undo the measured AF99c fix this whole view exists for: this layer
+    /// re-renders once per delivered frame, so anything it observes gets read at 18 fps, and the model is
+    /// exactly what must not be. A value passed in changes only when the state genuinely changes (about
+    /// once per camera open), and the parent's body pass is what carries it.
+    let cameraState: CameraAccessState
+    /// Active Format aspect (workline AR). Nil skips the preview masks (tests / no-format hosts).
+    var formatAspect: CaptureAspectRatio? = nil
+
+    var body: some View {
+        // FRAME-FIRST. The frame is checked BEFORE the state, so a delivered frame always draws no matter
+        // what `cameraState` says. This deliberately diverges from the enrolment viewport
+        // (`CaptureViewport.viewport`), which switches on the state first. On the app's PRIMARY surface the
+        // asymmetry of the two failure modes decides it: a stale message over a live camera is a black
+        // screen where the product is, while a stale frame under a correct state is a moment of lag. So the
+        // pixel evidence outranks the bookkeeping — no state value, however wrong, can black out a working
+        // camera. (The bookkeeping is still kept honest at the source: `start()` re-arms the state on every
+        // open, and the input-failure delegate drops the frame so the message below is reachable.)
+        if let img = store.displayImage {
+            let imageSize = CGSize(width: img.width, height: img.height)
+            GeometryReader { geo in
+                let presented: CGRect = {
+                    if let formatAspect {
+                        return CaptureAspectMaskGeometry.presentation(
+                            imageSize: imageSize, viewSize: geo.size, aspect: formatAspect
+                        ).presentedImage
+                    }
+                    return CaptureAspectMaskGeometry.fittedImageRect(
+                        imageSize: imageSize, in: geo.size)
+                }()
+                ZStack(alignment: .topLeading) {
+                    Image(decorative: img, scale: 1, orientation: .up)
+                        .resizable()
+                        .frame(width: presented.width, height: presented.height)
+                        .position(x: presented.midX, y: presented.midY)
+                    // Live "trust display" — never baked into the saved photo.
+                    RecognisedFaceOverlay(
+                        faces: store.recognisedFaces,
+                        imageSize: imageSize,
+                        aspect: formatAspect)
+                    // Format masks — full-width active frame; letterbox only in portrait.
+                    if let formatAspect {
+                        ViewfinderAspectMaskOverlay(
+                            imageSize: imageSize,
+                            aspect: formatAspect)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+            }
+            // Full-bleed so presentation fits the WHOLE screen, matching the black background's
+            // .ignoresSafeArea() (build 52 fix for landscape safe-area shrinkage).
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+        } else {
+            // NO FRAME. This branch runs ONLY when `store.displayImage == nil`, which is what makes it the
+            // one safe home for a message on this screen: it is structurally incapable of covering a live
+            // frame. (A sibling in `ViewfinderView.body`'s ZStack would not be — it would overlay whatever
+            // the preview happens to be showing.)
+            switch cameraState {
+            case .denied:
+                cameraMessageState(.denied)
+            case .noInput:
+                cameraMessageState(.unavailable)
+            case .starting, .running:
+                // Fail-closed: show nothing recognisable until a processed (safe) frame exists. `.running`
+                // reaches here whenever the camera is delivering but the processor has not yet produced a
+                // frame that is safe to show — the spinner is the correct answer to that, not a message.
+                ProgressView().tint(.white)
+            }
+        }
+    }
+
+    /// One no-camera message, laid out from its `CameraMessage`. Ported from `CaptureViewport`'s pair of
+    /// denied / unavailable states — same icon size, same spacing, same voice — so the two camera surfaces
+    /// fail the same way. The only structural difference between the two messages is the button, and that
+    /// is carried by the copy (`opensSettings`) rather than by two near-identical view builders.
+    private func cameraMessageState(_ message: CameraMessage) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: message.icon)
+                .font(.system(size: 40)).foregroundStyle(.white.opacity(0.85))
+            Text(message.headline)
+                .font(.headline).foregroundStyle(.white)
+            Text(message.body)
+                .font(.subheadline).multilineTextAlignment(.center)
+                .foregroundStyle(.white.opacity(0.85)).padding(.horizontal, 28)
+            if message.opensSettings {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .accessibilityIdentifier(message.accessibilityIdentifier)
+    }
+}
+
+/// THE NO-CAMERA COPY, as data rather than as literals buried in a view body.
+///
+/// Two reasons it lives out here. First, this is user-facing copy on a product whose voice is a deliberate
+/// thing (plain English, slightly warm, honest about limits) — copy that can be read, reviewed, and
+/// diffed on its own is copy that stays in voice. Second, SwiftUI renders `Text` into a drawing layer
+/// rather than into inspectable subviews, so string literals inside a `body` are effectively untestable;
+/// pulled out here, the exact words a user reads are asserted directly by `LivePreviewContentTests`.
+struct CameraMessage: Equatable {
+    let icon: String
+    let headline: String
+    let body: String
+    /// Whether this message earns an Open-Settings button. True for denied ONLY — see `unavailable`.
+    let opensSettings: Bool
+    let accessibilityIdentifier: String
+
+    /// Permission denied or restricted: the one no-camera state the user can actually fix, so it is the
+    /// one that gets a button. The body says what the camera is FOR before asking for it back — a
+    /// permission prompt that re-states the bargain reads as an explanation rather than a demand.
+    static let denied = CameraMessage(
+        icon: "camera.fill",
+        headline: "Camera access is off",
+        body: "myClick needs the camera to take a photo and blur the people who aren't in your Clicks. "
+            + "Turn it on in Settings and we'll pick up where we left off.",
+        opensSettings: true,
+        accessibilityIdentifier: "viewfinder.cameraDenied")
+
+    /// No usable camera: absent hardware, or another app holding it. Deliberately NO button — there is
+    /// nothing in Settings to turn on here, and a button that fixes nothing is worse than no button.
+    ///
+    /// The closing clause is not filler. This is the only warning triangle a myClick user is likely ever to
+    /// meet, and on a product whose entire promise is custody of photos, an unexplained warning invites
+    /// exactly the wrong inference — that something has happened to the photos they already have. It says
+    /// plainly that nothing has.
+    static let unavailable = CameraMessage(
+        icon: "exclamationmark.triangle.fill",
+        headline: "The camera isn't available",
+        body: "myClick couldn't start the camera. Another app may still be holding it, or there's no "
+            + "camera we can reach on this device. Closing other camera apps and reopening myClick usually "
+            + "clears it — nothing you've already taken is affected.",
+        opensSettings: false,
+        accessibilityIdentifier: "viewfinder.cameraUnavailable")
+}
+
+/// WHAT THE LIVE PREVIEW DRAWS RIGHT NOW — the frame-first rule as a pure function, lifted out of
+/// `LivePreviewLayer.body` so the invariant can be tested exhaustively without a camera, a host, or a
+/// render pass. The layer's `body` is the same decision expressed in views; this is the decision itself.
+///
+/// The ordering IS the contract: `hasFrame` is consulted before `cameraState`, so every state maps to
+/// `.frame` when a frame is present. `LivePreviewContentTests` cross-products all four states against both
+/// frame conditions to hold that.
+enum LivePreviewContent: Equatable {
+    /// A delivered, already-obscured frame — always drawn when one exists, whatever the state says.
+    case frame
+    /// No frame yet and no failure: the fail-closed spinner. Covers `.starting` AND `.running`, because a
+    /// running camera whose processor has not yet produced a safe frame must show a spinner, not a message.
+    case spinner
+    /// Permission denied or restricted — message plus an Open-Settings button.
+    case denied
+    /// No usable camera input — message, no button.
+    case unavailable
+
+    static func resolve(hasFrame: Bool, cameraState: CameraAccessState) -> LivePreviewContent {
+        // FRAME FIRST — before any look at the state. See `LivePreviewLayer.body`.
+        if hasFrame { return .frame }
+        switch cameraState {
+        case .denied:             return .denied
+        case .noInput:            return .unavailable
+        case .starting, .running: return .spinner
+        }
+    }
+
+    /// The message this content displays, or nil when it draws a frame or a spinner instead. The single
+    /// mapping from "what is on screen" to "which words" — `LivePreviewLayer` switches on the state and
+    /// this returns the same answer, so a test can pin the pairing without a render pass.
+    var message: CameraMessage? {
+        switch self {
+        case .denied:          return .denied
+        case .unavailable:     return .unavailable
+        case .frame, .spinner: return nil
+        }
+    }
+
+    /// Whether capture chrome (the shutter + the flip button) is coherent alongside this content. False for
+    /// the two message states: a shutter drawn over a message that says there is no camera promises
+    /// something the app cannot do. The floating pill is NOT gated on this — it is the navigation hub to the
+    /// Stream and the Light Table, both of which work perfectly well without a camera, and stranding the
+    /// user away from their own photos would be a worse failure than the one being reported.
+    var showsCaptureChrome: Bool {
+        switch self {
+        case .frame, .spinner:     return true
+        case .denied, .unavailable: return false
+        }
+    }
+}
+
+/// The dev-gated `cam` diagnostic line. Its own view for the same reason as `LivePreviewLayer`:
+/// `debugCamera` is rewritten on EVERY delivered frame, so observing it anywhere larger would repaint
+/// that larger thing 18 times a second — which is precisely the bug AF99c measured.
+private struct CameraStateReadout: View {
+    @ObservedObject var store: LivePreviewStore
+
+    var body: some View {
+        Text("cam \(store.debugCamera.isEmpty ? "--" : store.debugCamera)")
+            .font(.system(size: 11, weight: .regular, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(.black.opacity(0.4), in: Capsule())
+            .padding(.leading, 14).padding(.top, 8)
+            .allowsHitTesting(false)
     }
 }
 
@@ -76,9 +339,6 @@ struct ViewfinderView: View {
     /// two provisioning round-trips.
     @State private var retryingProvision = false
     @State private var showError = false
-    /// Mirrors `model.cameraAccessDenied` into a presentation flag for the distinct permission-denied
-    /// alert (#299), which offers an Open-Settings button the generic capture-failure alert lacks.
-    @State private var showCameraAccessDenied = false
     /// Whether the My Clicks hub sheet is presented (item 19). The "My Clicks" button is a single tap that
     /// flips this; the hub is a full sheet (titled "My Clicks", + Add a Click in the title bar) that REPLACES
     /// the old anchored dropdown, the standalone manage screen, and the separate Family button. Closed on
@@ -97,6 +357,23 @@ struct ViewfinderView: View {
     /// Offline Mode (K14): whether the one-shot "Offline mode engaged" banner is showing. Set true on
     /// the transition INTO offline mode so the user is told once, plainly, with the limits warning.
     @State private var showOfflineBanner = false
+
+    // MARK: - Zoom chrome (variant G)
+    //
+    // Preference: `settings.showZoomPill` (Settings › Viewfinder › Show zoom pill, default On).
+    // Capsule / shutter observe `model.zoom` (owned by ViewfinderModel; shared Photo/Video/Live).
+    // Zoom-mode capsule tap → optical preset expand (not modal coach).
+    // EV-mode capsule tap → exposure coach.
+
+    /// Exposure coach overlay (EV-mode pull tap). Discovery: each pull tap may present again.
+    @State private var showZoomCoach = false
+    /// Optical preset chips expanded from the pull (zoom mode). Stay until chip / outside tap.
+    @State private var pullPresetsExpanded = false
+    /// Pull-expand tip — same EV coach card (icon/title/body), no Got it; ~1s.
+    @State private var showPullDragHint = false
+    @State private var pullDragHintTask: Task<Void, Never>?
+    /// Capsule (+ expanded presets) frame in `ViewfinderZoomCoordinateSpace` — gesture ignore rect.
+    @State private var zoomCapsuleFrame: CGRect = .zero
 
     /// The server-blind owed-approval counts (drill-down notifications design §5). Drives the SUMMED badge
     /// on the "My Clicks" button (the grand total across admin Clicks) and is handed to the hub so its
@@ -170,6 +447,54 @@ struct ViewfinderView: View {
         }
     }
 
+    /// Whether the capture chrome (the shutter + flip cluster and its landscape scrim) should be mounted.
+    /// False exactly when `LivePreviewLayer` is drawing a "no camera" message in place of the preview, so
+    /// the two can never disagree — both derive from the SAME `LivePreviewContent.resolve`, which is why
+    /// that resolver is a pure function rather than logic buried in a view body.
+    ///
+    /// Reads `model.livePreview.displayImage` for the frame test. `ViewfinderView` does NOT observe that
+    /// store (AF99c — observing it here would repaint the whole shell at 18 fps); this is a plain read
+    /// inside a body pass that some OTHER published change already triggered. The consequence is that the
+    /// chrome's return is driven by the `model.cameraState` flip to `.running`, which is published on the
+    /// first frame and therefore lands in the same beat — not by the frame arrival itself.
+    private var captureChromeVisible: Bool {
+        LivePreviewContent.resolve(hasFrame: model.livePreview.displayImage != nil,
+                                   cameraState: model.cameraState).showsCaptureChrome
+    }
+
+    /// Padded pull-wrap hit rect for the zoom gesture ignore list (capsule + expanded presets).
+    private var zoomCapsuleIgnoredRects: [CGRect] {
+        guard zoomCapsuleFrame.width > 1, zoomCapsuleFrame.height > 1 else { return [] }
+        return [zoomCapsuleFrame.insetBy(dx: -12, dy: -10)]
+    }
+
+    /// Brief coach-card tip after zoom-mode pull expand (~1s; clears on any touch).
+    private func flashPullDragHint() {
+        pullDragHintTask?.cancel()
+        showPullDragHint = true
+        pullDragHintTask = Task { @MainActor in
+            try? await Task.sleep(
+                nanoseconds: UInt64(PullExpandDragTipTiming.visibleSeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            showPullDragHint = false
+        }
+    }
+
+    private func clearPullDragHint() {
+        pullDragHintTask?.cancel()
+        pullDragHintTask = nil
+        if showPullDragHint { showPullDragHint = false }
+    }
+
+    private func collapsePullPresets(clearHint: Bool) {
+        if pullPresetsExpanded {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                pullPresetsExpanded = false
+            }
+        }
+        if clearHint { clearPullDragHint() }
+    }
+
     /// The bottom control CLUSTER — flip, shutter, and a neutral balancer in one line — laid out so the shutter
     /// stays centred on the physical-bottom edge. The SAME three controls in the SAME order in every
     /// orientation; only the AXIS changes (horizontal when the home edge is the screen bottom, vertical when it
@@ -188,13 +513,13 @@ struct ViewfinderView: View {
                 if reversed {
                     Color.clear.frame(width: 56, height: 56)
                     Spacer()
-                    shutterButton
+                    shutterWithCountdownDigit(axis: .vertical)
                     Spacer()
                     flipButton
                 } else {
                     flipButton
                     Spacer()
-                    shutterButton
+                    shutterWithCountdownDigit(axis: .vertical)
                     Spacer()
                     Color.clear.frame(width: 56, height: 56)
                 }
@@ -203,9 +528,27 @@ struct ViewfinderView: View {
             HStack {
                 flipButton
                 Spacer()
-                shutterButton
+                shutterWithCountdownDigit(axis: .horizontal)
                 Spacer()
                 Color.clear.frame(width: 56, height: 56)
+            }
+        }
+    }
+
+    /// Shutter plus the self-timer digit stacked toward the frame centre when counting down.
+    @ViewBuilder private func shutterWithCountdownDigit(axis: Axis) -> some View {
+        let counting = model.isSelfTimerCountingDown
+        let digit = SelfTimerCountdownDigit(remainingSeconds: model.selfTimerCountdownRemaining)
+        if axis == .horizontal {
+            VStack(spacing: 10) {
+                if counting { digit.allowsHitTesting(false) }
+                shutterButton
+            }
+        } else {
+            // Landscape: digit sits toward screen centre, beside the shutter on the cluster axis.
+            VStack(spacing: 10) {
+                if counting { digit.allowsHitTesting(false) }
+                shutterButton
             }
         }
     }
@@ -233,22 +576,35 @@ struct ViewfinderView: View {
     }
 
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
-    /// bar and the landscape trailing bar share it.
+    /// bar and the landscape trailing bar share it. Drawn via `ShutterModeIcon` so it mirrors the pill's
+    /// mode miniatures (#666 / D14 — the two always-on signals stay one visual family).
     @ViewBuilder private var shutterButton: some View {
+        let showStopChrome = model.isRecordingVideo
+            && CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: model.captureMode.rawValue)
         Button {
-            // The TACTILE shutter cue fires INSIDE `model.shutter()` through the single `ShutterFeedback`
-            // seam (issue #153 item 55 revert) — not here — so there is exactly ONE haptic trigger, fired
-            // synchronously at the press. The audible cue is iOS's own `capturePhoto` shutter sound, which the
-            // model grabs SYNCHRONOUSLY at the press (the proven path), so it tracks the press and never trails.
-            // The button just commits the press; the model owns the cue and the synchronous grab.
-            model.shutter()
+            model.shutterPressed()
         } label: {
-            Circle().fill(.white).frame(width: 72, height: 72)
-                .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
+            // Mode icon only — zoom readout is pull-capsule (not on shutter).
+            ShutterModeIcon(mode: model.captureMode,
+                            size: 72,
+                            isRecording: showStopChrome)
         }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
         // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
         // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
         .accessibilityIdentifier("viewfinder.shutter")
+        .accessibilityLabel(model.captureMode.accessibilityName)
+        .accessibilityHint({
+            switch model.captureMode {
+            case .live:
+                return "Captures a Live Photo"
+            case .video:
+                return showStopChrome ? "Stops recording" : "Starts recording"
+            case .photo:
+                return "Takes a photo"
+            }
+        }())
     }
 
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the
@@ -411,16 +767,13 @@ struct ViewfinderView: View {
 
     // MARK: - floating nav chips (People / Clicks / Settings)
 
-    /// Match threshold for the enrolment-side RosterListView pipeline. Production reads the calibrated
-    /// `Matcher.defaultThreshold` constant via RecognitionConfig; developer builds read the live Settings >
-    /// Developer slider override so enrolment matching tracks the same value as the camera. Dev branch compiled
-    /// out of release. Moved here from MyClickApp in Layer 1 (floating tool pill) along with the nav chips.
+    /// Match threshold for the enrolment-side RosterListView pipeline, read live per render via
+    /// `AppSettings.operatingMatchThreshold` — the ONE flag-branch resolution site (DUPC-7): dev flag
+    /// present, the live Settings > Developer slider override so enrolment matching tracks the same value
+    /// as the camera; absent, the calibrated `RecognitionConfig.default.matchThreshold` constant. Moved
+    /// here from MyClickApp in Layer 1 (floating tool pill) along with the nav chips.
     private var rosterMatchThreshold: Double {
-        #if MYCLICK_DEVELOPER
-        settings.effectiveMatchThreshold
-        #else
-        RecognitionConfig.default.matchThreshold
-        #endif
+        settings.operatingMatchThreshold
     }
 
     /// The local-roster change-stamp handed to `RosterListView` so it re-reads promptly when the DEBUG
@@ -474,9 +827,10 @@ struct ViewfinderView: View {
     /// The viewfinder's pill tools — TOGGLES ONLY today (the card has no actions on this surface). The MIC
     /// toggle moved here off the old bottom-bar button: tapping the card's Mic tile flips `settings.micEnabled`
     /// exactly as the removed button did (the `onChange` below applies it live via `model.applyMicrophone`).
-    /// The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on — the card is the CONTROL,
-    /// the HUD is the always-on INDICATOR. Normal Mode (the only OTHER viewfinder tool on the roadmap) is a
-    /// separate, not-yet-built feature, OUT OF SCOPE here — adding it later is one more `PillTool` in this array.
+    /// The always-on status strip is gone (item A) — the merged toolbar's mic glyph is both the live state
+    /// read and the one-tap control; the card's Mic tile is the same toggle. Normal Mode (the only OTHER
+    /// viewfinder tool on the roadmap) is a separate, not-yet-built feature, OUT OF SCOPE here — adding it
+    /// later is one more `PillTool` in this array.
     private func viewfinderTools() -> [PillTool] {
         [
             // The mic is CARD-ONLY (`showsBarChip: false`): it appears inside the tool card unchanged — tapping
@@ -497,9 +851,68 @@ struct ViewfinderView: View {
     /// so the pill can never tuck under the island and become ungrabbable (the trap this layer fixes), in both
     /// orientations. Bottom / left / right stay free — the bar may still sit over the shutter and to the screen
     /// edges (AH3). The default spawn spot still clears the island (see `PillRest.defaultRest`).
+    /// Viewfinder FT host — Misc · Timer · Capture mode. Extracted so `body` type-checks.
+    @ViewBuilder
+    private func viewfinderFloatingToolPill(safeFrame: CGRect) -> some View {
+        FloatingToolPill(
+            surface: .viewfinder,
+            tools: [],
+            safeFrame: safeFrame,
+            coordinateSpaceName: Self.viewfinderPillSpace,
+            restFor: { settings.pillRest(for: $0, orientation: $1) },
+            onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
+            systemControls: viewfinderSystemControls,
+            chrome: PillChromeBuilders.viewfinder(
+                captureMode: model.captureMode,
+                isRecording: model.isRecordingVideo
+                    && CaptureModeRouting.showsRecordingStopAffordance(
+                        modeRawValue: model.captureMode.rawValue),
+                formatSettings: model.formatSettings,
+                onFormatChanged: { model.syncCaptureFormatToSession() },
+                selfTimerDelay: model.selfTimerDelay,
+                onSelectSelfTimer: { model.setSelfTimerDelay($0) },
+                micEnabled: { settings.micEnabled },
+                onMicToggle: { settings.micEnabled.toggle() },
+                onSelectMode: { model.captureMode = $0 },
+                // AN5 / OCD61: pause Video + Live in the mode selector while the launch-reconcile media gate
+                // is closed (stills stay available). The banner offers Retry / reset to re-enable them.
+                videoAndLiveEnabled: { !model.captureReconcileBlocked },
+                nav: PillChromeBuilders.NavInputs(from: viewfinderSystemControls)
+            ),
+            composeEnv: PillComposeEnv(
+                surface: .viewfinder,
+                mode: model.captureMode.rawValue
+            ),
+            collapseBranchTrigger: model.selfTimerChromeCollapseEpoch
+        )
+    }
+
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
         let top = deviceSafeArea.top
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
+    }
+
+    /// X38 — adopt a GeometryReader glass measurement only when DeviceGlassPolicy trusts it; a collapsed
+    /// (~265pt) or inflated (~655pt) reading against a co-mounted ring overlay is refused so it cannot feed
+    /// the deviceScreenSize <-> overlay.frame loop.
+    private func adoptDeviceGlass(size: CGSize, safeArea: EdgeInsets?) {
+        let known = CGSize(width: max(deviceScreenSize.width, model.deviceScreenSize.width),
+                           height: max(deviceScreenSize.height, model.deviceScreenSize.height))
+        guard let adopted = DeviceGlassPolicy.adopt(candidate: size,
+                                                    known: known,
+                                                    screen: UIScreen.main.bounds.size) else { return }
+        if let safeArea {
+            deviceSafeArea = safeArea
+            model.deviceSafeArea = safeArea
+        }
+        let sizeChanged = abs(adopted.width - deviceScreenSize.width) > 0.5
+            || abs(adopted.height - deviceScreenSize.height) > 0.5
+        deviceScreenSize = adopted
+        model.deviceScreenSize = adopted
+        if sizeChanged {
+            // proxy.size changes on real rotation — keep the shutter anchor honest.
+            model.refreshPhysicalOrientation()
+        }
     }
 
     // THE DRILL-IN HANDLE STATE + its `openLightTable()` warm-up open were REMOVED in #12. The viewfinder's
@@ -534,48 +947,101 @@ struct ViewfinderView: View {
                     GeometryReader { proxy in
                         Color.clear
                             .onAppear {
-                                deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size
-                                // Mirror to the model so the ring's Light Table mount reads the SAME device-true
-                                // values (it can't measure its own without a camera-collapsing reader).
-                                model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
+                                adoptDeviceGlass(size: proxy.size, safeArea: proxy.safeAreaInsets)
                             }
-                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in
+                                // Safe-area alone does not drive the ring frame loop — adopt freely.
+                                deviceSafeArea = new; model.deviceSafeArea = new
+                            }
                             .onChange(of: proxy.size) { _, new in
-                                deviceScreenSize = new; model.deviceScreenSize = new
-                                // proxy.size changes exactly when the UI rotates (even with the phone held flat,
-                                // where the accelerometer reads faceUp/faceDown), so this is the reliable hook
-                                // that keeps the shutter anchor on the home-indicator edge on every real rotation.
-                                model.refreshPhysicalOrientation()
+                                // X38 — refuse collapsed/inflated measurements. Co-mounting a heavy ring
+                                // overlay (LT/Stream `.ignoresSafeArea`) collapses ViewfinderView to ~265pt;
+                                // writing that into `model.deviceScreenSize` re-frames the overlay and
+                                // re-collapses forever (MainActor event-loop hang on bean→LT).
+                                adoptDeviceGlass(size: new, safeArea: nil)
                             }
                     }
                     .ignoresSafeArea()
                 )
-            if let img = model.displayImage {
-                Image(decorative: img, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFit()
-                    // Live "trust display": a restrained white outline + name on each recognised face,
-                    // so the user sees recognition working BEFORE the shutter. SwiftUI overlay only —
-                    // these markers are NEVER written into the saved photo (the shutter saves the
-                    // obscured CGImage with no overlays). Non-hit-testing so it never blocks the shutter.
-                    .overlay {
-                        // Live "trust display" overlay — the realtime preview pass always runs (the
-                        // on/off toggle was removed), so these recognised-face markers are always drawn.
-                        // They are never baked into the saved photo.
-                        RecognisedFaceOverlay(
-                            faces: model.recognisedFaces,
-                            imageSize: CGSize(width: img.width, height: img.height))
-                    }
-                    // Full-bleed the live preview so scaledToFit fits the WHOLE screen, matching the
-                    // black background's .ignoresSafeArea(). Without this the preview is confined to the
-                    // safe area AND pushed below the NavigationStack nav bar; in landscape (a short
-                    // screen) that inset shrank the 4:3 frame badly (build 52 fix). 4:3 in a wide screen
-                    // is still pillarboxed on the sides (we keep .fit, never crop, so no face is hidden).
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
-            } else {
-                // Fail-closed: show nothing recognisable until a processed (safe) frame exists.
-                ProgressView().tint(.white)
+            // AF99c — the live frame + trust-display overlay moved into `LivePreviewLayer`, which owns the
+            // observation of `model.livePreview`. This body must NOT OBSERVE that store: it publishes once
+            // per delivered camera frame, and containing that repaint to the one small view that draws it
+            // is the whole fix. (`captureChromeVisible` READS `livePreview.displayImage` — a plain read
+            // inside a body pass something else already triggered, not an `@ObservedObject` binding, so it
+            // subscribes to nothing and the per-frame repaint still stops at the layer.) The AF99c move
+            // itself was render-neutral; the no-frame branch changed later, when the camera-state message
+            // replaced the unconditional spinner.
+            LivePreviewLayer(
+                store: model.livePreview,
+                cameraState: model.cameraState,
+                formatAspect: model.formatSettings.aspect(for: model.captureMode))
+            // Zoom + tap-to-focus / EV gestures — above the preview, UNDER shutter / capsule / pill so
+            // chrome keeps first hit rights. Peanuts + FloatingToolPill sit in RingNavShell above this view.
+            // Ignore band follows physical-bottom edge.
+            if captureChromeVisible {
+                ViewfinderZoomGestureLayer(
+                    zoom: model.zoom,
+                    focus: model.focus,
+                    chromeEdge: {
+                        switch physicalBottomEdge {
+                        case .bottom: return .bottom
+                        case .leading: return .leading
+                        case .trailing: return .trailing
+                        }
+                    }(),
+                    extraIgnoredRects: zoomCapsuleIgnoredRects,
+                    previewImageSize: {
+                        if let img = model.livePreview.displayImage {
+                            return CGSize(width: img.width, height: img.height)
+                        }
+                        return .zero
+                    }(),
+                    formatAspect: model.formatSettings.aspect(for: model.captureMode),
+                    isFrontCamera: model.camera.resolvedPosition == .front,
+                    onSingleTap: { point, displaySize in
+                        // Self-timer: viewfinder tap cancels countdown (no capture; delay stays armed).
+                        if model.isSelfTimerCountingDown {
+                            model.cancelSelfTimerCountdown()
+                            return
+                        }
+                        if showZoomCoach {
+                            showZoomCoach = false
+                            clearPullDragHint()
+                            return
+                        }
+                        // Any focus tap clears a lingering pull-expand tip.
+                        clearPullDragHint()
+                        guard let img = model.livePreview.displayImage else { return }
+                        let imageSize = CGSize(width: img.width, height: img.height)
+                        let aspect = model.formatSettings.aspect(for: model.captureMode)
+                        let presented = CaptureAspectMaskGeometry.presentation(
+                            imageSize: imageSize, viewSize: displaySize, aspect: aspect
+                        ).presentedImage
+                        model.focus.handleTap(
+                            at: point,
+                            imageSize: imageSize,
+                            displaySize: displaySize,
+                            isFrontCamera: model.camera.resolvedPosition == .front,
+                            presentedImageRect: presented)
+                    },
+                    pullPresetsExpanded: pullPresetsExpanded,
+                    onDismissPullExpand: {
+                        collapsePullPresets(clearHint: true)
+                    })
+                // Yellow reticle + AE/AF LOCK chip (overlay only — never in saved media).
+                FocusReticleOverlay(focus: model.focus)
+                // Temporary Zoom / Exposure glass pill (option A) — leaf host (AF99c).
+                // Pull-expand tip uses coach-card chrome in a separate overlay (not this pill).
+                AdjustmentBannerOverlay(
+                    zoom: model.zoom,
+                    focus: model.focus)
+            }
+            // Self-timer dim — above preview/gestures, under shutter/flip so those keep hit targets.
+            // Tap cancels countdown; armed delay stays (design §8).
+            if model.isSelfTimerCountingDown {
+                SelfTimerCountdownDim {
+                    model.cancelSelfTimerCountdown()
+                }
             }
             // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
             // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
@@ -591,39 +1057,53 @@ struct ViewfinderView: View {
             // its POSITION moves, never a glyph. In landscape the preview is now FULL-BLEED, so a subtle scrim
             // (`landscapeControlScrim`) sits BEHIND the cluster on the home-indicator edge for legibility
             // (iPhone-style). Portrait draws NO scrim — its layout is byte-identical to before.
-            switch physicalBottomEdge {
-            case .bottom:
-                // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster. No scrim.
-                VStack {
-                    Spacer()
-                    bottomControlCluster(vertical: false, reversed: false)
-                        .padding(.horizontal, 28)
-                        .padding(.bottom, 40)
-                }
-            case .trailing:
-                // LANDSCAPE (phone tilted left) — home edge on the screen RIGHT: a vertical cluster hugging the
-                // trailing edge. Reversed so the flip glyph lands on the same physical side of the shutter as in
-                // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge. A scrim
-                // on the trailing edge (behind the cluster) keeps the controls legible over the full-bleed feed.
-                ZStack(alignment: .trailing) {
-                    landscapeControlScrim(edge: .trailing)
-                    HStack {
+            //
+            // HIDDEN ENTIRELY WHEN THERE IS NO CAMERA (Carl's call). A shutter drawn over a message that
+            // says the camera is off promises something the app cannot deliver, and a tap on it can only
+            // fail. The flip button goes with it for the same reason — there is no second camera to flip to
+            // — and so does the landscape scrim, which would otherwise be a gradient shading nothing. This
+            // follows `ControlPanel.body`, which collapses the whole enrolment control panel to `EmptyView`
+            // on `.denied` / `.noInput` rather than hiding one control out of it.
+            //
+            // The floating pill deliberately STAYS (it is mounted elsewhere in this body, untouched). It is
+            // the navigation hub to the Stream and the Light Table, which work perfectly well with no
+            // camera; hiding it would strand the user away from photos they have already taken, which is a
+            // worse failure than the one being reported.
+            if captureChromeVisible {
+                switch physicalBottomEdge {
+                case .bottom:
+                    // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster. No scrim.
+                    VStack {
                         Spacer()
-                        bottomControlCluster(vertical: true, reversed: true)
-                            .padding(.vertical, 28)
-                            .padding(.trailing, 40)
+                        bottomControlCluster(vertical: false, reversed: false)
+                            .padding(.horizontal, 28)
+                            .padding(.bottom, 40)
                     }
-                }
-            case .leading:
-                // LANDSCAPE (other landscape) — home edge on the screen LEFT: a vertical cluster hugging the
-                // leading edge. Not reversed, mirroring the trailing case. Scrim on the leading edge.
-                ZStack(alignment: .leading) {
-                    landscapeControlScrim(edge: .leading)
-                    HStack {
-                        bottomControlCluster(vertical: true, reversed: false)
-                            .padding(.vertical, 28)
-                            .padding(.leading, 40)
-                        Spacer()
+                case .trailing:
+                    // LANDSCAPE (phone tilted left) — home edge on the screen RIGHT: a vertical cluster hugging the
+                    // trailing edge. Reversed so the flip glyph lands on the same physical side of the shutter as in
+                    // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge. A scrim
+                    // on the trailing edge (behind the cluster) keeps the controls legible over the full-bleed feed.
+                    ZStack(alignment: .trailing) {
+                        landscapeControlScrim(edge: .trailing)
+                        HStack {
+                            Spacer()
+                            bottomControlCluster(vertical: true, reversed: true)
+                                .padding(.vertical, 28)
+                                .padding(.trailing, 40)
+                        }
+                    }
+                case .leading:
+                    // LANDSCAPE (other landscape) — home edge on the screen LEFT: a vertical cluster hugging the
+                    // leading edge. Not reversed, mirroring the trailing case. Scrim on the leading edge.
+                    ZStack(alignment: .leading) {
+                        landscapeControlScrim(edge: .leading)
+                        HStack {
+                            bottomControlCluster(vertical: true, reversed: false)
+                                .padding(.vertical, 28)
+                                .padding(.leading, 40)
+                            Spacer()
+                        }
                     }
                 }
             }
@@ -631,6 +1111,20 @@ struct ViewfinderView: View {
             // RingNavShell's right-edge PeanutHandle (always visible, #329) — NOT on the floating tool bar. The
             // earlier "drill-IN handle on the bar" was itself removed in #12, so there is exactly ONE entry point
             // and it lives on the ring's edge. The corner overlay (and its `reviewPill` builder) are removed.
+        }
+        // Video-only recording HUD: the distribution-cap COUNTDOWN + resolution badge (spec: "Recording HUD").
+        // Live auto-stops and intentionally keeps still-like chrome, so it never shows this.
+        .overlay(alignment: .top) {
+            if !model.showReview,
+               model.isRecordingVideo,
+               CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureMode.rawValue),
+               let started = model.recordingStartedAt {
+                RecordingCapCountdownHUD(startedAt: started)
+                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("viewfinder.recording.timer")
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
@@ -656,10 +1150,11 @@ struct ViewfinderView: View {
         // bottom-LEADING corner, so the two diagnostics never collide. Reads `MemoryWatchdog.shared` (the
         // `phys_footprint` high-water mark the system scores) and ticks ~twice a second via a periodic
         // `TimelineView`, so Carl can watch a rapid-fire burst's footprint live. Gated on BOTH `#if DEBUG` (the
-        // watchdog is DEBUG-only) and the Settings > Developer "Peak memory HUD" toggle (default OFF), so the
-        // default viewfinder corner stays clean. Non-hit-testing — it never blocks the shutter.
+        // watchdog is DEBUG-only) and the Settings > Developer "Memory watchdog" master switch (default OFF) —
+        // the SAME switch that decides whether the watchdog samples at all, so the HUD never shows a reading the
+        // sampler has stopped producing. Non-hit-testing — it never blocks the shutter.
         .overlay(alignment: .bottomLeading) {
-            if settings.showPeakMemory {
+            if settings.memoryWatchdog {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                     // "current / peak" — current is the LIVE footprint, peak the high-water mark. If current
                     // keeps climbing and never falls between shots, the growth is a real per-photo leak.
@@ -686,13 +1181,9 @@ struct ViewfinderView: View {
         #if MYCLICK_DEVELOPER
         .overlay(alignment: .topLeading) {
             if settings.showCameraDiagnostic {
-                Text("cam \(model.debugCamera.isEmpty ? "--" : model.debugCamera)")
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(.black.opacity(0.4), in: Capsule())
-                    .padding(.leading, 14).padding(.top, 8)
-                    .allowsHitTesting(false)
+                // AF99c — `debugCamera` is rewritten every delivered frame, so its observation is confined
+                // to `CameraStateReadout` rather than sitting on this body.
+                CameraStateReadout(store: model.livePreview)
             }
         }
         // ORIENTATION DIAGNOSIS HARNESS (item 5). The Settings toggle alone did nothing on the viewfinder — the
@@ -741,10 +1232,9 @@ struct ViewfinderView: View {
             flashOpacity = 0.85
             withAnimation(.easeOut(duration: 0.22)) { flashOpacity = 0 }
         }
-        // The in-flight processing count is now shown by the round light box button (bottom-right) as a
-        // determinate progress ring that fills as shots finish (issue #40 follow-up), so there is no
-        // separate "processing N" hint here — progress and the count live on the button, no banner
-        // competing for attention.
+        // The in-flight processing count has no dedicated viewfinder surface: it rides `onTableCount`
+        // (the ring's right-edge PeanutHandle badge) and the Light Table's `/ total` (threaded below) —
+        // no separate "processing N" hint or banner competing for attention.
         // The Light Table is NOT a bottom-up modal (issue #153 warm-up). It "warms up" in place over the
         // live viewfinder: a slow opacity cross-dissolve — the live feed dissolves into the review surface
         // like a light bulb coming up to temperature, and switch-off warms it back down. So it's a
@@ -759,7 +1249,10 @@ struct ViewfinderView: View {
                 Group {
                     if let lightTable = model.lightTable {
                         LightTableView(session: lightTable,
-                                       liveFrame: model.displayImage,
+                                       // Plain snapshot read (this body does not observe `livePreview`):
+                                       // the table wants the last obscured frame as a stable backdrop, not
+                                       // a per-frame republish storm into its layout.
+                                       liveFrame: model.livePreview.displayImage,
                                        saver: PhotoLibrarySaver(),
                                        // §13 Publish context — NOW LIVE (INV-3). The Light Table publishes
                                        // through the real `SupabaseStreamRelayApiClient` (the same staging relay
@@ -825,7 +1318,9 @@ struct ViewfinderView: View {
                                        // `actionableCounts` + `connectivity` sources; `onMyClick` / `onSettings`
                                        // route through THIS view's `showHub` / `showOfflineOptions` / `showSettings`
                                        // destinations, which stay mounted while the Light Table overlay is up.
-                                       systemControls: viewfinderSystemControls)
+                                       systemControls: viewfinderSystemControls,
+                                       // X29 — Hub / Settings / offline dialogs cover LT; silence strip face taps.
+                                       externalModalPresented: showHub || showSettings || showOfflineOptions)
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.
@@ -899,8 +1394,16 @@ struct ViewfinderView: View {
         // and INDEPENDENT of the fail-closed `nudge` (recognition can be `.ready` from other Clicks AND
         // still carry an orphaned one). Same capsule styling; offset ONE MORE line down so it never
         // overlaps the #457 banner or the transient banner. `.allowsHitTesting(false)`; hidden in review.
+        // ADR-0048 Stage 0 (#880): on a device that is NOT the account's registered one, every Click
+        // looks orphaned — so this banner fires at full count and, unamended, tells the user to
+        // re-join or have an admin re-admit them. That remedy is for SEQUENTIAL key loss and cannot
+        // work here: the registered device's next cold launch re-wraps and undoes it. The
+        // secondary-device copy supersedes it (precedence rule lives in `rosterBanner`, not here).
         .overlay(alignment: .top) {
-            if !model.showReview, let message = model.orphanedClickBanner {
+            if !model.showReview,
+               let message = ViewfinderModel.rosterBanner(
+                   orphanedClickBanner: model.orphanedClickBanner,
+                   isSecondaryDevice: session.isSecondaryDevice) {
                 Text(message)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
@@ -1009,37 +1512,75 @@ struct ViewfinderView: View {
             showOfflineBanner: $showOfflineBanner,
             showHub: $showHub,
             bannerTopPadding: deviceSafeArea.top + 44))
-        // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
-        // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
-        // mounted while the Light Table is NOT covering the viewfinder (the table vends its own pill + card), so
-        // the two never stack. A DRAG still repositions the pill (its snap / persist behaviour is unchanged).
-        // It is the LAST overlay in the chain, so it stays on top of the nav chips above and is always grabbable.
+        // AN5 / OCD61: the launch-reconcile media gate — Video + Live paused with a loud banner + Retry
+        // (and a rare, confirming journal reset) whenever §8.4 reconciliation could not prove the capture
+        // scratch directory clear at launch. Stills stay available. Folded into ONE modifier so this large
+        // body stays type-checkable, like the offline chrome above.
+        .modifier(CaptureReconcileMediaGateChrome(
+            model: model,
+            bannerTopPadding: deviceSafeArea.top + 44))
+        // Shared space so the capsule can publish its frame for the gesture ignore list.
+        .coordinateSpace(name: ViewfinderZoomCoordinateSpace.name)
+        .onPreferenceChange(ZoomCapsuleFrameKey.self) { zoomCapsuleFrame = $0 }
+        // Zoom/EV pull — ONE shared control (content swaps zoom ↔ EV in place).
+        // Pin to the topmost usable region under Apple chrome: ignore the parent's safe-area
+        // inset so we do not double-count `deviceSafeArea.top` (that dropped the pull to the
+        // letterbox / image-top band). Leading + small gutter only.
+        // Mounted ABOVE the gesture layer so capsule / preset chips keep first hit rights;
+        // the published wrap frame is ignored by drag/double-tap as belt-and-braces.
+        // Full-glass pin so expand / zoom↔EV size changes cannot shift the top-leading origin.
+        .overlay(alignment: .topLeading) {
+            // AN32 (2026-07-23): restore the original capsule geometry. Commit 1613c59d rewrote this mount with
+            // `.ignoresSafeArea(edges: .top)` + a `+8` top padding, which placed the pill under the status bar /
+            // Dynamic Island on device (the manual `deviceSafeArea.top` pad is fragile if it lags a frame at
+            // render). The plain `.overlay(alignment: .topLeading)` already resolves below the safe area, so the
+            // `+56` clearance is pure extra — this is the geometry that shipped correct in de0fff46.
+            if !model.showReview, captureChromeVisible {
+                ViewfinderZoomCapsuleHost(
+                    zoom: model.zoom,
+                    focus: model.focus,
+                    showZoomPill: settings.showZoomPill,
+                    isPullExpanded: $pullPresetsExpanded,
+                    onFlashDragHint: { flashPullDragHint() },
+                    onClearDragHint: { clearPullDragHint() },
+                    onShowExposureCoach: { showZoomCoach = true })
+                .padding(.leading, 14)
+                .padding(.top, max(deviceSafeArea.top, 12) + 56)
+            }
+        }
+        // Pull-expand tip: same EV coach card (no Got it), non-modal — below pull + chips.
+        .overlay {
+            if !model.showReview, captureChromeVisible {
+                PullExpandDragTipOverlay(
+                    isActive: showPullDragHint,
+                    safeTop: deviceSafeArea.top,
+                    pullBottomY: zoomCapsuleFrame.maxY)
+            }
+        }
+        // Exposure coach only (EV-mode pull tap). Non-modal Focus Mode coach card (no scrim).
+        // Drag dismiss: `ZoomCoachGestureDismiss`. Tap-outside: gesture-layer single-tap.
+        .modifier(ViewfinderZoomCoachChrome(
+            showZoomPill: settings.showZoomPill,
+            showCoach: $showZoomCoach,
+            showReview: model.showReview,
+            isExposureMode: true))
+        .background {
+            ZoomCoachGestureDismiss(zoom: model.zoom, focus: model.focus, showCoach: $showZoomCoach)
+        }
+        .onChange(of: model.showReview) { _, reviewing in
+            if reviewing { collapsePullPresets(clearHint: true) }
+        }
+        // THE FLOATING TOOL PILL on the viewfinder — Misc · Timer · Capture mode (Mic promotes on
+        // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.
+        // Built via a helper so the root body stays under the Swift type-check budget.
         .overlay {
             if !model.showReview {
                 GeometryReader { proxy in
-                    FloatingToolPill(
-                        surface: .viewfinder,
-                        tools: viewfinderTools(),
-                        safeFrame: pillSafeFrame(proxy: proxy),
-                        coordinateSpaceName: Self.viewfinderPillSpace,
-                        restFor: { settings.pillRest(for: $0, orientation: $1) },
-                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
-                        // K36: the myClick (Clicks-hub) + Settings controls ride the toolbar now (moved off the
-                        // old top-menu nav cluster), so they are reachable regardless of surface. Preserves the
-                        // count, the Clicks hub, the K14 offline indicator + reconnect, and Settings.
-                        systemControls: viewfinderSystemControls
-                        // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
-                        // so the card glyphs and the chevron stay upright on their own.
-                        // THE DRILL-IN HANDLE was REMOVED (#12) — the Light Table entry + photo count now live
-                        // solely on RingNavShell's right-edge PeanutHandle (always visible, #329), so there is one
-                        // discoverable entry point on the ring rather than a duplicate on the floating bar.
-                    )
-                    // The named space rides the pill (which fills the full-screen GeometryReader), so the bar's
-                    // position and its drag share ONE physical-screen-aligned origin — no jump on drag-start.
-                    .coordinateSpace(name: Self.viewfinderPillSpace)
+                    viewfinderFloatingToolPill(safeFrame: pillSafeFrame(proxy: proxy))
+                        // Countdown blocks FT until cancel/fire (design §9).
+                        .allowsHitTesting(!model.isSelfTimerCountingDown)
+                        .coordinateSpace(name: Self.viewfinderPillSpace)
                 }
-                // The pill's GeometryReader covers the FULL physical screen (AH3): proxy.size is the whole
-                // screen and its origin is the physical top, so the bar can be dragged edge to edge.
                 .ignoresSafeArea()
             }
         }
@@ -1112,10 +1653,14 @@ struct ViewfinderView: View {
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
                 Task { await actionableCounts.load() }
             } else {
+                // Self-timer §8: background / leave active cancels countdown; armed delay stays.
+                model.cancelSelfTimerCountdown()
                 // Leaving the foreground (background / inactive): the camera is no longer the active
-                // recognition surface. Tear the session down here (item 6) — this is now the ONLY place the
-                // camera stops, so a navigation push keeps it live (and the card backdrop with it) while a
-                // real background still releases the camera and GPS. `model.stop()` also stops GPS sampling
+                // recognition surface. Tear the session down here (item 6) — this is the scene-driven stop that
+                // replaced the disappear-driven one, so a navigation push keeps the camera live (and the card
+                // backdrop with it) while a real background still releases the camera and GPS. The Light Table
+                // open (RingNavShell) and the sign-in gate (`setSuspendedByAuthGate`) also stop it.
+                // `model.stop()` also stops GPS sampling
                 // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
                 // re-arms location when a Click is premises-gated.
                 model.stop()
@@ -1135,27 +1680,64 @@ struct ViewfinderView: View {
         // Dismiss the My Clicks hub whenever the Light Table review surface comes up, so the hub sheet
         // never sits over the review (the table vends its own chrome). Re-opening is a deliberate tap.
         .onChange(of: model.showReview) { _, isReviewing in
-            if isReviewing { showHub = false }
+            if isReviewing {
+                showHub = false
+                // Self-timer §8: leaving the viewfinder cancels countdown; armed delay stays.
+                model.cancelSelfTimerCountdown()
+            }
         }
+        // THE "CAPTURE FAILED" ALERT STAYS, and is deliberately not folded into the inline camera-state
+        // message below the preview. It carries EVENTS, not states: a photo that didn't save ("Couldn't
+        // take the photo - nothing was saved"), a recording that wouldn't start, a video that couldn't be
+        // written. Each is a one-off about a specific attempt that has already passed, and each needs to
+        // interrupt — a lost capture the user believes they took is the one thing on this surface worth
+        // blocking for. An inline message would be the wrong shape: there is no ongoing condition to
+        // describe, and the next frame would paint over it.
+        //
+        // The camera-permission path was REMOVED from this alert (it now renders inline in
+        // `LivePreviewLayer`). What routed here was the OPPOSITE shape — a persistent condition, not an
+        // event — so an alert could only ever be dismissed, after which nothing was left on screen. The
+        // `.noInput` branch of `cameraSession(_:didFailInputWith:)` no longer writes `lastError` at all.
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
         }
-        // Distinct permission-denied path (#299): a denied camera gets an Open-Settings affordance — the
-        // user can actually act on this — instead of the dead-end "Capture failed" alert above.
-        .onChange(of: model.cameraAccessDenied) { _, denied in showCameraAccessDenied = denied }
-        .alert("Camera access needed", isPresented: $showCameraAccessDenied) {
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-                model.cameraAccessDenied = false
+    }
+}
+
+/// The VIDEO recording HUD (spec: "Recording HUD"): a distribution-cap COUNTDOWN beside a resolution badge.
+/// It counts the cap's seconds down to `0:00`, then continues into NEGATIVE RED (`-0:03`, `-0:12`, …). The clip
+/// is NEVER auto-stopped — the red only signals "past here it won't distribute in full". Both the countdown and
+/// the badge read the single `StreamDistributionCap`, so a future bolt-on that lifts the cap moves both here.
+/// Mounted only for Video, never Live (Live auto-stops with still-like chrome).
+private struct RecordingCapCountdownHUD: View {
+    let startedAt: Date
+    private let cap = StreamDistributionCap.current
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+            let elapsed = context.date.timeIntervalSince(startedAt)
+            let remaining = RecordingCountdown.remainingWholeSeconds(elapsed: elapsed, cap: cap)
+            let overCap = RecordingCountdown.isOverCap(remainingWholeSeconds: remaining)
+            HStack(spacing: 8) {
+                Text(RecordingCountdown.label(remainingWholeSeconds: remaining))
+                    .font(.system(.body, design: .monospaced).weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(overCap ? Color.red : .white)
+                Text(cap.resolutionBadge)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.18), in: Capsule())
             }
-            Button("Not now", role: .cancel) { model.cameraAccessDenied = false }
-        } message: {
-            Text("myClick needs the camera to take photos. Turn it on in Settings.")
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.55), in: Capsule())
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Recording countdown, \(cap.resolutionBadge)")
     }
 }

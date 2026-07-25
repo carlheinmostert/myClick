@@ -1,0 +1,447 @@
+// MyClick/Review/LightTable/EmbeddedRenderMovieSurface.swift
+//
+// Chrome-free AVPlayerLayer surface for Light Table video — loupe Show-anyway scrub
+// and in-place play/pause (loupe + Film Strip). NEVER use SwiftUI `VideoPlayer` /
+// AVPlayerViewController here: that presents a detached full-screen transport surface
+// (ORTU 1565) and orphans the loupe scrubber + face markers. Same lesson as Live Photo
+// strip peek (ORTU 1542).
+
+import AVFoundation
+import Combine
+import SwiftUI
+import UIKit
+
+/// Owns a decrypted OBSCURED render-movie temp file + AVPlayer for in-place playback.
+/// Scrub seeks the visible layer; play/pause toggles in place. Deletes the temp on teardown.
+///
+/// Duration is loaded asynchronously via `AVAsset.load(.duration)` — reading
+/// `item.asset.duration` synchronously often returns an invalid / zero CMTime before the
+/// asset is ready, which previously forced the scrubber max to the 1.0s placeholder
+/// (ORTU 1566 Carl device Fail).
+@MainActor
+final class EmbeddedRenderMovieController: ObservableObject {
+    @Published private(set) var isReady = false
+    @Published var isPlaying = false
+    @Published private(set) var durationSeconds: Double = 1
+    @Published private(set) var currentSeconds: Double = 0
+    @Published private(set) var nativeVideoSize: CGSize = .zero
+    @Published private(set) var preferredTransform: CGAffineTransform = .identity
+    /// Frame id whose render movie is currently loaded (nil when torn down).
+    @Published private(set) var loadedFrameID: UUID?
+    /// Session render revision the current player asset represents.
+    @Published private(set) var loadedRevision: Int = 0
+    /// Stable, development-diagnostic identity for the decrypted asset currently assigned to the player.
+    @Published private(set) var loadedAssetIdentity: String?
+    /// The time the current or next loaded asset is expected to display. This remains separate from
+    /// `currentSeconds`, which is driven by playback after the player is ready.
+    @Published private(set) var requestedSeconds: Double = 0
+    /// A replacement must be a readable movie. This is intentionally explicit so a bad decrypted asset
+    /// cannot leave the surface presenting a silent black player.
+    @Published private(set) var loadFailure: String?
+
+    private(set) var player: AVPlayer?
+    private var tempURL: URL?
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var isSeeking = false
+    /// Suppress time-observer echoes while the loupe scrubber owns the playhead. Published so a host aperture
+    /// (X34 Live scrub) can show the render-movie layer WHILE the user drags — the scrubbed frame is WYSIWYG.
+    @Published private(set) var isScrubbing = false
+    private var durationLoadTask: Task<Void, Never>?
+    /// The requested position survives asset replacement. It is applied only after the
+    /// new item's real duration is known, avoiding a 1-second placeholder clamp.
+    private var pendingRestoreSeconds: Double = 0
+    /// Monotonic id for the CURRENT load, bumped by every `load` / `tearDown`. The async validation below uses it
+    /// to decide whether it is still the live load, and it deliberately does NOT compare URLs.
+    ///
+    /// That was originally because `LightTableSession.writeRenderMovieTemp` returned a DETERMINISTIC path
+    /// (`play-<frame id>.mov`): two overlapping loads of one frame shared a URL, so a URL comparison could not
+    /// tell them apart and a superseded validation would tear down the healthy newer load. That path is now
+    /// unique per decrypt (`LightTablePlaybackTemp`), but the generation id STAYS the authority — it is the only
+    /// thing that also covers a repeat load of the SAME url and a plain `tearDown`, neither of which changes the
+    /// path at all. Comparing URLs would silently regress both.
+    private var loadGeneration: UInt64 = 0
+
+    func load(url: URL, frameID: UUID? = nil, revision: Int = 0, restoringAt seconds: Double = 0) {
+        // NEVER delete the file we are about to play. An unconditional delete here unlinks the incoming asset
+        // before `AVPlayerItem` ever opens it; the item then fails validation, `markLoadFailed` tears the surface
+        // down, and the band's play/pause + scrubber sit disabled until the user pages away and back (OCD3).
+        //
+        // Decrypts now mint a UNIQUE path each (`LightTablePlaybackTemp`), so overlapping loads of one frame no
+        // longer arrive on a shared URL and this guard rarely fires in practice. It stays, and stays pinned by a
+        // test, because it is the correct behaviour regardless of who mints the path: any caller re-loading the
+        // URL we already hold must not have its file shredded underneath it. Deleting a DIFFERENT path is still
+        // unconditional — the superseded decrypted temp must not outlive its use.
+        tearDown(deleteTemp: tempURL != url)
+        let generation = loadGeneration   // captured AFTER tearDown's bump: this is THIS load's id
+        tempURL = url
+        loadedFrameID = frameID
+        loadedRevision = revision
+        pendingRestoreSeconds = max(0, seconds)
+        requestedSeconds = pendingRestoreSeconds
+        loadedAssetIdentity = url.lastPathComponent
+        loadFailure = nil
+        let item = AVPlayerItem(url: url)
+        let p = AVPlayer(playerItem: item)
+        p.allowsExternalPlayback = false
+        player = p
+        isReady = true
+        isPlaying = false
+        currentSeconds = 0
+        durationSeconds = 1
+        nativeVideoSize = .zero
+        preferredTransform = .identity
+
+        // Prefer async load — synchronous `asset.duration` is often invalid until ready.
+        durationLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let playable = try await item.asset.load(.isPlayable)
+                let duration = try await item.asset.load(.duration)
+                let seconds = CMTimeGetSeconds(duration)
+                let track = try await item.asset.loadTracks(withMediaType: .video).first
+                guard playable, seconds.isFinite, seconds > 0, let track else {
+                    throw MovieLoadError.unreadable
+                }
+                let native = try await track.load(.naturalSize)
+                let transform = try await track.load(.preferredTransform)
+                await MainActor.run { [weak self] in
+                    guard let self, generation == self.loadGeneration else { return }
+                    self.durationSeconds = seconds
+                    self.nativeVideoSize = native
+                    self.preferredTransform = transform
+                    self.seek(to: min(self.pendingRestoreSeconds, seconds), exact: true)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    // A superseded or cancelled load must never disable the transport that replaced it.
+                    guard let self, generation == self.loadGeneration else { return }
+                    self.markLoadFailed()
+                }
+            }
+        }
+
+        let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
+        timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard !self.isScrubbing, !self.isSeeking else { return }
+                let s = CMTimeGetSeconds(time)
+                guard s.isFinite else { return }
+                self.currentSeconds = max(0, s)
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.player?.seek(to: .zero)
+                self.player?.pause()
+                self.isPlaying = false
+                self.currentSeconds = 0
+            }
+        }
+        // Paint a frame immediately. The precise restored position follows once duration
+        // finishes loading above; never clamp it against the provisional 1-second value.
+        p.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func setScrubbing(_ active: Bool) {
+        isScrubbing = active
+        if active, isPlaying {
+            player?.pause()
+            isPlaying = false
+        }
+    }
+
+    func seek(to seconds: Double, exact: Bool = true) {
+        guard let player else { return }
+        let maxDuration = max(durationSeconds, 0.01)
+        let clamped = min(max(0, seconds), maxDuration)
+        currentSeconds = clamped
+        pendingRestoreSeconds = clamped
+        requestedSeconds = clamped
+        let time = CMTime(seconds: clamped, preferredTimescale: 600)
+        isSeeking = true
+        let before = exact ? CMTime.zero : CMTime(seconds: 0.05, preferredTimescale: 600)
+        let after = exact ? CMTime.zero : CMTime(seconds: 0.05, preferredTimescale: 600)
+        player.seek(to: time, toleranceBefore: before, toleranceAfter: after) { [weak self] finished in
+            Task { @MainActor in
+                guard let self else { return }
+                if finished { self.isSeeking = false }
+            }
+        }
+    }
+
+    func play() {
+        guard let player, isReady else { return }
+        // Restart from start if we finished at the end.
+        if currentSeconds >= durationSeconds - 0.05 {
+            seek(to: 0, exact: true)
+        }
+        player.play()
+        isPlaying = true
+    }
+
+    func togglePlayPause() {
+        guard isReady else { return }
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    func pause() {
+        player?.pause()
+        isPlaying = false
+    }
+
+    func tearDown(deleteTemp: Bool = true) {
+        // Invalidate any in-flight validation. `cancel()` alone is not enough — `AVAsset.load` does not reliably
+        // honour cancellation, so the generation bump is what makes a superseded result inert deterministically.
+        loadGeneration &+= 1
+        durationLoadTask?.cancel()
+        durationLoadTask = nil
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        player?.pause()
+        player = nil
+        isReady = false
+        isPlaying = false
+        isScrubbing = false
+        isSeeking = false
+        currentSeconds = 0
+        durationSeconds = 1
+        nativeVideoSize = .zero
+        preferredTransform = .identity
+        loadedFrameID = nil
+        loadedRevision = 0
+        loadedAssetIdentity = nil
+        pendingRestoreSeconds = 0
+        requestedSeconds = 0
+        loadFailure = nil
+        if deleteTemp, let tempURL {
+            try? FileManager.default.removeItem(at: tempURL)
+            self.tempURL = nil
+        }
+    }
+
+    deinit {
+        // Best-effort; MainActor teardown is preferred from the view lifecycle.
+        if let url = tempURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Only ever called for the LIVE load (the caller checks the generation first) — a genuinely unreadable
+    /// asset, not a superseded one.
+    private func markLoadFailed() {
+        // The old item was already torn down before this replacement started. Leaving the bad
+        // replacement attached would render black and make it look like the old correction won.
+        tearDown(deleteTemp: true)
+        loadFailure = "The corrected video couldn't be opened."
+    }
+}
+
+private enum MovieLoadError: Error {
+    case unreadable
+}
+
+// MARK: - In-aperture play / pause chrome (X8)
+
+/// Placement + hit-test laws for the in-aperture play/pause control.
+///
+/// The film-strip plate is lifted by `centreOffset` (band layout); a screen-centred overlay
+/// therefore misses the aperture (device Fail on build 1593). Loupe taps must also be excluded
+/// from `LoupeTapCatcher` so play/pause does not place a mask or dismiss.
+enum EmbeddedVideoPlayPauseChrome {
+    enum Surface: String {
+        case strip = "lighttable.video"
+        case loupe = "loupe.video"
+    }
+
+    /// Minimum comfortable hit target (pt). Larger than the glyph so a finger reliably claims it.
+    static let minimumHitSize: CGFloat = 56
+
+    static func accessibilityIdentifier(surface: Surface, isPlaying: Bool) -> String {
+        "\(surface.rawValue).\(isPlaying ? "pause" : "play")"
+    }
+
+    /// Strip control centre in the same space as the GeometryReader overlay — must match the
+    /// lifted plate (`offset(y: centreOffset)`), not raw screen centre.
+    static func stripControlOffsetY(plateCentreOffsetY: CGFloat) -> CGFloat {
+        plateCentreOffsetY
+    }
+
+    /// Loupe play/pause centre in true-glass / tap-catcher space (NOT phantom nested-geo width).
+    static func loupeControlCenter(screen: CGSize) -> CGPoint {
+        CGPoint(x: screen.width / 2, y: screen.height / 2)
+    }
+
+    /// Whether the strip play/pause overlay should mount (mirrors LightTableView gate).
+    static func stripOverlayVisible(roomLit: Bool,
+                                    inspecting: Bool,
+                                    hasPlayableVideo: Bool,
+                                    surfaceReady: Bool) -> Bool {
+        roomLit && !inspecting && hasPlayableVideo && surfaceReady
+    }
+
+    /// Whether the loupe play/pause overlay should mount (mirrors LightTableInspectEditor gate).
+    static func loupeOverlayVisible(isEmbeddedVideo: Bool, surfaceReady: Bool) -> Bool {
+        isEmbeddedVideo && surfaceReady
+    }
+
+    static func hitTarget(center: CGPoint, minimumSize: CGFloat = minimumHitSize) -> CGRect {
+        let half = minimumSize / 2
+        return CGRect(x: center.x - half, y: center.y - half,
+                      width: minimumSize, height: minimumSize)
+    }
+
+    /// Whether a tap at `point` should be swallowed by the play/pause control (no loupe/page/gesture).
+    static func shouldSwallowTap(_ point: CGPoint,
+                                 controlCenter: CGPoint,
+                                 minimumSize: CGFloat = minimumHitSize) -> Bool {
+        hitTarget(center: controlCenter, minimumSize: minimumSize).contains(point)
+    }
+}
+
+/// Visible play/pause affordance for strip + loupe.
+///
+/// Pure SwiftUI (not UIViewRepresentable): build 1594's UIButton representable received zero
+/// layout from the overlay on device and painted nothing, while simulator unit tests only
+/// exercised the raw UIButton factory. SwiftUI `Button` + SF Symbol matches the pre-1594 path
+/// that Carl could see; outer overlay placement + `LoupeTapCatcher.shouldSwallowTap` keep taps
+/// from opening loupe / paging the strip.
+struct EmbeddedVideoPlayPauseControl: View {
+    var isPlaying: Bool
+    var surface: EmbeddedVideoPlayPauseChrome.Surface
+    var onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                .font(.system(size: isPlaying ? 44 : 54))
+                .foregroundStyle(.white.opacity(isPlaying ? 0.55 : 0.9))
+                .shadow(color: .black.opacity(0.55), radius: 6)
+                .frame(width: EmbeddedVideoPlayPauseChrome.minimumHitSize,
+                       height: EmbeddedVideoPlayPauseChrome.minimumHitSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(
+            EmbeddedVideoPlayPauseChrome.accessibilityIdentifier(surface: surface, isPlaying: isPlaying))
+        .accessibilityLabel(isPlaying ? "Pause" : "Play")
+    }
+}
+
+/// Chrome-free video surface — AVPlayerLayer only, no AVKit controls.
+///
+/// FIX 2 — `player` is OPTIONAL so this representable can stay PERMANENTLY MOUNTED with a nil player when its host
+/// cell holds no autoplay slot. A nil-player `AVPlayerLayer` draws nothing (the layer is `.clear`-backed), so a
+/// poster behind it shows straight through. This lets the grid's motion cell mount the layer ONCE at cell config
+/// (never as a late `if let player { … }` branch, which did NOT realize on device — the #591/#592, build
+/// 1181-1186 non-realizing-representable class) and simply swap the player in via `updateUIView` when the slot
+/// attaches, toggling the layer's opacity to reveal it. Non-nil callers (the one-up / Light Table surfaces) are
+/// unchanged — Swift auto-promotes their `AVPlayer` to `AVPlayer?`.
+struct EmbeddedRenderMovieLayer: UIViewRepresentable {
+    let player: AVPlayer?
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
+
+    /// DIAG-ONLY per-photo correlation for the autoplay reveal+render trace (`ap_layer`). The Stream grid cell
+    /// passes its blob id + media kind; the Light Table / one-up callers leave them nil (logged as `-` / `?`).
+    /// Carried unconditionally (a `UUID?` copy + an optional literal — no allocation) so the grid call site needs no
+    /// `#if`; only their CONSUMPTION (the `#if DEBUG || MYCLICK_DEVELOPER` layer log) is dev-gated. MYCLICK_DEVELOPER
+    /// ships in Release (ADR-0047), so that log is present in the public build but only ever emitted under the
+    /// runtime-hidden Developer surface — not compiled out.
+    var diagBlobID: BlobID? = nil
+    var diagKind: String? = nil
+
+    func makeUIView(context: Context) -> EmbeddedRenderMovieUIView {
+        let view = EmbeddedRenderMovieUIView()
+        view.playerLayer.player = player               // nil ⇒ a transparent layer; the poster shows through
+        view.playerLayer.videoGravity = videoGravity
+        view.isUserInteractionEnabled = false
+        view.clipsToBounds = true
+        view.backgroundColor = .clear
+        #if DEBUG || MYCLICK_DEVELOPER
+        view.diagBlobID = diagBlobID
+        view.diagKind = diagKind ?? "?"
+        view.diagLogLayerState("make")
+        #endif
+        return view
+    }
+
+    func updateUIView(_ uiView: EmbeddedRenderMovieUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player          // attach on slot-in, detach (nil) on slot-out
+        }
+        uiView.playerLayer.videoGravity = videoGravity
+        uiView.clipsToBounds = true
+        #if DEBUG || MYCLICK_DEVELOPER
+        uiView.diagBlobID = diagBlobID
+        uiView.diagKind = diagKind ?? "?"
+        uiView.diagLogLayerState("update")
+        #endif
+    }
+
+    static func dismantleUIView(_ uiView: EmbeddedRenderMovieUIView, coordinator: ()) {
+        uiView.playerLayer.player = nil
+    }
+}
+
+final class EmbeddedRenderMovieUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// DIAG-ONLY correlation, pushed from the representable. Never present in a release build.
+    var diagBlobID: BlobID?
+    var diagKind: String = "?"
+    private var diagLastLayerSig: String?
+    /// Emit `ap_layer` — the CRUCIAL render-level truth the controller/view levels can't see: is the AVPlayerLayer
+    /// actually ATTACHED to a player, LAID OUT (non-zero bounds), and is that player RUNNING (rate /
+    /// timeControlStatus) with a VIDEO TRACK. Deduped by a signature so a transition is never missed and steady
+    /// state never spams. `hasVideoTrack` is best-effort — `currentItem.tracks` may be empty until the asset loads,
+    /// which is itself diagnostic (a laid-out, attached, but track-less layer paints nothing).
+    func diagLogLayerState(_ src: String) {
+        let p = playerLayer.player
+        let attached = (p != nil)
+        let w = Int(bounds.width.rounded())
+        let h = Int(bounds.height.rounded())
+        let rate = p?.rate ?? 0
+        let tc = p?.timeControlStatus.rawValue ?? -1
+        let hasVideo: Bool = {
+            guard let item = p?.currentItem else { return false }
+            return item.tracks.contains { $0.assetTrack?.mediaType == .video }
+        }()
+        let sig = "\(attached)|\(w)x\(h)|\(rate)|\(tc)|\(hasVideo)"
+        guard sig != diagLastLayerSig else { return }
+        diagLastLayerSig = sig
+        let pfx = diagBlobID.map { String($0.uuidString.prefix(8)) } ?? "-"
+        StreamAutoplayDiagnostic.event("ap_layer",
+            ["id=\(pfx)", "kind=\(diagKind)", "src=\(src)", "attached=\(attached)",
+             "bounds=\(w)x\(h)", "rate=\(rate)", "tc=\(tc)", "hasVideoTrack=\(hasVideo)"])
+    }
+    #endif
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        playerLayer.frame = bounds
+        #if DEBUG || MYCLICK_DEVELOPER
+        // Bounds just settled — the level where a never-laid-out (zero-bounds) layer reveals itself even though the
+        // controller "revealed" the slot. Deduped, so a stable-bounds relayout during scroll emits nothing.
+        diagLogLayerState("layout")
+        #endif
+    }
+}

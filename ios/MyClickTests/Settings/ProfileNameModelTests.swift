@@ -10,7 +10,12 @@ final class ProfileNameModelTests: XCTestCase {
         private(set) var memberNameCalls: [(clickID: UUID, nameCiphertextBase64: String)] = []
         var clicks: [MyClickRow] = []
 
-        func setMyDisplayName(nameCiphertextBase64: String) async throws {
+        /// #813 — the structured params (migration 0079) are part of the requirement now. The model passes
+        /// nil for both (the account holder has no first/surname capture surface yet), so only the display
+        /// name is recorded here and every existing assertion on `myDisplayNameCalls` stands unchanged.
+        func setMyDisplayName(nameCiphertextBase64: String,
+                              firstNameCiphertextBase64: String?,
+                              surnameCiphertextBase64: String?) async throws {
             myDisplayNameCalls.append(nameCiphertextBase64)
         }
 

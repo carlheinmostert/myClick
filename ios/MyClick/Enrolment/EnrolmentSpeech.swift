@@ -2,16 +2,17 @@
 //
 // The PURE decision layer for the spoken pose-prompt feature: WHAT to say and WHEN.
 //
-// During guided enrolment the on-screen instruction ("Turn your head left", "Find Mia again…", the
-// get-ready countdown) is useless the moment the operator's head turns — especially front-camera
+// During guided enrolment the on-screen instruction ("Slowly turn your head to the left", "Find Mia again…",
+// the get-ready countdown) is useless the moment the operator's head turns — especially front-camera
 // self-enrolment, where they cannot see the screen. A voice reads each prompt aloud so the pose
 // instruction lands by ear.
 //
 // This file holds ONLY the pure, testable seam:
 //   - `EnrolmentPrompt` — the distilled spoken-relevant state (countdown / find-subject / pose / silent),
 //     derived from the model's published prompt stream WITHOUT any reference to AVFoundation.
-//   - the phrasing MAP — terse on-screen text → natural spoken English ("Turn left" → "Turn your head to
-//     the left"). The on-screen text is NEVER changed; only the spoken form is softened for the ear.
+//   - the phrasing MAP — on-screen text → natural spoken English ("Slowly turn left and tip your chin up" →
+//     "Slowly turn to the left and tip your chin up"). This map never redefines the on-screen copy (that lives
+//     on `EnrolmentPose.nudge`); it only supplies the spoken form, softened with the gentle words the ear expects.
 //   - `SpeechGate` — the dedupe: speak a prompt ONLY when it CHANGES (speak-once-per-distinct-prompt),
 //     and tell the caller to CANCEL/REPLACE the prior utterance when a new pose is asked. No per-frame
 //     babble.
@@ -39,7 +40,7 @@ enum EnrolmentPrompt: Equatable {
     /// The subject lock has been lost past its grace: ask for the subject back, by name. Carries the name
     /// so a rename (or a different person) re-speaks; the same name held across frames does not.
     case findSubject(name: String)
-    /// A live pose nudge — the exact on-screen `EnrolmentPose.nudge` text (e.g. "Turn your head left").
+    /// A live pose nudge — the exact on-screen `EnrolmentPose.nudge` text (e.g. "Slowly turn your head to the left").
     /// The gate keys on this raw text; `spokenPhrase` maps it to its natural ear form. A nudge that holds
     /// across frames is the same `.pose` value, so it is spoken once and not repeated.
     case pose(onScreen: String)
@@ -112,16 +113,16 @@ enum EnrolmentPrompt: Equatable {
     /// test asserts every pose's nudge has (or deliberately lacks) a softened spoken form, and so a future
     /// copy change to a nudge is caught by the round-trip test rather than silently de-mapping.
     static let poseSpeechMap: [String: String] = [
-        "Look straight at me":              "Look straight at me.",
-        "Turn your head left":              "Turn your head to the left.",
-        "Turn your head right":             "Turn your head to the right.",
-        "Tip your head up":                 "Tip your head up.",
-        "Tip your head down":               "Tip your head down.",
-        "Turn left and tip your chin up":   "Turn to the left and tip your chin up.",
-        "Turn right and tip your chin up":  "Turn to the right and tip your chin up.",
-        "Turn left and tip your chin down": "Turn to the left and tip your chin down.",
-        "Turn right and tip your chin down":"Turn to the right and tip your chin down.",
-        "Look straight and smile":          "Look straight at me, and smile.",
+        "Look straight at me":                      "Look straight at me.",
+        "Slowly turn your head to the left":        "Slowly turn your head to the left.",
+        "Slowly turn your head to the right":       "Slowly turn your head to the right.",
+        "Slowly tip your head up":                  "Slowly tip your head up.",
+        "Slowly tip your head down":                "Slowly tip your head down.",
+        "Slowly turn left and tip your chin up":    "Slowly turn to the left and tip your chin up.",
+        "Slowly turn right and tip your chin up":   "Slowly turn to the right and tip your chin up.",
+        "Slowly turn left and tip your chin down":  "Slowly turn to the left and tip your chin down.",
+        "Slowly turn right and tip your chin down": "Slowly turn to the right and tip your chin down.",
+        "Look straight and smile":                  "Look straight at me, and smile.",
         // The re-centre beat between poses (snap -> confirm -> re-centre -> next): asked after a pose banks,
         // until the subject is frontal again. Keyed on `EnrolmentModel.recentrePrompt` so the model can write
         // that exact string into `nudge` and this map softens it for the ear.

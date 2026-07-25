@@ -59,23 +59,34 @@ public struct EncryptedScenePlaceholder: View {
     /// — tap to retry" state instead of the pending placeholder (which was indistinguishable from "no photo",
     /// the "no silent fallbacks" violation). `failed` wins over `loading`. Tapping calls `onRetry`.
     var failed: Bool = false
+    /// When true the blob was refused as RETIRED-world content (sealed before a world reset — a pre-reset dump
+    /// whose group key still collides, §2.1 / §11.2.1). This is NOT a decrypt failure and is NOT retryable, so
+    /// it shows a gentle, permanent "from before a reset — no longer viewable" tile with NO retry affordance —
+    /// distinct from the `failed` broken-lock state, and it wins over both `failed` and `loading`.
+    var retiredWorld: Bool = false
     /// The retry action for the FAILED state (clears the failure mark and re-attempts the decrypt).
     var onRetry: (() -> Void)? = nil
-    public init(big: Bool, loading: Bool = false, failed: Bool = false, onRetry: (() -> Void)? = nil) {
-        self.big = big; self.loading = loading; self.failed = failed; self.onRetry = onRetry
+    public init(big: Bool, loading: Bool = false, failed: Bool = false,
+                retiredWorld: Bool = false, onRetry: (() -> Void)? = nil) {
+        self.big = big; self.loading = loading; self.failed = failed
+        self.retiredWorld = retiredWorld; self.onRetry = onRetry
     }
 
     public var body: some View {
-        ZStack {
+        // Retired-world content is a PERMANENT, non-retryable state that wins over both the FAILED and LOADING
+        // states — a re-attempt would only re-refuse, so it must never read as "decrypting" or "tap to retry".
+        let spinning = loading && !failed && !retiredWorld
+        return ZStack {
             StreamingTheme.sceneGradient(7)
-                .overlay(Color.black.opacity(failed ? 0.55 : 0.45))
+                .overlay(Color.black.opacity((failed || retiredWorld) ? 0.55 : 0.45))
             VStack(spacing: big ? 8 : 3) {
                 ZStack {
-                    Image(systemName: failed ? "lock.trianglebadge.exclamationmark" : "lock.fill")
+                    Image(systemName: retiredWorld ? "clock.badge.xmark"
+                                                   : (failed ? "lock.trianglebadge.exclamationmark" : "lock.fill"))
                         .font(.system(size: big ? 26 : 14, weight: .semibold))
                         .foregroundStyle(StreamingTheme.Palette.inkDim)
-                        .opacity(loading && !failed ? 0.35 : 1)
-                    if loading && !failed {
+                        .opacity(spinning ? 0.35 : 1)
+                    if spinning {
                         // The "it's working" cue Carl asked for — an on-glyph spinner while the row decrypts.
                         ProgressView()
                             .progressViewStyle(.circular)
@@ -84,15 +95,22 @@ public struct EncryptedScenePlaceholder: View {
                     }
                 }
                 if big {
-                    Text(failed ? "Couldn't decrypt" : (loading ? "Decrypting…" : "Encrypted"))
+                    Text(retiredWorld ? "No longer viewable"
+                                      : (failed ? "Couldn't decrypt" : (loading ? "Decrypting…" : "Encrypted")))
                         .font(StreamingTheme.Fonts.body(13).weight(.semibold))
                         .foregroundStyle(StreamingTheme.Palette.ink)
-                    Text(failed ? "Tap to retry"
-                                : (loading ? "fetching + unlocking on your device"
-                                           : "decryption pending the crypto pipeline"))
+                    Text(retiredWorld ? "from before a reset"
+                                      : (failed ? "Tap to retry"
+                                                : (loading ? "fetching + unlocking on your device"
+                                                           : "decryption pending the crypto pipeline")))
                         .font(StreamingTheme.Fonts.caption(10))
                         .foregroundStyle(StreamingTheme.Palette.inkFaint)
                         .multilineTextAlignment(.center)
+                } else if retiredWorld {
+                    // Compact cells: a single short, honest cue — no retry (it can't be recovered).
+                    Text("Reset")
+                        .font(StreamingTheme.Fonts.caption(9).weight(.semibold))
+                        .foregroundStyle(StreamingTheme.Palette.inkFaint)
                 } else if failed {
                     // Compact cells have no room for two lines — a single short "Retry" cue keeps the affordance
                     // legible without crowding the small thumb.
@@ -105,12 +123,14 @@ public struct EncryptedScenePlaceholder: View {
         }
         .clipped()
         .contentShape(Rectangle())
-        // Only the FAILED state is tappable-to-retry; pending / stub placeholders keep their normal tap
-        // routing (peek / select) untouched, so this adds an affordance without stealing existing gestures.
-        .modifier(RetryTapModifier(active: failed, action: onRetry))
-        .accessibilityIdentifier(failed ? "stream-decrypt-failed-placeholder"
-                                         : (loading ? "stream-decrypting-placeholder"
-                                                    : "stream-encrypted-placeholder"))
+        // Only the FAILED state is tappable-to-retry; pending / stub / retired-world placeholders keep their
+        // normal tap routing (peek / select) untouched. Retired-world is explicitly NOT retryable, so it never
+        // gets the retry gesture even though it renders a distinct tile.
+        .modifier(RetryTapModifier(active: failed && !retiredWorld, action: onRetry))
+        .accessibilityIdentifier(retiredWorld ? "stream-retired-world-placeholder"
+                                              : (failed ? "stream-decrypt-failed-placeholder"
+                                                        : (loading ? "stream-decrypting-placeholder"
+                                                                   : "stream-encrypted-placeholder")))
     }
 }
 
@@ -168,27 +188,6 @@ public struct ArmDot: View {
             .strokeBorder(armed ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint, lineWidth: 1.5)
             .background(Circle().fill(armed ? StreamingTheme.Palette.lit : .clear))
             .frame(width: 9, height: 9)
-    }
-}
-
-// MARK: A drag grip (two stacked capsules) — used by the floating toolbar + scrubber handle
-
-public struct DragGrip: View {
-    var horizontal: Bool = true
-    var width: CGFloat = 13
-    public init(horizontal: Bool = true, width: CGFloat = 13) {
-        self.horizontal = horizontal
-        self.width = width
-    }
-    public var body: some View {
-        let bar = Capsule().fill(StreamingTheme.Palette.inkFaint)
-        Group {
-            if horizontal {
-                VStack(spacing: 3) { bar.frame(width: width, height: 2); bar.frame(width: width, height: 2) }
-            } else {
-                HStack(spacing: 3) { bar.frame(width: 2, height: width); bar.frame(width: 2, height: width) }
-            }
-        }
     }
 }
 

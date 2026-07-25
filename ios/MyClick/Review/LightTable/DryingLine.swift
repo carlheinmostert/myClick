@@ -21,8 +21,12 @@ enum LineMatchID: Hashable {
     case parked(UUID)
 }
 
-/// The darkroom DRYING LINE: a clothesline pinned along the bottom holding the KEPT prints as small,
-/// pegged thumbnails. Replaces the grease-pencil "keep" scribble — a kept negative shrinks, flies down
+/// RETIRED UI (kept for reference). The darkroom drying line was the bottom clothesline of kept prints; the
+/// Light Table no longer mounts it — publish is the per-print downward flick / Streams band rack. Do not treat
+/// this file as live chrome.
+///
+/// (Historical) The darkroom DRYING LINE: a clothesline pinned along the bottom holding the KEPT prints as small,
+/// pegged thumbnails. Replaced the grease-pencil "keep" scribble — a kept negative shrinks, flies down
 /// off its plate, and hangs here.
 ///
 /// FIT-TO-WIDTH SCRUBBER (issue #153 item 3 — Carl: ">5 keeps the run off-screen; they all need to fit in

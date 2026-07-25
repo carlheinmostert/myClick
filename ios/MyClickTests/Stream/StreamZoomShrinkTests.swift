@@ -127,7 +127,9 @@ final class StreamZoomShrinkTests: XCTestCase {
             let rows = Int((Double(count) / Double(cols)).rounded(.up))
             let safeRows = max(1, rows)
             let expectedGrid = CGFloat(safeRows) * cellEdge + CGFloat(safeRows - 1) * StreamLayoutEstimate.cellSpacing
-            let expected = StreamLayoutEstimate.headerHeight + StreamLayoutEstimate.headerToGridSpacing + expectedGrid
+            // Header-free: the continuous single-section grid draws no per-bucket header, so `blockHeight` is the
+            // wrapped GRID height alone (the retired 20pt header term over-estimated every mark by ~20pt).
+            let expected = expectedGrid
 
             let actual = StreamLayoutEstimate.blockHeight(memberCount: count, feedWidth: width,
                                                           isFeedLevel: false, rung: r)

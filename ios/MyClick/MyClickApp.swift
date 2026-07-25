@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import os
 import RecognitionKit
 import UserNotifications
 import NotificationCryptoKit
@@ -14,6 +15,24 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // Reap owned temp files a crash / force-quit orphaned in the last run: decrypted Light Table
+        // playback temps, Mode B's claimed Files-picker copies, the video render worker's staged movies
+        // (including the decrypted UNOBSCURED original a jetsam mid-render would otherwise strand), and
+        // the pocket's develop temps (each writer's own eager delete is the primary mechanism; this is
+        // the backstop for all of them). Dispatched off the main thread, so it never stalls launch.
+        // Deliberately the FIRST app-owned work here: it is dispatched before the main run loop can
+        // execute the viewfinder's launch drain (the one launch-time render trigger) or mount any surface
+        // that mints a temp — that ordering, plus the sweep's own minimum age (which alone protects an
+        // in-flight render started after launch), is what makes reaping a LIVE file impossible.
+        // See `LightTablePlaybackTemp`.
+        LightTablePlaybackTemp.sweepAtLaunch()
+        // ONE-TIME (per install) historical cleanup (AN8): pre-AN3/OCD60 installs read Files-import
+        // `asCopy: true` copies without ever deleting them, stranding CLEARTEXT picked originals in an
+        // OS-created tmp SUBDIRECTORY the per-launch reaper above cannot reach (it enumerates only the tmp
+        // root, and only our own prefixes). This one-shot, age-gated subdir sweep heals those strays. A
+        // persisted stamp makes it run exactly once; dispatched off the main thread like the reaper above.
+        // See `HistoricalImportTempSweep`.
+        HistoricalImportTempSweep.sweepAtLaunch()
         LiveActivityBrandIconCache.syncFromMainAppBundle()
         Task { @MainActor in
             _ = StreamLiveActivityManager.shared
@@ -99,6 +118,9 @@ struct MyClickApp: App {
     @StateObject private var roster: RosterAuthority
     @StateObject private var viewfinder: ViewfinderModel
     @StateObject private var settings = AppSettings()
+    /// Long-lived Stream composition (notification accumulation) — owned at app scope so the icon badge
+    /// can read inbound unseen alongside social + Light Table counts. Injected into RingNavShell.
+    @StateObject private var streamHolder = StreamHolder()
     /// App lifecycle, watched so the app-icon badge is set when myClick goes to the BACKGROUND and refreshed
     /// when it comes back (#362a). The badge is the one cue a backgrounded app can still show; here it is a
     /// purely LOCAL set — no push, no server (push is v2). The viewfinder watches scenePhase separately for
@@ -122,19 +144,32 @@ struct MyClickApp: App {
     /// the whole nav stack. See docs/engineering/offline-mode-design.md.
     @StateObject private var connectivity: ConnectivityModel
 
-    #if MYCLICK_DEVELOPER
-    // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
-    // two-user Clicks flow can be tested on a single device. Compiled out of the public App Store
-    // build (ADR-0004). The onOpenURL add-account branch below is the only production-path change,
-    // and it too is gated, so the non-developer onOpenURL is byte-identical to before.
+    #if MYCLICK_ACCOUNT_SWITCHER
+    // DEBUG-only multi-account switcher: holds N signed-in accounts on one phone so the two-user Clicks
+    // flow can be tested on a single device. Genuinely compiled OUT of the Release / App Store build via
+    // the dedicated DEBUG-only `MYCLICK_ACCOUNT_SWITCHER` condition (ADR-0047) — NOT `MYCLICK_DEVELOPER`,
+    // because it changes auth + deep-link behaviour and must not ship. The onOpenURL add-account branch
+    // below is the only production-path change, and it too is gated, so the Release onOpenURL is
+    // byte-identical to before.
     @StateObject private var accountSwitcher = DevAccountSwitcher()
     #endif
 
-    /// A pending Click-invite token captured from a Click-invite link (Plan 3) — either the
-    /// `https://myclick.camera/join?code=…` universal link (via `onContinueUserActivity`) or the legacy
-    /// `myclick://join?code=…` scheme (via `onOpenURL`). Setting it presents the join sheet over
+    /// A pending Click-invite token, promoted into the join SHEET. Setting it presents the sheet over
     /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
+    ///
+    /// No longer written directly by the two link handlers. Both now go through `captureInvite(...)`,
+    /// which persists to `PendingInviteStore` first and only sets this once the gate is DOWN —
+    /// `presentHeldInvite()` is the one place it is populated. A signed-out tapper must not get a sheet
+    /// stacked on the gate; they get the gate's invite variant instead.
     @State private var pendingJoin: JoinToken?
+    /// The held invite, mirrored into view state so the GATE can name the inviter while the user is
+    /// still signed out ("Kakak invited you"). Distinct from `pendingJoin`, which drives the join
+    /// SHEET and is only ever set once the gate is down — a signed-out tapper must meet the gate's
+    /// invite variant, not a sheet stacked on top of it asking them to sign in a second time.
+    ///
+    /// `PendingInviteStore` is the durable source of truth; this is the published copy SwiftUI can
+    /// observe. Set on capture, on launch, and whenever the gate raises or falls.
+    @State private var heldInvite: PendingInviteStore.PendingInvite?
     /// Set by approval-required APNs taps or `myclick://approvals/...` URLs. Presented as an
     /// authenticated in-app sheet; the notification itself never carries Approve/Reject actions.
     @State private var pendingApprovalRoute: ApprovalDeepLink?
@@ -166,9 +201,50 @@ struct MyClickApp: App {
     /// the roster publisher share ONE `RosterStore` object (recognition stays byte-identical). The two are
     /// `@StateObject`s, so each is wrapped exactly once here — SwiftUI then owns their lifecycle as usual.
     init() {
+        // PRE-AVAILABILITY, AND FIRST (ADR-0005, PROTOCOL §8.4). Before any camera, Light Table, Stream, or
+        // notification media surface can exist, drive the capture-scratch journal to empty: any record still
+        // outstanding means an interrupted capture left an UNOBSCURED movie on disk, and the only correct
+        // response is to destroy it and prove the path absent. It also sweeps the scratch directory for
+        // unjournaled clear files, which is exactly the shape every install predating this journal is in.
+        //
+        // Synchronous, in `init`, deliberately: §8.4 requires reconciliation to complete before media
+        // processing becomes available, and a `.task` races the camera view's own construction. The work is a
+        // handful of tiny file operations on the healthy path (an empty journal is two `stat`s), so this costs
+        // nothing measurable at launch.
+        //
+        // FAIL-LOUD, AND NOW FAIL-CLOSED ON THE FRAME-INACCESSIBLE PIPELINES (AN5 / OCD61). A throw means we
+        // could not prove the scratch directory is clear, so an unobscured video/Live original may still be
+        // on disk. §8.4's remedy is to block media surfaces on that failure; the DECIDED posture (Carl,
+        // 2026-07-22) is NOT a full block — it pauses only Video + Live (the OS-owned / frame-inaccessible
+        // pipelines that write that scratch movie) and keeps STILLS available (a still never touches the
+        // scratch directory), behind a loud banner with Retry + a rare journal reset. The verdict is threaded
+        // into `ViewfinderModel` below as the launch state of its media gate; the record survives regardless,
+        // so the next launch (or the banner's Retry) re-attempts reconciliation.
+        var reconcileBlockedAtLaunch = false
+        do {
+            try CaptureScratchJournal.shared.reconcile()
+        } catch {
+            reconcileBlockedAtLaunch = true
+            Logger(subsystem: "camera.myclick", category: "CaptureScratchJournal").fault(
+                "launch reconciliation could NOT prove the capture scratch directory is clear — an unobscured movie may still be on disk; Video + Live are PAUSED (stills stay available) until Retry succeeds, and the record is kept for the next launch: \(String(describing: error), privacy: .public)")
+        }
         let authority = RosterAuthority.production()
         _roster = StateObject(wrappedValue: authority)
-        let viewfinderModel = ViewfinderModel(store: authority.store)
+        // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source reads the
+        // AUTHORITY's published people — the local roster PLUS the cloud-only rows (people enrolled from
+        // another device) that the server heal publishes online and `hydrateCloudPersonsFromSnapshot`
+        // restores offline — so the "Who is this?" picker and the FaceIdentityHydration name→id heal can
+        // confirm cloud persons without connectivity. `assumeIsolated` is sound: every consumer
+        // (`ReviewQueue`, `LightTableSession`) is @MainActor and calls the provider from main-actor code.
+        let viewfinderModel = ViewfinderModel(
+            store: authority.store,
+            rosterMembers: {
+                MainActor.assumeIsolated { authority.people.map { (id: $0.id, name: $0.name) } }
+            },
+            // AN5 / OCD61: seed the launch-reconcile media gate from the reconcile verdict above. Video + Live
+            // start paused iff §8.4 could not prove the scratch directory clear; the model holds the SAME
+            // `.shared` journal, so the banner's Retry / Reset act on the exact instance reconciled here.
+            reconcileBlockedAtLaunch: reconcileBlockedAtLaunch)
         _viewfinder = StateObject(wrappedValue: viewfinderModel)
 
         // Offline Mode (K14): the connectivity model's re-engage runner drives the SAME idempotent
@@ -183,6 +259,16 @@ struct MyClickApp: App {
         // offline seam engages offline mode (over the blocking gate) whenever a usable last-known cache
         // exists — a persisted Clicks-hub snapshot OR a non-empty local recognition roster.
         let sessionModel = AuthSessionModel(
+            // THE FIX (roster cloud back-fill): hand the back-fill the SHARED store the app enrols
+            // into — `authority.store`, the exact object recognition and every roster surface read.
+            // There was no injection here at all before, so the back-fill fell through to a default
+            // that built a FRESH `RosterStore.production()` over the bare `roster.json` — a DIFFERENT
+            // store from the one enrolment writes to (the DEBUG account switcher re-points the shared
+            // one at a per-account file). It read an empty roster, hit its `isEmpty` guard, and
+            // silently migrated nobody. That is why people enrolled before cloud storage of Clicks
+            // shipped never reached the cloud. This is the local → server push; `rehydrateRoster` just
+            // below is the server → local pull. Both now run against the same one store.
+            backfill: RosterCloudBackfill(roster: authority.store),
             rehydrateRoster: { [authority] accountID in
                 await authority.rehydrateFromServerIfNeeded(accountID: accountID)
             },
@@ -194,7 +280,18 @@ struct MyClickApp: App {
                 guard !authority.store.all().isEmpty else { return false }
                 connectivityModel.engageOffline()
                 return true
-            })
+            },
+            // Cold-restore fast path: same cache signal as offline mode, but READ-ONLY — opens the
+            // camera from local keys + roster without flipping connectivity to offline while
+            // `create_account` / recovery finish.
+            hasLocalCaptureCache: { [authority] in
+                !authority.store.all().isEmpty
+            },
+            // The symmetric EXIT: sign-out re-arms the gate (`raiseGate()`), and an offline mode left
+            // engaged across that would keep the offline indicator + publish/stream block armed behind
+            // a gate that has no user — and would stand as a live instruction to dismiss the gate again
+            // the next time anything re-enters `refreshAndProvision`. See `AuthSessionModel.disengageOffline`.
+            disengageOffline: { connectivityModel.disengageOfflineForSignOut() })
         _session = StateObject(wrappedValue: sessionModel)
 
         // The re-engage runner is set after both models exist so it can drive them. The MANUAL
@@ -202,10 +299,68 @@ struct MyClickApp: App {
         // (foreground scenePhase, below) run the IDENTICAL routine — `performReconnect` — so the two
         // can never diverge. See `performReconnect` for why the online verdict is the hub-sync
         // freshness (`!isStale`), not `accountID != nil`.
-        connectivityModel.setReengage { [weak sessionModel, weak viewfinderModel] in
-            guard let sessionModel, let viewfinderModel else { return false }
-            return await MyClickApp.performReconnect(session: sessionModel, viewfinder: viewfinderModel)
+        connectivityModel.setReengage { [weak sessionModel, weak viewfinderModel, weak authority] in
+            guard let sessionModel, let viewfinderModel, let authority else { return false }
+            return await MyClickApp.performReconnect(session: sessionModel, viewfinder: viewfinderModel,
+                                                     roster: authority)
         }
+    }
+
+    /// Take delivery of an invite link — from either the `myclick://join?code=…` custom scheme or the
+    /// `https://myclick.camera/join?code=…` universal link. Both routes land here so there is ONE
+    /// capture behaviour rather than two that can drift.
+    ///
+    /// Two things happen, in this order:
+    ///
+    ///   1. **Persist it** (`PendingInviteStore`), so it survives the app exit that the sign-in
+    ///      round-trip currently forces. This is the whole point: a signed-out newcomer taps an
+    ///      invite, gets sent to the gate, leaves for Mail to fetch their sign-in link, and comes
+    ///      back — and before this store existed, the invite was simply gone by then.
+    ///   2. **Route it**, on the gate. Behind the gate (signed out / restoring) we do NOT present the
+    ///      join sheet: `JoinView` would only render its own `.needsSignIn` state with a second Sign
+    ///      in control, stacking a sheet on the gate and asking the same question twice. Instead the
+    ///      gate itself carries the invite variant, and the sheet waits for `presentHeldInvite()`.
+    @MainActor
+    private func captureInvite(token: String, clickName: String?, inviterName: String?) {
+        PendingInviteStore.store(token: token, clickName: clickName, inviterName: inviterName)
+        heldInvite = PendingInviteStore.load()
+        guard !session.isGateUp else { return }
+        presentHeldInvite()
+    }
+
+    /// Promote the held invite into the join sheet. Called once the gate is down — either because the
+    /// user just came through it, or because the link was tapped by an already-signed-in user.
+    @MainActor
+    private func presentHeldInvite() {
+        guard let invite = PendingInviteStore.load() else { return }
+        heldInvite = invite
+        pendingJoin = JoinToken(value: invite.token,
+                                clickName: invite.clickName,
+                                inviterName: invite.inviterName)
+    }
+
+    /// AN6 (PROTOCOL.md §2 / §2.1 / §11.2.1, ADR-0051): resolve + PIN this deployment's `world_id` once, so
+    /// the Stream-crypto seal/open paths can bind it synchronously (`WorldResolver.requireCurrent`).
+    ///
+    /// STAGING ONLY, on purpose. Production (Release) has no `world` row — migration 0091 is unapplied
+    /// there — so `get_world_id` raises; a Release build deliberately never resolves and Stream crypto stays
+    /// on the legacy constant (see `SupabaseStreamRelayApiClient.streamWorldID`). This is the prod guardrail:
+    /// wiring the resolver cannot break the live backend.
+    ///
+    /// Idempotent when the relay is consistent (the pin is written once, on first bootstrap, and survives
+    /// launches). A relay that serves a DIFFERENT world throws `WorldError.changed` — logged, NEVER adopted;
+    /// the pin is never silently re-pinned. Called only AFTER provisioning succeeds, because `get_world_id`
+    /// requires an authenticated principal.
+    @MainActor
+    private func resolveDeploymentWorldIfStaging() async {
+        #if DEBUG || MYCLICK_STAGING
+        do {
+            _ = try await Backend.worldResolver.resolve()
+        } catch {
+            Logger(subsystem: "backend.myclick", category: "World").error(
+                "launch world resolve failed: \(String(describing: error), privacy: .public)")
+        }
+        #endif
     }
 
     /// The ONE reconnect routine shared by the manual tap-to-reconnect (Offline Mode K14 top-button /
@@ -224,9 +379,13 @@ struct MyClickApp: App {
     ///      failure (and `lastSyncError`, the fail-loud signal the hub renders) or false on success;
     ///   4. online IFF the hub sync came back fresh (`!isStale`) — the SAME criterion the foreground
     ///      path uses. Returns that verdict so `ConnectivityModel.reengage()` flips to `.online` on
-    ///      success or stays `.offlineEngaged` (fail loud, never a silent success) on failure.
+    ///      success or stays `.offlineEngaged` (fail loud, never a silent success) on failure;
+    ///   5. drive any outstanding server purges for deleted people. This is the app's one
+    ///      connectivity-RESTORED signal, and an unconfirmed purge is precisely the thing a connectivity
+    ///      loss leaves behind — deleting someone while offline is the ordinary way to create one.
     @MainActor
-    static func performReconnect(session: AuthSessionModel, viewfinder: ViewfinderModel) async -> Bool {
+    static func performReconnect(session: AuthSessionModel, viewfinder: ViewfinderModel,
+                                 roster: RosterAuthority) async -> Bool {
         // Best-effort provision. A throw here (still offline / server unreachable) must NOT abort the
         // routine — the hub sync below is the authoritative connectivity probe, and failing here early
         // was the original manual-reconnect no-op. Fail loud (log), then carry on to the real probe.
@@ -238,6 +397,9 @@ struct MyClickApp: App {
         // The authoritative probe: a full bundle refresh from the server. It is fail-soft internally
         // (keeps the last snapshot) and sets `isStale`/`lastSyncError` so the verdict below is honest.
         await ClicksHubSyncCoordinator.shared.sync(accountID: session.accountID)
+        // Back on the network → settle any server purge a deleted person is still owed. Fail-soft and a
+        // no-op when nothing is pending, so it cannot affect the reconnect verdict below.
+        await roster.reconcilePendingPurges()
         // Online IFF the hub sync genuinely reached the server (fresh, not stale). Identical to the
         // foreground path's criterion, so manual and automatic reconnect agree.
         return !ClicksHubSyncCoordinator.shared.isStale
@@ -260,25 +422,62 @@ struct MyClickApp: App {
     var body: some Scene {
         WindowGroup {
             rootView
-                // Root sign-in gate (#14). While auth restores a saved session (calm "Signing you
-                // in" progress) or the user is signed out (active "Sign in" prompt), overlay the
-                // gate OVER the live, fail-closed viewfinder — everyone in view stays blurred
-                // underneath because recognition hasn't loaded its roster yet. The gate dismisses
-                // itself the moment provisioning lands (`session.isGateUp` flips false), so the
-                // main scene is never blocked once we're in. A mid-app sign-in from Settings never
-                // re-raises it (the gate is already dismissed by then). The overlay observes the
-                // live-frame store so its frosted backdrop tracks the camera while it's up.
+                // Root sign-in gate (#14). While auth restores a saved session (calm "Signing you in"
+                // progress) or the user is signed out (the gate proper), this overlay covers the whole
+                // app. It is what makes "there is no way past it" structural rather than a promise in
+                // copy: a full-bleed overlay with no dismiss affordance, mounted above everything,
+                // while the camera underneath is stopped outright (`setSuspendedByAuthGate`, below).
+                //
+                // The gate dismisses itself the moment provisioning lands (`session.isGateUp` flips
+                // false), so the main scene is never blocked once we're in, and a mid-app sign-in from
+                // Settings never re-raises it. SIGN-OUT does re-raise it, via `raiseGate()` — the gate
+                // is one-way per sign-in seam, not one-way for the app's lifetime.
                 .overlay {
                     // A DEBUG-only rig / probe (the `-…Rig` / `-…Repro` / probe launch args) mounts a self-contained
                     // test surface as `rootView` and must NOT sit behind the sign-in gate (rigs render camera-less on
                     // the sim with no auth). Suppress the gate whenever such a launch arg is present; production has
                     // no rig args, so the gate is unchanged for real users.
                     if session.isGateUp && !Self.debugRigActive {
-                        SignInGateOverlay(session: session, liveFrameStore: viewfinder.liveFrameStore)
+                        // Pass the camera-measured true screen width (402pt on an iPhone 17, NOT the
+                        // ~655pt inflated width this `.overlay` inherits from RingNavShell's composited
+                        // root) — still load-bearing, and still the thing that keeps the gate on the
+                        // real glass. What has changed is only where it gets applied: the gate no
+                        // longer mounts a UIKit-backed NavigationStack + `Form` (which inflate to their
+                        // host and swallow a `.frame` proposed from above), so `SignInGateContent`
+                        // clamps itself directly instead of the clamp having to be re-applied below a
+                        // NavigationStack. Removing the thread would still collapse or over-run it.
+                        SignInGateOverlay(session: session,
+                                          screenWidth: viewfinder.deviceScreenSize.width,
+                                          invite: heldInvite)
                             .transition(.opacity)
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: session.isGateUp)
+                // Silence the camera while the gate covers it. See `ViewfinderModel.isSuspendedByAuthGate`
+                // for the device evidence (iPhone 12 mini, jetsam `per-process-limit` at 2 GB within
+                // seconds of the gate being frontmost) and for why publishing-pause alone was not enough.
+                // `initial: true` matters: a cold launch raises the gate with no state change to observe,
+                // and that is exactly the case a new user hits.
+                .onChange(of: session.isGateUp, initial: true) { _, gateUp in
+                    viewfinder.setSuspendedByAuthGate(gateUp)
+                }
+                // Hand a held invite over to the join sheet the moment the gate comes down, and pick
+                // one up on a cold launch that starts already signed in. `initial: true` covers both:
+                // the launch evaluation runs before any gate transition exists to observe, which is
+                // exactly the path a user takes when they tapped an invite, quit the app during the
+                // sign-in round-trip, and relaunched.
+                //
+                // Raising the gate does the reverse — drop the sheet's copy, so a sign-out cannot
+                // leave a previous account's invite sitting in view state. The durable store is
+                // cleared by `AuthSessionModel.raiseGate()` on the same transition.
+                .onChange(of: session.isGateUp, initial: true) { _, gateUp in
+                    if gateUp {
+                        pendingJoin = nil
+                        heldInvite = PendingInviteStore.load()
+                    } else {
+                        presentHeldInvite()
+                    }
+                }
                 // Catch the magic-link callback. The OS hands us `myclick://login-callback`
                 // (see AuthService.callbackURL + the CFBundleURLTypes scheme in project.yml)
                 // when the user taps the link from their email. We exchange it for a session
@@ -291,9 +490,9 @@ struct MyClickApp: App {
                     // below ever sees it. The existing auth Task is left byte-for-byte unchanged — only
                     // this early guard is added, so the magic-link callback still exchanges as before.
                     if let ctx = InviteLinks.context(from: url) {
-                        pendingJoin = JoinToken(value: ctx.token,
-                                                clickName: ctx.clickName,
-                                                inviterName: ctx.inviterName)
+                        captureInvite(token: ctx.token,
+                                      clickName: ctx.clickName,
+                                      inviterName: ctx.inviterName)
                         return
                     }
                     if let approvalRoute = ApprovalDeepLink.parse(url) {
@@ -307,8 +506,9 @@ struct MyClickApp: App {
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
-                            #if MYCLICK_DEVELOPER
-                            // DEBUG add-account branch (gated). If the switcher armed an add-account,
+                            #if MYCLICK_ACCOUNT_SWITCHER
+                            // DEBUG-only add-account branch (gated on MYCLICK_ACCOUNT_SWITCHER, absent in
+                            // Release). If the switcher armed an add-account,
                             // this just-landed session is a NEW held account: mint its own suffixed
                             // Keychain tags, re-point the crypto core to them, provision under those
                             // keys, and store it — rather than the normal single-account path below.
@@ -331,6 +531,10 @@ struct MyClickApp: App {
                             // active Click + held group key, so re-decrypt the backend roster to bring the
                             // camera's recognition set up to date. Fail-closed — never reads the local roster.
                             await viewfinder.refreshRoster()
+                            // AN6: now that the sign-in is provisioned (authenticated principal exists), pin
+                            // this deployment's world so Stream seal/open can bind it. Staging-only; no-op on
+                            // Release. Idempotent.
+                            await resolveDeploymentWorldIfStaging()
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
                         if !NotifCache.fileExistsOnDisk() {
@@ -359,15 +563,24 @@ struct MyClickApp: App {
                 // rather than the id-stub — exactly as the native deep-link does. Fail-soft: a non-join
                 // or malformed web URL parses to nil and is ignored (never crashes, never shows garbage).
                 //
-                // NOTE: end-to-end delivery still requires the `applinks:myclick.camera` associated-
-                // domains entitlement + the hosted apple-app-site-association — those live with the web
-                // infra on the one-link-invite branch. Until they land, iOS opens the link in Safari and
-                // this handler never fires; once they do, this is the app-side seam that names the Click.
+                // Both halves of the universal-link association are IN PLACE, so this handler is the
+                // live delivery path:
+                //   - App side: `applinks:myclick.camera` under `com.apple.developer.associated-domains`
+                //     in `ios/project.yml` (next to `webcredentials:myclick.camera`).
+                //   - Web side: the apple-app-site-association served at
+                //     https://myclick.camera/.well-known/apple-app-site-association — source in
+                //     `web/.well-known/apple-app-site-association`, with `web/vercel.json` forcing the
+                //     required `Content-Type: application/json`. Its `applinks` details name BOTH the
+                //     prod (`camera.myclick.ios`) and Debug (`camera.myclick.ios.dev`) app ids and match
+                //     the `/join` path carrying a `code` query param.
+                // Testing caveat: iOS resolves the association at install time and caches it in `swcd`.
+                // A device that had a build installed BEFORE the AASA went live can hold a stale negative
+                // result and keep opening the link in the browser — reinstall the app to force a refetch.
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     guard let url = activity.webpageURL, let ctx = InviteLinks.context(from: url) else { return }
-                    pendingJoin = JoinToken(value: ctx.token,
-                                            clickName: ctx.clickName,
-                                            inviterName: ctx.inviterName)
+                    captureInvite(token: ctx.token,
+                                  clickName: ctx.clickName,
+                                  inviterName: ctx.inviterName)
                 }
                 // Restore the persisted auth session AND bootstrap the crypto (identity + vault
                 // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
@@ -382,7 +595,7 @@ struct MyClickApp: App {
                 // never crashes the app.
                 .task {
                     do {
-                        #if MYCLICK_DEVELOPER
+                        #if MYCLICK_ACCOUNT_SWITCHER
                         // BUG 1 (the serious one): before the launch-time provision runs, re-point the
                         // crypto core + local roster at the persisted ACTIVE switcher account. After a
                         // switch the Supabase SDK persists the (suffixed-tag) account as live, but
@@ -409,12 +622,21 @@ struct MyClickApp: App {
                         // completes so a cold launch without signal still shows Clicks + capture context.
                         if let accountID = await Backend.auth.currentAccountID() {
                             ClicksHubSyncCoordinator.shared.hydrateFromDisk(accountID: accountID)
+                            // Offline hardening (2026-07-08): restore cloud-person identity metadata
+                            // (id + name, non-biometric) from the same snapshot, so people enrolled from
+                            // another device are still listed + confirmable before (or without) the
+                            // online roster heal. No-op once the online heal has run for this account.
+                            roster.hydrateCloudPersonsFromSnapshot(accountID: accountID)
                         }
                         try await session.refreshAndProvision()
                         // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
+                        // AN6: pin this deployment's world once at cold launch (post-provision, so the
+                        // `get_world_id` principal exists) — Stream seal/open bind it synchronously
+                        // thereafter. Staging-only; no-op on Release; idempotent across launches.
+                        await resolveDeploymentWorldIfStaging()
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         // Hub sync before the NSE cache refresh so group-key wraps are local before we wrap
                         // them for the extension (launch used to refresh first, then sync in background).
@@ -426,6 +648,13 @@ struct MyClickApp: App {
                             if !ClicksHubSyncCoordinator.shared.isStale {
                                 connectivity.markOnline()
                             }
+                            // Finish any SERVER PURGE a deleted person is still owed. Runs here — after
+                            // provisioning, so the RPC is authenticated — because a purge that failed at
+                            // delete time previously had nothing anywhere to re-attempt it: the person
+                            // stayed invisible locally and fully live on the server, still recognised by
+                            // the camera, across every relaunch. Fail-soft, and a no-op (no awaits, no
+                            // RPCs) in the healthy case where nothing is pending.
+                            await roster.reconcilePendingPurges()
                         }
                         await NotifKeyCacheRefresher().refresh()
                         if !NotifCache.fileExistsOnDisk() {
@@ -510,7 +739,24 @@ struct MyClickApp: App {
                                     if !ClicksHubSyncCoordinator.shared.isStale {
                                         connectivity.markOnline()
                                     }
+                                    // Item 3: heal the local → family-Click roster migration here too, not
+                                    // only inside the sign-in provision. Cloud storage of Clicks is RECENT,
+                                    // so a long-standing local roster can predate it entirely; gating that
+                                    // migration on "the user happens to sign in again" is what left people
+                                    // enrolled before the feature stranded on-device. This is the honest
+                                    // "signed in AND online" seam: the hub sync above just proved we can
+                                    // reach the server. Free when nothing changed — the back-fill's own
+                                    // settle-stamp short-circuits it without touching the network.
+                                    await session.reconcileRosterIfNeeded()
                                 }
+                                // Finish any outstanding SERVER PURGE for a deleted person. Placed after
+                                // the reengage/sync block so a foreground that just restored connectivity
+                                // gets its retry on the same pass. Runs whether or not we were offline —
+                                // the ordinary failure is a transport blip while online — and is a no-op
+                                // when nothing is pending. (`performReconnect` runs it too, for the manual
+                                // tap-to-reconnect; a double run is harmless, the RPC is idempotent and
+                                // the pending set is empty by then.)
+                                await roster.reconcilePendingPurges()
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
@@ -550,7 +796,17 @@ struct MyClickApp: App {
                 // the camera without disturbing the viewfinder's own NavigationStack. The signed-in
                 // gate is derived live from the shared session, and the session is injected so the
                 // sheet's `.onChange(session.accountID)` reload (and its Sign in sheet) work.
-                .sheet(item: $pendingJoin) { join in
+                // Closing the join sheet CONSUMES the held invite. By this point the store has done
+                // its job — the invite survived the gate and the sign-in round-trip and was put in
+                // front of the user — so keeping it would mean re-presenting a join sheet the user
+                // has already read and closed, on every launch, until it aged out. Clearing on
+                // DISMISS rather than on presentation is deliberate: it keeps the invite alive if the
+                // app is killed while the sheet is still open, which is the one remaining way the
+                // "your invite is held until you're done" promise could still be broken.
+                .sheet(item: $pendingJoin, onDismiss: {
+                    PendingInviteStore.clear()
+                    heldInvite = nil
+                }) { join in
                     JoinView(model: JoinViewModel(
                         token: join.value,
                         // Link-carried, server-blind names so the preview can say "join <Click>,
@@ -625,12 +881,25 @@ struct MyClickApp: App {
                 // instrument for the in-flight cap + reduced-resolution segmentation fix. Footprint numbers
                 // are only TRUTH on device. Gated by `-CaptureBurstProbe` and skipped under XCTest.
                 CaptureBurstProbeHarness()
+            } else if PlatingRig.isActive {
+                // The CARD-PLATING probe rig: mounts candidate `Section` plating treatments side by side in one
+                // real `translucentCardList()`, so "does a Section read as one card or as N cards" — and whether
+                // the system's inset-grouped container corner-clips a `.listRowBackground` — can be settled by
+                // looking at it. Carries a swipe lane too, so swipe survival shows in the same shot. Gated by
+                // `-PlatingRig`.
+                PlatingRig()
             } else if StreamGlyphRig.isActive {
                 // The animated Stream nav-glyph rig (#F11b): mounts the (file-private) `StreamMatrixGlyph` and a
                 // full `.stream` `PeanutHandle` on a dark camera-like ground so the animated matrix-waterfall nav
                 // glyph can be screenshotted + frame-grabbed on the camera-less sim without a signed-in account
                 // (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`.
                 StreamGlyphRig()
+            } else if PhotographyRig.isActive {
+                // The photographer three-state rig (ADR-0025 §6): mounts the REAL
+                // `ClickDetailPhotographySection` over four seeded memberships — on, awaiting,
+                // off-declined, off-never-asked — so every state of the toggle can be screenshotted and
+                // judged side by side on the camera-less sim. Gated by `-PhotographyRig`.
+                PhotographyRig()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a
@@ -697,16 +966,16 @@ struct MyClickApp: App {
                 // by `-OptInApprovalsRig`.
                 OptInApprovalsRig()
             } else if WhoIsInRig.isActive {
-                // The "WHO'S IN" rig (Clicks UX wave-2 #4/#6): mounts the REAL ClickMembersSection +
-                // ClickRecognisedPeopleSection side by side for an admin viewer, seeded by fakes, so the
-                // distinct "Members" (accounts, with rights tags + the admin toggle) and "Recognised
-                // people" (opted-in persons) lists render camera-less (migrations 0027/0028 live on the
-                // Supabase staging branch). Gated by `-WhoIsInRig`.
+                // The "WHO'S IN" rig (Clicks UX wave-2 #4/#6): mounts the REAL members subscreen +
+                // the "Shared with you" recognised-people subscreen side by side for an admin viewer,
+                // seeded by fakes, so the distinct "Members" (accounts, with rights tags + the admin
+                // toggle) and recognised-people (opted-in persons) lists render camera-less (migrations
+                // 0027/0028 live on the Supabase staging branch). Gated by `-WhoIsInRig`.
                 WhoIsInRig()
             } else if DependentsListRig.isActive {
-                // The restructured Recognised-people DEPENDENTS-LIST rig: mounts the REAL
-                // ClickRecognisedPeopleSubscreen for an admin viewer with a mix of own + others' dependents,
-                // so the compact one-list (yours marker + state pills) and the per-dependent sub-page render
+                // The DEPENDENTS-LIST rig: mounts the REAL ClickYourPeopleSubscreen for an admin viewer
+                // who guards one of the two people recognised here, so the compact own-dependents list
+                // (state pills + the whole-clear-set summary) and the per-dependent sub-page render
                 // camera-less. Gated by `-DependentsListRig`.
                 DependentsListRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
@@ -748,6 +1017,7 @@ struct MyClickApp: App {
                 // width for the off-screen offset, so no injected glass width is needed.
                 NavigationStack {
                     RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             streamHolder: streamHolder,
                              pendingStreamRoute: $pendingStreamRoute)
                         .toolbar(.hidden, for: .navigationBar)
                 }
@@ -785,6 +1055,7 @@ struct MyClickApp: App {
                 // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
                 // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
                 RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             streamHolder: streamHolder,
                              pendingStreamRoute: $pendingStreamRoute)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
@@ -806,6 +1077,11 @@ struct MyClickApp: App {
                     // (People / Settings) are separate pushed views and keep their own nav bars + back buttons.
                     .toolbar(.hidden, for: .navigationBar)
             }
+            // Version history "What's New" announcement (PR1). On the first launch after a marketing-version
+            // change, raise the major modal or the minor toast over the camera root, once. A no-op when there
+            // is nothing unseen to announce. Mounted here at the camera root so it presents above the whole
+            // stack. Only a marketing-version bump triggers it — never a build-number-only rebuild.
+            .whatsNewAnnouncement(settings: settings)
             // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
             // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
             .environmentObject(settings)
@@ -834,20 +1110,24 @@ struct MyClickApp: App {
             .injectDevAccountSwitcher(devAccountSwitcher)
     }
 
-    /// The root sign-in gate overlay (#14). A thin wrapper that OBSERVES the shared `LiveFrameStore`
-    /// so the gate's frosted viewfinder backdrop repaints as live frames arrive, then renders
-    /// `SignInGateView` for the current `AuthSessionModel.gate`. Kept as its own view (rather than
-    /// inlining in the `.overlay`) so the `@ObservedObject` on the frame store actually drives
-    /// redraws while the gate is up. The live-frame store is injected on the gate's own
-    /// signed-out `SignInView` too, so its card backdrops frost the real feed like every other
-    /// card screen.
+    /// The root sign-in gate overlay (#14). A thin wrapper that renders `SignInGateView` for the
+    /// current `AuthSessionModel.gate`.
+    ///
+    /// It used to also observe the shared `LiveFrameStore` and inject it downward, because the gate's
+    /// backdrop was a frosted live viewfinder that had to repaint as frames arrived. The gate's ground
+    /// is now a flat near-black, and the camera is stopped outright while the gate is up, so there is
+    /// no frame to observe and nothing downstream that wants one — the observation is gone rather than
+    /// left in place driving redraws for a picture nobody draws.
     private struct SignInGateOverlay: View {
         @ObservedObject var session: AuthSessionModel
-        @ObservedObject var liveFrameStore: LiveFrameStore
+        /// The camera-measured true glass width (`viewfinder.deviceScreenSize.width`), threaded down so
+        /// the gate content can clamp itself to the real glass (see the `.overlay` comment above).
+        var screenWidth: CGFloat
+        /// The held invite, so an invited newcomer meets the gate's invite variant.
+        var invite: PendingInviteStore.PendingInvite?
 
         var body: some View {
-            SignInGateView(session: session, liveFrame: liveFrameStore.frame)
-                .liveFrameStore(liveFrameStore)
+            SignInGateView(session: session, screenWidth: screenWidth, invite: invite)
                 .environmentObject(session)
         }
     }
@@ -855,17 +1135,17 @@ struct MyClickApp: App {
     /// The shared switcher in a developer build, `nil` otherwise. Read by the gated
     /// `injectDevAccountSwitcher` modifier below; the whole surface vanishes from the public build.
     private var devAccountSwitcher: DevAccountSwitcherRef? {
-        #if MYCLICK_DEVELOPER
+        #if MYCLICK_ACCOUNT_SWITCHER
         DevAccountSwitcherRef(accountSwitcher)
         #else
         nil
         #endif
     }
 
-    /// Recompute and write the app-icon badge (#362a). The total is the social owed count (admits +
-    /// approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light Table's unresolved-
-    /// capture count read live from the viewfinder. Local only — NO push (push is v2); this just sets the
-    /// app's own icon badge so a backgrounded app still surfaces what the user owes.
+    /// Recompute and write the app-icon badge (#362a / notification accumulation #1). The total is the social
+    /// action count (admits + approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light
+    /// Table's unresolved-capture count PLUS inbound Stream unseen. Local only — NO push (push is v2); this
+    /// just sets the app's own icon badge so a backgrounded app still surfaces what is waiting.
     ///
     /// We request LOCAL badge authorization (badge only — no alert, no sound) before the first write; if the
     /// user declines, `setBadgeCount` simply has no visible effect, so this stays fail-soft (no crash, no
@@ -873,10 +1153,13 @@ struct MyClickApp: App {
     /// never load-bearing.
     @MainActor
     private func refreshAppIconBadge() async {
-        // Refresh the social counts first so the badge reflects the latest owed total (fail-soft: a failed
+        // Refresh the social counts first so the badge reflects the latest action total (fail-soft: a failed
         // load keeps last-known, per the model's §9 contract).
         await badgeCounts.load()
-        let total = badgeCounts.totalActionable(lightTableCount: viewfinder.onTableCount)
+        let total = badgeCounts.totalActionable(
+            lightTableCount: viewfinder.onTableCount,
+            streamUnseenCount: streamHolder.model.inboundUnseenCount
+        )
 
         let center = UNUserNotificationCenter.current()
         // Badge-only authorization. Requested every time is fine — once granted the OS returns immediately

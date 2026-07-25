@@ -253,6 +253,11 @@ final class ReviewQueue: ObservableObject {
         items[currentIndex].faces[faceIndex].isMatch = true
         items[currentIndex].faces[faceIndex].isHidden = false
         items[currentIndex].faces[faceIndex].name = name
+        // Stamp the ROSTER PERSON ID too (build-1518 lens ledger fix): without it the identified member
+        // persisted as a named match with `personID == nil`, which the publish/distribute path then
+        // fail-closed obscured in every shared copy (ledger reason "id?"). The id is this method's own
+        // parameter — the stable identity per-Click sharing consent is keyed on.
+        items[currentIndex].faces[faceIndex].personID = personID
 
         switch outcome {
         case .taught:

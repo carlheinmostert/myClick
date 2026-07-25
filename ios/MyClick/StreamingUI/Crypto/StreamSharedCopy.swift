@@ -17,9 +17,15 @@ import CoreGraphics
 struct StreamSharedCopy {
 
     let obscurer: ImageObscuring
+    /// The whole-person melt for a SOFTENED (depth-of-field) sealed copy — so the published bytes agree with
+    /// the on-screen lens: a consent-excluded subject under DoF is melted WHOLE-BODY, not face-blurred with a
+    /// visible sharp body (`ObscureRegionPolicy` / `WholePersonObscurer`).
+    let wholePerson: WholePersonObscurer
 
-    init(obscurer: ImageObscuring = SegmentationObscurer()) {
+    init(obscurer: ImageObscuring = SegmentationObscurer(),
+         wholePerson: WholePersonObscurer = WholePersonObscurer()) {
         self.obscurer = obscurer
+        self.wholePerson = wholePerson
     }
 
     /// The set of person ids the shared copy BLURRED for being sharing-off (or unknown) — so the caller can
@@ -39,38 +45,36 @@ struct StreamSharedCopy {
     ///   - faces: the capture's `FaceRecord` set (subject person id + rect + isHidden).
     ///   - distributeByPerson: a FRESH read of per-person distribution consent for the TARGET Click. Missing
     ///     keys are treated as `false` (fail-closed).
+    ///   - style: the STYLE the sharing-off re-blur is rendered in (Obscure Styles v2, spec section 7.3
+    ///     corollary — the re-blur matches the copy's texture, never a foreign fill). Defaults to the
+    ///     factory style for back-compat with any pre-Phase-2 call site.
     /// - Returns: the shared-copy JPEG + the set of person ids it blurred.
-    func build(reviewedJPEG: Data, faces: [FaceRecord], distributeByPerson: [UUID: Bool]) throws -> Result {
-        // Which RECOGNISED subjects (a person id, not yet hidden) must be blurred for this Click? Anyone whose
-        // distribute flag is not an explicit true — sharing-off OR unknown — is blurred (fail-closed). A face
-        // already hidden at review is already blurred in `reviewedJPEG`, so it needn't be re-added (but doing
-        // so would be harmless); we only ADD blur for currently-clear sharing-off subjects.
-        var blurredPersonIDs: Set<UUID> = []
-        var addRects: [CGRect] = []
-        for face in faces {
-            // Key on the REAL server person id, NOT the per-face review `id`: distribute consent is keyed by
-            // `person_id`, so resolving it against the review UUID would never match → every child unknown →
-            // fail-closed over-blur. A face with NO person id is a stranger / unidentified / manual face — it is
-            // already obscured in the reviewed render, so skip it (`continue`).
-            guard let personID = face.personID else { continue }
-            if face.isHidden { continue }                    // already blurred in the reviewed render
-            let cleared = distributeByPerson[personID] == true
-            if !cleared {
-                blurredPersonIDs.insert(personID)
-                addRects.append(face.rect)
-            }
-        }
+    func build(reviewedJPEG: Data, faces: [FaceRecord], distributeByPerson: [UUID: Bool],
+               style: ObscureStyle = .factoryDefault, dofApplied: Bool = false) throws -> Result {
+        // The SAME fail-closed reblur rule the on-screen lens uses (shared with `DestinationRender`), so the
+        // sealed bytes and the lens agree.
+        let (addRects, blurredPersonIDs) = DestinationRender.reblurRects(
+            faces: faces, distributeByPerson: distributeByPerson)
 
         // All subjects sharing-on → the reviewed copy IS the shared copy (the first end-to-end test case).
         guard !addRects.isEmpty else {
             return Result(jpeg: reviewedJPEG, blurredPersonIDs: [])
         }
 
-        // Add the sharing-off blur on top of the reviewed render, using the SAME obscurer the review path
-        // uses. Fail loud if decode/obscure/encode fails (no silent fallback to the un-blurred copy — that
-        // would leak a sharing-off child).
+        // Add the sharing-off blur on top of the reviewed render, in the copy's STYLE at develop quality,
+        // using the SAME obscurer the review path uses. Fail loud if decode/obscure/encode fails (no silent
+        // fallback to the un-blurred copy — that would leak a sharing-off child). The obscure-REGION policy is
+        // context-aware (`ObscureRegionPolicy`): under DoF the sharing-off subject is melted WHOLE-BODY so the
+        // sealed bytes match the softened lens; in a normal sharp render it stays FACE_FOCUSED.
         let render = try ImageCodec.decode(reviewedJPEG)
-        guard let masked = obscurer.obscure(render, blurring: addRects) else {
+        let masked: CGImage?
+        switch ObscureRegionPolicy.resolve(sceneSoftened: dofApplied, meltedStranger: false) {
+        case .wholeBody:
+            masked = wholePerson.obscure(render, faceRects: addRects, style: style, quality: .develop)
+        case .faceFocused:
+            masked = obscurer.obscure(render, blurring: addRects, style: style, quality: .develop)
+        }
+        guard let masked else {
             throw StreamSharedCopyError.obscureFailed
         }
         let jpeg = try ImageCodec.encodeJPEG(masked)

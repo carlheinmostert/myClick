@@ -160,6 +160,13 @@ func permanentPremises(_ clickID: UUID, polygon: GeoJSONPolygon = squarePolygon(
                 polygon: polygon, startAt: nil, endAt: nil)
 }
 
+/// A permanent premises row with a BLANK (whitespace-only) label — a real premises the user drew but
+/// never named. The AN10 companion case: inside this polygon is genuinely HERE, but there is no pin.
+func unnamedPremises(_ clickID: UUID, polygon: GeoJSONPolygon = squarePolygon()) -> PremisesRow {
+    PremisesRow(premisesID: UUID(), clickID: clickID, kind: .permanent, label: "   ",
+                polygon: polygon, startAt: nil, endAt: nil)
+}
+
 /// Tests for `BackendRosterProvider` — the source of the camera's recognition roster, now the
 /// premises-scoped UNION of the photographer's can_capture Clicks (recognition-union spec §3).
 ///
@@ -811,6 +818,83 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.outcome, .noCaptureClick)
     }
 
+    /// A NON-PHOTOGRAPHER still gets hub placements. The premises read used to sit BELOW the
+    /// `.noCaptureClick` early return, so this account's snapshot carried an empty placement list and the
+    /// My Clicks hub had nothing to group on — it rendered every Click as dormant, blaming the location
+    /// even for Clicks with no premises at all. `resolvePlacements` is specified over every ACTIVE
+    /// non-family Click, "NOT just capturable ones"; this is that contract.
+    func test_noCaptureClick_stillCarriesPlacementsForTheHub() async {
+        let unrestricted = UUID(), placed = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(unrestricted, canCapture: false, state: .active),
+                                          clickRow(placed, canCapture: false, state: .active)]),
+            premises: FakePremises([permanentPremises(placed)]),
+            location: FakeLocation(coordinate: nil),   // no fix: nothing armed location for this account
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick, "still fail-closed: nothing to capture under")
+        XCTAssertEqual(snapshot.roster, [], "still fail-closed: no roster without a capture right")
+        XCTAssertEqual(snapshot.clickPlacements.count, 2, "the hub needs a placement for every active Click")
+
+        let byID = Dictionary(uniqueKeysWithValues: snapshot.clickPlacements.map { ($0.clickID, $0) })
+        // Zero premises ⇒ unrestricted ⇒ the hub groups it under Everywhere. This is the row the old code
+        // could only show as "Not at this Click's place" — for a Click that HAS no place.
+        XCTAssertEqual(byID[unrestricted]?.isUnrestricted, true)
+        XCTAssertEqual(byID[unrestricted]?.isHere, true)
+        // A placed Click with no fix is honestly location-unavailable, NOT "you are somewhere else".
+        XCTAssertEqual(byID[placed]?.isUnrestricted, false)
+        XCTAssertEqual(byID[placed]?.reason, .locationUnavailable)
+        XCTAssertEqual(byID[placed]?.premisesLabel, "place", "the row still names where it would light up")
+    }
+
+    /// The same non-photographer, standing inside the Click's premises with a fix available: the hub can
+    /// group the row under its PLACE, not under Unavailable.
+    func test_noCaptureClick_insidePremises_placementIsHereWithItsLabel() async {
+        let placed = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(placed, canCapture: false, state: .active)]),
+            premises: FakePremises([permanentPremises(placed)]),
+            location: FakeLocation(coordinate: GeoCoordinate(longitude: 5, latitude: 5)), // inside the square
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick)
+        XCTAssertEqual(snapshot.clickPlacements.first?.isHere, true)
+        XCTAssertEqual(snapshot.clickPlacements.first?.premisesLabel, "place")
+    }
+
+    /// Location is armed for RECOGNITION only: an account with no capture right anywhere is never prompted
+    /// just to label a hub row. Guards against "fix the grouping" quietly turning into a location prompt.
+    func test_noCaptureClick_doesNotArmLocation() async {
+        let placed = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(placed, canCapture: false, state: .active)]),
+            premises: FakePremises([permanentPremises(placed)]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick)
+        XCTAssertFalse(snapshot.locationNeeded,
+                       "no entitled Click is premises-gated, so location must not be requested")
+    }
+
     /// An applicable Click that decrypts to NOBODY ⇒ `.emptyRoster`.
     func test_outcome_emptyRoster() async {
         let snapshot = await provider(decrypt: .success([:])).currentRoster()
@@ -942,5 +1026,119 @@ final class BackendRosterProviderTests: XCTestCase {
         }
         XCTAssertEqual(snapshot.roster.count, 1)
         XCTAssertEqual(contributing.map(\.clickID), [familyClickID])
+    }
+
+    // MARK: - (5) resolvePlacements geometry vs label (AN10 companion — the unnamed-here placement)
+
+    /// Helper: run `resolvePlacements` over ONE placed Click with the given premises + signals.
+    private func placement(for clickID: UUID,
+                           premises: [PremisesRow],
+                           coordinate: GeoCoordinate?,
+                           muted: Set<UUID> = [],
+                           contributing: Set<UUID> = [],
+                           orphaned: Set<UUID> = []) -> BackendRosterProvider.ClickPlacement {
+        BackendRosterProvider.resolvePlacements(
+            activeNonFamily: [clickRow(clickID)],
+            premisesByClick: [clickID: premises],
+            premisesReadFailed: false,
+            coordinate: coordinate,
+            now: fixedNow,
+            mutedClickIDs: muted,
+            contributingClickIDs: contributing,
+            orphanedClickIDs: orphaned).first!
+    }
+
+    /// A coordinate inside `squarePolygon()` (0,0)-(10,10), and one well outside it.
+    private var insideSquare: GeoCoordinate { GeoCoordinate(longitude: 5, latitude: 5) }
+    private var outsideSquare: GeoCoordinate { GeoCoordinate(longitude: 50, latitude: 50) }
+
+    /// THE AN10 COMPANION. Standing INSIDE a premises the user never named, with recognition LIVE (the
+    /// Click is contributing): the placement must now report `isHere == true`, `reason == .recognisingHere`,
+    /// and a NIL label — the exact shape the merged `HubAvailabilityPolicy.classify` maps to
+    /// `.recognisingHereUnnamed`. Before this fix the blank label made the geo test read "inside nothing",
+    /// so the Click fell to `.outOfPremises` and the state was unreachable in the field.
+    func test_resolvePlacements_insideUnnamedPremises_recognising_isHereRecognisingHereNilLabel() {
+        let click = UUID()
+        let result = placement(for: click, premises: [unnamedPremises(click)],
+                               coordinate: insideSquare, contributing: [click])
+        XCTAssertTrue(result.isHere, "inside the polygon is HERE regardless of the label")
+        XCTAssertEqual(result.reason, .recognisingHere)
+        XCTAssertNil(result.premisesLabel, "an unnamed premises has no pin")
+        // End-to-end: this placement is what the merged policy turns into the AN10 available state.
+        XCTAssertEqual(
+            HubAvailabilityPolicy.classify(placement: result, isMuted: false, isRecognising: true),
+            .recognisingHereUnnamed)
+    }
+
+    /// NAMED premises unchanged: inside a named, recognising premises stays `isHere` + `.recognisingHere`
+    /// with the premises label as the pin (→ `.atPlace`, never the unnamed state).
+    func test_resolvePlacements_insideNamedPremises_recognising_isHereWithLabel_unchanged() {
+        let click = UUID()
+        let result = placement(for: click, premises: [permanentPremises(click)],
+                               coordinate: insideSquare, contributing: [click])
+        XCTAssertTrue(result.isHere)
+        XCTAssertEqual(result.reason, .recognisingHere)
+        XCTAssertEqual(result.premisesLabel, "place")
+        XCTAssertEqual(
+            HubAvailabilityPolicy.classify(placement: result, isMuted: false, isRecognising: true),
+            .atPlace("place"))
+    }
+
+    /// GENUINELY OUT-OF-PREMISES unchanged: a fix that is OUTSIDE the fence is still `.outOfPremises`,
+    /// `isHere == false`. The fix must not turn "somewhere else" into "here".
+    func test_resolvePlacements_outsidePremises_stillOutOfPremises_unchanged() {
+        let click = UUID()
+        let result = placement(for: click, premises: [permanentPremises(click)],
+                               coordinate: outsideSquare, contributing: [click])
+        XCTAssertFalse(result.isHere)
+        XCTAssertEqual(result.reason, .outOfPremises)
+        XCTAssertEqual(result.premisesLabel, "place", "still names WHERE it would light up")
+    }
+
+    /// Outside an UNNAMED premises is still out — the fix does not flip anything when we are not inside.
+    func test_resolvePlacements_outsideUnnamedPremises_stillOutOfPremises() {
+        let click = UUID()
+        let result = placement(for: click, premises: [unnamedPremises(click)],
+                               coordinate: outsideSquare, contributing: [click])
+        XCTAssertFalse(result.isHere)
+        XCTAssertEqual(result.reason, .outOfPremises)
+    }
+
+    /// MUTED unchanged: mute is the user's eye-off choice and wins over the contribution signal — inside
+    /// an unnamed premises while muted resolves to `.mutedHere` (still `isHere`), never the recognising
+    /// state. Guards the fix against surfacing a muted Click as "Recognising here".
+    func test_resolvePlacements_insideUnnamedPremises_muted_isMutedHereNotRecognising() {
+        let click = UUID()
+        let result = placement(for: click, premises: [unnamedPremises(click)],
+                               coordinate: insideSquare, muted: [click], contributing: [click])
+        XCTAssertTrue(result.isHere)
+        XCTAssertEqual(result.reason, .mutedHere)
+    }
+
+    /// NO-ROSTER edge (flagged): inside an unnamed premises but NOT contributing and not muted resolves to
+    /// `.hereNoRoster` (honestly here, nobody opted in) — `isHere == true`, nil label. This is a
+    /// deliberate consequence of "geometry decides isHere": the person really IS inside, so `.outOfPremises`
+    /// would be a lie. The hub copy is unchanged from before ("Not at this Click's place"), so there is no
+    /// user-visible regression; only `.recognisingHere` earns the available AN10 state.
+    func test_resolvePlacements_insideUnnamedPremises_noRoster_isHereNoRosterNilLabel() {
+        let click = UUID()
+        let result = placement(for: click, premises: [unnamedPremises(click)],
+                               coordinate: insideSquare)   // not contributing, not muted
+        XCTAssertTrue(result.isHere)
+        XCTAssertEqual(result.reason, .hereNoRoster)
+        XCTAssertNil(result.premisesLabel)
+        XCTAssertEqual(
+            HubAvailabilityPolicy.classify(placement: result, isMuted: false, isRecognising: false),
+            .unavailable("Not at \(HubAvailabilityPolicy.unnamedPlace)"),
+            "not recognising ⇒ dormant copy unchanged; never the recognising-here state")
+    }
+
+    /// NO FIX unchanged: a placed Click with NO coordinate this pass is `.locationUnavailable`, not-here —
+    /// "we can't check your places right now", never a false out-of-place or a false here.
+    func test_resolvePlacements_noFix_isLocationUnavailable_unchanged() {
+        let click = UUID()
+        let result = placement(for: click, premises: [unnamedPremises(click)], coordinate: nil)
+        XCTAssertFalse(result.isHere)
+        XCTAssertEqual(result.reason, .locationUnavailable)
     }
 }

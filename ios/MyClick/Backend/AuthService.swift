@@ -67,12 +67,23 @@ final class AuthService {
         try await client.auth.session(from: url)
     }
 
-    /// The current session, if the user is signed in; `nil` otherwise.
+    /// The session blob persisted on this device, if any — **may be expired**.
     ///
-    /// Reads the locally-stored (and auto-refreshed) session without a network round
-    /// trip. Returns `nil` rather than throwing when there is no session, so callers
-    /// can branch on "signed in?" without exception-driven control flow.
+    /// Pure Keychain / local-storage read via `AuthClient.currentSession`. Never hits the
+    /// network. Use this for cold-launch gate decisions ("is there a saved login?") and for
+    /// publishing account id / email to the UI. Authenticated RPCs still go through the
+    /// Supabase client, which refreshes an expired access token on demand.
+    ///
+    /// Returns `nil` rather than throwing when there is no stored session, so callers can
+    /// branch on "signed in?" without exception-driven control flow.
     func currentSession() async -> Session? {
+        client.auth.currentSession
+    }
+
+    /// A session guaranteed non-expired — refreshes over the network when the stored access
+    /// token has lapsed. Prefer ``currentSession()`` for gate / identity reads; use this only
+    /// when a caller specifically needs a live JWT outside the normal RPC path.
+    func refreshedSession() async -> Session? {
         try? await client.auth.session
     }
 

@@ -42,6 +42,25 @@ struct PasskeyManagementView: View {
 
     var body: some View {
         Form {
+            // X45 — LAST-PASSKEY guardrail confirms INLINE (no modal popup): the Delete button / swipe on
+            // the only remaining passkey is the ARM; this in-place banner is the deliberate second confirm.
+            if let passkey = pendingLastDelete {
+                Section {
+                    InlineConfirmBanner(
+                        message: "This leaves email magic-link as your only way to sign in.",
+                        confirmTitle: "Remove passkey",
+                        confirmSystemImage: "trash",
+                        cancelTitle: "Keep it",
+                        accessibilityID: "remove-last-passkey",
+                        onConfirm: {
+                            pendingLastDelete = nil
+                            Task { await delete(passkey) }
+                        },
+                        onCancel: { pendingLastDelete = nil })
+                }
+                .cardSurface()
+            }
+
             Section {
                 if isLoading {
                     HStack(spacing: 8) {
@@ -82,13 +101,18 @@ struct PasskeyManagementView: View {
                     Task { await addPasskey() }
                 } label: {
                     HStack {
+                        if isWorking { ProgressView().padding(.trailing, 4) }
                         Text("Add a passkey")
-                        if isWorking {
-                            Spacer()
-                            ProgressView()
-                        }
                     }
+                    .frame(maxWidth: .infinity)
                 }
+                // The screen's ONE primary action, so it gets the full-width house prominent style. NOT a
+                // bare Button: `translucentCardList()` pins the List's `.tint` to `CardSurfacePalette.panel`
+                // so the nav bar reads panel-grey, and a tint-following style renders this label in that same
+                // near-black on the near-black card plate — invisible. `StableProminentButtonStyle` ignores
+                // the tint entirely (opaque blue fill, hard-coded white label), so it stays legible on any
+                // camera backdrop. Its static fill also avoids the per-frame flicker of `.borderedProminent`.
+                .buttonStyle(StableProminentButtonStyle())
                 .disabled(isWorking)
             }
             .cardSurface()
@@ -97,24 +121,8 @@ struct PasskeyManagementView: View {
         .navigationTitle("Passkeys")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        // Last-passkey guardrail (spec §5.5): confirm before removing the only way in by passkey.
-        .confirmationDialog(
-            "Remove your last passkey?",
-            isPresented: Binding(
-                get: { pendingLastDelete != nil },
-                set: { if !$0 { pendingLastDelete = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Remove passkey", role: .destructive) {
-                if let p = pendingLastDelete {
-                    pendingLastDelete = nil
-                    Task { await delete(p) }
-                }
-            }
-            Button("Keep it", role: .cancel) { pendingLastDelete = nil }
-        } message: {
-            Text("This leaves email magic-link as your only way to sign in.")
-        }
+        // X45 — the last-passkey guardrail (spec §5.5) confirms INLINE now (the arm-then-confirm banner at
+        // the top of the list), so there is no modal confirmation dialog here.
     }
 
     // MARK: - rows

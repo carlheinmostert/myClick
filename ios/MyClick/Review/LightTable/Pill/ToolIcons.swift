@@ -9,13 +9,14 @@
 //   - faceMarkers    -> a face boxed by a recognition marker under a fingertip. OFF: the box drops to a faint
 //                       dashed outline. Same face + same fingertip as manual obscure, plus the box — Carl: "same
 //                       icon, same animation, just put the block around the face", and "the hand is the trick".
-//   - keepAll        -> photos pegged to a washing line, swaying gently (the drying line they hang on after a
-//                       bulk keep). A gentle sway loop unless reduce-motion is on.
+//   - keepAll        -> RETIRED glyph (#20) — Keep all bulk action was removed; case kept so `ToolIconKind`
+//                       stays exhaustive. (Was: photos pegged to a washing line, swaying gently — the drying
+//                       line they hung on after a bulk keep.) Do not reintroduce without restoring the action.
 //   - shredAll       -> a photo fed UP through a dotted laser line, emerging as separated strips above it,
 //                       looping. The solid picture is below the laser, the shreds above — exactly Carl's note.
-//   - developAll     -> a print PEGGED to the drying line releases DOWN into the developing tray below it, the
-//                       darkroom-true read of "develop these out to Photos" (the reverse of keep-all's hang).
-//                       The leak boundary made visual: the print LEAVES the on-device line for the tray (Photos).
+//   - developAll     -> RETIRED glyph (#20) — Develop bulk action was removed; case kept so `ToolIconKind`
+//                       stays exhaustive. (Was: a print released DOWN off the drying line into the developing
+//                       tray below it — the leak boundary made visual.) Do not reintroduce without restoring the action.
 //
 // MONOCHROME: everything is drawn in ONE passed-in `tint` (white on a hollow chip, black on a filled/armed
 // chip), never a hue — the app-UI colour rule. The glyphs are sized to a nominal `size` (the tile passes ~28
@@ -38,6 +39,7 @@ struct ToolIconView: View {
     var body: some View {
         Group {
             switch kind {
+            case .faces:         FaceGlyph(tint: tint, size: size)   // L1 Faces (#49) — bare face, no frame
             case .manualObscure: ManualObscureGlyph(on: on, tint: tint, size: size)
             case .faceMarkers:   FaceMarkersGlyph(on: on, tint: tint, size: size)
             case .keepAll:       KeepAllGlyph(tint: tint, size: size, animate: !reduceMotion)
@@ -51,9 +53,9 @@ struct ToolIconView: View {
 
 // MARK: - the shared face (AH19)
 
-/// A small neutral face — head outline, two eyes, a gentle smile — drawn in `tint` and CENTRED in `size`. The
-/// two AH19 toggle glyphs are the SAME face inside two different boxes, so the box is the only thing the eye
-/// has to read. Authored on a 40pt grid (the locked mock-up) and scaled by `u`.
+/// A small neutral face — head outline, two eyes, a gentle smile — drawn in `tint` and CENTRED in `size`.
+/// Authored so the head fills most of `size`; chip-disc fill is set by PillChromeViews (~75%).
+/// Nested callers (blur/markers frames) pass a reduced `size` so the face sits inside their outer ring/box.
 private struct FaceGlyph: View {
     let tint: Color
     let size: CGFloat
@@ -61,18 +63,19 @@ private struct FaceGlyph: View {
     var body: some View {
         let u = size / 40
         let c = size / 2
+        // Head diameter 36/40 of the glyph frame (disc fill is the outer scale in PillChromeViews).
         ZStack {
             Circle()
-                .stroke(tint, lineWidth: 1.7 * u)
-                .frame(width: 13.2 * u, height: 13.2 * u)
-            Circle().fill(tint).frame(width: 2.3 * u, height: 2.3 * u).offset(x: -2.4 * u, y: -1.8 * u)
-            Circle().fill(tint).frame(width: 2.3 * u, height: 2.3 * u).offset(x: 2.4 * u, y: -1.8 * u)
+                .stroke(tint, lineWidth: 2.2 * u)
+                .frame(width: 36 * u, height: 36 * u)
+            Circle().fill(tint).frame(width: 4.2 * u, height: 4.2 * u).offset(x: -6.5 * u, y: -4.8 * u)
+            Circle().fill(tint).frame(width: 4.2 * u, height: 4.2 * u).offset(x: 6.5 * u, y: -4.8 * u)
             Path { p in
-                p.move(to: CGPoint(x: c - 2.4 * u, y: c + 1.4 * u))
-                p.addQuadCurve(to: CGPoint(x: c + 2.4 * u, y: c + 1.4 * u),
-                               control: CGPoint(x: c, y: c + 3.0 * u))
+                p.move(to: CGPoint(x: c - 6.5 * u, y: c + 4.0 * u))
+                p.addQuadCurve(to: CGPoint(x: c + 6.5 * u, y: c + 4.0 * u),
+                               control: CGPoint(x: c, y: c + 8.2 * u))
             }
-            .stroke(tint, style: StrokeStyle(lineWidth: 1.4 * u, lineCap: .round))
+            .stroke(tint, style: StrokeStyle(lineWidth: 2.0 * u, lineCap: .round))
         }
         .frame(width: size, height: size)
     }
@@ -88,10 +91,11 @@ private struct ManualObscureGlyph: View {
     var body: some View {
         let u = size / 40
         ZStack {
+            // Outer dashed ring fills most of the glyph frame (disc fill via PillChromeViews).
             Circle()
-                .stroke(tint, style: StrokeStyle(lineWidth: 2 * u, lineCap: .round, dash: [3 * u, 2.6 * u]))
-                .frame(width: 29 * u, height: 29 * u)
-            FaceGlyph(tint: tint, size: size)
+                .stroke(tint, style: StrokeStyle(lineWidth: 2.2 * u, lineCap: .round, dash: [3.4 * u, 2.8 * u]))
+                .frame(width: 36 * u, height: 36 * u)
+            FaceGlyph(tint: tint, size: size * 0.58)
         }
         .frame(width: size, height: size)
     }
@@ -107,10 +111,11 @@ private struct FaceMarkersGlyph: View {
     var body: some View {
         let u = size / 40
         ZStack {
-            RoundedRectangle(cornerRadius: 5 * u)
-                .stroke(tint, lineWidth: 2 * u)
-                .frame(width: 27 * u, height: 27 * u)
-            FaceGlyph(tint: tint, size: size)
+            // Outer marker box fills most of the glyph frame (disc fill via PillChromeViews).
+            RoundedRectangle(cornerRadius: 6 * u)
+                .stroke(tint, lineWidth: 2.2 * u)
+                .frame(width: 36 * u, height: 36 * u)
+            FaceGlyph(tint: tint, size: size * 0.58)
         }
         .frame(width: size, height: size)
     }

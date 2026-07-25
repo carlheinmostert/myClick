@@ -100,6 +100,16 @@ final class PasskeyService: NSObject {
     /// The relying-party identifier — the forever passkey domain (spec §4). NEVER change it.
     private static let relyingPartyID = "myclick.camera"
 
+    /// The JSON decoder for passkey EDGE-FUNCTION responses.
+    ///
+    /// The Supabase Functions client's default decoder is a plain `JSONDecoder()`
+    /// (`.deferredToDate`, which decodes a `Date` from a NUMBER) — UNLIKE the database /
+    /// PostgREST decoder, which is date-aware. Passkey replies that carry ISO-8601 timestamps
+    /// (`passkey-list`'s `created_at` / `last_used_at`) therefore fail to decode under the
+    /// default, silently emptying the passkey-management list (the "No passkeys yet" bug even
+    /// with a registered key). Reuse the framework's own date-aware decoder so they parse.
+    nonisolated static let functionsDecoder: JSONDecoder = PostgrestClient.Configuration.jsonDecoder
+
     /// Holds the in-flight `ASAuthorizationController` continuation while the OS sheet is up.
     /// Exactly one ceremony runs at a time (the UI disables its controls while working).
     private var activeContinuation: CheckedContinuation<ASAuthorizationCredential, Error>?
@@ -346,7 +356,7 @@ final class PasskeyService: NSObject {
         let options = method == .get
             ? FunctionInvokeOptions(method: .get)
             : FunctionInvokeOptions(method: method, body: body)
-        return try await client.functions.invoke(name, options: options)
+        return try await client.functions.invoke(name, options: options, decoder: Self.functionsDecoder)
     }
 
     // MARK: - base64url helpers

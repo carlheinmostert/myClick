@@ -153,16 +153,21 @@ public struct StreamCapture: Identifiable, Hashable, Sendable {
     public let faceCount: Int
     /// A deterministic seed the mock scene-renderer uses to draw a distinct neutral placeholder.
     public let renderSeed: Int
+    /// Trim this capture's VIDEO to the §11.2.1 distribution cap (first N seconds) before sealing. Set only on
+    /// the "Publish the first 10 seconds" path after the honest publish gate; the full clip is untouched in the
+    /// pocket and in Apple Photos. No effect on stills. Default false — a normal publish is never trimmed.
+    public let trimToDistributionCap: Bool
 
     public init(id: CaptureID = UUID(), contributingClickIDs: [ClickID],
                 coverageByClick: [ClickID: Int], subjectPersonIDsByClick: [ClickID: [PersonID]] = [:],
-                faceCount: Int, renderSeed: Int) {
+                faceCount: Int, renderSeed: Int, trimToDistributionCap: Bool = false) {
         self.id = id
         self.contributingClickIDs = contributingClickIDs
         self.coverageByClick = coverageByClick
         self.subjectPersonIDsByClick = subjectPersonIDsByClick
         self.faceCount = faceCount
         self.renderSeed = renderSeed
+        self.trimToDistributionCap = trimToDistributionCap
     }
 
     public func coverage(in click: ClickID) -> Int { coverageByClick[click] ?? 0 }
@@ -292,6 +297,13 @@ public enum StreamRelayError: Error, Equatable, Sendable {
     /// blob's version, or corrupted/tampered ciphertext. Distinct from `.notLive` (blob gone): the
     /// blob is here, the decrypt failed (PROTOCOL.md §11.3, fail-closed).
     case cannotDecrypt
+    /// The bytes arrived and are well-formed, but they were sealed under a RETIRED world (a pre-reset
+    /// dump whose group key happens to still collide — `StreamEnvelopeCrypto.Error.worldMismatch`, §2.1 /
+    /// §11.2.1). This is NOT a wrong/missing key: the content simply predates this deployment's world and
+    /// can never be viewed here. Kept DISTINCT from `.cannotDecrypt` so the tile can say so honestly
+    /// ("from before a reset — no longer viewable") instead of accusing the user of a key problem. Crypto
+    /// enforcement is unchanged — this is a classification of the SAME fail-closed refusal.
+    case retiredWorld
     /// The Click's current group key could not be obtained (the account holds none, or the version
     /// resolver returned nothing). A system/membership condition, NOT a stale rotation — re-syncing a
     /// key the account doesn't hold won't help, so this is kept distinct from `.staleGroupKeyVersion`.
@@ -299,4 +311,23 @@ public enum StreamRelayError: Error, Equatable, Sendable {
     /// The relay returned an unexpected wire shape (e.g. a single-row RPC came back empty). A protocol
     /// contract break, surfaced loudly rather than as a silent empty result (CLAUDE.md "no silent fallbacks").
     case malformedResponse
+    /// The clip is longer than the §11.2.1 distribution cap allows (the ONE gateable over-cap case — length).
+    /// NOT a failure: the publish path turns this into the honest first-N-seconds gate rather than a red error.
+    /// The full clip is safe in the pocket / Apple Photos; only the distributed copy is length-limited.
+    case videoOverDistributionCap
+}
+
+extension StreamRelayError {
+    /// Classify a thrown DECRYPT failure into the honest relay-facing error, WITHOUT changing any crypto or
+    /// enforcement behaviour — the blob was already refused fail-closed; this only names the refusal.
+    ///
+    /// A blob refused because it was sealed under a retired world (`StreamEnvelopeCrypto.Error.worldMismatch`
+    /// — the pre-reset dump whose group key still collides, §2.1 / §11.2.1) is NOT a wrong/missing key, so it
+    /// maps to `.retiredWorld` and the tile can say "from before a reset — no longer viewable". EVERY other
+    /// decrypt failure (wrong/missing key, corrupted/tampered ciphertext, malformed envelope) stays the
+    /// existing `.cannotDecrypt` surface.
+    static func classifyDecryptFailure(_ error: Error) -> StreamRelayError {
+        if case StreamEnvelopeCrypto.Error.worldMismatch = error { return .retiredWorld }
+        return .cannotDecrypt
+    }
 }

@@ -1,0 +1,146 @@
+schema_version: 1
+id: light-table-editing
+title: Light Table, review and destinations
+wave: 3
+owns:
+- ios/MyClick/Review/**/*.swift
+implemented:
+  since_build: current
+  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish captures.
+  mental_model: Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.
+  why_it_works_this_way: Separating protected working state from destination output preserves undo and limits accidental
+    disclosure.
+  facts:
+  - id: protected-light-table
+    statement: Captured and imported items appear in a persistent Light Table backed by encrypted pocket storage.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionTests.swift
+  - id: provenance-style-current
+    statement: A photo's provenance pill names the obscuring style that is on the photo now. Restyle the photo on
+      the Light Table and the pill says so straight away, rather than keeping the old style's name until the app
+      is opened again.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionStyleTests.swift
+  - id: glazed-band-behind-the-toolbar
+    statement: While the Light Table's floating toolbar is open, the STREAMS band behind it recedes behind a blur.
+      You can still tell the panel is there and see that it is moving; you cannot read it.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/PublishBandRack.swift
+      tests: []
+  - id: undo-and-burn
+    statement: Photo edits can be undone while the item remains on the table; developing or publishing creates a
+      rendered result.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionTests.swift
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
+  - id: apple-photos-destination
+    statement: A reviewed photo can be saved to Apple Photos through the explicit save destination.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/PhotoLibrarySaver.swift
+      tests:
+      - ios/MyClickTests/PhotoLibrarySaverTests.swift
+  - id: recognised-match-score
+    statement: On the Light Table, a recognised face's marker shows the match score (0 to 1) and a plain strength word after the person's name, and tapping it opens a short explanation of what the number means.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableFrame.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableFrameTests.swift
+  - id: filmstrip-live-long-press
+    statement: On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns
+      to the key photo. The strip has no play button or scrubber. Changing which frame is the key photo happens
+      only in the loupe, via Make Key Photo after scrubbing there.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LivePhotoAperturePlayback.swift
+      - ios/MyClick/Review/LightTable/LightTableControlBand.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
+  - id: lens-decision-ledger-off-by-default
+    statement: The lens decision ledger — the on-disk record naming each recognised person and whether they were
+      kept or obscured for a destination — is off unless you switch it on in Settings. With it off nothing is
+      written to disk at all; with it on the file is encrypted at rest and excluded from backup like every other
+      item on the table, and a write it cannot protect goes silent rather than landing unprotected.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/LensDecisionLedger.swift
+      - ios/MyClick/Review/AppSettings.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
+  honest_limits:
+  - Publishing cannot retract copies already delivered to another person's Photos.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - post-shutter-review
+  - where-photos-go
+  - finished-photo-and-originals
+  concepts: []
+  icons: []

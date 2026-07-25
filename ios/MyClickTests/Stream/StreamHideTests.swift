@@ -20,6 +20,11 @@ final class StreamHideTests: XCTestCase {
     private func makeCache() throws -> StreamDisplayCacheStore {
         try StreamDisplayCacheStore(directory: dir, keyProvider: cacheKey)
     }
+    /// PROTOCOL.md §8.22 — hide now lives in the durable user-state store (keyed by the publication), not the
+    /// §8.10 display cache. Relocated (not inverted): the same persistence assertions, against the new store.
+    private func makeUserState() throws -> StreamUserStateStore {
+        try StreamUserStateStore(directory: dir.appendingPathComponent("userstate"), keyProvider: cacheKey)
+    }
 
     private func tinyJPEG() throws -> Data {
         let cs = CGColorSpaceCreateDeviceRGB()
@@ -37,34 +42,29 @@ final class StreamHideTests: XCTestCase {
 
     func test_setHiddenFromStream_persistsInSidecar() throws {
         let id = UUID()
-        let cache = try makeCache()
-        try cache.store(blobID: id, displayJPEG: try tinyJPEG(),
-                        expiresAt: Date().addingTimeInterval(3600), version: 0)
-        try cache.setHiddenFromStream(id, true)
-        XCTAssertTrue(try XCTUnwrap(cache.hiddenFromStream(id)))
-        XCTAssertTrue(cache.hiddenPhotoIDs().contains(id))
+        let userState = try makeUserState()
+        // §8.22 mints on demand — no display-cache store required for the mark to land.
+        try userState.setHiddenFromStream(id, true)
+        XCTAssertTrue(userState.hiddenFromStream(id))
+        XCTAssertTrue(userState.hiddenPhotoIDs().contains(id))
     }
 
     func test_hidePhoto_updatesViewModelAndSidecar() throws {
         let id = UUID()
-        let cache = try makeCache()
-        try cache.store(blobID: id, displayJPEG: try tinyJPEG(),
-                        expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let userState = try makeUserState()
 
-        let vm = StreamViewModel(api: HideTestRelay(), readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: HideTestRelay(), readState: ReadStateStore(), userState: userState)
         vm.hidePhoto(id)
 
         XCTAssertTrue(vm.isPhotoHidden(id))
-        XCTAssertTrue(try XCTUnwrap(cache.hiddenFromStream(id)))
+        XCTAssertTrue(userState.hiddenFromStream(id))
     }
 
     func test_photoTimelineOpacity_dimmedWhenShowingHidden() throws {
         let id = UUID()
-        let cache = try makeCache()
-        try cache.store(blobID: id, displayJPEG: try tinyJPEG(),
-                        expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let userState = try makeUserState()
 
-        let vm = StreamViewModel(api: HideTestRelay(), readState: ReadStateStore(), displayCache: cache)
+        let vm = StreamViewModel(api: HideTestRelay(), readState: ReadStateStore(), userState: userState)
         vm.hidePhoto(id)
         vm.showHiddenPhotos = true
 

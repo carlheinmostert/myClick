@@ -32,6 +32,22 @@ final class ApiClient {
         self.client = client
     }
 
+    // MARK: - Family 0: The world (PROTOCOL.md §2 / §2.1, ADR-0051, migration 0091)
+
+    /// This deployment's `world_id` — the outermost field of every protocol context binding
+    /// (§6.2, §6.2.2, §6.2.3, §6.9) and of the Stream envelope AAD (§11.2 / §11.2.1).
+    ///
+    /// Callers should not use this directly. Go through `WorldResolver`, which resolves it **once**
+    /// and pins it: this value must never be re-read and re-adopted per call, because a client that
+    /// followed a changed answer would be silently migrated into another world by the relay
+    /// (ADR-0051 §3.2 / §5).
+    ///
+    /// The RPC raises rather than returning null on an unbootstrapped deployment, so a transport
+    /// success here always carries a real world.
+    func getWorldID() async throws -> UUID {
+        try await callReturningNoParams("get_world_id")
+    }
+
     // MARK: - Family 1: Account and identity (data-model.md §7.2)
 
     /// Mint (or no-op return) the caller's account plus its `free_personal` licence.
@@ -92,11 +108,26 @@ final class ApiClient {
     /// Idempotent on `id` (migration 0013 — the phone owns the person id): first call creates,
     /// a guardian retry is a no-op, and the returned id always equals the passed `id`, so the
     /// enrolment write is resumable and a retry never mints a duplicate person.
+    ///
+    /// #813 — `firstNameCiphertextBase64` / `surnameCiphertextBase64` (migration 0079) carry the
+    /// STRUCTURED name, each sealed under the SAME content key as the display name. Both default to `nil`,
+    /// so existing call sites are unaffected and the row simply carries no structured name yet. The
+    /// surname is optional by design.
     @discardableResult
-    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool = false, ageBandCiphertextBase64: String? = nil) async throws -> UUID {
+    func createPerson(id: UUID,
+                      displayNameCiphertextBase64: String,
+                      isSelf: Bool = false,
+                      ageBandCiphertextBase64: String? = nil,
+                      firstNameCiphertextBase64: String? = nil,
+                      surnameCiphertextBase64: String? = nil) async throws -> UUID {
         try await callReturning(
             "create_person",
-            params: CreatePersonParams(id: id, displayNameCiphertextBase64: displayNameCiphertextBase64, isSelf: isSelf, ageBandCiphertextBase64: ageBandCiphertextBase64)
+            params: CreatePersonParams(id: id,
+                                       displayNameCiphertextBase64: displayNameCiphertextBase64,
+                                       isSelf: isSelf,
+                                       ageBandCiphertextBase64: ageBandCiphertextBase64,
+                                       firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                       surnameCiphertextBase64: surnameCiphertextBase64)
         )
     }
 
@@ -115,6 +146,13 @@ final class ApiClient {
     /// always equals `id`. Auth-gated server-side (caller must be the person's guardian AND an admin
     /// of the target Click). E2EE/server-blind: name + age + templates are sealed ciphertext, the
     /// content key crosses only as the two wraps. The client computes ALL crypto in memory first.
+    ///
+    /// #813 — this is the FAMILY CAPTURE POINT for the structured name (migration 0079):
+    /// `firstNameCiphertextBase64` / `surnameCiphertextBase64` are sealed under the SAME content key, at
+    /// the SAME instant, as the templates + display name + age band, so the audience is identical. Every
+    /// Click the child later joins INHERITS this one person row and never re-captures. Both default to
+    /// `nil` (the surname is optional); on a server-side RESUME a `nil` is coalesced, never replaced, so a
+    /// biometrics-only re-sync can't wipe a captured surname.
     @discardableResult
     func enrolPerson(
         id: UUID,
@@ -126,7 +164,9 @@ final class ApiClient {
         embeddings: [EnrolEmbedding],
         vaultWrappedContentKeyBase64: String,
         groupWrappedContentKeyBase64: String,
-        modelVersion: String
+        modelVersion: String,
+        firstNameCiphertextBase64: String? = nil,
+        surnameCiphertextBase64: String? = nil
     ) async throws -> UUID {
         try await callReturning(
             "enrol_person",
@@ -140,7 +180,9 @@ final class ApiClient {
                 embeddings: embeddings,
                 vaultWrappedContentKeyBase64: vaultWrappedContentKeyBase64,
                 groupWrappedContentKeyBase64: groupWrappedContentKeyBase64,
-                modelVersion: modelVersion))
+                modelVersion: modelVersion,
+                firstNameCiphertextBase64: firstNameCiphertextBase64,
+                surnameCiphertextBase64: surnameCiphertextBase64))
     }
 
     // MARK: - Family 3: Click and membership (data-model.md §7.4)
@@ -148,9 +190,35 @@ final class ApiClient {
     /// Mint a Click, the creator's admin membership, and the first group-key version.
     /// Returns the Click id. The name arrives as BASE64 CIPHERTEXT (sealed under the Click's group
     /// key client-side, migration 0023); the server stores only ciphertext, never a readable name.
+    ///
+    /// `purposes` is the Click's IMMUTABLE purpose set (migration 0078 / slice 812): written once,
+    /// here, in the same transaction as the Click — there is no mutate path, so this is the ONLY
+    /// moment a Click can ever acquire a purpose. Defaults to EMPTY, which is the norm today (the
+    /// family auto-create declares none, and the purposes screen is a later slice, #817).
     @discardableResult
-    func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
-        try await callReturning("create_click", params: CreateClickParams(nameCiphertextBase64: nameCiphertextBase64, category: category))
+    func createClick(
+        nameCiphertextBase64: String,
+        category: ClickCategory,
+        purposes: [ClickPurpose] = []
+    ) async throws -> UUID {
+        try await callReturning(
+            "create_click",
+            params: CreateClickParams(
+                nameCiphertextBase64: nameCiphertextBase64, category: category, purposes: purposes))
+    }
+
+    /// Read back a Click's IMMUTABLE purpose set (`get_click_purposes`, migration 0078 / slice 812) —
+    /// what the About declaration and the later enforcement gates (#780's remaining slices, #782/#783)
+    /// consume.
+    ///
+    /// Member-gated server-side, and it REFUSES a non-member fail-loud (the RPC raises) rather than
+    /// serving an empty list — so an empty result unambiguously means "this Click declared no
+    /// purposes" (an existing or family Click), never "you aren't entitled to see them". Server-blind:
+    /// the rows are opaque enum tokens; human names resolve on-device.
+    func getClickPurposes(clickID: UUID) async throws -> [ClickPurpose] {
+        let rows: [ClickPurposeRow] = try await callTable(
+            "get_click_purposes", params: FetchClickParams(clickID: clickID))
+        return rows.map(\.purpose)
     }
 
     /// Return an invite token for a Click (admin-gated). `expiry` nil → server default
@@ -170,10 +238,23 @@ final class ApiClient {
 
     /// Set the caller's OWN display name as BASE64 CIPHERTEXT (sealed under the account vault key).
     /// Self-scoped server-side; the server stores only ciphertext. A plaintext name is NEVER sent.
-    func setMyDisplayName(nameCiphertextBase64: String) async throws {
+    ///
+    /// #813 — `firstNameCiphertextBase64` / `surnameCiphertextBase64` (migration 0079) carry the account
+    /// holder's STRUCTURED name, sealed under the SAME vault key. Both default to `nil`, which the RPC's
+    /// partial-update convention reads as "leave unchanged" — so an existing 1-arg caller can never wipe a
+    /// structured name a newer surface captured.
+    ///
+    /// NOTE the audience: the vault key is the SELF/cross-device view, NOT readable by a Click admin. The
+    /// admin-visible member name is `setMemberName` (group-key sealed, migration 0027), which #813 leaves
+    /// as a single blob — restructuring it belongs to the school admin-match slices (#818/#819).
+    func setMyDisplayName(nameCiphertextBase64: String,
+                          firstNameCiphertextBase64: String? = nil,
+                          surnameCiphertextBase64: String? = nil) async throws {
         try await callVoid(
             "set_my_display_name",
-            params: SetMyDisplayNameParams(nameCiphertextBase64: nameCiphertextBase64))
+            params: SetMyDisplayNameParams(nameCiphertextBase64: nameCiphertextBase64,
+                                           firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                           surnameCiphertextBase64: surnameCiphertextBase64))
     }
 
     /// Set the caller's OWN member name in a Click as BASE64 CIPHERTEXT (sealed under the Click group
@@ -263,6 +344,53 @@ final class ApiClient {
         try await callVoid(
             "revoke_capture",
             params: CaptureDecisionParams(clickID: clickID, accountID: accountID))
+    }
+
+    /// The MEMBER withdraws their OWN photographer grant (migration 0083 / ADR-0025 §6). Self-scoped and
+    /// member-gated server-side — deliberately NOT admin-gated: no admin approves it and no admin can
+    /// block it, because a consent its subject cannot withdraw is not a consent (POPIA s.11(2)(b) /
+    /// GDPR Art. 7(3)). Flips `can_capture = false` and resets `capture_request_state = none` (not
+    /// `declined` — the member wasn't turned down, and `none` is what lets `request_capture` work again).
+    /// Idempotent no-op when the caller isn't currently a photographer. Notifies nobody. Does NOT remove
+    /// the member from the Click, and triggers NO group-key rotation (they stay a member and keep the key).
+    ///
+    /// Reuses `RequestCaptureParams` — the wire shape is identical (`p_click_id` alone), because both are
+    /// self-scoped: the subject is `auth.uid()` server-side, never a parameter.
+    func relinquishCapture(clickID: UUID) async throws {
+        try await callVoid("relinquish_capture", params: RequestCaptureParams(clickID: clickID))
+    }
+
+    /// The MEMBER withdraws their OWN outstanding photographer request, before any admin has acted
+    /// (migration 0084 / ADR-0025 §6.5). Self-scoped and member-gated server-side — deliberately NOT
+    /// admin-gated, for the same reason as `relinquishCapture`: no admin approves it and no admin can
+    /// block it. Resets `capture_request_state = none` (not `declined` — `declined` is an ADMIN's
+    /// decision, and stamping it here would attribute the act to an admin who never made one).
+    ///
+    /// Leaves `can_capture` UNTOUCHED, unlike `relinquishCapture`. A membership can hold a genuine grant
+    /// AND an outstanding request at once — `request_capture` does not require `can_capture = false` — so
+    /// clearing it here would silently strip a grandfathered photographer's real grant. Giving up a grant
+    /// in force is `relinquishCapture`'s act, not this one.
+    ///
+    /// Idempotent no-op when there's no outstanding request. Notifies nobody: nothing is dispatched about
+    /// a request while it waits, and the admin's queue is a live read, so it simply stops appearing.
+    ///
+    /// Reuses `RequestCaptureParams` — the wire shape is identical (`p_click_id` alone), because both are
+    /// self-scoped: the subject is `auth.uid()` server-side, never a parameter.
+    func cancelCaptureRequest(clickID: UUID) async throws {
+        try await callVoid("cancel_capture_request", params: RequestCaptureParams(clickID: clickID))
+    }
+
+    /// An ADMIN grants the photographer role to their OWN membership in ONE atomic call (migration 0083 /
+    /// ADR-0025 §6). Admin-gated server-side and it RAISES for a non-admin — a client bug must fail loud,
+    /// not no-op silently. Deliberately not `requestCapture` + `approveCapture` back to back: that is two
+    /// round-trips and not atomic, and a failure between them strands the admin in `requested`, where they
+    /// would see THEMSELVES in their own "Wants to be a photographer" queue.
+    ///
+    /// Stamps `capture_request_state = self_granted`, never `approved`, so an audit trail can tell an
+    /// admin granting themselves from a member who asked and an admin who said yes. Self-scoped — it
+    /// cannot reach another account; granting to someone else still needs their request + `approveCapture`.
+    func selfGrantCapture(clickID: UUID) async throws {
+        try await callVoid("self_grant_capture", params: RequestCaptureParams(clickID: clickID))
     }
 
     /// List the members with an OUTSTANDING photographer request for the admin's approve/decline queue.
@@ -441,13 +569,28 @@ final class ApiClient {
 
     // MARK: - Family 2 remainder: person + guardianship lifecycle (data-model.md §7.3)
 
-    /// Edit a person's display name and/or age band, both as BASE64 CIPHERTEXT (sealed under the
-    /// person's content key, migrations 0020 + 0025). Guardian-gated. `nil` args leave the
-    /// corresponding field unchanged; a plaintext name or age band is NEVER sent.
-    func updatePerson(personID: UUID, displayNameCiphertextBase64: String? = nil, ageBandCiphertextBase64: String? = nil) async throws {
+    /// Edit a person's display name and/or age band and/or (#813) STRUCTURED first name + surname, all as
+    /// BASE64 CIPHERTEXT (sealed under the person's content key, migrations 0020 + 0025 + 0079).
+    /// Guardian-gated. `nil` args leave the corresponding field unchanged; a plaintext name or age band is
+    /// NEVER sent.
+    ///
+    /// #813 — this is the PROPAGATION seam. A guardian filling or correcting a surname on the FAMILY record
+    /// calls this; because there is exactly ONE person row and every inheriting Click reads THAT row, the
+    /// edit is immediately what every school / peer Click reads. Nothing fans out; nothing can drift. It is
+    /// also the structured-name BACKFILL write — the client seals first + surname from its LOCAL roster (the
+    /// server never ships a plaintext name down) and writes them here.
+    func updatePerson(personID: UUID,
+                      displayNameCiphertextBase64: String? = nil,
+                      ageBandCiphertextBase64: String? = nil,
+                      firstNameCiphertextBase64: String? = nil,
+                      surnameCiphertextBase64: String? = nil) async throws {
         try await callVoid(
             "update_person",
-            params: UpdatePersonParams(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBandCiphertextBase64: ageBandCiphertextBase64)
+            params: UpdatePersonParams(personID: personID,
+                                       displayNameCiphertextBase64: displayNameCiphertextBase64,
+                                       ageBandCiphertextBase64: ageBandCiphertextBase64,
+                                       firstNameCiphertextBase64: firstNameCiphertextBase64,
+                                       surnameCiphertextBase64: surnameCiphertextBase64)
         )
     }
 
@@ -1125,6 +1268,13 @@ extension RpcError: LocalizedError {
     }
 }
 
+// MARK: - WorldApi seam (PROTOCOL.md §2 / §2.1, ADR-0051)
+
+/// `ApiClient` already implements `getWorldID`, so this conformance adds nothing to its behaviour —
+/// it exists so `WorldResolver` can be unit-tested against a fake. The protocol itself is declared
+/// beside the resolver in `Crypto/World.swift`.
+extension ApiClient: WorldApi {}
+
 // MARK: - ClicksReadApi seam (Plan 2)
 
 /// The narrow read surface `ClicksListModel` depends on — exactly the one family-3 read it
@@ -1221,3 +1371,142 @@ protocol MembershipAdminApi: Sendable {
 }
 
 extension ApiClient: MembershipAdminApi {}
+
+// ============================================================================================
+// MARK: - Biometric identity verification (slice 797-1 / issue #814, migration 0080, ADR-0045)
+// ============================================================================================
+//
+// LOCALIZED BLOCK. Appended as one contiguous unit at the file tail so the parallel Wave-1
+// slices that also edit this file conflict at most on the tail, never inside each other's methods.
+// It is an extension in THIS file so it can reach `ApiClient`'s private RPC helpers.
+//
+// THE WHOLE SURFACE IS A RECEIPT DESK. Nothing here uploads a face, a sample, or an embedding —
+// the comparison already happened on the admin's device against E2EE embeddings the server
+// cannot decrypt, and the sample was zeroed the moment the decision was taken. These three RPCs
+// only file and read back the metadata (ADR-0045).
+
+extension ApiClient {
+
+    /// File the METADATA-ONLY receipt of an on-device biometric identity verification.
+    ///
+    /// Call this AFTER `BiometricVerifier` has already decided — the server records a fact, it
+    /// does not decide one (it holds no key and could not re-derive the comparison). Only the
+    /// verdict and a COARSE confidence bucket cross; the raw cosine stays on the device.
+    ///
+    /// Server-gated: the caller must be an admin of `clickID` AND `personID` must be on that
+    /// Click's approved recognition roster. Keyed to `personID` — the biometric identity — so
+    /// the resulting status is global: one vouch counts in every Click that person appears in.
+    ///
+    /// Idempotent on the client-supplied `verificationID`, so a retry after a transport failure
+    /// returns the same id instead of minting a second vouch.
+    @discardableResult
+    func recordBiometricVerification(
+        verificationID: UUID,
+        personID: UUID,
+        clickID: UUID,
+        decision: BiometricVerificationDecision,
+        confidenceBucket: BiometricConfidenceBucket
+    ) async throws -> UUID {
+        try await callReturning(
+            "record_biometric_verification",
+            params: RecordBiometricVerificationParams(
+                verificationID: verificationID,
+                personID: personID,
+                clickID: clickID,
+                decision: decision,
+                confidenceBucket: confidenceBucket))
+    }
+
+    /// The GLOBAL verified tick for one biometric — the badge on a roster row.
+    ///
+    /// Readable by the person's guardian or any active member of a Click they are opted into.
+    /// Carries NO validator identity by design (the tick is global; the "who vouched" detail is
+    /// admin-only — see `listBiometricVerifications`). `nil` should not occur (the RPC always
+    /// returns exactly one row), so a `nil` here means an unexpected empty result rather than
+    /// "not verified" — callers must treat it as unknown and fail closed, never as a green.
+    func biometricVerificationStatus(personID: UUID) async throws -> BiometricVerificationStatusRow? {
+        let rows: [BiometricVerificationStatusRow] = try await callTable(
+            "get_biometric_verification_status",
+            params: BiometricVerificationStatusParams(personID: personID))
+        return rows.first
+    }
+
+    /// Every vouch on one biometric WITH the validator identity — for admins and the controller
+    /// evidence view (#782). Admin-gated on `clickID`, which is the caller's ENTITLEMENT rather
+    /// than a filter: the rows returned span every Click the person is in, which is what makes
+    /// delegated validation visible ("her 7B teacher vouched, and it counts school-wide").
+    /// Validator names resolve client-side from E2EE ciphertext; the server holds no readable name.
+    func listBiometricVerifications(personID: UUID, clickID: UUID) async throws -> [BiometricVerificationRow] {
+        try await callTable(
+            "list_biometric_verifications",
+            params: ListBiometricVerificationsParams(personID: personID, clickID: clickID))
+    }
+}
+
+/// The narrow surface the biometric-verification flow depends on — exactly the three migration-0080
+/// RPCs — so `BiometricVerificationService` is unit-testable with a fake instead of a live
+/// `SupabaseClient` (mirrors `ClicksReadApi` / `InvitesApi` / `MembershipAdminApi`). `ApiClient`
+/// already implements all three, so the conformance adds nothing to its behaviour.
+protocol BiometricVerificationApi: Sendable {
+    @discardableResult
+    func recordBiometricVerification(
+        verificationID: UUID,
+        personID: UUID,
+        clickID: UUID,
+        decision: BiometricVerificationDecision,
+        confidenceBucket: BiometricConfidenceBucket
+    ) async throws -> UUID
+    func biometricVerificationStatus(personID: UUID) async throws -> BiometricVerificationStatusRow?
+    func listBiometricVerifications(personID: UUID, clickID: UUID) async throws -> [BiometricVerificationRow]
+}
+
+extension ApiClient: BiometricVerificationApi {}
+// ===========================================================================
+// MARK: - BEGIN Wave-1 #818 — school-admin verified-email read (guardian binding)
+//
+// Localized block (sibling slices #812/#813/#814 edit this same file — keep additions inside these
+// fences). Wraps `get_click_member_verified_emails` (migration 0081 / ADR-0046 / #818,
+// guardian-binding spec §5.2). The badge / match UI is slice #819 — this is the client call + types
+// only; nothing here renders anything.
+//
+// HELD FOR FOUNDER SIGN-OFF, and the security-review focus for staging -> main. This is the ONE RPC
+// in the whole surface that returns a plaintext account email: the named, disclosed exception to
+// "myClick stores no contact PII" (ADR-0046, precedent ADR-0040). The server refuses unless the
+// caller is an ADMIN of a SCHOOL Click, and it persists nothing. The client must hold the same line:
+// show it for the admin's match, then let it go. Do NOT cache it, write it to the local store, put it
+// in a log line, or send it anywhere.
+// ===========================================================================
+
+/// The narrow read surface the school-admin guardian-match view depends on — exactly the one
+/// admin-gated read (migration 0081) that returns each member's verified account email plus the
+/// children they guard — so the match model (#819) is unit-testable with a fake instead of a live
+/// `SupabaseClient` (mirrors `ClicksReadApi` / `MembershipAdminApi`). `ApiClient` implements the
+/// method, so the conformance adds nothing to its behaviour.
+protocol SchoolAdminEmailReadApi: Sendable {
+    func getClickMemberVerifiedEmails(clickID: UUID) async throws -> [MemberVerifiedEmailRow]
+}
+
+extension ApiClient {
+    /// Read each ACTIVE member's VERIFIED account email for a SCHOOL Click, with the children they
+    /// guard in it — myClick's half of the guardian binding (spec §5.2). The school matches these
+    /// emails against its own enrolment records on its own side; no roster ever enters myClick and
+    /// myClick sends nothing.
+    ///
+    /// **Hard-gated server-side, and it RAISES rather than returning an empty list** (unlike the
+    /// member/roster reads, which fail soft): the caller must be an ADMIN of the Click, and the Click
+    /// must be a SCHOOL Click — a non-member, a non-admin member, and an admin of a peer *or* family
+    /// Click are all refused, surfacing as an `RpcError`. A refusal is a real error worth showing, not
+    /// an empty state to render.
+    ///
+    /// `verifiedEmail` is `nil` for a member whose email is unconfirmed: the server returns verified
+    /// addresses only and excludes unverified ones. Every name on the rows is E2EE ciphertext,
+    /// decrypted on-device with the held group key. A table-returning RPC.
+    func getClickMemberVerifiedEmails(clickID: UUID) async throws -> [MemberVerifiedEmailRow] {
+        try await callTable("get_click_member_verified_emails", params: FetchClickParams(clickID: clickID))
+    }
+}
+
+extension ApiClient: SchoolAdminEmailReadApi {}
+
+// MARK: - END Wave-1 #818
+// ===========================================================================

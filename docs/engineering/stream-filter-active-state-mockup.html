@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — Stream filter / Clicks active state (X20)</title>
+  <style>
+    :root {
+      --bg: #070809;
+      --panel: #0c0d0e;
+      --panel2: #14171b;
+      --border: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --ink: #f3f3f1;
+      --ink-dim: #b9bcc0;
+      --ink-faint: #74787e;
+      --accent: #6b9bd1;
+      --pill-bg: rgba(0, 0, 0, 0.86);
+      --pill-stroke: rgba(255, 255, 255, 0.12);
+      --chip-hollow: rgba(255, 255, 255, 0.10);
+      --chip-ring: rgba(255, 255, 255, 0.40);
+      --caption: rgba(255, 255, 255, 0.92);
+      --status: rgba(255, 255, 255, 0.55);
+      --spine-w: 46px;
+      --phone-w: 320px;
+      --phone-h: 580px;
+      --safe-top: 44px;
+      --gutter: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f1114;
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    header h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--ink-dim); font-size: 13px; max-width: 820px; }
+    .callout {
+      margin: 16px 20px 0;
+      padding: 12px 14px;
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--ink-dim);
+      max-width: 820px;
+    }
+    .callout strong { color: var(--ink); }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .toolbar button {
+      background: var(--panel2);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-dim);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .toolbar button:hover { border-color: var(--accent); color: var(--ink); }
+    .toolbar button.active {
+      border-color: var(--accent);
+      background: #1a2433;
+      color: var(--ink);
+    }
+    main { padding: 24px 20px 60px; max-width: 920px; margin: 0 auto; }
+    .variant-panel { display: none; }
+    .variant-panel.active { display: block; }
+    .variant-head { margin-bottom: 20px; }
+    .variant-head h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+    .variant-head p { margin: 0; font-size: 13px; color: var(--ink-dim); max-width: 760px; }
+    .compare-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+    }
+    @media (max-width: 720px) {
+      .compare-row { grid-template-columns: 1fr; }
+    }
+    .state-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-faint);
+      margin-bottom: 10px;
+    }
+    .state-note {
+      font-size: 12px;
+      color: var(--ink-faint);
+      margin-top: 10px;
+      line-height: 1.4;
+      max-width: var(--phone-w);
+    }
+    .phone {
+      width: var(--phone-w);
+      height: var(--phone-h);
+      background: var(--bg);
+      border-radius: 28px;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .phone::before {
+      content: "";
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 88px;
+      height: 24px;
+      background: #000;
+      border-radius: 14px;
+      z-index: 20;
+    }
+    .status-bar {
+      height: var(--safe-top);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-dim);
+      position: relative;
+      z-index: 5;
+    }
+    .spine {
+      position: absolute;
+      top: var(--safe-top);
+      bottom: 0;
+      left: 0;
+      width: var(--spine-w);
+      background: rgba(255, 255, 255, 0.03);
+      border-right: 1px solid var(--border);
+      z-index: 4;
+    }
+    .feed {
+      position: absolute;
+      top: var(--safe-top);
+      left: var(--spine-w);
+      right: 0;
+      bottom: 100px;
+      padding: var(--gutter);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      align-content: start;
+    }
+    .feed.empty {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      grid-template-columns: 1fr;
+    }
+    .thumb {
+      aspect-ratio: 1;
+      border-radius: 4px;
+      background: linear-gradient(135deg, #2a3340, #1a2230);
+      border: 1px solid var(--border);
+    }
+    .empty-banner {
+      text-align: center;
+      padding: 20px 16px;
+      max-width: 220px;
+    }
+    .empty-banner h3 {
+      margin: 0 0 8px;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .empty-banner p {
+      margin: 0 0 14px;
+      font-size: 12px;
+      color: var(--ink-dim);
+      line-height: 1.4;
+    }
+    .empty-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .empty-actions button {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 10px 14px;
+      border-radius: 10px;
+      cursor: default;
+      border: 1px solid var(--border-strong);
+    }
+    .empty-actions .primary {
+      background: #fff;
+      color: #111;
+      border-color: transparent;
+    }
+    .empty-actions .secondary {
+      background: var(--chip-hollow);
+      color: var(--caption);
+    }
+    .pill-wrap {
+      position: absolute;
+      bottom: 14px;
+      left: calc(var(--spine-w) + 8px);
+      right: 8px;
+      display: flex;
+      justify-content: center;
+      z-index: 10;
+    }
+    .pill {
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-stroke);
+      border-radius: 28px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+    .pill.capsule {
+      padding: 8px 14px;
+      border-radius: 999px;
+    }
+    .pill-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-row + .pill-row {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .l1-chip {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 44px;
+      position: relative;
+    }
+    .l1-chip .glyph {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .l1-chip .glyph img {
+      width: 20px;
+      height: 20px;
+      filter: brightness(0) invert(1);
+      opacity: 0.95;
+    }
+    .l1-chip.open .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.open .glyph img { filter: none; opacity: 1; }
+    .l1-chip.constrained .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l1-chip.constrained .glyph img { filter: none; opacity: 1; }
+    .l1-chip .badge {
+      position: absolute;
+      top: -2px;
+      right: 0;
+      min-width: 14px;
+      height: 14px;
+      padding: 0 4px;
+      border-radius: 7px;
+      background: #fff;
+      color: #000;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 14px;
+      text-align: center;
+    }
+    .capsule-label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--caption);
+    }
+    .capsule-label .chev {
+      opacity: 0.55;
+      font-size: 10px;
+    }
+    .capsule-label .filtered-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 0 0 2px rgba(255,255,255,0.25);
+    }
+    .capsule-label .filtered-tag {
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(255,255,255,0.12);
+      color: var(--ink-dim);
+    }
+    .l2-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 80px;
+      gap: 6px;
+    }
+    .l2-tile .glyph {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+    }
+    .l2-tile .glyph img {
+      width: 22px;
+      height: 22px;
+      filter: brightness(0) invert(1);
+    }
+    .l2-tile.on .glyph {
+      background: #fff;
+      border-color: transparent;
+    }
+    .l2-tile.on .glyph img { filter: none; }
+    .l2-tile .caption {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--caption);
+      text-align: center;
+    }
+    .l2-tile .status { font-size: 10px; color: var(--status); }
+    .click-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 10px;
+      height: 42px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--chip-hollow);
+      border: 1px solid var(--chip-ring);
+      color: var(--caption);
+    }
+    .click-pill.on {
+      background: #fff;
+      color: #111;
+      border-color: transparent;
+    }
+    .click-pill.off { opacity: 0.45; text-decoration: line-through; }
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin: 14px 20px 0;
+      font-size: 12px;
+      color: var(--ink-dim);
+    }
+    .legend-row span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 1px solid var(--chip-ring);
+      background: var(--chip-hollow);
+    }
+    .dot.on { background: #fff; border-color: transparent; }
+    .mono-badge {
+      display: inline-block;
+      min-width: 14px;
+      height: 14px;
+      padding: 0 4px;
+      border-radius: 7px;
+      background: #fff;
+      color: #000;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 14px;
+      text-align: center;
+      margin-left: 4px;
+    }
+    footer {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-faint);
+    }
+    footer code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Stream — Filters + Clicks active constraint state</h1>
+    <p class="meta">X20 design mock. When L2 is collapsed, parent L1 chips must show the feed is constrained. Filled white disc + mono count badge — never red CountBadge (owed actions only).</p>
+    <div class="toolbar" role="tablist" aria-label="Variants">
+      <button type="button" role="tab" data-variant="parents" class="active" aria-selected="true">A · L1 parent badges</button>
+      <button type="button" role="tab" data-variant="both" aria-selected="false">B · Both constrained</button>
+      <button type="button" role="tab" data-variant="capsule" aria-selected="false">C · Tools capsule cue</button>
+      <button type="button" role="tab" data-variant="empty" aria-selected="false">D · Empty feed banner</button>
+    </div>
+  </header>
+
+  <div class="callout">
+    <strong>Recommended design</strong> — Constraint language: (1) filled parent disc when constrained but L2 closed; mono badge = active filter count (Filters) or excluded Click count (Clicks). (2) Collapsed Tools capsule shows filtered dot or short label. (3) Honest empty state with Show everything + Change filters.
+  </div>
+
+  <div class="legend-row">
+    <span><i class="dot"></i> Neutral — all filters off, all Clicks on</span>
+    <span><i class="dot on"></i> Constrained — filled disc + <span class="mono-badge">n</span> mono badge</span>
+    <span>Branch-open white disc is separate (L2 expanded)</span>
+  </div>
+
+  <main>
+    <!-- A: Parent badges -->
+    <section class="variant-panel active" id="panel-parents" data-variant="parents">
+      <div class="variant-head">
+        <h2>A — L1 parent badges (L2 collapsed)</h2>
+        <p>Filters: Heart + Unseen active → badge <strong>2</strong>. Clicks: 2 of 5 excluded → badge <strong>2</strong> (or status "3 of 5" in VoiceOver).</p>
+      </div>
+      <div class="compare-row">
+        <div>
+          <div class="state-label">Filters constrained (2 active)</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed">
+              <div class="thumb"></div><div class="thumb"></div>
+              <div class="thumb"></div><div class="thumb"></div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill">
+                <div class="pill-row">
+                  <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/arrow_up_arrow_down.png" alt=""></div></div>
+                  <div class="l1-chip constrained"><div class="glyph"><img src="floating-toolbar-icons/line_3_horizontal_decrease_circle.png" alt=""></div><span class="badge">2</span></div>
+                  <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/person_line_dotted_person.png" alt=""></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">Filters parent: filled disc + badge 2 (Heart + Unseen). L2 collapsed — user still sees feed is filtered.</p>
+        </div>
+        <div>
+          <div class="state-label">Clicks constrained (3 of 5)</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed">
+              <div class="thumb"></div><div class="thumb"></div>
+              <div class="thumb"></div><div class="thumb"></div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill">
+                <div class="pill-row">
+                  <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/line_3_horizontal_decrease_circle.png" alt=""></div></div>
+                  <div class="l1-chip constrained"><div class="glyph"><img src="floating-toolbar-icons/person_line_dotted_person.png" alt=""></div><span class="badge">2</span></div>
+                  <div class="l1-chip"><div class="glyph"><img src="floating-toolbar-icons/ellipsis.png" alt=""></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">Clicks parent: badge = excluded count (2 hidden → showing 3 of 5). VoiceOver: "Clicks, showing 3 of 5".</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- B: Both constrained + L2 open -->
+    <section class="variant-panel" id="panel-both" data-variant="both">
+      <div class="variant-head">
+        <h2>B — Both constrained simultaneously (L2 open)</h2>
+        <p>Filters L2 expanded: Heart On, Unseen On. Clicks L2: 3 of 5 selected. Each parent badges independently when collapsed; when one branch open, others show constraint cue if collapsed.</p>
+      </div>
+      <div class="compare-row">
+        <div>
+          <div class="state-label">Filters L2 open · Clicks constrained</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed">
+              <div class="thumb"></div><div class="thumb"></div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill">
+                <div class="pill-row">
+                  <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/line_3_horizontal_decrease_circle.png" alt=""></div></div>
+                  <div class="l1-chip constrained"><div class="glyph"><img src="floating-toolbar-icons/person_line_dotted_person.png" alt=""></div><span class="badge">2</span></div>
+                </div>
+                <div class="pill-row">
+                  <div class="l2-tile on">
+                    <div class="glyph"><img src="floating-toolbar-icons/heart_fill.png" alt=""></div>
+                    <span class="caption">Heart</span><span class="status">On</span>
+                  </div>
+                  <div class="l2-tile on">
+                    <div class="glyph"><img src="floating-toolbar-icons/circle_dotted.png" alt=""></div>
+                    <span class="caption">Unseen</span><span class="status">On</span>
+                  </div>
+                  <div class="l2-tile">
+                    <div class="glyph"><img src="floating-toolbar-icons/eye_slash.png" alt=""></div>
+                    <span class="caption">Show hidden</span><span class="status">Off</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">Filters branch-open (white disc) ≠ constraint badge. Clicks still shows constrained parent while its L2 is closed.</p>
+        </div>
+        <div>
+          <div class="state-label">Clicks L2 open · Filters constrained</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed">
+              <div class="thumb"></div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill">
+                <div class="pill-row">
+                  <div class="l1-chip constrained"><div class="glyph"><img src="floating-toolbar-icons/line_3_horizontal_decrease_circle.png" alt=""></div><span class="badge">2</span></div>
+                  <div class="l1-chip open"><div class="glyph"><img src="floating-toolbar-icons/person_line_dotted_person.png" alt=""></div></div>
+                </div>
+                <div class="pill-row">
+                  <span class="click-pill on">Family</span>
+                  <span class="click-pill on">3B</span>
+                  <span class="click-pill on">Greenfield</span>
+                  <span class="click-pill off">Marketing</span>
+                  <span class="click-pill off">Staff</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">Clicks L2: pill toggles. 2 excluded → parent badge 2 when L2 collapses. Narrow feed = combined constraints.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- C: Tools capsule -->
+    <section class="variant-panel" id="panel-capsule" data-variant="capsule">
+      <div class="variant-head">
+        <h2>C — Collapsed Tools capsule with filtered cue</h2>
+        <p>Whole toolbar collapsed while filters and/or Clicks constraints active. Capsule shows TOOLS + chevron + subtle filtered indicator.</p>
+      </div>
+      <div class="compare-row">
+        <div>
+          <div class="state-label">Filtered dot cue</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed">
+              <div class="thumb"></div><div class="thumb"></div>
+              <div class="thumb"></div><div class="thumb"></div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill capsule">
+                <div class="capsule-label">
+                  <span class="filtered-dot" aria-hidden="true"></span>
+                  Tools <span class="chev">›</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">White dot beside TOOLS when any constraint live. Expand restores individual parent badges.</p>
+        </div>
+        <div>
+          <div class="state-label">Filtered label cue (alt)</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed">
+              <div class="thumb"></div><div class="thumb"></div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill capsule">
+                <div class="capsule-label">
+                  Tools <span class="filtered-tag">Filtered</span> <span class="chev">›</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">Short "Filtered" tag alternative if dot alone is too subtle. Pick one in implementation — not both.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- D: Empty feed -->
+    <section class="variant-panel" id="panel-empty" data-variant="empty">
+      <div class="variant-head">
+        <h2>D — Empty feed honest explanation</h2>
+        <p>When constraints hide all visible photos. Centered copy names the constraint; primary Show everything resets filters + all Clicks; secondary Change filters opens Filters L2.</p>
+      </div>
+      <div class="compare-row">
+        <div>
+          <div class="state-label">Filter-only empty (Unseen)</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed empty">
+              <div class="empty-banner">
+                <h3>Nothing unseen</h3>
+                <p>You've seen every photo matching your Clicks. Unseen filter is hiding the rest.</p>
+                <div class="empty-actions">
+                  <button type="button" class="primary">Show everything</button>
+                  <button type="button" class="secondary">Change filters</button>
+                </div>
+              </div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill">
+                <div class="pill-row">
+                  <div class="l1-chip constrained"><div class="glyph"><img src="floating-toolbar-icons/line_3_horizontal_decrease_circle.png" alt=""></div><span class="badge">1</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">Heart-only empty keeps existing "No hearts yet" copy. Unseen/Click-exclusion gets this tier.</p>
+        </div>
+        <div>
+          <div class="state-label">Combined constraints empty</div>
+          <div class="phone">
+            <div class="status-bar">Stream</div>
+            <div class="spine"></div>
+            <div class="feed empty">
+              <div class="empty-banner">
+                <h3>No photos match</h3>
+                <p>2 filters and 2 hidden Clicks are narrowing your feed. Nothing to show right now.</p>
+                <div class="empty-actions">
+                  <button type="button" class="primary">Show everything</button>
+                  <button type="button" class="secondary">Change filters</button>
+                </div>
+              </div>
+            </div>
+            <div class="pill-wrap">
+              <div class="pill capsule">
+                <div class="capsule-label">
+                  <span class="filtered-dot"></span>
+                  Tools <span class="chev">›</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="state-note">Show everything clears both Filters and Clicks constraints. Combined empty mentions both causes.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Mock only — not production. Source: <code>docs/engineering/stream-filter-active-state-mockup.html</code> · Stack item X20 · floating-toolbar-model #60 Filters / #39 Clicks
+  </footer>
+
+  <script>
+    const tabs = document.querySelectorAll('.toolbar button[role="tab"]');
+    const panels = document.querySelectorAll('.variant-panel');
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        const id = tab.dataset.variant;
+        tabs.forEach(t => {
+          t.classList.toggle('active', t === tab);
+          t.setAttribute('aria-selected', t === tab ? 'true' : 'false');
+        });
+        panels.forEach(p => p.classList.toggle('active', p.dataset.variant === id));
+      });
+    });
+  </script>
+</body>
+</html>

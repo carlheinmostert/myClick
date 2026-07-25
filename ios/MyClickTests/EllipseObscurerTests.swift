@@ -46,17 +46,53 @@ final class EllipseObscurerTests: XCTestCase {
         return px
     }
 
-    /// Obscuring a centred face box must change the pixel at the box centre — the blur is applied
-    /// and visible. A seam image is used so the change is a colour mix, not just a numerical nudge.
+    /// High-frequency stripes (4 px), so ANY obscuring fill visibly rewrites the box interior:
+    /// block-sampling styles (the mosaic app default) rewrite half the stripe pixels per block, and
+    /// blur-based fills average the stripes. A flat or seam fixture would let a block-sampling fill
+    /// return byte-identical pixels while still being correct (Obscure Styles v2 retired the Gaussian).
+    private func stripes(_ side: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for x in stride(from: 0, to: side, by: 4) {
+            let red = (x / 4) % 2 == 0
+            ctx.setFillColor(CGColor(red: red ? 1 : 0, green: red ? 0 : 1, blue: 0, alpha: 1))
+            ctx.fill(CGRect(x: x, y: 0, width: 4, height: side))
+        }
+        return ctx.makeImage()!
+    }
+
+    /// Fraction of pixels inside `rect` (top-left origin) whose RGB changed between the two images.
+    private func changedFraction(_ out: CGImage, _ original: CGImage, in rect: CGRect) -> Double {
+        func bytes(_ img: CGImage) -> [UInt8] {
+            let w = img.width, h = img.height
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return px
+        }
+        let a = bytes(out), b = bytes(original)
+        var changed = 0, total = 0
+        for y in Int(rect.minY)..<Int(rect.maxY) {
+            for x in Int(rect.minX)..<Int(rect.maxX) {
+                let i = (y * out.width + x) * 4
+                total += 1
+                if a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2] { changed += 1 }
+            }
+        }
+        return total == 0 ? 0 : Double(changed) / Double(total)
+    }
+
+    /// Obscuring a centred face box must visibly rewrite the box interior — the app-default style
+    /// fill (Obscure Styles v2: factory mosaic square, not the retired Gaussian) is applied there.
     func test_obscure_changesFaceBoxCentre() {
-        let img = halves(100)
-        let box = CGRect(x: 30, y: 30, width: 40, height: 40)   // centre at (50,50), straddles seam
+        let img = stripes(100)
+        let box = CGRect(x: 30, y: 30, width: 40, height: 40)   // centre at (50,50)
         let out = EllipseObscurer().obscure(img, blurring: [box])!
-        let before = pixel(img, 50, 50)
-        let after = pixel(out, 50, 50)
-        XCTAssertNotEqual(after, before, "face-box centre must change once the ellipse blur is applied")
-        XCTAssertGreaterThan(after[0], 20, "some red bled across the seam")
-        XCTAssertGreaterThan(after[1], 20, "some green bled across the seam")
+        XCTAssertGreaterThan(changedFraction(out, img, in: box), 0.3,
+                             "the box interior must be visibly rewritten by the style fill")
     }
 
     /// A pixel well outside the face box must be left untouched: the obscurer blurs only the face,

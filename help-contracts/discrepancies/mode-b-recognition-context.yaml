@@ -1,0 +1,33 @@
+schema_version: 1
+id: mode-b-recognition-context-automatic-vs-manual
+contract: mode-b-import
+fact: automatic-import-context
+load_bearing: true
+state: resolved
+summary: Mode B uses the signed-in photographer's automatic premises-scoped union and freezes it at batch start;
+  the former manual single-Click narrative is superseded.
+code_behavior_evidence:
+- ios/MyClick/ModeB/ModeBContextProvider.swift
+- ios/MyClick/ModeB/ModeBImporter.swift
+- ios/MyClick/Backend/BackendRosterProvider.swift
+tests:
+- ios/MyClickTests/ModeB/ModeBImporterTests.swift
+- ios/MyClickTests/Backend/RosterUnionTests.swift
+claims:
+- source: docs/myClick_founding_brief.md
+  claim: Mode B explicitly selects a Click context.
+  observed_ref: feat/mobile-web-friendly-product-guide@d87681e9
+- source: docs/v1-ux-spec.md
+  claim: Mode B opens a Click context selection screen.
+  observed_ref: feat/mobile-web-friendly-product-guide@d87681e9
+- source: myclick-protocol/PROTOCOL.md#7.9
+  claim: Mode B uses an explicitly selected Click roster.
+  observed_ref: local protocol checkout observed 2026-07-10
+- source: Carl decision 2026-06-22
+  claim: Mode B uses the automatic premises-scoped union, matching current code.
+  observed_ref: recorded workshop decision supplied to implementation agent
+resolution:
+  decision: Carl confirmed that Mode A and Mode B both use the signed-in photographer's accepted can-capture Click
+    union filtered by active premises, with unrestricted Clicks contributing. Mode B resolves and freezes that
+    context at import-batch start and exposes no manual Click picker.
+  linked_commit: myclick-protocol main 98e67fc (PR #11); myClick main 359e82d6; myclick-help b47a4aa (PR #25)

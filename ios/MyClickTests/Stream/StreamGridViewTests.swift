@@ -65,6 +65,21 @@ final class StreamGridViewTests: XCTestCase {
     /// A tiny reference box so a value-typed closure capture can record routed ids the test reads back.
     private final class Box { var ids: [BlobID] = [] }
 
+    /// A coordinator wired the way `StreamView` wires it in production — `onFocus` is the real `enterPeek` verb,
+    /// i.e. `model.peek`, the call that force-sets `selectedID` and raises the 1-up. The double-tap ORDERING tests
+    /// need that real verb: a capturing stub records the routing but never opens a peek, so it could not exercise
+    /// the guard that keeps tap-2 off an open 1-up.
+    private func makePeekingCoordinator(_ model: StreamViewModel) -> StreamGridView.Coordinator {
+        let coordinator = StreamGridView.Coordinator(model: model,
+                                                     onPeek: { model.peek($0) },
+                                                     onFocus: { model.peek($0) })
+        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 800),
+                                  collectionViewLayout: UICollectionViewFlowLayout())
+        coordinator.makeDataSource(for: cv)
+        coordinator.apply(model.visible, animatingDifferences: false)
+        return coordinator
+    }
+
     // MARK: Snapshot built from model.visible
 
     func test_snapshot_itemsMatchVisibleOrder() async throws {
@@ -140,9 +155,11 @@ final class StreamGridViewTests: XCTestCase {
     /// THE FIX under test: `updateUIView` re-runs on EVERY `@Published` mutation of the `@ObservedObject` model,
     /// but `rebuildSnapshot` must only COMMIT a diffable `apply` when the section + item identity actually moved.
     /// A pure background churn — a selection flip (standing in for the decrypt-landing / viewTime-tick / status
-    /// family, all of which likewise never touch `visible` / `clusters()` / `isFeedLevel`) — leaves the
-    /// fingerprint unchanged, so NO re-apply. A real change — a retract (item set shrinks) or a rung crossing
-    /// (feed section ⇄ bucket sections) — shifts the fingerprint and DOES re-apply.
+    /// family, all of which likewise never touch `visible` / `isFeedLevel`) — leaves the fingerprint unchanged, so
+    /// NO re-apply. Under the SINGLE CONTINUOUS SECTION model a rung crossing ALSO leaves the fingerprint
+    /// unchanged (the grid is always ONE `.feed` section over the SAME visible ids — only the LAYOUT zone flips),
+    /// so a pure zoom crossing must SKIP the apply too. Only a real ITEM change — a retract / arrival that shifts
+    /// the visible set — moves the fingerprint and DOES re-apply, at ANY zoom.
     func test_rebuildSnapshot_pureChurnDoesNotReapply_realChangeDoes() async throws {
         let click = UUID()
         let now = Date()
@@ -187,29 +204,45 @@ final class StreamGridViewTests: XCTestCase {
         XCTAssertEqual(coordinator.appliedCount, 2, "a retract (item set shrank) re-applies the snapshot")
         XCTAssertEqual(coordinator.currentItems(), model.visible.map { $0.id })
 
-        // REAL CHANGE 2 — a rung crossing. Stepping off the Feed floor re-grains the single `.feed` section into
-        // `.bucket` sections (a different Section set), so the fingerprint moves and the rebuild MUST apply.
+        // NOT A REAL CHANGE — a rung crossing. Under the single continuous section the item + section identity is
+        // IDENTICAL across a Feed<->zoomed crossing (only the LAYOUT zone flips, synced onto the layout separately),
+        // so the fingerprint does NOT move and the rebuild MUST SKIP the apply. (The visible-cell reshape on the
+        // crossing is `refreshVisibleCellShapesIfZoneChanged`'s job — a separate follow-up, not a snapshot apply.)
         XCTAssertTrue(model.isFeedLevel, "still at the Feed floor before the step")
-        model.stepZoom(inward: false)   // outward one rung — leaves the Feed floor
-        XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into bucket sections")
+        model.stepZoom(inward: false)   // outward one rung — leaves the Feed floor into the grid zone
+        XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into the grid zone")
         coordinator.rebuildSnapshot(animatingDifferences: true)
-        XCTAssertEqual(coordinator.appliedCount, 3, "a rung crossing (feed -> buckets) re-applies the snapshot")
-        XCTAssertGreaterThanOrEqual(coordinator.currentSections().count, 1,
-                                    "the zoomed snapshot is built from bucket sections")
+        XCTAssertEqual(coordinator.appliedCount, 2,
+                       "a pure rung crossing does NOT re-apply — the single continuous `.feed` section is unchanged")
+        XCTAssertEqual(coordinator.currentSections().count, 1,
+                       "the grid is ONE continuous `.feed` section at every zoom (Feed floor AND zoomed)")
+        XCTAssertEqual(coordinator.currentItems(), model.visible.map { $0.id },
+                       "the item set is identical across the crossing — only the layout zone flipped")
+
+        // REAL CHANGE 2 — a real item change WHILE ZOOMED still moves the fingerprint and re-applies. The
+        // single-section model tracks item changes at EVERY zone; only the zoom crossing itself is a no-op.
+        try await api.retractStreamBlob(blobID: b.id, expectedVersion: 0)
+        await model.reload()
+        XCTAssertEqual(model.visible.count, 1, "a second retract left one photo")
+        coordinator.rebuildSnapshot(animatingDifferences: true)
+        XCTAssertEqual(coordinator.appliedCount, 3,
+                       "a real item change re-applies even while zoomed (fingerprint tracks items at any zone)")
+        XCTAssertEqual(coordinator.currentItems(), model.visible.map { $0.id })
     }
 
     /// THE STALE-SHAPE FIX (device repro: portrait selfies rendering tall among square thumbs at a bucket zoom).
-    /// A feed<->grid crossing moves the SAME blob ids between the `.feed` section and `.bucket` sections, which
-    /// diffable treats as a MOVE — the cell is REUSED, so its `UIHostingConfiguration` (built for the OLD zone's
-    /// `isFeed` shape) is NOT rebuilt by the cell registration unless we explicitly reconfigure it. On a real
-    /// zone crossing `rebuildSnapshot` schedules a reconfigure of every snapshot id (`lastReconfiguredCount`
-    /// records the count synchronously), so each reused cell rebuilds its body at the new zone; a same-zone
-    /// re-apply reconfigures nothing.
+    /// The grid is now ONE continuous `.feed` section at every zoom, so a Feed<->grid crossing is NOT a section
+    /// re-grain — the SAME cells are CARRIED across the crossing and keep their `UIHostingConfiguration` (built for
+    /// the OLD zone's `isFeed` shape) until something reshapes them. That reshape moved out of `rebuildSnapshot`'s
+    /// (now single-section-inert) zone-flip follow-up and into `refreshVisibleCellShapesIfZoneChanged()`, which
+    /// reconfigures the on-screen cells IN PLACE the instant the Feed<->zoom zone flips (driven from `updateUIView`
+    /// on every zoom tick) and does NOTHING within the same zone. This guards that latch: exactly one reshape per
+    /// zone crossing, none within a zone — keeping the portrait-among-squares guarantee under the new mechanism.
     func test_zoneFlip_reconfiguresCarriedCells_sameZoneDoesNot() async throws {
         let click = UUID()
         let now = Date()
-        // Three photos far enough apart in time to land in DISTINCT minute buckets when zoomed (so feed -> grid is
-        // a genuine re-grain), all carried across the crossing (a move, not an insert/delete).
+        // Three photos carried across every crossing (no insert/delete), so any reshape is purely the zone-shape
+        // correction, never an item change.
         let a = entry(UUID(), click: click, at: now)
         let b = entry(UUID(), click: click, at: now.addingTimeInterval(-300))
         let c = entry(UUID(), click: click, at: now.addingTimeInterval(-600))
@@ -219,36 +252,43 @@ final class StreamGridViewTests: XCTestCase {
         model.setZoom(.feed)
         XCTAssertTrue(model.isFeedLevel, "starts at the Feed floor")
 
-        let (coordinator, _) = makeCoordinator(model)
-
-        // First build (feed). The first apply has no PRIOR zone, so nothing is reconfigured.
+        // Real `StreamGridLayout` + a held cv so the reshape's `layoutIfNeeded` / visible-cell reconfigure runs
+        // against a live layout (the coordinator holds `collectionView` weakly).
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
         coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 0, "the first build has no prior zone to flip from")
 
-        // FEED -> GRID crossing: the same three ids move from the `.feed` section into `.bucket` sections (a move).
-        // Every carried-over id must be reconfigured so its reused cell rebuilds the body at the grid (square)
-        // shape — the bug was these cells keeping the feed 4:3 body and overflowing.
+        // First observation establishes the baseline zone (nil -> feed) and reshapes once.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 1,
+                       "the first observation establishes the zone (nil -> feed) and reshapes once")
+
+        // SAME zone (feed): a further tick reshapes NOTHING — the reshape is only the zone-shape correction.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 1, "a same-feed-zone tick reshapes nothing")
+
+        // FEED -> GRID crossing: the carried-over on-screen cells must be reshaped to the grid (square) body — the
+        // bug was these cells keeping the feed 4:3 shape and overflowing among the square thumbs.
         model.stepZoom(inward: false)
         XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into the grid zone")
-        coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 3,
-                       "a feed -> grid crossing reconfigures every carried-over cell (so it re-renders square)")
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 2,
+                       "a feed -> grid crossing reshapes the visible cells (so a portrait cell re-renders square)")
 
-        // GRID -> FEED crossing: the same ids move back into the single `.feed` section — reconfigure them all
-        // again so the reused thumbs rebuild as the 4:3 feed body.
+        // SAME zone (grid): still nothing — the reshape does not re-fire without a crossing.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 2, "a same-grid-zone tick reshapes nothing")
+
+        // GRID -> FEED crossing: reshape the visible cells back to the 4:3 feed body.
         model.setZoom(.feed)
         XCTAssertTrue(model.isFeedLevel, "stepped back to the Feed floor")
-        coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 3,
-                       "a grid -> feed crossing reconfigures every carried-over cell back to the feed shape")
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 3,
+                       "a grid -> feed crossing reshapes the visible cells back to the feed shape")
 
-        // A NON-zone-flip re-apply (a retract at the SAME zone) must reconfigure NOTHING — reconfiguration is only
-        // the zone-shape correction, not a per-apply cost.
-        try await api.retractStreamBlob(blobID: c.id, expectedVersion: 0)
-        await model.reload()
-        coordinator.rebuildSnapshot(animatingDifferences: false)
-        XCTAssertEqual(coordinator.lastReconfiguredCount, 0,
-                       "a same-zone re-apply (a retract) reconfigures nothing — zone unchanged")
+        // SAME zone (feed) again: no further reshape.
+        coordinator.refreshVisibleCellShapesIfZoneChanged()
+        XCTAssertEqual(coordinator.zoneShapeReconfigureCount, 3, "a same-feed-zone tick reshapes nothing")
+        withExtendedLifetime(cv) {}   // keep the weakly-held cv alive through the whole sweep
     }
 
     /// THE STALE-BEANS FIX (device repro: HUD hidden=1 but metadata capsules still painted on grid photos).
@@ -335,12 +375,69 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}
     }
 
-    // MARK: Tap routing — single tap = peek, double-tap = Focus, both gated on select mode
+    /// An END-DISPLAY IS NOT PROOF THE PHOTO LEFT THE SCREEN, and an autoplay slot must survive one that isn't. The
+    /// beans-epoch re-apply above deletes + re-inserts every item at the SAME index path, so it fires an
+    /// end-display for cells that are still on screen and never moved; parking those dropped the id from the target
+    /// and the grace window released its player ~1.5 s later, MID-PLAYBACK — so a grid clip never survived long
+    /// enough to reach the end of itself and loop (build 1847: 75 of 96 grace-fires had no preceding reuse). The
+    /// decision is pure geometry against the laid-out frame, so pin BOTH directions: an on-screen cell keeps its
+    /// slot, a genuinely scrolled-off one still parks (the thermal contract — "pause anything scrolled off-screen").
+    func test_didEndDisplaying_keepsSlotForOnScreenCell_butParksAScrolledOffOne() async throws {
+        let click = UUID()
+        let now = Date()
+        let entries = (0..<8).map { entry(UUID(), click: click, at: now.addingTimeInterval(-Double($0) * 10)) }
+        let model = await loadedModel(entries)
+        model.setZoom(.feed)
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        coordinator.autoplay.model = model
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        cv.layoutIfNeeded()
 
-    /// The CORE routing contract (peek/Focus re-host): with SELECT OFF a single tap on a cell PEEKS that photo
-    /// (raises the existing overlay via `onPeek`) and does NOT Focus, while a double-tap falls into Focus on that
-    /// photo via `onFocus`. The two are independent verbs over the same id.
-    func test_singleTapPeeks_doubleTapFocuses_selectOff() async throws {
+        // The fixture: the top item sits in the viewport, the last is far below it. Assert the GEOMETRY the
+        // decision reads before leaning on it, so a layout change surfaces here rather than as a silent pass.
+        let onScreenPath = IndexPath(item: 0, section: 0)
+        let offScreenPath = IndexPath(item: entries.count - 1, section: 0)
+        let viewport = CGRect(origin: cv.contentOffset, size: cv.bounds.size)
+        guard let onScreenID = coordinator.blobID(at: onScreenPath),
+              let offScreenID = coordinator.blobID(at: offScreenPath),
+              let onScreenFrame = cv.layoutAttributesForItem(at: onScreenPath)?.frame,
+              let offScreenFrame = cv.layoutAttributesForItem(at: offScreenPath)?.frame else {
+            return XCTFail("precondition: both items must be laid out and mapped to blob ids")
+        }
+        XCTAssertTrue(onScreenFrame.intersects(viewport), "precondition: item 0 is in the viewport")
+        XCTAssertFalse(offScreenFrame.intersects(viewport), "precondition: the last item is below the viewport")
+
+        // Seed BOTH as live slots (maxConcurrent is 2, so both resolve into the target).
+        coordinator.autoplay.updateCandidates([.init(id: onScreenID, visibility: 1, isVideo: true),
+                                               .init(id: offScreenID, visibility: 1, isVideo: true)],
+                                              zoneActive: true)
+        XCTAssertEqual(coordinator.autoplay.currentTarget, [onScreenID, offScreenID],
+                       "precondition: both clips hold an autoplay slot (Reduce Motion must be OFF on the sim)")
+
+        // THE BUG: an end-display for a cell that never left the screen (the beans re-apply's delete + re-insert at
+        // the same index path) must NOT park it.
+        coordinator.collectionView(cv, didEndDisplaying: UICollectionViewCell(), forItemAt: onScreenPath)
+        XCTAssertTrue(coordinator.autoplay.currentTarget.contains(onScreenID),
+                      "an end-display for a still-on-screen cell must keep its slot — parking it grace-releases the "
+                      + "player mid-playback, which is why grid clips never looped")
+
+        // THE CONTRACT IT MUST NOT COST US: a genuinely scrolled-off cell still parks.
+        coordinator.collectionView(cv, didEndDisplaying: UICollectionViewCell(), forItemAt: offScreenPath)
+        XCTAssertFalse(coordinator.autoplay.currentTarget.contains(offScreenID),
+                       "a cell scrolled off the viewport still drops its slot")
+        XCTAssertTrue(coordinator.autoplay.currentTarget.contains(onScreenID),
+                      "parking the off-screen cell left the on-screen slot alone")
+        withExtendedLifetime(cv) {}
+    }
+
+    // MARK: Tap routing — single tap = select, double-tap = select AND open, both gated on select mode
+
+    /// The CORE routing contract: with SELECT OFF a single tap on a cell TOGGLES that photo's single selection and
+    /// NEVER opens it — the ONLY verb that opens a photo is the double tap, through `onFocus`. The lit border is
+    /// "last TAPPED", not "last opened". (That the double tap also SELECTS what it opens is `peek`'s force-set, so
+    /// it is pinned by the two ordering tests below, which run the real verb rather than a capturing stub.)
+    func test_singleTapSelects_doubleTapRoutesToFocus_selectOff() async throws {
         let click = UUID()
         let now = Date()
         let a = entry(UUID(), click: click, at: now)
@@ -349,15 +446,135 @@ final class StreamGridViewTests: XCTestCase {
         model.setSelectMode(false)
         let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
 
-        // SINGLE TAP on `a` -> PEEK a, no Focus.
+        // SINGLE TAP on `a` -> SELECT a. It must NOT open: no Focus, no peek, no 1-up.
         coordinator.routeSingleTap(a.id)
-        XCTAssertEqual(peeked.ids, [a.id], "a single tap (select off) peeks the tapped photo")
+        XCTAssertEqual(model.selectedID, a.id, "a single tap (select off) selects the tapped photo")
         XCTAssertTrue(focused.ids.isEmpty, "a single tap does NOT Focus")
+        XCTAssertTrue(peeked.ids.isEmpty, "a single tap does NOT peek")
+        XCTAssertNil(model.peekedID, "a single tap NEVER raises the 1-up")
 
-        // DOUBLE-TAP on `b` -> FOCUS b, no extra peek.
+        // DOUBLE-TAP on `b` -> the Focus verb, and only that verb.
         coordinator.routeDoubleTap(b.id)
         XCTAssertEqual(focused.ids, [b.id], "a double-tap (select off) falls into Focus on the tapped photo")
-        XCTAssertEqual(peeked.ids, [a.id], "the double-tap added no peek")
+        XCTAssertTrue(peeked.ids.isEmpty, "the double-tap routes through onFocus, not onPeek")
+    }
+
+    /// A single tap TOGGLES: tapping the already-lit cell clears the selection outright rather than re-opening it
+    /// (Carl: "which is fine"). This is the half of the contract that makes the border "last TAPPED" — under the
+    /// old "last OPENED" meaning a tap on the lit cell re-peeked it and the border never went out.
+    func test_singleTap_onSelectedCell_deselects_selectOff() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-30))
+        let model = await loadedModel([a, b])
+        model.setSelectMode(false)
+        let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
+
+        // Tap `a` (lights), then tap `a` again WELL outside the double-tap window -> the border goes out.
+        coordinator.routeSingleTap(a.id, at: 100)
+        XCTAssertEqual(model.selectedID, a.id)
+        coordinator.routeSingleTap(a.id, at: 105)
+        XCTAssertNil(model.selectedID, "a tap on the lit cell clears the selection — nothing selected is fine")
+
+        // Tapping a DIFFERENT cell moves the border rather than clearing it.
+        coordinator.routeSingleTap(a.id, at: 110)
+        coordinator.routeSingleTap(b.id, at: 115)
+        XCTAssertEqual(model.selectedID, b.id, "a tap on another cell moves the selection to it")
+
+        XCTAssertTrue(focused.ids.isEmpty, "no single tap ever Focuses")
+        XCTAssertTrue(peeked.ids.isEmpty, "no single tap ever peeks")
+        XCTAssertNil(model.peekedID, "no single tap ever raises the 1-up")
+    }
+
+    /// THE DOUBLE-TAP ORDERING CONTRACT, order A — UIKit delivers tap-2's SINGLE-tap action BEFORE the double-tap
+    /// action. Dropping the single tap's `require(toFail:)` (the ~250ms latency on every tap in the grid) means a
+    /// double tap now delivers `tap1, tap2, double`, and UIKit does NOT contractually order tap-2's single-tap
+    /// action against the double-tap one. In THIS order tap-2's toggle runs first and clears the selection; the
+    /// double-tap's `peek()` must then force it back, so the photo the 1-up shows is the selected one. The
+    /// intervening nil never paints — both land in the same runloop turn, which SwiftUI coalesces into one render.
+    func test_doubleTap_singleTapActionFirst_endsSelectedAndOpen() async throws {
+        let click = UUID()
+        let a = entry(UUID(), click: click, at: Date())
+        let model = await loadedModel([a])
+        model.setSelectMode(false)
+        let coordinator = makePeekingCoordinator(model)
+
+        coordinator.routeSingleTap(a.id, at: 100)            // tap 1 — selects
+        XCTAssertEqual(model.selectedID, a.id)
+        coordinator.routeSingleTap(a.id, at: 100.15)         // tap 2 — toggles back off (inside the window)
+        XCTAssertNil(model.selectedID, "precondition: tap-2's toggle clears before the double-tap action lands")
+        coordinator.routeDoubleTap(a.id)                     // the double-tap action — re-selects AND opens
+
+        XCTAssertEqual(model.selectedID, a.id, "the double tap ends SELECTED even when tap-2's toggle ran first")
+        XCTAssertEqual(model.peekedID, a.id, "the double tap ends OPEN on the tapped photo")
+    }
+
+    /// THE DOUBLE-TAP ORDERING CONTRACT, order B — UIKit delivers the DOUBLE-tap action BEFORE tap-2's single-tap
+    /// action. Here `peek()` has already selected + opened the photo when tap-2's toggle arrives; left unguarded it
+    /// would clear the selection out from under the open 1-up. `model.select`'s peek guard ("the grid selection
+    /// doesn't move while the 1-up is up" — the `selectMode` didSet's twin) is what makes tap-2 bail.
+    func test_doubleTap_doubleTapActionFirst_tapTwoDoesNotClearSelection() async throws {
+        let click = UUID()
+        let a = entry(UUID(), click: click, at: Date())
+        let model = await loadedModel([a])
+        model.setSelectMode(false)
+        let coordinator = makePeekingCoordinator(model)
+
+        coordinator.routeSingleTap(a.id, at: 100)            // tap 1 — selects
+        coordinator.routeDoubleTap(a.id)                     // the double-tap action lands FIRST — selects + opens
+        XCTAssertEqual(model.peekedID, a.id, "precondition: the 1-up is open before tap-2's toggle arrives")
+        coordinator.routeSingleTap(a.id, at: 100.15)         // tap 2 — must bail on the peek guard
+
+        XCTAssertEqual(model.selectedID, a.id, "tap-2 must not clear the selection out from under the open 1-up")
+        XCTAssertEqual(model.peekedID, a.id, "tap-2 must not disturb the open 1-up")
+    }
+
+    /// THE PEEK GUARD, standing on its own: while the 1-up is up, a single tap cannot move the grid selection at
+    /// all — not even onto a DIFFERENT photo. `peek()` owns the anchor for as long as it is open (it force-sets the
+    /// id itself, so it is never fighting its own guard).
+    func test_selectIsInertWhileTheOneUpIsOpen() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-30))
+        let model = await loadedModel([a, b])
+        model.setSelectMode(false)
+        let (coordinator, _, _) = makeRoutingCoordinator(model)
+
+        model.peek(a.id)
+        XCTAssertEqual(model.selectedID, a.id, "precondition: peek force-sets the anchor")
+        coordinator.routeSingleTap(b.id, at: 100)
+        XCTAssertEqual(model.selectedID, a.id, "a tap on another cell must not move the selection mid-peek")
+
+        // Close the 1-up and the toggle is live again.
+        model.endPeek()
+        coordinator.routeSingleTap(b.id, at: 105)
+        XCTAssertEqual(model.selectedID, b.id, "the toggle resumes once the 1-up is down")
+    }
+
+    /// THE HAPTIC WINDOW that keeps a double tap to exactly TWO buzzes. Tap-1's select buzz has already fired by
+    /// the time a second tap exists, and `peek()` adds the open buzz, so tap-2's toggle must be silent. The peek
+    /// guard covers the delivery order where the double-tap action lands first; this window covers the other one,
+    /// where tap-2's toggle runs BEFORE the peek exists and nothing else can distinguish it from a deliberate
+    /// deselect tap. Pin both sides of the rule — silence is only ever the same cell, only ever inside the window.
+    func test_doubleTapHapticWindow_silencesOnlyTapTwoOfADoubleTap() {
+        typealias Coordinator = StreamGridView.Coordinator
+        let a = UUID()
+        let b = UUID()
+
+        XCTAssertFalse(Coordinator.isSecondTap(of: nil, id: a, at: 100),
+                       "the very first tap has no predecessor — it buzzes")
+        XCTAssertTrue(Coordinator.isSecondTap(of: (id: a, at: 100), id: a, at: 100.15),
+                      "a quick second tap on the SAME cell is tap-2 of a double tap — it must not buzz")
+        // The window is measured tap-UP to tap-UP while UIKit's ~0.3s double-tap interval is tap-UP to tap-DOWN, so
+        // tap-2's own hold time lands on top of it. An unhurried double tap must still resolve as silent.
+        XCTAssertTrue(Coordinator.isSecondTap(of: (id: a, at: 100), id: a, at: 100.35),
+                      "an unhurried double tap still resolves as tap-2 — the window allows for tap-2's hold time")
+        XCTAssertFalse(Coordinator.isSecondTap(of: (id: a, at: 100), id: b, at: 100.15),
+                       "a quick tap on ANOTHER cell is a tap in its own right — it buzzes")
+        XCTAssertFalse(Coordinator.isSecondTap(of: (id: a, at: 100), id: a, at: 101),
+                       "a re-tap long after is a deliberate deselect, not tap-2 — it buzzes")
     }
 
     /// THE SELECT-MODE GATE on peek/Focus: with SELECT ON a single tap now TOGGLES selection (NOT peek), and a
@@ -496,6 +713,20 @@ final class StreamGridViewTests: XCTestCase {
     /// A coordinator backed by the REAL `StreamGridLayout` at a known width — the geometry the column-count +
     /// animated-reflow logic reads. The Slice 0/1 routing tests use a flow layout (the layout is irrelevant
     /// there); the column-transition logic needs the real layout + a real width.
+    /// Poll until `condition` holds, or the timeout lapses; returns whether it held. The `await` between checks is
+    /// load-bearing: it hands the MAIN RUNLOOP back, and the X59 release settle-snap is driven by a `CADisplayLink`,
+    /// which only advances while that runloop turns. Widening the window cannot change an outcome — it only gives
+    /// the same condition more time to become true.
+    private func waitUntil(_ condition: @MainActor @escaping () -> Bool,
+                           timeout: TimeInterval = 5.0) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 5_000_000)   // 5ms
+        }
+        return condition()
+    }
+
     private func makeGridLayoutCoordinator(_ model: StreamViewModel, width: CGFloat = 390)
         -> (StreamGridView.Coordinator, UICollectionView) {
         let coordinator = StreamGridView.Coordinator(model: model, onPeek: { _ in }, onFocus: { _ in })
@@ -544,6 +775,202 @@ final class StreamGridViewTests: XCTestCase {
                                         "column count is monotone non-decreasing as the size coarsens")
         }
         withExtendedLifetime(cv) {}   // keep the cv alive through the whole sweep above
+    }
+
+    // MARK: X59 — pinch smoothness (decouple from @Published, gate the reactive fan-out)
+
+    /// X59 (the crux fix). A live grid pinch drives the layout off the Coordinator's OWN plain live scale and must
+    /// NOT mutate the model's `@Published zoomScale` mid-gesture — each such publish fanned a full SwiftUI re-eval +
+    /// an O(feed) `rebuildSnapshot` out every frame (the jank). It commits the scale into the model EXACTLY ONCE,
+    /// on lift-off, and brackets the gesture with `beginGridPinch` / `endGridPinch`. Driven through the testable
+    /// `beginPinch` / `applyZoom` / `endPinch` seams (a live `UIPinchGestureRecognizer`'s `.state` can't be synthesised).
+    func test_pinch_livesOnCoordinatorScale_committingModelOnceOnEnded_andGatesReactivity() async throws {
+        let click = UUID()
+        let model = await loadedModel((0..<24).map { _ in entry(UUID(), click: click, at: Date()) })
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let layout = try XCTUnwrap(cv.collectionViewLayout as? StreamGridLayout)
+        model.setRung(0)                               // start at the Feed floor, a known scale
+        let scaleAtStart = model.zoomScale
+        XCTAssertFalse(model.gridPinchActive, "no pinch yet")
+
+        coordinator.beginPinch()
+        XCTAssertTrue(model.gridPinchActive, "beginGridPinch closed the reactive gate")
+        XCTAssertEqual(coordinator.livePinchScale, scaleAtStart, accuracy: 1e-9,
+                       "the live scale seeds from the committed model scale")
+
+        // Several coarsening ticks (factor < 1 = pinch together = zoom OUT into the grid; the gate returns `.stream`).
+        for _ in 0..<10 { coordinator.applyZoom(factor: 0.85) }
+
+        XCTAssertGreaterThan(coordinator.livePinchScale, scaleAtStart,
+                             "the live scale advanced off the floor under the pinch")
+        XCTAssertEqual(model.zoomScale, scaleAtStart, accuracy: 1e-9,
+                       "model.zoomScale is NOT mutated mid-gesture — the layout rode the Coordinator-local live scale")
+        XCTAssertEqual(layout.rungPosition,
+                       StreamZoomScale.rungPosition(forScale: coordinator.livePinchScale), accuracy: 1e-6,
+                       "the layout's rungPosition follows the LIVE scale mid-pinch, not the frozen model")
+
+        coordinator.endPinch()
+        // X59 SNAP-TO-GRID ON RELEASE (Carl 2026-07-13) made the settle ASYNC, so neither half of it can be read
+        // inline any more. Unless the fingers happen to leave the grid ON a whole column, `endPinch` eases
+        // `livePinchScale` to the nearest whole-column grid over ~`snapDuration` on a CADisplayLink and defers BOTH
+        // the model commit (`settleZoom`) and the gate reopen (`endGridPinch`) to that animation's FINAL frame.
+        // Which of the two paths runs depends on where the ticks happen to land, which rides
+        // `StreamZoomScale.cumulativeGain` — a live Developer-tunable static this test does NOT pin — so wait the
+        // settle out rather than assuming either path. (Waiting is also what makes this deterministic: the reads
+        // below used to race the display link, and the commit assertion only passed because the failing gate
+        // assertion above it spent long enough recording to let the snap finish.)
+        let settled = await waitUntil { !model.gridPinchActive }
+        XCTAssertTrue(settled, "endGridPinch reopened the reactive gate once the release settle landed")
+        XCTAssertEqual(model.zoomScale, coordinator.livePinchScale, accuracy: 1e-9,
+                       "the live scale is committed into the model exactly once, on the settle")
+        withExtendedLifetime(cv) {}
+    }
+
+    /// X59 — the mid-pinch Feed<->grid crossing must STILL flip the layout FRAME zone imperatively (via
+    /// `appliedIsFeedZone`) even though the heavy per-crossing reconciliation (`rebuildSnapshot` + the cell-body
+    /// reshape) is now gated off during the gesture. Start zoomed into the grid, then spread back toward the floor
+    /// and assert the zone flips to the Feed zone as the live scale crosses the boundary — with the model's
+    /// `zoomScale` still frozen (uncommitted) until `.ended`.
+    func test_pinch_midGestureCrossing_flipsLayoutZoneImperatively() async throws {
+        let click = UUID()
+        let model = await loadedModel((0..<40).map { _ in entry(UUID(), click: click, at: Date()) })
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let layout = try XCTUnwrap(cv.collectionViewLayout as? StreamGridLayout)
+
+        // Park in the grid zone (a coarse rung) so the layout starts NOT in the feed zone.
+        model.setRung(3)
+        coordinator.rebuildSnapshot(animatingDifferences: false)   // sync appliedIsFeedZone from the model once
+        XCTAssertFalse(model.isFeedLevel, "parked in the grid zone")
+        XCTAssertFalse(layout.appliedIsFeedZone, "layout starts in the grid zone")
+
+        coordinator.beginPinch()
+        let modelScaleBefore = model.zoomScale
+        // Spread hard toward the Feed floor (factor > 1 = zoom IN). The gesture began up-stream (`.browse`), so it
+        // clamps at the floor rather than crossing to Focus — but on the way down it crosses the feed-zone boundary.
+        for _ in 0..<40 { coordinator.applyZoom(factor: 1.3) }
+
+        XCTAssertLessThanOrEqual(coordinator.livePinchScale, StreamZoomScale.minScale + 0.001,
+                                 "the spread drove the live scale to the Feed floor")
+        XCTAssertTrue(layout.appliedIsFeedZone,
+                      "the layout FRAME zone flipped to Feed imperatively, mid-gesture")
+        XCTAssertEqual(model.zoomScale, modelScaleBefore, accuracy: 1e-9,
+                       "model.zoomScale stayed frozen through the crossing (committed only on `.ended`)")
+
+        coordinator.endPinch()
+        XCTAssertTrue(model.isFeedLevel, "on lift-off the committed model rests in the Feed zone")
+        withExtendedLifetime(cv) {}
+    }
+
+    // MARK: AF48 — the Feed floor folds ONE BLOCK PER PHOTO (the ballooning newest spine mark)
+
+    /// AF48 (device repro: the TOP photo's spine mark was a massive block, every other mark a small tick).
+    /// `feedFloorBlocks` folded per SECTION, which was a per-photo fold back when each feed photo WAS a section —
+    /// but the grid is now ONE continuous `.feed` section, so it folded the WHOLE feed into a single block whose
+    /// members were every id and whose height was the union of every cell frame. `setVisibleBlocks` keys a block's
+    /// height off `members.first`, so the entire feed's height landed on the NEWEST id while every other mark fell
+    /// back to the flat `feedRowHeight` estimate — the balloon. The Feed floor must fold ONE BLOCK PER PHOTO.
+    func test_feedFloorBlocks_oneBlockPerPhoto_noMarkCarriesTheWholeFeedHeight() async throws {
+        let click = UUID()
+        let now = Date()
+        let oldest = entry(UUID(), click: click, at: now.addingTimeInterval(-200))
+        let middle = entry(UUID(), click: click, at: now.addingTimeInterval(-100))
+        let newest = entry(UUID(), click: click, at: now)
+        let model = await loadedModel([oldest, middle, newest])
+        model.setZoom(.feed)
+        XCTAssertTrue(model.isFeedLevel, "the repro is the 1-column Feed floor")
+
+        // Real `StreamGridLayout` + a real width so the cell frames the fold measures are the shipped geometry.
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        cv.layoutIfNeeded()   // force `prepare()` so every item has laid-out attributes to union
+
+        let blocks = coordinator.currentOnScreenBlocks()
+        XCTAssertEqual(blocks.count, model.visible.count,
+                       "the Feed floor folds ONE block per photo, not one block over the whole run")
+        XCTAssertTrue(blocks.allSatisfy { $0.members.count == 1 },
+                      "a Feed-level block is one-member by contract (the model keys heights off `members.first`)")
+        XCTAssertEqual(blocks.map { $0.members[0] }, model.visible.map { $0.id },
+                       "each block carries its OWN photo's id, in feed order")
+
+        // The bug, stated as an invariant: no single block may carry the height of the whole feed. Before the fix
+        // the newest block's height WAS the union of all three rows.
+        let total = blocks.reduce(0) { $0 + $1.height }
+        for block in blocks {
+            XCTAssertLessThan(block.height, total * 0.9,
+                              "no block's height is the whole-feed union — that is the balloon")
+        }
+
+        // Through the model: EVERY visible photo gets its own measured height (before, only the newest did), so no
+        // mark is weighted by the estimate while another is weighted by the entire feed.
+        model.setVisibleBlocks(blocks)
+        for photo in model.visible {
+            let measured = try XCTUnwrap(model.blockHeights[photo.id],
+                                         "every feed photo files its own measured height")
+            XCTAssertGreaterThan(measured, 0)
+        }
+
+        // The payoff: the marks the spine lays out are all the same order of magnitude. The device symptom was the
+        // first weight dwarfing the rest, which `markLayout` turns into a mark swallowing the track.
+        let weights = model.spineMarkWeights(feedWidth: 390)
+        XCTAssertEqual(weights.count, model.visible.count)
+        let biggest = try XCTUnwrap(weights.max())
+        let smallest = try XCTUnwrap(weights.min())
+        XCTAssertLessThan(biggest, smallest * 2,
+                          "no mark dwarfs the others — each is weighted by its own photo's rendered row")
+        withExtendedLifetime(cv) {}
+    }
+
+    // MARK: AF59 — the ZOOMED blocks fold ONE BLOCK PER ROW (marks and measured heights are ONE partition)
+
+    /// `spineMarkWeights` prefers `blockHeights[mark.id]` over the estimate, so the BLOCK partition must be the
+    /// same partition as the MARK partition. When the marks moved onto the rendered rows, the blocks had to move
+    /// with them in the same breath: had they kept folding per GAP-CLUSTER, a row head that happened to coincide
+    /// with a cluster head would have inherited that cluster's whole multi-row height while every other row fell
+    /// back to the one-row estimate — one mark swallowing the track, the AF48 balloon all over again.
+    func test_zoomedBlocks_oneBlockPerRow_soNoMarkInheritsAnotherShapesHeight() async throws {
+        let click = UUID()
+        let now = Date()
+        // ONE tight burst = a SINGLE gap-cluster. That is the shape that exposes the trap: a per-cluster fold files
+        // exactly one block, spanning every row, under the newest id.
+        let entries = (0..<12).map { entry(UUID(), click: click, at: now.addingTimeInterval(-Double($0) * 2)) }
+        let model = await loadedModel(entries)
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        let feedWidth = cv.bounds.width - StreamView.contentHPadding * 2
+        let rung = try XCTUnwrap((1..<BucketLadder.count).first {
+            StreamLayoutEstimate.itemsPerRow(feedWidth: feedWidth, rungPosition: CGFloat($0)) == 3
+        }, "some rung must flow 3 across at \(feedWidth)pt")
+        model.setRung(rung)
+        XCTAssertFalse(model.isFeedLevel, "the repro is a zoomed grid, not the Feed floor")
+        XCTAssertEqual(model.clusters().count, 1, "precondition: the burst is ONE cluster — the old fold's blind spot")
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        cv.layoutIfNeeded()   // force `prepare()` so every item has laid-out attributes to union
+
+        let blocks = coordinator.currentOnScreenBlocks()
+        XCTAssertEqual(blocks.count, 4, "12 photos at 3 across ⇒ 4 ROW blocks (a per-cluster fold would file 1)")
+        XCTAssertTrue(blocks.allSatisfy { $0.members.count == 3 }, "each block carries exactly its own row's photos")
+        XCTAssertEqual(blocks.map { $0.members[0] }, stride(from: 0, to: 12, by: 3).map { model.visible[$0].id },
+                       "each block is keyed on its row's HEAD — the same id that row's mark carries")
+
+        // Each block's MEASURED height is ONE row — never the union of the whole run.
+        let rowH = StreamLayoutEstimate.rowHeight(feedWidth: feedWidth, rungPosition: model.visibleRungPosition)
+        for block in blocks {
+            XCTAssertEqual(block.height, rowH, accuracy: 0.5, "a row block measures exactly one row tall")
+        }
+
+        // The payoff, through the model: every mark is weighted by its own row, so none dwarfs the others.
+        model.setVisibleBlocks(blocks)
+        let marks = model.spineMarks(feedWidth: feedWidth)
+        XCTAssertEqual(marks.count, blocks.count, "every mark has exactly one block — same partition")
+        for mark in marks {
+            XCTAssertEqual(model.blockHeights[mark.id] ?? -1, rowH, accuracy: 0.5,
+                           "each mark's id resolves to its OWN row's measured height")
+        }
+        let weights = model.spineMarkWeights(feedWidth: feedWidth)
+        let biggest = try XCTUnwrap(weights.max())
+        let smallest = try XCTUnwrap(weights.min())
+        XCTAssertEqual(biggest, smallest, accuracy: 0.5,
+                       "every row is the same height ⇒ no mark swallows the track")
+        withExtendedLifetime(cv) {}
     }
 
     // (The dev-flag tests are gone with the flag itself — the UICollectionView grid is the Stream's one

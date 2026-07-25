@@ -1,0 +1,210 @@
+{
+  "$id": "https://myclick.camera/schemas/help-contract/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "help": {
+      "additionalProperties": false,
+      "properties": {
+        "atoms": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "concepts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "icons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "atoms",
+        "concepts",
+        "icons"
+      ],
+      "type": "object"
+    },
+    "id": {
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "type": "string"
+    },
+    "implemented": {
+      "additionalProperties": false,
+      "properties": {
+        "facts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "tests": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "code",
+                  "tests"
+                ],
+                "type": "object"
+              },
+              "id": {
+                "pattern": "^[a-z0-9][a-z0-9-]*$",
+                "type": "string"
+              },
+              "load_bearing": {
+                "type": "boolean"
+              },
+              "roles": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "screens": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "statement": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "statement",
+              "load_bearing",
+              "roles",
+              "screens",
+              "evidence"
+            ],
+            "type": "object"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "failures": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "honest_limits": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mental_model": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "purpose": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "since_build": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "why_it_works_this_way": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "since_build",
+        "purpose",
+        "mental_model",
+        "why_it_works_this_way",
+        "facts",
+        "honest_limits",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "owns": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "planned": {
+      "additionalProperties": false,
+      "properties": {
+        "references": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "none",
+            "proposed",
+            "accepted-not-shipped",
+            "blocked"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "references"
+      ],
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "title": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "wave": {
+      "maximum": 5,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "title",
+    "wave",
+    "owns",
+    "implemented",
+    "planned",
+    "help"
+  ],
+  "title": "myClick Help contract",
+  "type": "object"
+}

@@ -144,11 +144,13 @@ final class ViewTimeSampler {
 
     /// The "flat on a surface" threshold on `abs(gravity.z)` (ADR-0022 §7 tunable). Gravity's z-component is the
     /// fraction of the 1g vector pointing through the screen normal: `±1.0` when the phone lies perfectly flat
-    /// (face-up `+1`, face-down `−1`), `0.0` when held vertical. At `0.8` the screen is within ~37° of
-    /// horizontal — a phone resting on a table or held nearly flat reads ≥ 0.8 and PAUSES; anything tilted more
-    /// toward a face reads < 0.8 and ACCRUES. Chosen to pause only a genuinely table-flat phone, not a relaxed
-    /// hand-held tilt.
-    static let defaultFlatGravityThreshold: Double = 0.8
+    /// (face-up `+1`, face-down `−1`), `0.0` when held vertical. At `0.94` the screen is within ~20° of horizontal:
+    /// a phone lying face-up / face-down on a table reads ≥ 0.94 and PAUSES; anything tilted more toward a face —
+    /// held to watch, propped on a stand, even reclined in bed — reads < 0.94 and ACCRUES. (C13: raised from the
+    /// old `0.8`, which paused within ~37° of horizontal and so wrongly killed accrual for a normal tilted-back
+    /// hand-held viewing angle. `0.94` pauses ONLY a genuinely table-flat phone, roughly doubling the hand-held
+    /// tolerance — the phone can now tilt back to ~70° from vertical and still count as being watched.)
+    static let defaultFlatGravityThreshold: Double = 0.94
 
     /// The CoreMotion device-motion poll interval while the Stream is on-screen. ~1 Hz matches the sampler
     /// cadence — flat/not-flat is a slow, coarse signal, so a fast accelerometer rate would burn battery for no
@@ -200,6 +202,18 @@ final class ViewTimeSampler {
     private var lastTickAt: Date?
     private var ticksSinceFlush = 0
 
+    /// The AF99b tick-disabler observer. Registered for the life of the sampler so a flip of the Settings >
+    /// Developer > Ticks "ViewTime sampler" switch lands MID-SESSION with no relaunch — which is the whole
+    /// point of that rig: it is A/B'd by feel, against a live drag, so a switch that only took effect on the
+    /// next launch could not answer the question being asked.
+    ///
+    /// AF99c — this WATCHES `AppSettings.diagnosticSwitchDidChange`, a channel posted only when a human flips
+    /// one of those switches. It used to watch `UserDefaults.didChangeNotification`, which fires on every
+    /// defaults write anywhere in the app and is delivered on MAIN: a bean-handle drag persists its height, so
+    /// the sampler's own liveness was adding main-thread dispatches to the drag the rig exists to measure. An
+    /// observer on a name nobody posts costs nothing, so the idle cost of this registration is now exactly zero.
+    private var tickSettingObserver: NSObjectProtocol?
+
     private static let log = Logger(subsystem: "camera.myclick", category: "viewtime-sampler")
 
     init(tickInterval: TimeInterval = ViewTimeSampler.defaultTickInterval,
@@ -216,6 +230,14 @@ final class ViewTimeSampler {
         self.flush = flush
         self.onTick = onTick
         self.onAccumulatingIDsChange = onAccumulatingIDsChange
+        // Watch the AF99b disabler from birth. Delivered on `.main` so the handler is genuinely main-thread
+        // (the sampler is `@MainActor` and owns its timer there); `assumeIsolated` states that rather than
+        // hopping through another `Task`, which would let a flip and a gate change interleave out of order.
+        tickSettingObserver = NotificationCenter.default.addObserver(
+            forName: AppSettings.diagnosticSwitchDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyTickSetting() }
+        }
     }
 
     // MARK: Gate updates (the view + app drive these)
@@ -257,6 +279,10 @@ final class ViewTimeSampler {
 
     private func startTimer() {
         guard timer == nil else { return }
+        // AF99b — the disabler is consulted HERE, where the source is built, not inside `tick()`. A tick body
+        // that early-returns has already paid for the wakeup that called it, so gating the body would leave
+        // the very main-queue wakeup this switch exists to remove. Off = no source, no wakeups.
+        guard AppSettings.storedTickViewTimeSampler() else { return }
         // A fresh eligible window: do NOT accrue the paused gap — anchor the elapsed clock at now.
         lastTickAt = Date()
         let t = DispatchSource.makeTimerSource(queue: .main)
@@ -276,6 +302,27 @@ final class ViewTimeSampler {
         flushNow()
     }
 
+    /// AF99b — re-read the tick disabler and make the instrument match it, live. Idempotent BOTH ways: the ON
+    /// arm is guarded by `timer == nil` / `motionManager == nil` inside the two starters, and the OFF arm
+    /// early-returns once nothing is running. That idempotence used to be load-bearing against every-key
+    /// defaults noise; since AF99c the channel only carries actual switch flips, so it is now merely correct
+    /// (a flip of a DIFFERENT diagnostic switch still lands here, and still settles to a compare).
+    ///
+    /// ORDER MATTERS in the OFF arm. `stopMotion` re-arms the flat gate to permissive, which routes through
+    /// `update` and can flip `eligible` false->true — i.e. it can ASK for a timer on its way out. That request
+    /// is harmless only because `startTimer` consults the same switch, so it no-ops while the switch is off;
+    /// stopping the timer afterwards then leaves nothing scheduled either way.
+    private func applyTickSetting() {
+        if AppSettings.storedTickViewTimeSampler() {
+            if gates.streamOnScreen { startMotion() }
+            if gates.eligible { startTimer() }
+        } else {
+            guard timer != nil || motionManager != nil else { return }
+            stopMotion()
+            stopTimer()
+        }
+    }
+
     // MARK: CoreMotion lifecycle (the flat gate — runs ONLY while the Stream is on-screen, the battery contract)
 
     /// Start device-motion updates that drive the flat gate. Tied to the on-screen gate so the accelerometer
@@ -285,6 +332,10 @@ final class ViewTimeSampler {
     /// Stream behaves exactly as the three-gate build wherever there is no motion data (DEVICE-ONLY signal).
     private func startMotion() {
         guard motionManager == nil else { return }
+        // AF99b — CoreMotion is the sampler's SECOND ~1 Hz main-queue callback (`startDeviceMotionUpdates(to:
+        // .main)`), so disarming the timer while leaving motion running would only half-answer the A/B. One
+        // switch covers the whole instrument, exactly as `memoryWatchdog` covers sampler AND readout.
+        guard AppSettings.storedTickViewTimeSampler() else { return }
         let mm = CMMotionManager()
         guard mm.isDeviceMotionAvailable else {
             // No motion hardware (Simulator / unsupported device): leave the flat gate permissive. We DON'T
@@ -385,6 +436,7 @@ final class ViewTimeSampler {
     }
 
     deinit {
+        if let tickSettingObserver { NotificationCenter.default.removeObserver(tickSettingObserver) }
         timer?.cancel()
         // Belt-and-braces: the on-screen-false teardown normally stops motion already, but if the sampler is
         // released while still on-screen, stop the accelerometer here too so it never outlives the sampler.

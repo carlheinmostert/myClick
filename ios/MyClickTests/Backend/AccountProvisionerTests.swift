@@ -28,12 +28,23 @@ final class AccountProvisionerTests: XCTestCase {
         let returnedAccountID = UUID()
         /// When set, every `createAccount` throws this — to exercise fail-loud propagation.
         var errorToThrow: Error?
+        /// What the server reports as the account's REGISTERED identity key (ADR-0048 Stage 0).
+        /// `nil` = nothing published yet, i.e. this device is the first — the default, so every
+        /// pre-existing test keeps exercising the primary-device path unchanged.
+        var registeredPubkeyBase64: String?
+        /// When set, `fetchAccountPubkey` throws — exercising the deliberate fail-OPEN.
+        var pubkeyFetchError: Error?
 
         @discardableResult
         func createAccount(authRef: String, identityPubkeyBase64: String?) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             calls.append(CreateCall(authRef: authRef, identityPubkeyBase64: identityPubkeyBase64))
             return returnedAccountID
+        }
+
+        func fetchAccountPubkey(accountID: UUID) async throws -> String? {
+            if let pubkeyFetchError { throw pubkeyFetchError }
+            return registeredPubkeyBase64
         }
     }
 
@@ -63,11 +74,20 @@ final class AccountProvisionerTests: XCTestCase {
         private(set) var memberNameCalls: [(clickID: UUID, nameCiphertextBase64: String)] = []
         private(set) var streamingEnabledCalls: [(clickID: UUID, enabled: Bool)] = []
 
+        /// The purpose set each `createClick` was handed (migration 0078 / slice 812), recorded
+        /// SEPARATELY from `CreateCall` so the existing `CreateCall` equality assertions keep their
+        /// shape. Lets a test assert the family auto-create declares NO purposes
+        /// (consent-purposes-spec §5.4) — i.e. `createPurposes == [[]]` after `ensureFirstClick`.
+        private(set) var createPurposes: [[ClickPurpose]] = []
+
         @discardableResult
-        func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
+        func createClick(
+            nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]
+        ) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             if artificialDelayNanos > 0 { try? await Task.sleep(nanoseconds: artificialDelayNanos) }
             calls.append(CreateCall(nameCiphertextBase64: nameCiphertextBase64, category: category))
+            createPurposes.append(purposes)
             return returnedClickID
         }
 

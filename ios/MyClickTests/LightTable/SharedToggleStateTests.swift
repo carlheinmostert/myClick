@@ -35,10 +35,11 @@ final class SharedToggleStateTests: XCTestCase {
         LightTableSession(store: try s ?? store(), defaults: defaults)
     }
 
-    func test_defaults_markersOn_manualObscureOff() throws {
+    func test_defaults_markersOn_manualObscureOff_provenanceOff() throws {
         let session = try makeSession()
         XCTAssertTrue(session.showMarkers)            // footprint visible by default (privacy-safe, informative)
         XCTAssertFalse(session.manualObscureMode)     // browsing by default — never starts in placement mode
+        XCTAssertFalse(session.showProvenance)        // presentation opt-in — never start with photo metadata shown
     }
 
     func test_toggleState_isSharedAcrossSurfaces_oneSourceOfTruth() throws {
@@ -137,5 +138,154 @@ final class SharedToggleStateTests: XCTestCase {
         let reopened = try makeSession(s)
         XCTAssertTrue(reopened.manualObscureMode)   // Blur remembered
         XCTAssertFalse(reopened.showMarkers)        // Face Markers remembered
+    }
+
+    func test_provenanceToggle_persistsAcrossSessions() throws {
+        let s = try store()
+        let first = try makeSession(s)
+        first.showProvenance = true
+
+        XCTAssertTrue(try makeSession(s).showProvenance)
+    }
+
+    func test_lightTableMisc_provenanceToggleReadsAndMutatesLiveState() {
+        var shown = false
+        let chrome = PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualObscureOn: { false }, toggleManualObscure: {},
+            markersOn: { true }, toggleMarkers: {},
+            provenanceOn: { shown }, toggleProvenance: { shown.toggle() },
+            stylesSelected: { .mosaic(.square) }, appDefaultStyle: { .mosaic(.square) }, applyStyle: { _ in },
+            dofOn: { false }, applyFocus: {}, dofBrushOn: { false }, toggleDoFBrush: {},
+            removeOn: { false }, armRemovePerson: {}, disarmRemovePerson: {}, removeBrushOn: { false }, toggleRemoveBrush: {},
+            undoAvailable: { false }, undoDepth: { 0 }, onUndo: {},
+            micEnabled: { true }, onMicToggle: {}, shredEnabled: { true }, shredCount: { 1 }, onShred: {},
+            onImport: {}
+        ))
+
+        let node = chrome.nodes.first { $0.id.hasSuffix(".misc") }?.children
+            .first { $0.id.hasSuffix(".provenance") }
+        XCTAssertEqual(node?.kind, .toggle)
+        XCTAssertFalse(node?.isOn() ?? true)
+        node?.activate()
+        XCTAssertTrue(node?.isOn() ?? false)
+    }
+
+    func test_provenanceToggle_doesNotChangeReviewedRenderOrFaces() throws {
+        let s = try store()
+        _ = try s.putUndecided(
+            original: img(), render: img(),
+            faces: [FaceRecord(rect: .zero, isMatch: false, isHidden: true, source: "detected", shape: "rect")])
+        let session = try makeSession(s)
+        try session.load()
+
+        let before = session.visibleFrames[0]
+        let renderBefore = ObjectIdentifier(before.displayRender)
+        let facesBefore = before.faces
+        session.showProvenance = true
+        session.showProvenance = false
+        let after = session.visibleFrames[0]
+
+        XCTAssertEqual(ObjectIdentifier(after.displayRender), renderBefore)
+        XCTAssertEqual(after.faces, facesBefore)
+    }
+
+    func test_provenanceSummary_isIdentityFreeAndUsesOnlyResolvedClickNames() throws {
+        let capture = UUID()
+        let unresolved = UUID()
+        let frame = LightTableFrame(
+            id: UUID(), thumbnail: img(), contributingClickIDs: [capture, unresolved, capture],
+            mode: "c", styleToken: "mosaic.hex",
+            faces: [
+                FaceRecord(rect: .zero, isMatch: true, isHidden: false, source: "detected", shape: "rect",
+                           name: "Must not appear", personID: UUID()),
+                FaceRecord(rect: .zero, isMatch: false, isHidden: true, source: "detected", shape: "rect"),
+                FaceRecord(rect: .zero, isMatch: false, isHidden: false, source: "detected", shape: "rect",
+                           isRemoved: true),
+            ],
+            createdAt: Date(timeIntervalSince1970: 0))
+
+        let summary = ProvenanceOverlaySummary(frame: frame, clickName: { $0 == capture ? "Greenfield 3B" : nil })
+
+        XCTAssertEqual(summary.mode, "Capture")
+        XCTAssertEqual(summary.style, "Mosaic (hex)")
+        XCTAssertEqual(summary.kept, 1)
+        XCTAssertEqual(summary.obscured, 1)
+        XCTAssertEqual(summary.removed, 1)
+        XCTAssertEqual(summary.clickNames, ["Greenfield 3B"])
+        XCTAssertFalse(summary.accessibilityLabel.contains("Must not appear"))
+        XCTAssertFalse(summary.accessibilityLabel.contains(capture.uuidString))
+    }
+
+    func test_provenanceSummary_faceCategoriesAreMutuallyExclusive() throws {
+        let faces = [
+            FaceRecord(rect: .zero, isMatch: true, isHidden: false, source: "detected", shape: "rect"),
+            FaceRecord(rect: .zero, isMatch: false, isHidden: true, source: "detected", shape: "rect"),
+            // A removed recognised person is Removed only — never also Kept.
+            FaceRecord(rect: .zero, isMatch: true, isHidden: false, source: "detected", shape: "rect",
+                       isRemoved: true),
+            // Removed also wins over the hidden bit, so this is not also Obscured.
+            FaceRecord(rect: .zero, isMatch: true, isHidden: true, source: "detected", shape: "rect",
+                       isRemoved: true),
+        ]
+        let frame = LightTableFrame(id: UUID(), thumbnail: img(), contributingClickIDs: [], faces: faces)
+
+        let summary = ProvenanceOverlaySummary(frame: frame, clickName: { _ in nil })
+
+        XCTAssertEqual(summary.kept, 1)
+        XCTAssertEqual(summary.obscured, 1)
+        XCTAssertEqual(summary.removed, 2)
+        XCTAssertEqual(summary.kept + summary.obscured + summary.removed, faces.count)
+    }
+
+    func test_provenancePresentation_offGatesStripAndLoupe() throws {
+        let frame = LightTableFrame(id: UUID(), thumbnail: img(), contributingClickIDs: [])
+
+        XCTAssertNil(ProvenanceOverlayPresentation.strip(isVisible: false, frame: frame, clickName: { _ in nil }))
+        XCTAssertNil(ProvenanceOverlayPresentation.loupe(isVisible: false, currentFrame: frame,
+                                                         clickName: { _ in nil }))
+    }
+
+    func test_provenancePresentation_stripAndLoupeRebindWhenCurrentPhotoChanges() throws {
+        let s = try store()
+        _ = try s.putUndecided(original: img(), render: img(), faces: [],
+                               mode: "c", styleToken: "mosaic.square")
+        _ = try s.putUndecided(
+            original: img(), render: img(),
+            faces: [FaceRecord(rect: .zero, isMatch: false, isHidden: true,
+                               source: "detected", shape: "rect")],
+            mode: "i", styleToken: "sticker.heart")
+        let session = try makeSession(s)
+        try session.load()
+
+        session.currentIndex = 0
+        let first = try XCTUnwrap(session.currentNegativeFrame)
+        let stripBefore = try XCTUnwrap(
+            ProvenanceOverlayPresentation.strip(isVisible: true, frame: first, clickName: { _ in nil }))
+        let loupeBefore = try XCTUnwrap(
+            ProvenanceOverlayPresentation.loupe(isVisible: true, currentFrame: first, clickName: { _ in nil }))
+        session.currentIndex = 1
+        let second = try XCTUnwrap(session.currentNegativeFrame)
+        let stripAfter = try XCTUnwrap(
+            ProvenanceOverlayPresentation.strip(isVisible: true, frame: second, clickName: { _ in nil }))
+        let loupeAfter = try XCTUnwrap(
+            ProvenanceOverlayPresentation.loupe(isVisible: true, currentFrame: second, clickName: { _ in nil }))
+
+        XCTAssertNotEqual(stripBefore, stripAfter)
+        XCTAssertEqual(stripBefore, loupeBefore)
+        XCTAssertEqual(stripAfter, loupeAfter)
+        XCTAssertEqual(stripBefore.mode, "Capture")
+        XCTAssertEqual(stripBefore.style, "Mosaic")
+        XCTAssertEqual(stripAfter.mode, "Import")
+        XCTAssertEqual(stripAfter.style, "Sticker")
+        XCTAssertEqual(stripAfter.obscured, 1)
+        XCTAssertEqual(stripAfter.timestamp, second.createdAt)
+    }
+
+    func test_provenanceSummary_omitsUnknownModeRatherThanInventingOne() throws {
+        let frame = LightTableFrame(id: UUID(), thumbnail: img(), contributingClickIDs: [],
+                                    mode: "unexpected", faces: [],
+                                    createdAt: Date(timeIntervalSince1970: 0))
+
+        XCTAssertNil(ProvenanceOverlaySummary(frame: frame, clickName: { _ in nil }).mode)
     }
 }

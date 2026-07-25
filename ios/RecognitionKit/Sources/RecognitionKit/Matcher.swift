@@ -23,17 +23,20 @@ public struct Matcher {
     /// The canonical match threshold — RecognitionKit is the single source of truth. The app's
     /// `RecognitionConfig.matchThreshold` and the test bench both derive from this so there is exactly
     /// one number to tune. Calibrated on the test bench (#104): strangers score <=~0.32, genuine matches
-    /// >=~0.47; 0.40 sits in the clean gap (precision 1.00, recall 0.67 on the labelled set). Single
-    /// source of truth — app + bench both read this.
-    public static let defaultThreshold: Double = 0.40
+    /// >=~0.47. 0.47 is the measured genuine-match FLOOR — set here (AF87, Carl 2026-07-17) as the single
+    /// recognition operating point so a genuine match is kept while everything in the stranger band is
+    /// obscured (fail-closed). Single source of truth — app + bench + the still AND video capture paths
+    /// all read this; there is no second home for the number.
+    public static let defaultThreshold: Double = 0.47
 
     /// The STRICTER bar an eyes-occluded capture (sunglasses / goggles) must clear to count as a match
     /// (spec §13, the sunglasses trust tier). Larger than `defaultThreshold` because an eyes-occluded
     /// capture is less discriminative — the eyes, the most information-rich region, are hidden — so it
     /// needs a wider margin to stay inside the false-accept ceiling: a sunglasses template must never
     /// match a stranger merely because the lower base bar would have let a near-miss through.
-    /// 0.55 is a TUNABLE FIRST GUESS, not a calibrated number — it sits above the base 0.40 and above the
-    /// stranger band the bench measured (~0.32), but the exact value is a bench-calibrated dial.
+    /// 0.55 is a TUNABLE FIRST GUESS, not a calibrated number — it sits above the stranger band the bench
+    /// measured (~0.32), but the exact value is a bench-calibrated dial. (With the base at 0.47 the occluded
+    /// bar's margin over base is now ~0.08; it remains >= base, which is all the tier composition requires.)
     // TODO(tune-on-bench): occluded-variant threshold — confirm a sunglasses probe of a STRANGER stays
     // under this bar (and a genuine sunglasses match clears it) on the labelled bench set (spec §13/§22).
     public static let defaultOccludedThreshold: Double = 0.55
@@ -44,11 +47,15 @@ public struct Matcher {
     /// profile, a turned-and-down candid), and harder angles are exactly where false-accepts concentrate
     /// (§4.4): so a corrected template must clear more before it can keep a face visible, keeping the
     /// corrected set inside the same hard false-accept ceiling (<=0.1%) as a sweep-only set.
-    /// 0.50 is a TUNABLE FIRST GUESS — between the base 0.40 and the occluded 0.55, above the stranger band
-    /// the bench measured (~0.32) — not a calibrated number; the exact margin is a bench-calibrated dial.
+    /// 0.57 restores the intended ~0.10 margin ABOVE the 0.47 base operating point (AF87, Carl 2026-07-17):
+    /// with the base lifted to the genuine-match floor, a corrected capture — a harder angle where
+    /// false-accepts concentrate — must clear appreciably more than the base before it can keep a face
+    /// visible. It rides above the base and above the stranger band the bench measured (~0.32). The two
+    /// tiers are ORTHOGONAL and compose by `max` (see `effectiveBar`), so corrected (0.57) sitting above
+    /// occluded (0.55) is not an inversion — a corrected sunglasses capture simply clears max(0.55, 0.57).
     // TODO(tune-on-bench): corrected-contribution threshold — confirm a correction of a STRANGER stays under
     // this bar (and a genuine corrected match clears it) on the labelled bench set (spec §16, PROTOCOL §4.7).
-    public static let defaultCorrectedThreshold: Double = 0.50
+    public static let defaultCorrectedThreshold: Double = 0.57
 
     /// The base bar for non-occluding captures (bare face, reading/clear glasses — eyes still visible).
     public let threshold: Double

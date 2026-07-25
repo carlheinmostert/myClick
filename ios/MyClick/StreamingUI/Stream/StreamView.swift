@@ -1,4 +1,154 @@
 import SwiftUI
+import AVFoundation
+
+/// Receives exactly one already-opened Stream payload. Images keep the existing path; movies get an
+/// in-place AVPlayerLayer with audio. A video is never shown as its poster or decoded through `UIImage`.
+struct StreamProtectedMediaContent: View {
+    @ObservedObject var model: StreamViewModel
+    let id: BlobID
+    let big: Bool
+    /// When true, the card chrome (outside the play control) may open 1-Up; the play button always
+    /// swallows its own tap (X13).
+    var opensOneUpOnBackgroundTap: Bool = false
+    var onOpenOneUp: (() -> Void)? = nil
+    /// A LIVE Photo carries BOTH a still (its key photo, in `decryptedImages`) AND a paired movie (in
+    /// `decryptedVideoURLs`). By default the still wins, so a Live reads as a flat photo. In ONE-UP we set this
+    /// so a Live offers the SAME play affordance as a video — playing the paired movie (with audio on the
+    /// explicit play tap) through `StreamProtectedVideoSurface` — instead of a motionless still. Left false
+    /// everywhere the still is the right poster (the grid handles Live motion via its autoplay surface).
+    var livePrefersMotion: Bool = false
+    /// AF62 — whether a movie shown here starts PLAYING on mount instead of waiting for a tap. Threaded exactly like
+    /// `livePrefersMotion` above, and set by the ONE-UP alone (`StreamPeekOverlay.photoLayer`). Default false keeps
+    /// every other call site inert BY CONSTRUCTION — see `StreamProtectedVideoSurface.autoplays` for why that default
+    /// is load-bearing rather than merely tidy.
+    var autoplays: Bool = false
+
+    var body: some View {
+        Group {
+            if livePrefersMotion, model.isLivePhotoBlob(id), let movieURL = model.decryptedVideoURL(id) {
+                // LIVE in one-up — the same play/pause affordance a video gets (audio only on the explicit play).
+                StreamProtectedVideoSurface(url: movieURL, big: big,
+                                            opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
+                                            onOpenOneUp: onOpenOneUp,
+                                            autoplays: autoplays)
+            } else if let image = model.decryptedImage(id) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else if let movieURL = model.decryptedVideoURL(id) {
+                StreamProtectedVideoSurface(url: movieURL, big: big,
+                                            opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
+                                            onOpenOneUp: onOpenOneUp,
+                                            autoplays: autoplays)
+            } else if model.bytesEncrypted {
+                EncryptedScenePlaceholder(big: big, loading: model.displayDecrypting.contains(id),
+                                          failed: model.displayDecryptDidFail(id),
+                                          retiredWorld: model.displayIsRetiredWorld(id),
+                                          onRetry: { model.retryDisplayDecrypt(id) })
+            }
+        }
+    }
+}
+
+/// Local-only video playback for an already recipient-masked, protected temporary movie.
+///
+/// PLAYBACK IS FRAMEWORK-FIRST — `LoopingMoviePlayer` (`AVQueuePlayer` + `AVPlayerLooper`), the SAME idiom the grid's
+/// `StreamAutoplayController` presses, rather than a second hand-rolled end-observer. Looping is not decoration here:
+/// a plain `AVPlayer` parked at its item end makes the next `play()` a NO-OP, so the transport glyph read "pause"
+/// forever and did nothing until the surface was dismissed and re-opened. A looper never reaches an item end, so the
+/// control can never die.
+private struct StreamProtectedVideoSurface: View {
+    let url: URL
+    let big: Bool
+    var opensOneUpOnBackgroundTap: Bool = false
+    var onOpenOneUp: (() -> Void)? = nil
+    /// AF62 — whether this surface starts PLAYING the moment it mounts. Set by the ONE-UP alone
+    /// (`StreamPeekOverlay.photoLayer`): opening a clip — often one already looping in the grid you opened it from —
+    /// must not stop it dead.
+    ///
+    /// The default MUST stay false, and not merely for tidiness: `StreamPeekOverlay.fivePhotoWheel` mounts four
+    /// sidecar cards through `adjacentCard` → `StreamProtectedMediaContent`, a plain video has no stills entry so it
+    /// falls through to THIS surface, and `warmWheelNeighbours()` has already decrypted their URLs. An unconditional
+    /// mount-time `play()` would therefore run five clips at once, four of them behind `.allowsHitTesting(false)`
+    /// with no way to stop them. Default-false is what makes every non-one-up call site silent by construction.
+    ///
+    /// Autoplay is always MUTED — audio still only ever arrives on an explicit tap of the sound control.
+    var autoplays: Bool = false
+
+    @State private var loop: LoopingMoviePlayer?
+    @State private var playing = false
+    @State private var muted = true
+
+    var body: some View {
+        ZStack {
+            Color.black
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    // X13: tap on card around play opens 1-Up; play button swallows its own tap below.
+                    guard opensOneUpOnBackgroundTap else { return }
+                    onOpenOneUp?()
+                }
+            // Mounted PERMANENTLY with an OPTIONAL player — never a late `if let player { … }` branch, which did not
+            // realize on device (#591/#592; see `EmbeddedRenderMovieLayer`). A nil-player layer draws nothing, so the
+            // black backing shows through until `onAppear` builds the loop and `updateUIView` swaps it in. That
+            // matters more now than it did: an autoplaying surface has no tap to rescue a layer that never realized.
+            EmbeddedRenderMovieLayer(player: loop?.player, videoGravity: .resizeAspectFill)
+                .allowsHitTesting(false)
+            controls
+        }
+        .onAppear {
+            guard loop == nil else { return }
+            let loop = LoopingMoviePlayer(url: url)   // muted + gap-free looping by construction
+            self.loop = loop
+            guard autoplays else { return }
+            loop.play()
+            playing = true
+        }
+        .onDisappear {
+            loop?.teardown()
+            loop = nil
+            playing = false
+            muted = true
+        }
+    }
+
+    /// The transport + sound controls. On an AUTOPLAYING surface "play" is meaningless — it already is — so SOUND
+    /// leads (the clip opens muted, and in the wheel every clip swiped past would otherwise sound off) with the
+    /// transport beside it. They are kept as two controls because they are two orthogonal states: folding them into
+    /// one glyph always loses a transition, and re-muting a looping clip without pausing it is a real one.
+    /// A non-autoplaying surface keeps the single play/pause control it has always had.
+    private var controls: some View {
+        HStack(spacing: big ? 14 : 8) {
+            if autoplays {
+                glyphButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                            label: muted ? "Unmute video" : "Mute video") { loop in
+                    muted.toggle()
+                    loop.isMuted = muted
+                }
+            }
+            glyphButton(playing ? "pause.fill" : "play.fill",
+                        label: playing ? "Pause video" : "Play video") { loop in
+                if playing { loop.pause() } else { loop.play() }
+                playing.toggle()
+            }
+        }
+    }
+
+    /// One circular glyph control, styled exactly as this surface's long-standing play button.
+    private func glyphButton(_ systemName: String, label: String,
+                             action: @escaping (LoopingMoviePlayer) -> Void) -> some View {
+        Button {
+            guard let loop else { return }
+            action(loop)
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: big ? 22 : 13, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(big ? 12 : 7)
+                .background(.black.opacity(0.55), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
 
 // MARK: - StreamView — the STREAM (receive) production surface
 //
@@ -31,10 +181,10 @@ struct StreamView: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Whether the live "Matrix" streaming backdrop (MatrixBackdrop) should animate. Driven by the SAME
-    /// on-screen + scene-active lifecycle the feed already uses (`setStreamOnScreen` / `scenePhase`), so the
-    /// always-on rain pauses the instant the Stream leaves the screen or the app backgrounds — it never
-    /// animates off-screen. True only while the Stream is on-screen AND the app is active.
+    /// Whether the peek/focus popup's "Matrix" backdrop should animate. Driven by the Stream's on-screen +
+    /// scene-active lifecycle (`setStreamOnScreen` / `scenePhase`) so the rain pauses the instant the Stream
+    /// leaves the screen or the app backgrounds, and threaded into `StreamPeekOverlay.active`. (The always-on
+    /// grid-feed backdrop was removed; only the peek popup keeps the rain — AF3.)
     @State private var backdropActive = false
 
     /// The scrubber position (0 = Now/top, 1 = oldest/bottom). The Spine's drag WRITES it; the feed's
@@ -192,9 +342,11 @@ struct StreamView: View {
     /// is the collapsed sliver. Deliberately narrow so it never blocks the photos' normal vertical scroll or
     /// taps. Covers the sliver, so a tap on the sliver expands it (reveal-then-jump — Item 6).
     private static let edgeRevealWidth: CGFloat = 18
-    /// The feed `content`'s horizontal padding (each side). Centralised because TWO things depend on it: the
-    /// rendered grid width inside `ClusterBlock`, and the deterministic per-block height the LazyVStack reserves
-    /// (Item 2 clip fix) — they MUST use the same inset or the spine drifts from the blocks.
+    /// The feed content's horizontal padding (each side). Centralised because the RENDERED grid and the SPINE's
+    /// pre-measure estimate must inset identically or the spine drifts from the blocks: the CV grid
+    /// (`StreamGridView` / `StreamGridLayout`) lays its cells inside this inset, and the spine's column estimate
+    /// (`spineMarkWeights(feedWidth:)`) reads the same full content width. It also pads the eager branch's
+    /// gate/empty screens.
     static let contentHPadding: CGFloat = 10
 
     init(model: StreamViewModel,
@@ -210,19 +362,23 @@ struct StreamView: View {
             // FULL-WIDTH FEED (Item 4) — the spine is no longer a fixed HStack column that steals width; the
             // feed now uses the WHOLE surface width and the spine renders as a transient frosted overlay on top
             // of its leading edge. So the GRID content width is the full surface width minus the feed's own
-            // horizontal padding — the TRUE width the `ClusterBlock` grid wraps inside. The spine's pre-measure
-            // column estimate (`spineMarkWeights(feedWidth:)`) reads this SAME full content width as the
-            // deterministic per-block height (Item 2 clip fix) does inside `scrollBody` (where `outer.size.width`
-            // is now the full width), so the spine marks and the blocks they map to still agree 1:1 on column
-            // count → row count → height. (Before the overlay change this subtracted `spineWidth`; dropping that
-            // subtraction is the single feed-width source update the full-width feed needs — keep the two reads
-            // identical or the marks mis-size / the zoomed clip fix breaks.)
+            // horizontal padding — the TRUE width the CV grid (`StreamGridView`) lays its cells inside, since
+            // `StreamGridLayout` insets by the SAME `contentHPadding`. The spine's pre-measure column estimate
+            // (`spineMarkWeights(feedWidth:)`) reads this SAME full content width, so the spine marks and the
+            // rows they map to agree 1:1 on column count → row count → height. (Before the overlay change this
+            // subtracted `spineWidth`; dropping that subtraction is the single feed-width source update the
+            // full-width feed needs — keep the two reads identical or the marks mis-size.)
             let gridContentWidth = max(0, root.size.width - Self.contentHPadding * 2)
+            // X21 — strip Island clearance. Prefer the root reader's safeTop; floor via
+            // `StreamScrubBucketStripLayout` when a nested/ignored-safe-area surface under-reports (same
+            // provenance / laser-beam discipline).
+            let scrubStripTopInset = StreamScrubBucketStripLayout.topInset(
+                safeTop: root.safeAreaInsets.top, screenHeight: root.size.height)
             // The Stream content ZStack and the floating-pill overlay are factored into sub-views so this `body`
             // stays a SHORT modifier chain — the prior single mega-expression here tripped SourceKit's "unable
             // to type-check this expression in reasonable time" (the Item-4 overlays + onAppear growth pushed it
             // over). Smaller, separately-typed sub-views keep the build fast and robust.
-            streamContent(gridContentWidth: gridContentWidth)
+            streamContent(gridContentWidth: gridContentWidth, scrubStripTopInset: scrubStripTopInset)
             // K37b (device retest #2) — COLD-START LOADING INDICATOR, hoisted to a BODY-LEVEL overlay so it is
             // GUARANTEED above the `UICollectionView` grid (a sibling inside `streamContent`'s ZStack, which the
             // grid's own opaque-ish tiles could otherwise sit over) and is in the tree from the first frame the
@@ -235,7 +391,7 @@ struct StreamView: View {
             }
             // UNIFIED 1-UP overlay (item 4 + 2026-07-05) — feed-scale photo over a frosted grid with continuous
             // pinch zoom, browse-at-fit, pan-when-zoomed, and tap-out dismiss. Below the pill so it stays reachable.
-            .overlay { peekOverlay }
+            .overlay { peekOverlay(topInset: scrubStripTopInset) }
             .overlay { pillOverlay }
             .overlay(alignment: .topTrailing) {
                 if settings.showStreamBeansDiagnostic {
@@ -274,11 +430,12 @@ struct StreamView: View {
                     .onChanged { value in
                         let factor = lastMagnification > 0 ? value / lastMagnification : 1
                         lastMagnification = value
-                        // GRID PATH (Stream grid rebuild, Slice 1) — when the `UICollectionView` grid is mounted it
-                        // owns the pinch via its OWN `UIPinchGestureRecognizer`; this SwiftUI gesture must NOT also
-                        // drive the model or the two double-apply the zoom. Bail the instant the grid is the
-                        // surface. (Flag OFF ⇒ `useGridFeed` is false ⇒ this guard is inert and the wave's pinch
-                        // path below is byte-for-byte unchanged.)
+                        // GRID PATH — the `UICollectionView` grid owns the pinch via its OWN
+                        // `UIPinchGestureRecognizer`; this SwiftUI gesture must NOT also drive the model or the two
+                        // double-apply the zoom. Bail the instant the grid is the surface. In practice that is
+                        // ALWAYS whenever there are photos to pinch: `useGridFeed` is false only in the three empty
+                        // states, so the pinch path below this line is effectively dead — it survives because the
+                        // gesture is attached above the branch, not because any user reaches it.
                         guard !useGridFeed else { return }
                         // PEEKING? The unified 1-up overlay owns the pinch — continuous zoom on the photo. Without
                         // this bail-out the same two-finger spread double-dispatches: this outer gesture would
@@ -372,8 +529,8 @@ struct StreamView: View {
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
-                // The live backdrop animates only while the Stream is on-screen AND the app is active — same
-                // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
+                // The peek backdrop animates only while the Stream is on-screen AND the app is active, so the
+                // rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
                 syncRingNavSpineState()
 #if DEBUG
@@ -389,8 +546,12 @@ struct StreamView: View {
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
-                backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
+                model.discardAllDecryptedVideos()
+                backdropActive = false   // pause the peek backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
+                feedScrollIdleWork?.cancel()
+                feedScrollIdleWork = nil
+                model.setFeedScrolling(false)
                 model.publishTimelineSpineRingNavState(shows: false, expanded: false)
                 // Same discipline for the PAINT auto-scroll timer: a programmatic surface switch (the hoisted model
                 // survives without a re-mount, see header) can drop this view mid-sweep — with the finger parked in
@@ -401,7 +562,7 @@ struct StreamView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 model.setAppActive(phase == .active)
-                // Pause/resume the backdrop with the app's active state (it only animates while foregrounded).
+                // Pause/resume the peek backdrop with the app's active state (it only animates while foregrounded).
                 backdropActive = phase == .active
             }
             // PEEK SINGLE-SOURCE-OF-TRUTH — the model owns the authoritative `peekedID` (the value the overlay
@@ -463,16 +624,24 @@ struct StreamView: View {
         model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
     }
 
-    /// Whether to render the NEW `UICollectionView`-backed grid (Stream grid rebuild) in place of the eager
-    /// `LazyVStack` feed. Slice 1: ON across the WHOLE zoom range when the dev flag is set — the grid's own custom
-    /// layout + pinch now handle Feed AND the zoomed bucket sections, so it no longer drops back to the eager grid
-    /// above Feed (the Slice 0 `&& model.isFeedLevel` clause is gone). Default false (the flag defaults OFF), so
-    /// the wave's behaviour is untouched out of the box. Reads the model's `@Published` mirror so a flip + Stream
-    /// re-open re-renders the correct path. Still NOT entitlement/heart-empty gated here — those branches live
-    /// inside the eager feed's content, and `model.visible` is empty in those states anyway (an empty snapshot),
-    /// so the eager feed's gates still show via the flag-OFF path.
+    /// Whether to render the `UICollectionView`-backed grid (`StreamGridView`) rather than the eager gate/empty
+    /// branch. If you are reading this to work out which path a photo renders through: it is the CV grid, always.
+    ///
+    /// THERE IS NO FLAG. The `useCollectionViewGrid` dev toggle is GONE — `94194f6d` deleted the
+    /// `model.useCollectionViewGrid &&` clause from the expression below, and the property, its `AppSettings` key
+    /// and its Settings > Developer toggle were all retired with it (see the NOTEs in `StreamViewModel` and
+    /// `AppSettings`). The CV grid is the Stream's ONE live render path across the whole zoom range, and it cannot
+    /// be turned off. The eager branch is NOT a fallback anyone can select.
+    ///
+    /// This goes FALSE in exactly five states — entitlement-gated, heart-filter-empty, constraint-filter-empty,
+    /// and (AS5) genuinely-empty / offline — and in all of them `model.visible` is empty, so no photo grid would
+    /// mount anyway. That is the whole job of the eager branch now: it renders those gate/empty screens and
+    /// nothing else. The eager per-photo subtree it once carried was unreachable by construction (this property
+    /// and the `content()` `if`-chain tested exactly complementary conditions) and has since been DELETED — there
+    /// are no eager photo cells left to reach.
     private var useGridFeed: Bool {
-        !model.entitlementGated && !model.heartFilterEmpty
+        !model.entitlementGated && !model.heartFilterEmpty && !model.constraintFilterEmpty
+            && !model.genuinelyEmpty && !model.genuinelyOffline
     }
 
     /// Spine is hidden only during the unified 1-up overlay — NOT at the Feed floor.
@@ -607,6 +776,10 @@ struct StreamView: View {
     /// hold open via `isPaintScrolling`) animates the feed to the new fraction. Clamped to 0...1.
     private func startAutoScroll() {
         guard autoScrollTimer == nil else { return }
+        // AF99b — the Settings > Developer > Ticks "Stream paint auto-scroll" switch, consulted where the timer
+        // is SCHEDULED. Off means no repeating main-runloop timer exists at all (the sweep simply does not
+        // auto-scroll); live by construction, since this is re-read every time a finger enters an edge band.
+        guard AppSettings.storedTickStreamAutoScroll() else { return }
         autoScrollTimer = Timer.scheduledTimer(withTimeInterval: PaintTuning.autoScrollTick, repeats: true) { _ in
             Task { @MainActor in
                 let delta = autoScrollVelocity * CGFloat(PaintTuning.autoScrollTick)
@@ -624,15 +797,18 @@ struct StreamView: View {
     }
 
     /// The unified 1-up overlay — present while a photo is peeked. Continuous pinch zoom, browse-at-fit, pan-when-
-    /// zoomed, tap-out dismiss. The model owns `peekedID`; this mirrors it for animation.
+    /// zoomed, tap-out dismiss. The model owns `peekedID`; this mirrors it for animation. `topInset` is the
+    /// Dynamic-Island-clearing inset (the SAME `StreamScrubBucketStripLayout` measure the scrub strip uses),
+    /// threaded down so the provenance info pill rides just below the Island rather than under it.
     @ViewBuilder
-    private var peekOverlay: some View {
+    private func peekOverlay(topInset: CGFloat) -> some View {
         if let id = peekedID {
             StreamPeekOverlay(
                 model: model,
                 peekedID: id,
                 onDismiss: { model.endPeek(); withAnimation(.easeOut(duration: 0.16)) { peekedID = nil } },
-                active: backdropActive
+                active: backdropActive,
+                provenanceTopInset: topInset
             )
             .transition(.opacity)
             .ignoresSafeArea()
@@ -645,33 +821,23 @@ struct StreamView: View {
     /// status banner, and the DEBUG auto-track HUD. Factored out of `body` so each is its own (smaller) typed
     /// expression — the combined mega-chain tripped SourceKit's type-check timeout once the Item-4 overlays
     /// landed.
-    private func streamContent(gridContentWidth: CGFloat) -> some View {
+    private func streamContent(gridContentWidth: CGFloat, scrubStripTopInset: CGFloat) -> some View {
         ZStack(alignment: .top) {
             StreamingTheme.Palette.bg.ignoresSafeArea()
-
-            // THE LIVE "MATRIX" STREAMING BACKDROP — a subtle top-to-bottom glyph rain BEHIND the photos, to
-            // signify a live stream. It is the vertical cousin of the Light Table PublishView "flowing-river
-            // band" (same monochrome streaming-theme ink + system font), re-oriented to FALL DOWNWARD (the
-            // Stream runs Now→past, top→bottom). It sits between the near-black ground and the feed, so it
-            // shows only through the dark gaps and never competes with the actual photos (low opacity). It is
-            // cheap (a single Canvas, a fixed small column count) and PAUSES when `backdropActive` is false —
-            // tied below to the same on-screen / scene-active gates the feed uses, so it never animates
-            // off-screen.
-            MatrixBackdrop(active: backdropActive)
 
             // The Stream surface is now just THREE things (§15.2 / #494): the vertical photo FEED (full width),
             // the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading edge), and the
             // ONE floating pill (the overlay further below). No top app bar, no bottom action bar — all chrome
             // moved into the pill.
             //
-            // DEV GRID (Stream grid rebuild, Slice 1 + spine re-host). When the dev flag is ON the WHOLE zoom range
-            // renders through the `UICollectionView`-backed `StreamGridView`. The Timeline Spine + the ViewTime
-            // heatmap are NOW re-hosted onto the grid's own scroll (the prior slice left them inert): the grid's
+            // THE GRID (spine re-host). The WHOLE zoom range renders through the `UICollectionView`-backed
+            // `StreamGridView` — this is the live path, not a flagged option (see `useGridFeed`). The Timeline
+            // Spine + the ViewTime heatmap are re-hosted onto the grid's own scroll: the grid's
             // `scrollViewDidScroll` publishes the auto-track fraction + thumb proportion + the visible-block area
             // shares/heights through the model bridge, and the spine's drag / tap-to-jump scroll the collection
             // view through `model.gridRequestScroll`. So the SAME spine + edge-reveal overlays mount here, bound to
-            // the grid bridge instead of the eager `@State`. With the flag OFF this whole branch is dead and the
-            // eager path below is byte-for-byte the wave's behaviour.
+            // the grid bridge instead of the eager `@State`. The `else` arm below is reached ONLY by the three
+            // empty/gate states, where `model.visible` is empty — it renders those screens and nothing else.
             if useGridFeed {
                 StreamGridView(model: model,
                                onPeek: { enterPeek(on: $0) },
@@ -699,6 +865,34 @@ struct StreamView: View {
                 StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                     .transition(.opacity)
             }
+
+            // X21 Option C — sticky top-of-feed glass strip while scrubbing (spine thumb OR normal feed
+            // scroll). Localized overlay so empty-state work elsewhere in this ZStack merges cleanly.
+            scrubBucketStripOverlay(topInset: scrubStripTopInset)
+        }
+    }
+
+    /// X21 — Option C scrub bucket strip. Active during spine-thumb scrub OR normal feed scroll
+    /// (`feedIsScrolling`). Grid path observes `spineScroll` so fraction ticks stay cheap; eager path
+    /// reads the local `@State` fraction. `topInset` clears the Dynamic Island (provenance discipline).
+    @ViewBuilder
+    private func scrubBucketStripOverlay(topInset: CGFloat) -> some View {
+        let active = StreamScrubBucketStripLayout.isActive(
+            isDraggingThumb: isDraggingThumb, feedIsScrolling: model.feedIsScrolling)
+        if useGridFeed {
+            StreamScrubBucketStripHost(
+                model: model,
+                scroll: model.spineScroll,
+                isActive: active,
+                topInset: topInset
+            )
+        } else {
+            StreamScrubBucketStrip(
+                label: model.scrubBucketLabel(forFraction: scrollFraction),
+                isActive: active,
+                filterGlyphs: model.scrubActiveFilterGlyphs,
+                topInset: topInset
+            )
         }
     }
 
@@ -742,19 +936,23 @@ struct StreamView: View {
                         coordinateSpaceName: Self.streamPillSpace,
                         restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
                         onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                        // K36b: the myClick (Clicks-hub) + Settings controls ride the Stream toolbar too, so they
-                        // are reachable independent of surface. nil in the dev rig (no viewfinder model in scope).
-                        // Ordered before `streamChrome` to match FloatingToolPill's memberwise-init parameter order.
-                        streamChrome: streamChrome,
-                        systemControls: systemControls
+                        systemControls: systemControls,
+                        chrome: streamPillChrome,
+                        composeEnv: PillComposeEnv(
+                            surface: .stream,
+                            selectionCount: model.batchDownloadCount
+                        ),
+                        streamViewConstrained: { model.streamViewConstrained }
                     )
+                    .id(model.toolbarChromeEpoch)
                     .coordinateSpace(name: Self.streamPillSpace)
                 }
                 .ignoresSafeArea()
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
+        .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22),
+                   value: model.streamBeansHidden)
     }
 
     // MARK: The one floating pill — chrome consolidation (§15.2 / #494)
@@ -774,18 +972,74 @@ struct StreamView: View {
                       height: max(0, f.height - top - bottom))
     }
 
-    /// Build the pill's Stream chrome from the live model — pure closures into `StreamViewModel`, rebuilt each
-    /// render so the pill always reads the current direction / filters / zoom / selection.
+    /// Build the redesigned Stream pill chrome (Direction · Select · Filters · Clicks · Misc).
+    private var streamPillChrome: PillChrome {
+        let clicks = model.clicks
+        let sel = model.selectedEntry()
+        return PillChromeBuilders.stream(PillChromeBuilders.StreamInputs(
+            directionGlyph: { model.side.directionGlyph },
+            directionWord: { model.side.directionWord },
+            setDirection: { raw in
+                if let side = StreamSide(rawValue: raw) {
+                    withAnimation { model.side = side }
+                }
+            },
+            currentDirection: { model.side.rawValue },
+            // AF6 — badge count per direction option. The option id IS the StreamSide rawValue
+            // ("both"|"inbound"|"outbound"), the same mapping `setDirection` uses above.
+            directionCount: { raw in
+                StreamSide(rawValue: raw).map { model.directionCount($0) } ?? 0
+            },
+            selectOn: { model.selectMode },
+            setSelect: { on in withAnimation { model.setSelectMode(on) } },
+            heartOn: { model.heartFilterOn },
+            heartCount: { model.heartFilterPreviewCount },
+            setHeart: { on in withAnimation { model.heartFilterOn = on } },
+            showHiddenOn: { model.showHiddenPhotos },
+            showHiddenCount: { model.showHiddenFilterPreviewCount },
+            setShowHidden: { on in withAnimation { model.showHiddenPhotos = on } },
+            unseenOn: { model.unseenFilterOn },
+            unseenCount: { model.unseenFilterPreviewCount },
+            setUnseen: { on in withAnimation { model.unseenFilterOn = on } },
+            clickChips: {
+                clicks.map { c in (id: c.id.uuidString, name: c.name, on: !model.isHidden(c.id)) }
+            },
+            // AF49 — badge count per Click tile. The tile id IS the Click's `uuidString`, the same mapping
+            // `clickChips` vends above and `toggleClick` resolves below.
+            clickCount: { idString in
+                UUID(uuidString: idString).map { model.clickCount($0) } ?? 0
+            },
+            toggleClick: { idString in
+                if let c = clicks.first(where: { $0.id.uuidString == idString }) {
+                    withAnimation { model.toggleHidden(c.id) }
+                }
+            },
+            selectionCount: { model.batchDownloadCount },
+            canDownload: { sel != nil || model.batchDownloadCount > 0 },
+            onDownload: {
+                if model.batchDownloadCount > 0 {
+                    model.batchDownloadSelected()
+                } else if let s = sel {
+                    model.download(s.id)
+                }
+            },
+            canRetract: { sel?.side == .outbound },
+            onRetract: { if let s = sel { model.retract(s.id) } },
+            // AF23 — the Filters L2 top-left "Clear all filters" control resets every active filter
+            // (display toggles + per-Click + Direction).
+            clearFilters: { withAnimation { model.clearAllFilters() } },
+            nav: systemControls.map { PillChromeBuilders.NavInputs(from: $0) }
+        ))
+    }
+
+    /// Legacy StreamPillChrome — retained for any mid-migration callers; Stream pill now uses `streamPillChrome`.
     private var streamChrome: StreamPillChrome {
         let clicks = model.clicks
         let sel = model.selectedEntry()
         return StreamPillChrome(
-            // DIRECTION (item 5) — the tri-state button (Both / In / Out). The glyph + word come straight off
-            // the enum; a tap cycles `Both -> In -> Out -> Both` via the model.
             directionGlyph: model.side.directionGlyph,
             directionWord: model.side.directionWord,
             cycleDirection: { withAnimation { model.cycleSide() } },
-            // SELECT (item 5) — the toolbar toggle. OFF: tap peeks; ON: tap multi-selects.
             selectOn: model.selectMode,
             setSelectMode: { on in withAnimation { model.setSelectMode(on) } },
             selectionCount: model.batchDownloadCount,
@@ -799,11 +1053,13 @@ struct StreamView: View {
                     withAnimation { model.toggleHidden(c.id) }
                 }
             },
-            // HEART FILTER (Heart Slice A) — one toggle: off = show all, on = show only effectively-hearted.
             heartFilterOn: model.heartFilterOn,
             setHeartFilter: { on in withAnimation { model.heartFilterOn = on } },
             showHiddenPhotos: model.showHiddenPhotos,
             setShowHiddenPhotos: { on in withAnimation { model.showHiddenPhotos = on } },
+            unseenFilterOn: model.unseenFilterOn,
+            unseenCount: model.inboundUnseenCount,
+            setUnseenFilter: { on in withAnimation { model.unseenFilterOn = on } },
             selectedLabel: sel.map { "\(model.clickName($0.clickID)) · \(StreamViewModel.fmt($0.uploadedAt))" },
             canDownload: sel != nil,
             canRetract: sel?.side == .outbound,
@@ -814,12 +1070,12 @@ struct StreamView: View {
 
     // MARK: The sliver ⇄ expanding spine overlay (Item 4 + 4-refine + Item 6)
 
-    /// The spine as a frosted overlay pinned to the feed's leading edge, ALWAYS present (4-refine). It renders
+    /// The spine as a TRANSPARENT overlay pinned to the feed's leading edge, ALWAYS present (4-refine). It renders
     /// either as the slim COLLAPSED sliver (`collapsed: !spineExpanded`) or the full EXPANDED spine; the `.frame`
-    /// width + opacity animate between the two. The frosted (`.ultraThinMaterial`) backdrop lets the full-width
-    /// photo show through under it. The model's `spineMarks` / `spineMarkWeights(feedWidth:)` read the SAME full
-    /// grid content width the feed blocks use, so the marks stay 1:1 with the blocks even though the feed is
-    /// full-width.
+    /// width + opacity animate between the two. A4 — there is NO material backdrop: the gutter is clear so the
+    /// full-width photo shows straight through (the founder chose transparent). The model's `spineMarks` /
+    /// `spineMarkWeights(feedWidth:)` read the SAME full grid content width the feed blocks use, so the marks stay
+    /// 1:1 with the blocks even though the feed is full-width.
     private func spineOverlay(gridContentWidth: CGFloat) -> some View {
         TimelineSpine(model: model,
                       scrollFraction: $scrollFraction,
@@ -836,9 +1092,10 @@ struct StreamView: View {
                       // wired when expanded — the collapsed sliver's tap EXPANDS instead (reveal-then-jump), and
                       // the edge affordance below owns that.
                       onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil)
-            // The frosted layer: a translucent material backdrop so the photo shows through, with the marks +
-            // thumb (or the compressed sliver) on top. Width ANIMATES between the sliver and the full spine.
-            .background(.ultraThinMaterial)
+            // A4 — NO material backdrop: the gutter is a clear fill so the photo shows straight through (a SwiftUI
+            // material over the grid can't sample it and painted a dark band). The marks + thumb (or the compressed
+            // sliver) composite on the transparent overlay. Width ANIMATES between the sliver and the full spine.
+            .background(Color.clear)
             .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : Self.sliverWidth)
             .opacity(spineExpanded ? 1 : 0.85)
             .padding(.top, 8)
@@ -847,62 +1104,34 @@ struct StreamView: View {
             .onChange(of: isDraggingThumb) { _, dragging in
                 if dragging { cancelHideTimer() } else { expandSpine() }
             }
-            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
+            .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22), value: spineExpanded)
             .accessibilityIdentifier("stream-spine-overlay")
     }
 
     /// The spine overlay RE-HOSTED onto the `UICollectionView` grid (Stream grid rebuild — spine re-host). It is
     /// the SAME `TimelineSpine` view + the same frosted leading-edge styling + the same sliver⇄expand lifecycle as
     /// `spineOverlay`, with TWO wires re-routed onto the grid bridge instead of the eager `@State`:
-    ///   - FEED → THUMB: the thumb position + height read `model.gridScrollFraction` / `model.gridThumbHeightFraction`,
-    ///     which the grid's `scrollViewDidScroll` publishes. A binding into `gridScrollFraction` lets the thumb's
+    ///   - FEED → THUMB: the thumb position + height read `model.spineScroll` (X31 spine-only bridge),
+    ///     which the grid's `scrollViewDidScroll` publishes. A binding into `fraction` lets the thumb's
     ///     drag write a target fraction the model forwards to the grid (below). `isDragging` writes the model's
     ///     drag guard so the grid stands its auto-track down during a scrub.
     ///   - DRAG → FEED / TAP-TO-JUMP: a `scrollFraction` change WHILE dragging, or a track tap, calls
     ///     `model.gridRequestScroll(toFraction:)` → the Coordinator scrolls the collection view (the grid analogue
     ///     of the eager `scrollFeed`). The reveal / idle-collapse share the SAME `spineExpanded` state + helpers.
     private func gridSpineOverlay(gridContentWidth: CGFloat) -> some View {
-        // Bind the spine's `scrollFraction` to the model bridge, but intercept WRITES (a thumb drag) to forward
-        // them to the grid: the model publishes the live fraction on scroll; the drag writes a target the grid
-        // honours. `isDragging` drives both the model's auto-track guard and the spine reveal / idle-pin.
-        let fractionBinding = Binding<CGFloat>(
-            get: { model.gridScrollFraction },
-            set: { newValue in
-                model.gridScrollFraction = newValue
-                // Only a live thumb drag should SCROLL the grid; a published auto-track write must not echo back.
-                if isDraggingThumb { model.gridRequestScroll(toFraction: newValue) }
-            })
-        let draggingBinding = Binding<Bool>(
-            get: { isDraggingThumb },
-            set: { dragging in
-                isDraggingThumb = dragging
-                model.gridSpineIsDragging = dragging
-            })
-        return TimelineSpine(model: model,
-                             scrollFraction: fractionBinding,
-                             thumbHeightFraction: Binding(get: { model.gridThumbHeightFraction },
-                                                          set: { model.gridThumbHeightFraction = $0 }),
-                             isDragging: draggingBinding,
-                             onSecretReset: secretViewTimeReset,
-                             feedWidth: gridContentWidth,
-                             collapsed: !spineExpanded,
-                             sliverWidth: Self.sliverWidth,
-                             // TAP-TO-JUMP: a tap on the expanded spine's cold track scrolls the grid there.
-                             onTrackJump: spineExpanded ? { frac in gridJump(to: frac) } : nil)
-            .background(.ultraThinMaterial)
-            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : Self.sliverWidth)
-            .opacity(spineExpanded ? 1 : 0.85)
-            .padding(.top, 8)
-            .onChange(of: isDraggingThumb) { _, dragging in
-                if dragging { cancelHideTimer() } else { expandSpine() }
-            }
-            // The grid publishes its scroll fraction on every scroll tick; reveal the spine on a genuine move
-            // (mirrors the eager `applyAutoTrack` reveal) so it surfaces while the user scrolls the grid.
-            .onChange(of: model.gridScrollFraction) { _, _ in
-                if !isDraggingThumb { expandSpine() }
-            }
-            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
-            .accessibilityIdentifier("stream-spine-overlay")
+        StreamGridSpineChrome(
+            model: model,
+            scroll: model.spineScroll,
+            isDraggingThumb: $isDraggingThumb,
+            spineExpanded: spineExpanded,
+            feedWidth: gridContentWidth,
+            sliverWidth: Self.sliverWidth,
+            secretReset: secretViewTimeReset,
+            onExpand: { expandSpine() },
+            onCancelHide: { cancelHideTimer() },
+            onJump: { frac in gridJump(to: frac) },
+            lastRevealOffset: $lastGridRevealOffset
+        )
     }
 
     /// TAP-TO-JUMP on the re-hosted grid spine — scroll the grid to the tapped fraction + re-arm the idle collapse.
@@ -972,7 +1201,13 @@ struct StreamView: View {
         guard showsTimelineSpine else { return }
         guard TimelineSpineGeometry.revealOnSignal() else { return }
         if !spineExpanded {
-            withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
+            // X31 — mid-scroll width animation + bean-hide ease fights UICollectionView (recording: toolbar
+            // vanishes while the finger is still dragging). Snap chrome while the feed is scrolling.
+            if model.feedIsScrolling {
+                spineExpanded = true
+            } else {
+                withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
+            }
         }
         // Publish immediately — do not rely on `.onChange(of: spineExpanded)` alone; bean hide must land in the
         // same runloop as the expand animation (E2, build 1173).
@@ -1021,21 +1256,21 @@ struct StreamView: View {
     // UIScrollView scroll, and keep the old named-space minY preference ONLY as the iOS < 18 fallback.
 
     private var feed: some View {
-        // The named `streamFeed` coordinate space now serves TWO consumers: on iOS < 18 it backs the fallback
-        // auto-track minY probe; on every OS it backs the per-block ViewTime area share (`blockAreaReporter`).
-        // It sits on the enclosing, non-scrolling `ScrollViewReader` so the per-block frames are measured
-        // against a fixed origin (an off-screen block reads share 0). The iOS 18+ auto-track no longer depends
-        // on it at all.
+        // The named `streamFeed` coordinate space now serves exactly ONE consumer: the iOS < 18 fallback
+        // auto-track minY probe (`ScrollOffsetReader`). It sits on the enclosing, non-scrolling
+        // `ScrollViewReader` so that probe measures its `minY` against a fixed origin the scroll content moves
+        // relative to. The iOS 18+ auto-track does not depend on it at all. (It previously also backed the
+        // per-block ViewTime area share; that reporter lived in the eager photo subtree and went with it — the
+        // CV grid publishes its own area shares through the model bridge.)
         GeometryReader { outer in
             ScrollViewReader { proxy in
                 scrollBody(outer: outer, proxy: proxy)
             }
             // must-fix 4 — the named space sits on the ENCLOSING, NON-SCROLLING `ScrollViewReader` (the fixed
-            // child of `outer`), NOT on the ScrollView. So the in-content `ScrollOffsetReader` and the per-block
-            // `blockAreaReporter` measure their `minY` against a fixed origin that the scroll content moves
-            // relative to. On iOS < 18 (the FALLBACK path) this drives the FEED → THUMB auto-track; on iOS 18+
-            // the `onScrollGeometryChange` modifier drives it instead and this space serves only the per-block
-            // ViewTime area probe.
+            // child of `outer`), NOT on the ScrollView. So the in-content `ScrollOffsetReader` measures its
+            // `minY` against a fixed origin that the scroll content moves relative to. On iOS < 18 (the FALLBACK
+            // path) this drives the FEED → THUMB auto-track; on iOS 18+ the `onScrollGeometryChange` modifier
+            // drives it instead, leaving this space with no consumer at all.
             .coordinateSpace(name: "streamFeed")
         }
     }
@@ -1045,17 +1280,13 @@ struct StreamView: View {
     /// `applyAutoTrack` mapping; only the OFFSET SOURCE differs.
     @ViewBuilder
     private func scrollBody(outer: GeometryProxy, proxy: ScrollViewProxy) -> some View {
-        // The grid content width = this feed column (`outer.size.width`) minus the content's horizontal padding.
-        // It drives the DETERMINISTIC per-block height (Item 2 clip fix) so the LazyVStack reserves the real
-        // height of off-screen bucket blocks and the feed extends to the true (oldest) bottom — no clip.
-        let gridContentWidth = max(0, outer.size.width - Self.contentHPadding * 2)
         let scroll = ScrollView(.vertical, showsIndicators: false) {
             // A fixed-size offset probe at the TOP of the scroll content (FALLBACK source on iOS < 18). Its
             // minY in `streamFeed` is 0 at rest and goes NEGATIVE as the content scrolls up — the true scroll
             // offset for the legacy preference path.
             ScrollOffsetReader()
                 .frame(height: 0)
-            content(gridContentWidth: gridContentWidth)
+            content()
         }
         // PULL-TO-REFRESH (Item 3) — unchanged. Composes with the feed scroll, the pinch, and the Spine thumb
         // drag (a sibling view). Fail-loud lives in `model.refresh()`.
@@ -1077,6 +1308,14 @@ struct StreamView: View {
                 } action: { _, p in
                     applyAutoTrack(offsetMinY: -p.offsetY, viewport: p.container,
                                    content: p.content)
+                }
+                .onScrollPhaseChange { _, phase in
+                    // X31 — freeze Matrix rain while the eager ScrollView scrolls.
+                    if phase == .idle {
+                        model.setFeedScrolling(false)
+                    } else {
+                        model.setFeedScrolling(true)
+                    }
                 },
                 outer: outer, proxy: proxy)
         } else {
@@ -1139,29 +1378,37 @@ struct StreamView: View {
             .onChange(of: outer.frame(in: .global).minY) { _, y in paintViewportOriginY = y }
     }
 
-    /// The feed's LazyVStack content (shared by both the iOS 18+ and the fallback branches). `gridContentWidth`
-    /// is the width the `ClusterBlock` grid wraps inside (the feed column minus this content's horizontal
-    /// padding); the zoomed levels use it to reserve a DETERMINISTIC height per bucket block so the LazyVStack
-    /// never under-measures off-screen blocks and clips the bottom (Item 2).
-    private func content(gridContentWidth: CGFloat) -> some View {
+    /// The eager branch's content (shared by both the iOS 18+ and the fallback branches). This renders ONLY the
+    /// three gate/empty screens — entitlement-gated, heart-filter-empty, constraint-filter-empty — because those
+    /// are the exact three states `useGridFeed` goes false in, and `model.visible` is empty in all of them. No
+    /// photo ever renders here: the CV grid (`StreamGridView`) is the one live photo path across the whole zoom
+    /// range. The eager per-photo subtree that used to hang off this `if`-chain (the Feed-level big-photo rows
+    /// and the zoomed-out bucket blocks) was unreachable by construction and has been deleted.
+    private func content() -> some View {
         LazyVStack(alignment: .leading, spacing: 12) {
             if model.entitlementGated {
                 entitlementGate
             } else if model.heartFilterEmpty {
                 // HONEST EMPTY STATE (Heart Slice A) — the heart filter is on but nothing is hearted yet. Never
-                // a blank feed.
+                // a blank feed. Kept distinct from X20 Option D constraint empty.
                 heartFilterEmptyState
-            } else if model.isFeedLevel {
-                feedLevel
-            } else {
-                clusteredLevels(gridContentWidth: gridContentWidth)
+            } else if model.constraintFilterEmpty {
+                constraintFilterEmptyState
+            } else if model.genuinelyOffline {
+                // AS5 — the first load FAILED (offline / list error). NOT "nothing shared" — say so honestly and
+                // point at pull-to-refresh, so an offline empty is never mistaken for an empty Stream.
+                streamOfflineState
+            } else if model.genuinelyEmpty {
+                // AS5 — loaded, un-gated, and truly nothing has been shared your way yet. The narrative empty
+                // state (two variants: in a Click vs no Clicks yet).
+                streamEmptyState
             }
             Color.clear.frame(height: 80)   // room for the floating bar
         }
         .padding(.horizontal, Self.contentHPadding).padding(.top, 10)
-        // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span).
-        // Item 8: this now reflects the WRAPPED bucket heights (the grid grows downward), so the
-        // thumb-proportional height and the auto-track fraction stay correct when zoomed out.
+        // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span). With only a
+        // gate/empty screen left in here, this measures that screen — the CV grid publishes its own content
+        // height through the model bridge.
         .background(GeometryReader { g in
             Color.clear.preference(key: FeedContentHeightKey.self, value: g.size.height)
         })
@@ -1184,6 +1431,7 @@ struct StreamView: View {
         if abs(offsetMinY - lastRevealOffset) > 0.5 {
             lastRevealOffset = offsetMinY
             if !isDraggingThumb && !isPaintScrolling { expandSpine() }
+            noteEagerFeedScrolling()
         }
         // Stand the auto-track DOWN during a thumb drag OR a paint sweep — both drive `scrollFraction`
         // programmatically, so the resulting offset echo must not write it back and fight them.
@@ -1195,6 +1443,14 @@ struct StreamView: View {
     /// scroll callback with an UNCHANGED offset) does not spuriously reveal the spine. Seeded to a value the
     /// first real offset (near 0) always differs from, so the first genuine scroll still reveals.
     @State private var lastRevealOffset: CGFloat = .greatestFiniteMagnitude
+
+    /// Grid-path E1 seed for `scrollRevealDecision` — mirrors `lastRevealOffset` on the eager path. Nil until the
+    /// first `gridScrollOffsetMinY` sample after mount so Stream entry does not auto-expand the spine.
+    @State private var lastGridRevealOffset: CGFloat?
+
+    /// Eager-path scroll-idle arm — clears `feedIsScrolling` shortly after the last offset delta (iOS < 18 has no
+    /// `onScrollPhaseChange`).
+    @State private var feedScrollIdleWork: DispatchWorkItem?
 
     /// DEV-ONLY (Item 4): the secret-reset closure handed to the Spine's double-tap. `#if DEBUG` returns a
     /// real closure (zero all ViewTime, fail-loud via a status flash); the Release build returns `nil`, so the
@@ -1215,6 +1471,16 @@ struct StreamView: View {
         #else
         return nil
         #endif
+    }
+
+    /// Eager-path scroll phase — arms `feedIsScrolling` on genuine offset movement; clears after a short idle
+    /// window (iOS < 18 has no `onScrollPhaseChange`). Grid path uses `UIScrollView` delegate instead.
+    private func noteEagerFeedScrolling() {
+        model.setFeedScrolling(true)
+        feedScrollIdleWork?.cancel()
+        let work = DispatchWorkItem { model.setFeedScrolling(false) }
+        feedScrollIdleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     /// The viewport-proportional thumb height (ADR-0022 §2.5): `viewport / content`, clamped. 1.0 when
@@ -1243,15 +1509,16 @@ struct StreamView: View {
         cluster.entries.first?.id ?? BlobID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
     }
 
-    /// The bucket block's SwiftUI identity AND its `scrollTo` anchor — a COMPOSITE of the bucket key, the head
-    /// photo id, and the member COUNT (build 1023 drop-bug fix). The prior `.id(headID)` used ONLY the head
-    /// photo id, which is STABLE across zoom rungs (the oldest photo heads its singleton bucket at a fine rung
-    /// AND the big bucket at a coarse rung). `setRung`'s 0.2s scale animation ramps `visibleRung` through the
-    /// intermediate rungs, so the ForEach rebuilds at each — and SwiftUI's matched-identity carried a STALE
-    /// 1-entry ClusterBlock forward into the coarse rung (the device repro: clu=1 c0=20 yet the block rendered
-    /// 1 photo). Folding the key + count into the identity means a bucket with different membership is NEVER
-    /// matched as "the same view", so it is rebuilt fresh with all its photos. `scrollFeed` builds the SAME
-    /// composite so the scrub-to-scroll anchor still resolves.
+    /// A bucket's `scrollTo` anchor — the COMPOSITE of bucket key, head photo id, and member COUNT (build 1023
+    /// drop-bug fix). The composite exists because a head photo id ALONE is STABLE across zoom rungs (the oldest
+    /// photo heads its singleton bucket at a fine rung AND the big bucket at a coarse rung), so a head-only
+    /// identity let SwiftUI match a stale block from an intermediate rung into the coarse one. Folding the key +
+    /// count in means a bucket whose membership changes is NEVER "the same view".
+    ///
+    /// NOTE: the eager `.id()` anchor this was built to address went with the eager photo subtree, so the
+    /// `scrollFeed` bucket branch below no longer has an anchor to resolve (it is reachable only in the three
+    /// gate/empty states, where `model.clusters()` is empty and the branch no-ops). The `BucketScrollID` TYPE
+    /// remains load-bearing elsewhere: it is the CV grid's diffable `Section.bucket` identity.
     private func clusterScrollID(_ cluster: (key: Int, entries: [StreamEntry])) -> BucketScrollID {
         BucketScrollID(key: cluster.key, head: clusterHeadID(cluster), count: cluster.entries.count)
     }
@@ -1296,109 +1563,162 @@ struct StreamView: View {
         .accessibilityIdentifier("stream-heart-filter-empty")
     }
 
-    @ViewBuilder private var feedLevel: some View {
-        let items = model.visible
-        let dividers = dividerIndices(items)
-        ForEach(Array(items.enumerated()), id: \.element.id) { (i, p) in
-            if dividers.contains(i) {
-                Text(StreamViewModel.dayLabel(p.uploadedAt))
-                    .font(.system(size: 11, weight: .semibold)).tracking(0.5)
-                    .foregroundStyle(StreamingTheme.Palette.inkFaint)
-                    .padding(.vertical, 2)
+    /// AS5 — the honest "nothing shared with you yet" empty state, in founder voice (plain, warm, honest). Two
+    /// copy variants: if you are in at least one Click, the Stream is simply waiting for a photo; if you are in
+    /// none, the next step is to join or start one. Hand-rolled to match `heartFilterEmptyState` (the app uses
+    /// no `ContentUnavailableView`).
+    private var streamEmptyState: some View {
+        let inAClick = !model.clicks.isEmpty
+        return VStack(spacing: 10) {
+            Image(systemName: inAClick ? "tray" : "person.2")
+                .font(.system(size: 26))
+                .foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text(inAClick ? "Nothing shared with you yet" : "You're not in any Clicks yet")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StreamingTheme.Palette.ink)
+                .multilineTextAlignment(.center)
+            Text(inAClick
+                 ? "When someone in one of your Clicks takes a photo and shares it your way, it lands here. Nothing's arrived yet — that's all this means."
+                 : "Join or start one, and photos your people share will show up here.")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 60)
+        .accessibilityIdentifier("stream-genuinely-empty")
+    }
+
+    /// AS5 — the OFFLINE / errored-first-load state, kept honestly distinct from `streamEmptyState`: this is NOT
+    /// "nothing shared", it's "we couldn't load". Points at pull-to-refresh.
+    private var streamOfflineState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 26))
+                .foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text("Can't reach your Stream")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StreamingTheme.Palette.ink)
+                .multilineTextAlignment(.center)
+            Text("You're offline or we couldn't load your Stream. This isn't 'nothing shared' — check your connection and pull to refresh.")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 60)
+        .accessibilityIdentifier("stream-offline")
+    }
+
+    /// X20 Option D — filters and/or hidden Clicks hide every photo. Names the cause; Show everything resets.
+    private var constraintFilterEmptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 26))
+                .foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text(model.constraintEmptySummary)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StreamingTheme.Palette.ink)
+                .multilineTextAlignment(.center)
+            Text("Nothing matches the filters you have on.")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+            VStack(spacing: 10) {
+                Button {
+                    withAnimation { model.clearAllStreamConstraints() }
+                } label: {
+                    Text("Show everything")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: 260)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stream-constraint-empty.show-everything")
+                Button {
+                    AppSettings.storedSetPillCollapsed(false, for: .stream)
+                    model.toolbarChromeEpoch &+= 1
+                } label: {
+                    Text("Change filters")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("stream-constraint-empty.change-filters")
             }
-            // Plumb the per-row index so the row can drive `prefetchAround` on appear (Part b — prefetch).
-            // `.id(p.id)` makes the row a `scrollTo` anchor for the Spine thumb drag (Slice A). A
-            // geometry overlay reports its visible-area share for the ViewTime sampler (Slice B / Item 7b — a
-            // Feed row is a one-member block).
-            BigPhotoRow(entry: p, index: i, model: model, onFocus: { enterPeek(on: $0) },
-                        onPeek: { enterPeek(on: $0) })
-                .id(p.id)
-                .background(blockAreaReporter(members: [p.id]))
+            .padding(.top, 4)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 60)
+        .accessibilityIdentifier("stream-constraint-filter-empty")
     }
+}
 
-    /// A zero-cost geometry probe behind a BLOCK (a feed row or a wrapped bucket) that reports the block's
-    /// VISIBLE-area share of the feed viewport (Slice B / Item 7b) AND its full rendered height (must-fix 3).
-    /// It emits one `BlockAreaShare` carrying the block's member photo ids; the model splits the share evenly
-    /// across the members so a bucket's dwell divides across the photos in it. The share is the fraction of the
-    /// FEED VIEWPORT's area the block's on-screen portion covers — a full-bleed photo is ~1.0, a half-scrolled
-    /// one is by its visible height, an off-screen one is 0 (so it earns no ViewTime). It is emitted for EVERY
-    /// block (even an off-screen one) so the spine can weight its mark by the block's full height regardless of
-    /// scroll position. At the Feed level `members == [one id]` ⇒ the single photo gets full credit, identical
-    /// accrual to the old per-row path (a 0-share block accrues nothing).
-    private func blockAreaReporter(members: [BlobID]) -> some View {
-        GeometryReader { g in
-            let frame = g.frame(in: .named("streamFeed"))
-            // The feed viewport in the same space is roughly (0 ..< viewportHeight) on y; intersect.
-            let top = max(0, frame.minY)
-            let bottom = min(feedViewportHeight, frame.maxY)
-            let visibleH = max(0, bottom - top)
-            let share = feedViewportHeight > 0 ? Double(visibleH / feedViewportHeight) : 0
-            // The block's FULL rendered height (not the clipped-visible height) — the spine weights each mark
-            // by this so its height is a true 1:1 map of the wrapped block on screen (must-fix 3). Reported for
-            // every block, even one scrolled off-screen (share 0), so the spine can size marks for the whole
-            // feed, not just the on-screen portion.
-            Color.clear.preference(key: BlockAreaShareKey.self,
-                                   value: [BlockAreaShare(members: members, share: max(0, share),
-                                                          height: g.size.height)])
-        }
-    }
+// MARK: - StreamGridSpineChrome (X31)
+//
+// Observes `StreamSpineScrollBridge` so FEED→THUMB publishes invalidate ONLY this chrome — not Matrix,
+// the floating pill, or the UICollectionView representable host. Parent `StreamView` still owns expand /
+// hide / jump state via closures.
 
-    private func dividerIndices(_ items: [StreamEntry]) -> Set<Int> {
-        var set = Set<Int>()
-        var last: String?
-        for (i, p) in items.enumerated() {
-            let d = StreamViewModel.dayLabel(p.uploadedAt)
-            if d != last { set.insert(i); last = d }
-        }
-        return set
-    }
+private struct StreamGridSpineChrome: View {
+    @ObservedObject var model: StreamViewModel
+    @ObservedObject var scroll: StreamSpineScrollBridge
+    @Binding var isDraggingThumb: Bool
+    var spineExpanded: Bool
+    var feedWidth: CGFloat
+    var sliverWidth: CGFloat
+    var secretReset: (() -> Void)?
+    var onExpand: () -> Void
+    var onCancelHide: () -> Void
+    var onJump: (CGFloat) -> Void
+    @Binding var lastRevealOffset: CGFloat?
 
-    @ViewBuilder private func clusteredLevels(gridContentWidth: CGFloat) -> some View {
-        // `clusters()` never yields an empty bucket (the grouping only emits keys that have entries), so each
-        // cluster has a head; the `scrollTo` anchor below uses that head's non-optional id (it MUST match the
-        // `BlobID` type `proxy.scrollTo` is handed in `scrollFeed`, not an `Optional<BlobID>`).
-        ForEach(model.clusters(), id: \.key) { cluster in
-            // ITEM 8 — each bucket renders as a WRAPPED block (a downward-growing grid), so a 14-photo bucket
-            // never overflows the right edge. The block reports its TOTAL on-screen area share for the ViewTime
-            // split (Item 7b), and its measured height feeds the content-height preference so the thumb +
-            // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
-            // extent (Item 8) — driven by `memberCount` in `spineMarks`.
-            ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries),
-                         feedWidth: gridContentWidth, model: model, onFocus: { enterPeek(on: $0) },
-                         onPeek: { enterPeek(on: $0) })
-                // ITEM 2 (clip fix) — RESERVE a DETERMINISTIC MINIMUM height so the enclosing LazyVStack reserves
-                // sane space for OFF-SCREEN blocks (the lazy parent can't measure a nested LazyVGrid it hasn't
-                // built, so without this the scrollable content was too short and the OLDEST buckets at the
-                // bottom were clipped/unreachable when zoomed above Feed). `StreamLayoutEstimate.blockHeight` is
-                // the SAME estimator the spine marks use (header + ceil(count/cols) rows of 76pt cells, 5pt
-                // spacing), mirroring `ClusterBlock`'s grid.
-                //
-                // FOLLOW-UP FIX (coarse-rung clip): this is now a `minHeight`, NOT a fixed `height`. A fixed
-                // height CLIPPED a large single bucket — at 1-week/1-day all photos collapse into ONE bucket of
-                // ~40 photos; if the estimate came out short (or the grid laid out more rows than estimated) the
-                // fixed frame chopped the LazyVGrid to the rows that fit, so only ~one row rendered and the feed
-                // content measured smaller than the viewport. A MINIMUM lets the block grow to its TRUE laid-out
-                // height (every photo renders, no inner clip) while STILL reserving at least the estimate for
-                // off-screen blocks — strictly better than the fixed height on both counts. `width` is the grid
-                // content width (the full feed width minus this content's padding) — identical to the spine's
-                // column estimate, so spine marks and blocks stay 1:1.
-                .frame(minHeight: StreamLayoutEstimate.blockHeight(memberCount: cluster.entries.count,
-                                                                   feedWidth: gridContentWidth,
-                                                                   isFeedLevel: false,
-                                                                   rungPosition: model.visibleRungPosition),
-                       alignment: .top)
-                // SCRUB-TO-SCROLL ANCHOR + STALE-VIEW FIX (build 1023). The block carries a `scrollTo` anchor
-                // AND its SwiftUI identity as one COMPOSITE id (`clusterScrollID` = key + head + count). It must
-                // include the member count + bucket key, NOT just the head photo id: the head id is stable across
-                // zoom rungs, so a head-only `.id()` let SwiftUI's matched-identity carry a STALE 1-entry block
-                // from an intermediate rung (during `setRung`'s scale animation) into the coarse rung — the
-                // device drop-bug (clu=1 c0=20, yet 1 photo rendered). The composite changes whenever the
-                // bucketing changes, so the block is rebuilt fresh with ALL its photos. `scrollFeed` builds the
-                // same id so the spine drag's `proxy.scrollTo` still resolves the anchor.
-                .id(clusterScrollID(cluster))
-                .background(blockAreaReporter(members: cluster.entries.map { $0.id }))
-        }
+    var body: some View {
+        let fractionBinding = Binding<CGFloat>(
+            get: { scroll.fraction },
+            set: { newValue in
+                scroll.fraction = newValue
+                if isDraggingThumb { model.gridRequestScroll(toFraction: newValue) }
+            })
+        let draggingBinding = Binding<Bool>(
+            get: { isDraggingThumb },
+            set: { dragging in
+                isDraggingThumb = dragging
+                model.gridSpineIsDragging = dragging
+            })
+        TimelineSpine(model: model,
+                      scrollFraction: fractionBinding,
+                      thumbHeightFraction: Binding(get: { scroll.thumbHeightFraction },
+                                                   set: { scroll.thumbHeightFraction = $0 }),
+                      isDragging: draggingBinding,
+                      onSecretReset: secretReset,
+                      feedWidth: feedWidth,
+                      collapsed: !spineExpanded,
+                      sliverWidth: sliverWidth,
+                      onTrackJump: spineExpanded ? { frac in onJump(frac) } : nil)
+            // A4 — NO material backdrop on the GRID-hosted spine: this overlay sits over the `StreamGridView` UIKit
+            // collection-view, which a SwiftUI `.ultraThinMaterial` CANNOT sample — it sampled the near-black bg and
+            // painted the dark band the founder saw. A clear background lets the photo in the grid layer show
+            // straight through (transparent); legibility comes from the spine's own localized mark-column scrim.
+            .background(Color.clear)
+            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : sliverWidth)
+            .opacity(spineExpanded ? 1 : 0.85)
+            .padding(.top, 8)
+            .onChange(of: isDraggingThumb) { _, dragging in
+                if dragging { onCancelHide() } else { onExpand() }
+            }
+            // X31 — reveal from scroll-OFFSET deltas (E1), observed on the spine-only bridge.
+            .onChange(of: scroll.offsetMinY) { _, offset in
+                guard !isDraggingThumb, StreamScrollDecorationPolicy.gridSpineRevealUsesScrollOffset() else { return }
+                let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: offset,
+                                                                   lastOffset: lastRevealOffset)
+                lastRevealOffset = d.lastOffset
+                if d.reveal { onExpand() }
+            }
+            .animation(model.feedIsScrolling ? nil : .easeInOut(duration: 0.22), value: spineExpanded)
+            .accessibilityIdentifier("stream-spine-overlay")
     }
 }
 
@@ -1486,9 +1806,9 @@ struct BucketScrollID: Hashable {
 
 // MARK: - Slice A — viewport-proportional thumb plumbing (content + viewport heights)
 
-/// The feed's CONTENT height (the LazyVStack's measured height, INCLUDING the wrapped bucket blocks — Item 8).
-/// With the viewport height it gives the viewport-proportional thumb (`viewport / content`) and the true
-/// scrollable span for the auto-track (Item 5). The VIEWPORT height is now the enclosing `GeometryReader`'s
+/// The eager branch's CONTENT height (its measured `LazyVStack` height — now just the gate/empty screen it
+/// renders). With the viewport height it gives the viewport-proportional thumb (`viewport / content`) and the
+/// true scrollable span for the auto-track (Item 5). The VIEWPORT height is now the enclosing `GeometryReader`'s
 /// own height (read directly), so no separate viewport preference key is needed.
 private struct FeedContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
@@ -1537,19 +1857,6 @@ private struct CellFrameKey: PreferenceKey {
     }
 }
 
-private extension View {
-    /// Report this cell's frame (in the `.global` space) into `CellFrameKey`, so the paint sweep can hit-test
-    /// the finger against it. A transparent background `GeometryReader` — no layout impact.
-    func reportsCellFrame(_ id: BlobID) -> some View {
-        background(
-            GeometryReader { geo in
-                Color.clear.preference(key: CellFrameKey.self,
-                                       value: [CellFrame(id: id, rect: geo.frame(in: .global))])
-            }
-        )
-    }
-}
-
 /// The pure geometry of the paint sweep's edge auto-scroll — factored out so it is unit-testable away from the
 /// gesture. Maps a finger's vertical position to a signed `scrollFraction` velocity (per second): negative (scroll
 /// toward the NEWEST/top) when the finger is in the TOP band, positive (toward the OLDEST/bottom) in the BOTTOM
@@ -1575,161 +1882,6 @@ enum StreamPaintGeometry {
             return maxPerSecond * pow(depth, rampExponent)
         }
         return 0
-    }
-}
-
-// MARK: - A big feed photo row
-
-private struct BigPhotoRow: View {
-    let entry: StreamEntry
-    /// This row's index in the visible feed — drives `prefetchAround` (Part b — prefetch the look-ahead).
-    let index: Int
-    @ObservedObject var model: StreamViewModel
-    /// DOUBLE-TAP a feed photo to fall into Focus Mode (the full-screen single-photo viewer). A SINGLE tap
-    /// PEEKS (select OFF) or MULTI-SELECTS (select ON); the double-tap is registered at HIGHER priority so it is
-    /// never consumed as two single taps.
-    var onFocus: (BlobID) -> Void = { _ in }
-    /// SINGLE-TAP with select mode OFF (item 4) — PEEK this photo (the view raises the peek overlay).
-    var onPeek: (BlobID) -> Void = { _ in }
-
-    /// Whether this row shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.
-    private var lit: Bool {
-        model.selectMode ? model.isSelected(entry.id) : (entry.id == model.selectedID)
-    }
-
-    /// Per-photo metadata capsules along the bottom edge (click name, ViewTime, timestamp). Hidden while the
-    /// timeline spine is expanded wide or during 1-up peek / Focus overlays (E2/E7).
-    @ViewBuilder private var photoMetadataBean: some View {
-        if !model.streamBeansHidden {
-            VStack {
-                Spacer()
-                HStack {
-                    Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                    if model.readState.isDownloaded(entry.id) {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                            .foregroundStyle(.white)
-                    }
-                    Spacer()
-                    Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                        .font(.system(size: 10))
-                }
-                .foregroundStyle(Color.white.opacity(0.9))
-                .padding(7)
-                .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
-            }
-            .transition(.opacity)
-        }
-    }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Group {
-                if let img = model.decryptedImage(entry.id) {
-                    // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once Download decrypted it on device.
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id), failed: model.displayDecryptDidFail(entry.id), onRetry: { model.retryDisplayDecrypt(entry.id) })
-                } else {
-                    ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
-                }
-            }
-                .frame(maxWidth: .infinity)
-                .aspectRatio(4.0 / 3.0, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(lit ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
-                                  lineWidth: lit ? 2 : 1))
-
-            if entry.side == .outbound {
-                Text("YOURS").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.black)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(8)
-            }
-
-            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc, top-leading, while select mode is on and
-            // this photo is picked. Monochrome (white fill, dark glyph). Offset below the YOURS pill so the two
-            // never collide on an outbound photo.
-            if model.selectMode && model.isSelected(entry.id) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Color.black, Color.white)
-                    .padding(8)
-                    .padding(.top, entry.side == .outbound ? 22 : 0)
-                    .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
-            }
-
-            // HEART (Heart Slice A) — TOP-RIGHT corner (founder-explicit), clear of the bottom labels + the
-            // bottom-right timestamp. A light/white outline with a subtle shadow so it reads on any photo, and a
-            // DARK-RED ViewTime fill rising bottom-to-top, brimming at the keep threshold. Its OWN Button +
-            // stop-propagation, so a tap toggles the heart WITHOUT selecting/opening the photo (the row's
-            // tap-gesture does not also fire — a Button consumes its own tap).
-            HeartButton(filled: model.effectiveHearted(entry.id),
-                        fillFraction: model.heartFillFraction(entry.id)) {
-                model.toggleFavourite(entry.id)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .topTrailing)
-            .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
-
-            if model.showHiddenPhotos && model.isPhotoHidden(entry.id) {
-                StreamHideHUD(hidden: true, placement: .photoTopLeading) {
-                    model.unhidePhoto(entry.id)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
-            }
-
-            // The unseen dot is an INBOUND cue (you don't track "seen" on your own publishes). Keyed off the
-            // per-entry side so it stays correct in the merged `.both` feed (inbound photos keep their dot,
-            // outbound photos never show one), not the view-wide `model.side`.
-            if !model.readState.isSeen(entry.id) && entry.side == .inbound {
-                Circle().fill(Color.white).frame(width: 8, height: 8)
-                    .shadow(color: .white.opacity(0.7), radius: 4)
-                    .padding(.top, 42).padding(.trailing, 13)   // BELOW the top-right heart, never overlapping
-                    .frame(maxWidth: .infinity, alignment: .topTrailing)
-            }
-
-            photoMetadataBean
-        }
-        .opacity(model.photoTimelineOpacity(entry.id))
-        .contentShape(Rectangle())
-        // PAINT HIT-TEST FRAME — report this feed photo's frame
-        // sweep can paint it when the finger crosses it (the big-photo Feed level is paintable too).
-        .reportsCellFrame(entry.id)
-        // TAP ARBITRATION. SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles
-        // selection), so we attach ONLY the single-tap; with no count:2 sibling to arbitrate against, SwiftUI
-        // fires it IMMEDIATELY (no double-tap-detection delay) so selecting feels instant. SELECT MODE OFF: attach
-        // the count:2 (Focus) BEFORE count:1 (Peek) pair so the double-tap wins arbitration — SwiftUI resolves the
-        // higher-count tap when both are present (the single tap is then deliberately delayed to disambiguate).
-        .modifier(StreamCellTapGesture(
-            selectMode: model.selectMode,
-            onSingleTap: { model.selectMode ? model.toggleSelection(entry.id) : onPeek(entry.id) },
-            onDoubleTap: { onFocus(entry.id) }))
-        .onAppear {
-            // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
-            // "Encrypted" placeholder. No save — that's the gated Download action. Then prefetch the
-            // look-ahead window (Part b) so the next few rows are warm (cache-fronted + de-duped +
-            // limiter-bounded) before they scroll into view.
-            model.ensureDecryptedForDisplay(entry.id)
-            model.prefetchAround(index: index)
-            // The dwell rule (≥50% in viewport for ~400ms) approximated as a short post-appear delay.
-            let id = entry.id
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                model.markSeen(id)
-            }
-        }
-        .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
     }
 }
 
@@ -1762,37 +1914,24 @@ struct HeartButton: View {
     @State private var pumpScale: CGFloat = 1.0
 
     var body: some View {
-        Button(action: onTap) {
-            ZStack {
-                // The DARK-RED fill, clipped to the heart shape, rising bottom-to-top. When effectively hearted
-                // the heart is FULL solid dark-red; otherwise it fills to the ViewTime gauge fraction.
-                GeometryReader { g in
-                    let frac = filled ? 1.0 : max(0, min(1, fillFraction))
-                    StreamHeart.fillColour
-                        .frame(height: g.size.height * frac)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-                .mask(Image(systemName: "heart.fill").resizable().scaledToFit().frame(width: size, height: size))
-                .frame(width: size, height: size)
-
-                // The light/white OUTLINE on top, with a subtle shadow for legibility on any photo.
-                Image(systemName: "heart")
-                    .resizable().scaledToFit()
-                    .frame(width: size, height: size)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
-            }
+        // The heart VISUAL is `HeartGlyph` (fill mask + white outline) — the single source of truth shared with
+        // the compact, non-interactive thumb heart in the state-corner cue. FIX 1: the tap is owned by a real
+        // `UIControl` (`streamTapZone`) rather than a SwiftUI `Button`, so the Stream grid's single-tap
+        // arbitration YIELDS to it (a SwiftUI Button never surfaces as a `UIControl`, so the grid used to steal
+        // every heart tap into 1-up). The 100% pump rides the glyph's `scaleEffect` exactly as before.
+        HeartGlyph(filled: filled, fillFraction: fillFraction, size: size)
             .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
-            .contentShape(Rectangle())
             .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(filled ? "Hearted" : "Heart")
-        // Fire the one-shot pump on the rising edge into full (false → true). Never on the fall-back-out, never
-        // while it stays full — a completion signal, not a loop.
-        .onChange(of: filled) { wasFilled, isFilled in
-            if StreamHeart.shouldPump(wasFilled: wasFilled, isFilled: isFilled) { pump() }
-        }
+            // FIX 3 — tap zone ~2× the glyph (100% margin all round), never below 44pt, so a tap lands even on a
+            // small heart. The right-edge zone stays clear of the cell centre, which keeps opening 1-up.
+            .streamTapZone(diameter: max(44, size * 2),
+                           accessibilityLabel: filled ? "Hearted" : "Heart",
+                           onTap: onTap)
+            // Fire the one-shot pump on the rising edge into full (false → true). Never on the fall-back-out,
+            // never while it stays full — a completion signal, not a loop.
+            .onChange(of: filled) { wasFilled, isFilled in
+                if StreamHeart.shouldPump(wasFilled: wasFilled, isFilled: isFilled) { pump() }
+            }
     }
 
     /// The one-shot celebratory pulse: a light haptic on the FIRST beat, then 3 quick springy beats
@@ -1813,170 +1952,6 @@ struct HeartButton: View {
     }
 }
 
-// MARK: - A zoomed-out bucket as a WRAPPED grid block (Item 8 — EAGER, non-lazy)
-//
-// Each time-bucket renders as a header + a downward-growing grid of thumbnails, so EVERY photo in the bucket
-// stays on screen — a 14-photo bucket wraps into multiple rows instead of overflowing the right edge (the
-// screenshot-confirmed bug).
-//
-// THE DROP-BUG FIX (build 1023): the grid was a `LazyVGrid` NESTED inside the feed's `LazyVStack`. Nested
-// lazy containers do NOT instantiate all of their inner cells on device — the outer lazy parent only builds
-// the inner grid's visible window, so at coarse zoom whole buckets dropped photos and at 1-week only a single
-// photo rendered (full-width, feed-style). The cure is an EAGER, non-lazy grid: we compute the column count
-// from the feed width with the SAME `floor((width + spacing)/(cell + spacing))` formula `StreamLayoutEstimate`
-// uses (so the spine marks and blocks agree on column → row → height), chunk the entries into rows of `cols`,
-// and render a plain `VStack` of `HStack` rows. Every photo is unconditionally instantiated, so nothing drops
-// at any zoom; the block's intrinsic height is then its true laid-out height. The `.frame(minHeight:)` floor
-// in `clusteredLevels` is kept only as a reserve for off-screen blocks — the eager grid never needs it to
-// reach its real height.
-private struct ClusterBlock: View {
-    let entries: [StreamEntry]
-    let bucketLabel: String
-    /// The grid content width (the feed column minus its h-padding) — drives the EAGER column count so the
-    /// chunked rows match `StreamLayoutEstimate.columns(feedWidth:rung:)` exactly (spine ⇄ block lock-step).
-    let feedWidth: CGFloat
-    @ObservedObject var model: StreamViewModel
-    /// DOUBLE-TAP a thumbnail in a zoomed-out bucket to fall straight into Focus Mode on that photo.
-    var onFocus: (BlobID) -> Void = { _ in }
-    /// SINGLE-TAP a thumbnail with select mode OFF (item 4) — PEEK it (the view raises the peek overlay).
-    var onPeek: (BlobID) -> Void = { _ in }
-
-    /// The grid cell size — rides the CONTINUOUS pinch position (Item 3 — the single size axis), NOT the snapped
-    /// rung, so the photos grow / shrink SMOOTHLY across the whole pinch with no per-rung cliff: ~76pt at the
-    /// finest grid position, interpolating DOWN to the ~48pt floor toward the coarse end (more thumbs per page)
-    /// and UP toward `feedWidth` (1-up = Feed) as the position nears the Feed floor. Read from
-    /// `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` — the SINGLE source of truth shared with the
-    /// spine's height estimate, so the rendered grid and the spine marks agree 1:1 (desyncing reintroduces the
-    /// clip bugs). `model.zoomScale` is `@Published`, so this re-evaluates on every pinch tick, not just at a
-    /// rung crossing.
-    private var cell: CGFloat {
-        StreamLayoutEstimate.cellSize(forRungPosition: model.visibleRungPosition, feedWidth: feedWidth)
-    }
-    private let cellSpacing: CGFloat = StreamLayoutEstimate.cellSpacing
-
-    /// The EAGER column count: `floor((width + spacing)/(cell + spacing))`, floored at 1. IDENTICAL to
-    /// `StreamLayoutEstimate.columns(feedWidth:rungPosition:)` so the spine's mark-height estimate and the
-    /// rendered grid agree 1:1 on columns → rows → height — at EVERY point on the continuous pinch ramp (the
-    /// cell shrinks, more columns fit; it grows toward 1-up, fewer fit).
-    private var cols: Int {
-        StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: model.visibleRungPosition)
-    }
-
-    /// The entries chunked into rows of `cols` — the eager grid's rows. Every photo is in exactly one row, so
-    /// the `VStack`/`HStack` render instantiates ALL of them (no lazy drop).
-    private var rows: [[StreamEntry]] {
-        guard !entries.isEmpty else { return [] }
-        return stride(from: 0, to: entries.count, by: cols).map { start in
-            Array(entries[start..<min(start + cols, entries.count)])
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(bucketLabel).font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(StreamingTheme.Palette.inkDim)
-                Spacer()
-                Text("\(entries.count) photo\(entries.count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5)).foregroundStyle(StreamingTheme.Palette.inkFaint)
-            }
-            .padding(.horizontal, 2)
-            // EAGER WRAP DOWNWARD: every photo is laid out in a plain (non-lazy) VStack of HStack rows, so a
-            // nested lazy container can never drop inner cells. Nothing runs off the right edge (Item 8); the
-            // block takes its true intrinsic height.
-            VStack(alignment: .leading, spacing: cellSpacing) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { (_, row) in
-                    HStack(spacing: cellSpacing) {
-                        ForEach(row) { p in clusterThumb(p) }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func clusterThumb(_ p: StreamEntry) -> some View {
-        ZStack(alignment: .topTrailing) {
-            Group {
-                if let img = model.decryptedImage(p.id) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: false, loading: model.displayDecrypting.contains(p.id), failed: model.displayDecryptDidFail(p.id), onRetry: { model.retryDisplayDecrypt(p.id) })
-                } else {
-                    ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
-                }
-            }
-                .onAppear { model.ensureDecryptedForDisplay(p.id) }
-                .frame(width: cell, height: cell)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    // SELECT ON: the multi-selection set drives a LIT border (item 5); else the single-selection
-                    // border, unchanged. Monochrome (a white-fill checkmark + lit stroke, no colour-code).
-                    .strokeBorder(thumbLit(p.id) ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
-                                  lineWidth: thumbLit(p.id) ? 2 : 1))
-            // Per-entry side (not `model.side`) so the merged `.both` feed dots inbound thumbs only.
-            if !model.readState.isSeen(p.id) && p.side == .inbound {
-                Circle().fill(Color.white).frame(width: 5, height: 5)
-                    .shadow(color: .white.opacity(0.7), radius: 3).padding(3)
-            }
-            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc in the corner while select mode is on and
-            // this photo is picked. Monochrome (white fill, dark glyph).
-            if model.selectMode && model.isSelected(p.id) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(Color.black, Color.white)
-                    .padding(4)
-                    .accessibilityIdentifier("stream-thumb-checked-\(p.id.uuidString.prefix(4))")
-            }
-        }
-        .contentShape(Rectangle())
-        // PAINT HIT-TEST FRAME — report this thumb's frame (in `.global` space) so the drag-to-select sweep
-        // can find the cell under the finger. No layout impact (a transparent background reader).
-        .reportsCellFrame(p.id)
-        // TAP ARBITRATION (see `StreamCellTapGesture`). SELECT MODE ON: only the single-tap is attached, so it
-        // fires IMMEDIATELY (no double-tap-detection delay) — selecting feels instant. SELECT MODE OFF: count:2
-        // (Focus) before count:1 (Peek) so the double-tap wins arbitration.
-        .modifier(StreamCellTapGesture(
-            selectMode: model.selectMode,
-            onSingleTap: { model.selectMode ? model.toggleSelection(p.id) : onPeek(p.id) },
-            onDoubleTap: { onFocus(p.id) }))
-    }
-
-    /// Whether this thumb shows the LIT border: the multi-selection set in select mode, else the single-selection.
-    private func thumbLit(_ id: BlobID) -> Bool {
-        model.selectMode ? model.isSelected(id) : (id == model.selectedID)
-    }
-}
-
-// MARK: - StreamCellTapGesture — the select-aware tap arbitration for a Stream cell (instant select tap)
-//
-// A photo cell wants two tap behaviours that arbitrate differently depending on select mode:
-//   - SELECT MODE OFF: a single tap PEEKS, a double tap falls into FOCUS. Both are present, so SwiftUI must
-//     wait out the double-tap window before firing the single tap (the unavoidable disambiguation delay) — that
-//     is correct here, peek-vs-focus genuinely needs it.
-//   - SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles selection). So we
-//     attach ONLY the single-tap. With no count:2 sibling to arbitrate against, SwiftUI fires it IMMEDIATELY,
-//     and selecting feels instant — no phantom double-tap delay on every pick.
-// Factored into one modifier so both cell views (the Feed big-photo row + the zoomed-out thumb) share the exact
-// same select-aware arbitration.
-private struct StreamCellTapGesture: ViewModifier {
-    let selectMode: Bool
-    let onSingleTap: () -> Void
-    let onDoubleTap: () -> Void
-
-    func body(content: Content) -> some View {
-        if selectMode {
-            // SELECT ON: single tap only ⇒ fires immediately (instant select).
-            content.onTapGesture { onSingleTap() }
-        } else {
-            // SELECT OFF: count:2 (Focus) BEFORE count:1 (Peek) so the double-tap wins arbitration.
-            content
-                .onTapGesture(count: 2) { onDoubleTap() }
-                .onTapGesture { onSingleTap() }
-        }
-    }
-}
-
 // MARK: - StreamPeekOverlay — unified 1-up viewer over the hazy grid (item 4 + 2026-07-05)
 //
 // One overlay for grid-tap, double-tap, and pinch-at-feed-floor entry. Opens at feed-scale with the approved
@@ -1988,7 +1963,13 @@ private struct StreamPeekOverlay: View {
     /// The id the overlay was raised on (presence anchor). The LIVE id is `model.peekedID`.
     let peekedID: BlobID
     let onDismiss: () -> Void
+    /// Whether the peek backdrop's Matrix rain animates (paused off-screen / backgrounded). Fed from the
+    /// Stream's `backdropActive` lifecycle.
     var active: Bool = false
+    /// Dynamic-Island-clearing top inset for the provenance info pill (threaded from the Stream body's root
+    /// safe-area reader, since this overlay `.ignoresSafeArea()`). Floors to the same Island fraction the scrub
+    /// strip uses, so the pill never tucks under the Island when a nested reader under-reports the inset.
+    var provenanceTopInset: CGFloat = 0
 
     private var liveID: BlobID { model.peekedID ?? peekedID }
 
@@ -2114,6 +2095,7 @@ private struct StreamPeekOverlay: View {
             .simultaneousGesture(pinch(aperture: aperture))
             .simultaneousGesture(drag(aperture: aperture))
             .highPriorityGesture(doubleTap(aperture: aperture))
+            .overlay(alignment: .topLeading) { provenanceInfoOverlay(aperture: aperture) }
         }
         .accessibilityIdentifier("stream-peek")
         .onChange(of: model.peekedID) { _, newValue in
@@ -2171,14 +2153,12 @@ private struct StreamPeekOverlay: View {
             topTrailingRadius: topAbove ? corner : 0,
             style: .continuous)
         return Group {
-            if let img = model.decryptedImage(id) {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else if model.bytesEncrypted {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), onRetry: { model.retryDisplayDecrypt(id) })
+            if model.bytesEncrypted {
+                StreamProtectedMediaContent(model: model, id: id, big: true)
             } else if let entry = model.visible.first(where: { $0.id == id }) {
                 ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
             } else {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), onRetry: { model.retryDisplayDecrypt(id) })
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), retiredWorld: model.displayIsRetiredWorld(id), onRetry: { model.retryDisplayDecrypt(id) })
             }
         }
         .frame(width: sidecar.width, height: cardHeight)
@@ -2208,11 +2188,15 @@ private struct StreamPeekOverlay: View {
     @ViewBuilder
     private func photoLayer(aperture: CGSize) -> some View {
         let frame = feedFrame(for: liveID, in: aperture)
-        if let img = model.decryptedImage(liveID) {
-            Image(uiImage: img)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
+        if model.decryptedImage(liveID) != nil || model.decryptedVideoURL(liveID) != nil {
+            // ONE-UP — a Live Photo gets the same play affordance as a video (`livePrefersMotion`), so its
+            // paired movie is playable here (audio on the explicit play), not just a motionless still.
+            // AF62 — and it OPENS PLAYING (`autoplays`): the grid you double-tapped from is already looping this
+            // clip, so a static one-up would visibly stop it. This is the ONLY site that sets it — `adjacentCard`
+            // must not, or the wheel's four sidecars all play at once. The `.id(liveID)` on this layer means a
+            // wheel-browse remounts the surface and re-fires the trigger for free.
+            StreamProtectedMediaContent(model: model, id: liveID, big: true, livePrefersMotion: true,
+                                        autoplays: true)
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -2221,9 +2205,26 @@ private struct StreamPeekOverlay: View {
                 .offset(pan)
                 .accessibilityIdentifier("stream-peek-photo")
         } else {
-            EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID), failed: model.displayDecryptDidFail(liveID), onRetry: { model.retryDisplayDecrypt(liveID) })
+            EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID), failed: model.displayDecryptDidFail(liveID), retiredWorld: model.displayIsRetiredWorld(liveID), onRetry: { model.retryDisplayDecrypt(liveID) })
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    /// The provenance info pill — CHROME over the 1-up media (never baked into the image). Shown only when the
+    /// peeked media carries a stamp we could read back locally (`model.provenanceStamp`); otherwise gracefully
+    /// absent. Top-leading and Island-cleared, clear of the trailing heart / leading hide HUDs (both centred).
+    /// Especially meaningful on a RECEIVED video: the parent sees who took it (the "Taken by …" headline).
+    @ViewBuilder
+    private func provenanceInfoOverlay(aperture: CGSize) -> some View {
+        if let stamp = model.provenanceStamp(liveID) {
+            ProvenanceInfoPill(
+                content: ProvenanceInfoContent(stamp: stamp, clickName: { model.clickName($0) }),
+                maxWidth: min(max(0, aperture.width - 24), 340)
+            )
+            .padding(.leading, 12)
+            .padding(.top, provenanceTopInset + 8)
+            .accessibilityIdentifier("stream-peek-provenance")
         }
     }
 
@@ -2301,12 +2302,23 @@ private struct StreamPeekOverlay: View {
                 if horizontalSwipeLatched {
                     let committed = abs(swipeX) >= swipeCommitDistance
                     if committed {
-                        // Resolve the NEXT NEWEST photo BEFORE mutating: a hide removes the current photo from the
-                        // visible order (and nils `peekedID`), so `peekNeighbour` afterwards would find nothing and
-                        // fall back to a dismiss. Capture the newer-neighbour id from the current order up front,
-                        // commit the love/hide, then peek that captured id — so HIDE advances exactly like LOVE.
+                        // AF21 — advance in the direction the user was TRAVELLING, not always toward newer. A pure
+                        // love/hide swipe is horizontal and never updates `lastBrowse`, so it faithfully holds the
+                        // last VERTICAL browse direction (or the `.older` default on a freshly-opened 1-up):
+                        // scrolling down-feed (finger up ⇒ `.older`) then loving/hiding advances to the OLDER
+                        // neighbour; scrolling up-feed (finger down ⇒ `.newer`) advances to the NEWER one. So "the
+                        // next photo comes from the direction I was going" holds — and rapid triage without a
+                        // vertical browse keeps flowing the same way. `lastBrowse` ALSO drives the `slide`
+                        // transition, so reading it (and NOT overwriting it) keeps the chosen neighbour and the exit
+                        // animation consistent — the card leaves the way the feed was moving.
+                        //
+                        // Resolve the neighbour BEFORE mutating: a hide removes the current photo from the visible
+                        // order (and nils `peekedID`), so `peekNeighbour` afterwards would find nothing and fall
+                        // back to a dismiss. Capture the neighbour id from the current order up front, commit the
+                        // love/hide, then peek that captured id — so HIDE advances exactly like LOVE.
+                        let advanceDir = lastBrowse
                         let order = model.visible.map(\.id)
-                        let nextNewest = FocusBrowse.neighbour(of: liveID, in: order, direction: .newer)
+                        let nextNeighbour = FocusBrowse.neighbour(of: liveID, in: order, direction: advanceDir)
                         if swipeX > 0 {
                             if !model.effectiveHearted(liveID) { model.toggleFavourite(liveID) }  // swipe-RIGHT LOVES
                             Haptics.tap()
@@ -2314,17 +2326,15 @@ private struct StreamPeekOverlay: View {
                             model.hidePhoto(liveID)         // swipe-LEFT toward the eye HIDES
                             Haptics.tap()
                         }
-                        // The photo has been dealt with — scroll it away to the NEXT NEWEST photo, exactly the
-                        // item + animation a manual SWIPE-DOWN produces: the current card slides DOWN and the
-                        // newer photo enters from the TOP. In the browse model a finger-DOWN maps to `.newer`
-                        // (FocusBrowse.action), and `.newer` inserts the incoming card from `.top` (the `slide`
-                        // transition) — so `lastBrowse = .newer` drives the downward feel. Reset the slide offset
-                        // instantly (no spring-back — the card is leaving) so the transition reads cleanly.
+                        // The photo has been dealt with — scroll it away to the travel-direction neighbour. Reset
+                        // the slide offset instantly (no spring-back — the card is leaving) so the transition reads
+                        // cleanly. `lastBrowse` already equals `advanceDir`, so the `slide` transition matches the
+                        // direction we advance: OLDER ⇒ the current card slides UP and the older photo enters from
+                        // the BOTTOM; NEWER ⇒ the current card slides DOWN and the newer photo enters from the TOP.
                         swipeX = 0
-                        lastBrowse = .newer
                         withAnimation(.easeInOut(duration: 0.22)) {
-                            if let nextNewest {
-                                model.peek(nextNewest)      // advance to the pre-captured next-newest (love OR hide)
+                            if let nextNeighbour {
+                                model.peek(nextNeighbour)   // advance to the pre-captured neighbour (love OR hide)
                             } else {
                                 onDismiss()                 // genuinely no next photo ⇒ close the 1-up
                             }

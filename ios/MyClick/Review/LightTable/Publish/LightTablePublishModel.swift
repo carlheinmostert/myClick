@@ -68,8 +68,8 @@ final class LightTablePublishModel: ObservableObject {
     /// order. Destination bands are drawn from this list — not from `frame.contributingClickIDs`. Live-updated
     /// when the hub toggles streaming or `refreshRoster()` lands (build 1137 fix — was frozen at configure).
     @Published private(set) var streamingClickIDs: [UUID]
-    /// The My Photos save — the leak boundary. The host wires this to `session.develop(using:)` (or the
-    /// per-frame saver), so the My Photos band inherits the table's existing irreversible-write gate; the
+    /// The My Photos save — the leak boundary. The host wires this to `session.saveToMyPhotos(_:using:)` — the
+    /// per-frame leak-boundary save — so the My Photos band inherits the table's irreversible-write gate; the
     /// model never writes to Apple Photos directly. Returns true on a successful save.
     private let saveToMyPhotos: (UUID) async -> Bool
     /// Build 901: the host's per-frame publish OUTCOME sink — `(frameID, success)`. Fired ONCE per flicked
@@ -86,16 +86,30 @@ final class LightTablePublishModel: ObservableObject {
     /// delta from build 906, which used a bare `requestShred` and collapsed the strip). Separate from
     /// `onPublishOutcome`, which gates the irreversible crypto-shred on confirmed delivery. No-op default.
     private let onTeleportEnd: (_ frameID: UUID) -> Void
+
+    /// AN15 / UI2S-2 (2026-07-23): fired when a RETRY begins, so the host can RE-ARM its publish handshake
+    /// (`consumingFrameIDs`) for this frame. The retry path resolves "consumed" via a glyph-phase scan
+    /// (`maybeCompleteFrameAfterRetry`) that is decoupled from the flick path's `consumingFrameIDs` handshake —
+    /// and that handshake's id was evicted by the failure branch of `applyPublishOutcome` (it removes
+    /// unconditionally). Without a re-arm, the retry's success outcome hits the host guard
+    /// (`consumingFrameIDs.contains`) and is dropped before reaching `confirmShred`, so the sealed original is
+    /// never shredded and the frame never leaves the Light Table. Re-arming at retry start restores the
+    /// handshake so the success reaches the crypto-shred. No-op default (tests / hosts without the handshake).
+    private let onRetryArmed: (_ frameID: UUID) -> Void
     /// First-publish blast-radius copy: id -> subscriber count, for the one-time confirm. Empty until the
     /// real subscriber count lands; absent ids fall back to a generic "Published →" note.
     private let blastRadius: [UUID: Int]
     /// The ASYNC per-Click read of per-CHILD distribution consent (keyed by SERVER person id → `distribute`).
     /// `coverage(of:in:)` is SYNC and runs in hot render paths, but this read is async, so the model CACHES
     /// the result per Click (`distributeCache`) and refreshes it off `setCurrentFrame`; `coverage()` only ever
-    /// reads the cache. FAIL-CLOSED: the read returns an EMPTY map on any error and a Click absent from the
-    /// cache counts ZERO coverage, so an unread/failed Click can only ever UNDER-count (never over-count a
-    /// sharing-off child as clear). The SAME closure backs the seal path, so the chip and the pixels agree.
-    private let distributeByClick: (UUID) async -> [UUID: Bool]
+    /// reads the cache. Returns `nil` when the read FAILED — distinct from a successful read that is genuinely
+    /// EMPTY ("nobody consented" is valid data). A FAILED read NEVER overwrites a previously-cached map (the
+    /// Click is marked stale instead), so a transient error can't re-blur a true member mid-session; only a
+    /// SUCCESSFUL read (including a successful empty one) may replace a Click's map. FAIL-CLOSED: a Click
+    /// absent from the cache (no successful read has EVER landed) counts ZERO coverage, so a never-read Click
+    /// can only ever UNDER-count (never over-count a sharing-off child as clear). The seal path shares the
+    /// same underlying server read (wrapped error→empty there — over-blur at seal, never a leak).
+    private let distributeByClick: (UUID) async -> [UUID: Bool]?
 
     /// K28: durable persistence for the sticky armed INTENT. Restored into `armedIntent` at init (so the armed
     /// state is already live the instant the rebuilt model mounts) and written on every arm/disarm change.
@@ -121,6 +135,12 @@ final class LightTablePublishModel: ObservableObject {
     /// EFFECTIVE armed set (intent intersected with the currently-valid destinations) is `armedClicks`.
     @Published private(set) var armedIntent: Set<UUID> = []
 
+    /// The destination currently being VIEWED through its lens — the table shows THIS destination's exact
+    /// outgoing render (spec section 7.2). nil = your copy (the local render). RADIO: at most one at a time.
+    /// Viewing is INDEPENDENT of arming (`armedClicks`): peek without arming, arm without peeking. Not
+    /// persisted (a lens is a transient inspection, unlike the sticky armed intent).
+    @Published private(set) var viewingDestinationID: UUID?
+
     /// The EFFECTIVE armed set: the durable `armedIntent` narrowed to destinations that are valid RIGHT NOW —
     /// My Photos (always valid) plus every currently streaming-on, non-family destination Click. Everything
     /// that reads "is this armed / what will the flick publish to" reads THIS, so a stale id (a Click the user
@@ -140,6 +160,10 @@ final class LightTablePublishModel: ObservableObject {
     /// The failure sheet currently presented for a frozen publish glyph (tap the red badge to open). nil at rest.
     @Published var presentedFailure: LightTablePublishFailureDetail?
 
+    /// The honest video-length gate, presented BEFORE publishing when a clip is longer than the §11.2.1
+    /// distribution cap (spec: "Publish gate"). Reassuring, not a scold — never the old fake-Retry. nil at rest.
+    @Published var presentedVideoCapGate: VideoCapGate?
+
     /// A one-shot bump on a rejected flick (nothing armed-and-valid), so the view can pulse the bands once.
     @Published private(set) var rejectionPulse: Int = 0
 
@@ -148,16 +172,87 @@ final class LightTablePublishModel: ObservableObject {
     /// armed flick replaces it (its own glyphs are freshly spawned `teleporting`).
     @Published private(set) var teleport: LightTableTeleport?
 
+    /// The destination-lens render engine (build 1512 staleness fix): generation-correct application of the
+    /// async per-(photo, destination) lens renders, off-main resolve, bounded per-key cache. Owned here so
+    /// the cache survives paging (the model outlives the per-plate `LensedCentrePicture` instances); the
+    /// view observes it directly. Its fail-loud caption is wired to `flash` in `init`.
+    let lensEngine = DestinationLensEngine()
+
     /// The CACHED per-Click distribute map (`clickID → [personID: distribute]`), refreshed off
     /// `setCurrentFrame` from the async `distributeByClick` read. `coverage()` reads ONLY this cache (it is
-    /// sync + on the hot path). FAIL-CLOSED: a Click absent here, or a person absent from a Click's inner map,
-    /// or a person whose flag is not an explicit `true`, is NOT counted as clear coverage — so an unread /
-    /// failed read can only under-count, never present a sharing-off child as clear. Published so the bands
-    /// re-render the moment the read lands.
+    /// sync + on the hot path). NOT-LOADED vs LOADED-EMPTY are distinct: a Click ABSENT from this map has
+    /// never had a successful read land (not loaded — fail-closed, zero coverage); a Click PRESENT with an
+    /// empty inner map was successfully read as "nobody consented" (valid data, also zero coverage). A FAILED
+    /// refresh NEVER writes here — the last-known-good map is kept (see `distributeStaleClicks`), so a
+    /// transient read error can't clobber a good map and re-blur a true member. FAIL-CLOSED: a Click absent
+    /// here, or a person absent from a Click's inner map, or a person whose flag is not an explicit `true`,
+    /// is NOT counted as clear coverage — so an unread Click can only under-count, never present a
+    /// sharing-off child as clear. Published so the bands re-render the moment a read lands.
     @Published private(set) var distributeCache: [UUID: [UUID: Bool]] = [:]
+    /// Clicks whose MOST RECENT distribute read FAILED. A failed re-read keeps the last-known-good map in
+    /// `distributeCache` (never clobbers it with an error artefact) and lands the Click here instead; the
+    /// next SUCCESSFUL read clears it. A Click here with a cached map serves last-known-good (stale) data;
+    /// one here with NO cached map has never loaded (fail-closed, zero coverage). Diagnostic surfaces
+    /// (`distributeDiagnosticSource`, the dev overlay) show "+stale"; decisions read the cache as usual.
+    @Published private(set) var distributeStaleClicks: Set<UUID> = []
+
+    /// The per-Click distribute LOAD STATE — the not-loaded vs loaded-empty vs stale disambiguation the
+    /// `distributeCache[click] ?? [:]` read sites can't express on their own. Consumers that need to tell
+    /// "no data ever" (obscure-by-default until a successful load) from "loaded, nobody consented" (valid
+    /// data) from "kept last-known-good after a failed refresh" read this.
+    enum DistributeLoadState: Equatable {
+        /// No successful read has EVER landed for this Click. Fail-closed: zero coverage, every subject
+        /// unconfirmed → obscured, until a successful load.
+        case notLoaded
+        /// A successful read landed and is current (the most recent refresh succeeded). The map may be
+        /// genuinely empty — that is valid "nobody consented" data.
+        case loaded([UUID: Bool])
+        /// The most recent refresh FAILED; this is the kept last-known-good map (never clobbered by the
+        /// error). Decisions still read it — over-blur-safe, and strictly better than an empty artefact.
+        case stale([UUID: Bool])
+    }
+
+    func distributeLoadState(for click: UUID) -> DistributeLoadState {
+        guard let map = distributeCache[click] else { return .notLoaded }
+        return distributeStaleClicks.contains(click) ? .stale(map) : .loaded(map)
+    }
+
+    /// OFFLINE LAUNCH HYDRATION (offline hardening, 2026-07-08): seed the distribute cache from the
+    /// persisted hub snapshot's within-tolerance consent maps, so a cold OFFLINE launch resolves lens
+    /// verdicts, chip coverage counts, and seals exactly like a session whose live reads already landed.
+    /// STRICTLY WEAKER THAN A LIVE READ: a Click already present in the cache (a live read landed first)
+    /// is NEVER overwritten — the seed only fills absent Clicks. Seeded entries land as LOADED (not
+    /// stale): the snapshot copy is the last SUCCESSFUL read, within the same 24h freshness bar as an
+    /// in-session cache, and the caller (`DistributeConsentSnapshot.usableMaps`) has already excluded
+    /// anything beyond tolerance — an expired Click simply stays absent (not-loaded, fail-closed) and
+    /// the hub's existing staleness surface tells the user why. A later FAILED live refresh keeps a
+    /// seeded map exactly like any other last-known-good (57be119e).
+    func seedDistributeCache(_ maps: [UUID: [UUID: Bool]]) {
+        for (clickID, map) in maps where distributeCache[clickID] == nil {
+            distributeCache[clickID] = map
+        }
+    }
+
     /// The in-flight distribute refresh, cancelled + replaced when the centred frame changes so a stale read
     /// never clobbers a newer one.
     private var distributeRefreshTask: Task<Void, Never>?
+    /// DIAGNOSTIC ONLY (build-1513 lens-verdict nondeterminism): how many distribute refresh sweeps are
+    /// currently running — feeds the decision ledger's `distSource` label ("+refreshing") so a resolve
+    /// logged against a cold/stale map is distinguishable from one logged against a settled read. Never
+    /// read by any decision.
+    private(set) var distributeRefreshesInFlight = 0
+
+    /// DIAGNOSTIC ONLY: where the distribute map handed to a lens resolve came from — "absent" (no
+    /// SUCCESSFUL read has ever landed for this Click: not loaded, cancelled mid-sweep, or the Click was
+    /// never refreshed) vs "cached(n)" (a successful read landed; n entries — a genuinely-empty successful
+    /// read is cached(0), and a FAILED re-read no longer masquerades as one: it keeps the last-known-good
+    /// map and adds "+stale"), plus "+refreshing" while a sweep is in flight. Feeds the decision ledger +
+    /// dev overlay; never a decision input.
+    func distributeDiagnosticSource(for click: UUID) -> String {
+        var base = distributeCache[click].map { "cached(\($0.count))" } ?? "absent"
+        if distributeStaleClicks.contains(click) { base += "+stale" }
+        return distributeRefreshesInFlight > 0 ? base + "+refreshing" : base
+    }
 
     // MARK: Constants
 
@@ -220,11 +315,11 @@ final class LightTablePublishModel: ObservableObject {
     /// Build 898: the publish TELEPORT ENTRY duration (seconds) — the SHARED drain + converging channel +
     /// bottom-up reconstitution for ALL lanes, run off one `p:0→1` over this window, after which the glyph hands
     /// off to the live phase machine at the lane middle. This is the ENTRY animation ONLY; the Apple Photos
-    /// in-lane 1s prep + 3s travel + 1s ack (build 911) runs AFTER this and is independent of it. Build 901:
+    /// in-lane 0.5s prep + 1.5s travel + 0.5s ack (build 911; K23) runs AFTER this and is independent of it. Build 901:
     /// 1.3s → 1.0s. Build 911: 1.0s → 0.5s (halve the teleport — snappier drain/reconstitute everywhere; Carl).
     /// (The relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
-    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 0.5. This flows into
-    /// `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
+    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is now 0.25 (after K34).
+    /// This flows into `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
     /// K34 (Carl, 2026-07-06): 0.5s -> 0.25s — halved again as part of the broader publish-gesture animation
     /// cut (this is the SHARED entry for every lane, Click stream and My Photos alike — not a My-Photos-only
     /// duration, so it is in scope here even though it also shortens the My Photos entry).
@@ -253,8 +348,9 @@ final class LightTablePublishModel: ObservableObject {
          saveToMyPhotos: @escaping (UUID) async -> Bool,
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
          onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
+         onRetryArmed: @escaping (_ frameID: UUID) -> Void = { _ in },
          blastRadius: [UUID: Int] = [:],
-         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] },
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool]? = { _ in [:] },
          armedStore: ArmedClicksStore = ArmedClicksStore()) {
         self.relay = relay
         self.clickName = clickName
@@ -263,6 +359,7 @@ final class LightTablePublishModel: ObservableObject {
         self.saveToMyPhotos = saveToMyPhotos
         self.onPublishOutcome = onPublishOutcome
         self.onTeleportEnd = onTeleportEnd
+        self.onRetryArmed = onRetryArmed
         self.blastRadius = blastRadius
         self.distributeByClick = distributeByClick
         self.armedStore = armedStore
@@ -272,6 +369,9 @@ final class LightTablePublishModel: ObservableObject {
         // current streaming memberships at read time, so a stale id is dropped from the effective set without
         // ever being erased from the durable intent.
         self.armedIntent = armedStore.load()
+        // The lens engine's fail-loud sink: an obscurer failure for the PRESENTED selection flashes the same
+        // loud caption the old inline resolve used (never a silently under-blurred lens).
+        lensEngine.onFailure = { [weak self] message in self?.flash(message) }
     }
 
     // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
@@ -391,8 +491,12 @@ final class LightTablePublishModel: ObservableObject {
 
     /// Refresh `distributeCache` for every streaming-on destination Click from the async `distributeByClick`
     /// read, off the hot path. Cancels any in-flight refresh so a stale read never clobbers a newer centred frame.
-    /// Each Click writes into the cache as its read lands (an empty map on a failed/empty read — fail-closed,
-    /// so that Click's bands read zero coverage until a successful read replaces it).
+    /// Each Click writes into the cache as its read lands — but ONLY a SUCCESSFUL read may replace a Click's
+    /// map (including a successful read that is genuinely empty: "nobody consented" is valid data). A FAILED
+    /// read (nil) NEVER overwrites: the last-known-good map is kept and the Click is marked stale
+    /// (`distributeStaleClicks`), so a transient error during a photo re-centre can't clobber a good map and
+    /// re-blur a true member. A Click that has never successfully loaded stays ABSENT (fail-closed: zero
+    /// coverage, every subject obscured) until its first successful read.
     private func refreshDistribute(for frame: LightTableFrame?) {
         guard frame != nil else { return }
         refreshDistributeForStreamingDestinations()
@@ -404,11 +508,18 @@ final class LightTablePublishModel: ObservableObject {
         let clicks = streamingClickIDs.filter { !isFamilyClick($0) }
         guard !clicks.isEmpty else { return }
         distributeRefreshTask = Task { [weak self] in
+            self?.distributeRefreshesInFlight += 1
+            defer { self?.distributeRefreshesInFlight -= 1 }
             for clickID in clicks {
                 guard let self else { return }
                 let map = await self.distributeByClick(clickID)
                 if Task.isCancelled { return }
-                self.distributeCache[clickID] = map
+                if let map {
+                    self.distributeCache[clickID] = map           // SUCCESS (possibly genuinely empty) replaces
+                    self.distributeStaleClicks.remove(clickID)
+                } else {
+                    self.distributeStaleClicks.insert(clickID)    // FAILURE never overwrites — keep last-known-good
+                }
             }
         }
     }
@@ -422,6 +533,33 @@ final class LightTablePublishModel: ObservableObject {
         armedStore.save(armedIntent)   // K28: persist the durable intent on every arm/disarm change
     }
 
+    /// Set (radio) which destination is being viewed through its lens. Passing nil — or the id already
+    /// viewed — returns to your copy. Ignores an id that is not a valid band right now (no phantom lens).
+    /// Viewing NEVER arms (orthogonal to `armedIntent`). A destination's own render is the lens; My Photos
+    /// is a valid view too (its outgoing copy IS your copy — the identity lens — but it stays selectable so
+    /// the radio is uniform).
+    func setViewing(_ id: UUID?, for frame: LightTableFrame?) {
+        guard let id else { viewingDestinationID = nil; return }
+        if viewingDestinationID == id { viewingDestinationID = nil; return }   // re-activate -> your copy
+        let valid = Set(validBands(for: frame).map(\.id))
+        guard valid.contains(id) else { return }
+        viewingDestinationID = id
+    }
+
+    /// Toggle a destination's lens (the chip-body tap). Same radio semantics as `setViewing`.
+    func toggleViewing(_ id: UUID, for frame: LightTableFrame?) {
+        setViewing(id, for: frame)
+    }
+
+    /// True when the table is currently showing `id`'s outgoing render.
+    func isViewing(_ id: UUID) -> Bool { viewingDestinationID == id }
+
+    /// The active lens's display name, or nil when your copy ("As Taken") is shown. Feeds the corner lens
+    /// label on the photo (chip-polish package, 2026-07-08 — the old top "Viewing ..." caption is gone).
+    var activeLensName: String? {
+        viewingDestinationID.map { name(for: $0) }
+    }
+
     /// Live-update streaming destination bands when the hub toggles streaming or `refreshRoster()` lands.
     /// Refreshes distribute reads for the new destinations. K28: the durable `armedIntent` is DELIBERATELY NOT
     /// pruned here — a destination that drops off (whether the user really left the Click, or a transient K14
@@ -433,6 +571,11 @@ final class LightTablePublishModel: ObservableObject {
     func updateStreamingDestinations(_ ids: [UUID]) {
         guard ids != streamingClickIDs else { return }
         streamingClickIDs = ids
+        // A lens onto a destination that has dropped off (streaming toggled off, or the Click left) returns
+        // to your copy — never a lens onto a vanished destination.
+        if let viewing = viewingDestinationID, viewing != myPhotosID, !ids.contains(viewing) {
+            viewingDestinationID = nil
+        }
         refreshDistributeForStreamingDestinations()
     }
 
@@ -601,11 +744,11 @@ final class LightTablePublishModel: ObservableObject {
     /// Build 911 — the IN-LANE 3-beat shape that runs AFTER the SEPARATE teleport entry (the ~0.5s drain +
     /// bottom-up reconstitution; `teleporting` flips false when `finishTeleport` fires). Because that entry is
     /// the teleport, this task FIRST waits out `teleportDuration` so none of the three beats overlap the drain:
-    ///   1. PREP  (`myPhotosPrepDuration`, 1s) — `.sealing` so the glyph chases the comet (indeterminate),
+    ///   1. PREP  (`myPhotosPrepDuration`, 0.5s) — `.sealing` so the glyph chases the comet (indeterminate),
     ///      mirroring a stream lane's seal, before the determinate fill starts. (Streams seal for real off-main;
     ///      My Photos has no seal, so this is a pure visual prep beat.)
-    ///   2. TRAVEL (`myPhotosSimDuration`, 3s) — `.uploading`, the determinate border-trace 0→1 fill.
-    ///   3. ACK   (`myPhotosAckDuration`, 1s)  — `.chasing` (full border + lapping comet), mirroring a stream's
+    ///   2. TRAVEL (`myPhotosSimDuration`, 1.5s) — `.uploading`, the determinate border-trace 0→1 fill.
+    ///   3. ACK   (`myPhotosAckDuration`, 0.5s)  — `.chasing` (full border + lapping comet), mirroring a stream's
     ///      awaiting-ack beat, before departure.
     /// DEPART is GATED on the REAL save: success → depart after the ack; failure → freeze + error (fail-loud).
     private func startMyPhotosSave(frame: LightTableFrame) {
@@ -613,7 +756,7 @@ final class LightTablePublishModel: ObservableObject {
         let glyphID = UUID()
         // TELEPORTING (build 898): same teleport entry as a stream lane — the photo drains + reconstitutes into
         // the lane middle over `teleportDuration`. Spawn `.sealing` so that the MOMENT the teleport reveals the
-        // glyph it is in the PREP (chase) beat, not a static fill — the in-lane 1/3/1 schedule below then runs.
+        // glyph it is in the PREP (chase) beat, not a static fill — the in-lane 0.5/1.5/0.5 schedule below then runs.
         assignVisualLane(for: band)
         flowing[band, default: []].append(
             LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: true))
@@ -630,12 +773,12 @@ final class LightTablePublishModel: ObservableObject {
             if Task.isCancelled { return }
             if saveResult.isCancelled { return }
 
-            // 1) PREP (1s): hold in the `.sealing` chase — a "preparing" beat before the fill. The glyph already
+            // 1) PREP (0.5s): hold in the `.sealing` chase — a "preparing" beat before the fill. The glyph already
             //    spawned `.sealing`; just hold for the prep duration so the determinate fill doesn't start at once.
             try? await Task.sleep(nanoseconds: UInt64(self.myPhotosPrepDuration * 1_000_000_000))
             if Task.isCancelled { return }
 
-            // 2) TRAVEL (3s): flip to the determinate fill and pace the SIMULATED border-trace 0→1. Stepped on a
+            // 2) TRAVEL (1.5s): flip to the determinate fill and pace the SIMULATED border-trace 0→1. Stepped on a
             //    short tick so the border eases smoothly. If the real save has already FAILED, abort the ramp.
             self.beginSimFill(glyphID, in: band)
             let steps = 60
@@ -651,7 +794,7 @@ final class LightTablePublishModel: ObservableObject {
             let ok = await saveResult.value
             if ok {
                 self.setSimProgress(glyphID, in: band, to: 1)
-                // 3) ACK (1s): enter the `.chasing` confirmation beat (full border + lapping comet), then depart.
+                // 3) ACK (0.5s): enter the `.chasing` confirmation beat (full border + lapping comet), then depart.
                 //    APPLE-PHOTOS ONLY — the streams use the shorter shared `departureBeat`. Still GATED on the
                 //    real save success above; a failure took the fail-loud branch below and never reaches here.
                 self.beginAck(glyphID, in: band)
@@ -678,7 +821,8 @@ final class LightTablePublishModel: ObservableObject {
     /// Launch one publish upload into `clickID`: spawn the glyph at the upstream edge, drive its drift/ring
     /// from REAL byte progress, and depart it ONLY on the relay's success result (server ack). Fail-loud
     /// freezes the glyph in place. The glyph holds the spawning `Task` so a catch can cancel the upload.
-    private func startPublish(frame: LightTableFrame, into clickID: UUID, batch: UUID, firstTime: Bool) {
+    private func startPublish(frame: LightTableFrame, into clickID: UUID, batch: UUID, firstTime: Bool,
+                              trimToDistributionCap: Bool = false) {
         let glyphID = UUID()   // a local render handle until the server mints the real BlobID
         // Spawn IMMEDIATELY on the flick in `.sealing` (build 897): the off-main seal runs while the glyph
         // chases the comet, so it is never static during sealing. The first real onProgress byte flips it to
@@ -695,7 +839,8 @@ final class LightTablePublishModel: ObservableObject {
                 // Real upload + real progress. The glyph's drift + ring track `setProgress`; the relay only
                 // returns once the bytes are on the server (the true two-ticks).
                 let blob = try await self.relay.publishStreamBlob(
-                    capture: self.streamCapture(for: frame, into: clickID),
+                    capture: self.streamCapture(for: frame, into: clickID,
+                                                trimToDistributionCap: trimToDistributionCap),
                     into: clickID,
                     publishBatchID: batch,
                     onProgress: { [weak self] p in
@@ -714,6 +859,16 @@ final class LightTablePublishModel: ObservableObject {
                 // Nothing reached the server (cooperative cancellation aborted the URLSession task). NOT
                 // delivered → keep the photo (build 901: a cancel counts as a failed destination).
                 self.resolveDelivery(frameID: frame.id, success: false)
+            } catch StreamRelayError.videoOverDistributionCap where frame.isVideo && !frame.isLivePhoto
+                        && !trimToDistributionCap {
+                // NOT a failure: the clip is longer than a Stream allows. Nothing reached the server (the seal
+                // throws before the upload slot is requested). Present the honest first-N-seconds gate ONCE for
+                // this frame (deduped across a multi-Click flick) and keep the photo on the table — the full clip
+                // is untouched in the pocket and, if My Photos was armed, saved there in full. No red error badge.
+                self.presentVideoCapGateIfNeeded(frame: frame)
+                self.flowing[clickID]?.removeAll { $0.id == glyphID }
+                self.refreshActiveVisualLanes()
+                self.resolveDelivery(frameID: frame.id, success: false)   // keep the photo
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
                 let detail = self.makeFailureDetail(error: error, glyphID: glyphID, band: clickID,
@@ -738,7 +893,8 @@ final class LightTablePublishModel: ObservableObject {
     /// Build the relay's `StreamCapture` for this frame + target Click. The publish byte path (in
     /// `SupabaseStreamRelayApiClient`) resolves the frame's sealed obscured bytes + subjects from the pocket
     /// by capture id — which is `frame.id` — so the capture id must be the frame id.
-    private func streamCapture(for frame: LightTableFrame, into click: UUID) -> StreamCapture {
+    private func streamCapture(for frame: LightTableFrame, into click: UUID,
+                               trimToDistributionCap: Bool = false) -> StreamCapture {
         let coverageClickIDs = Array(Set(streamingClickIDs.filter { !isFamilyClick($0) } + [click]))
         return StreamCapture(id: frame.id,
                       contributingClickIDs: frame.contributingClickIDs,
@@ -750,7 +906,8 @@ final class LightTablePublishModel: ObservableObject {
                       subjectPersonIDsByClick: Dictionary(uniqueKeysWithValues:
                         coverageClickIDs.map { ($0, subjectIDs(of: frame, in: $0)) }),
                       faceCount: frame.faces.count,
-                      renderSeed: abs(frame.id.hashValue % 7))
+                      renderSeed: abs(frame.id.hashValue % 7),
+                      trimToDistributionCap: trimToDistributionCap)
     }
 
     // MARK: Glyph state transitions (progress / delivered / failed / depart)
@@ -907,12 +1064,95 @@ final class LightTablePublishModel: ObservableObject {
         presentedFailure = nil
     }
 
+    // MARK: The honest video-length gate (spec: "Publish gate")
+
+    /// Present the first-N-seconds gate for an over-length video, once per frame. Deduped so a multi-Click flick
+    /// (each Click's seal independently reports over-cap) raises exactly one sheet. Snapshots the frame's armed,
+    /// valid Click targets so "Publish the first N seconds" re-dispatches to the same set with the trim applied.
+    private func presentVideoCapGateIfNeeded(frame: LightTableFrame) {
+        guard presentedVideoCapGate == nil else { return }
+        let targets = streamingClickIDs.filter { !isFamilyClick($0) && armedClicks.contains($0) }
+        guard !targets.isEmpty else { return }
+        let destination = targets.count == 1 ? clickName(targets[0]) : "\(targets.count) Streams"
+        presentedVideoCapGate = VideoCapGate(frameID: frame.id, clickTargets: targets,
+                                             destinationName: destination,
+                                             capSeconds: Int(StreamDistributionCap.current.maxDurationSeconds.rounded()))
+    }
+
+    /// "Publish the first N seconds": trim the DISTRIBUTED copy to the cap and dispatch to the gated frame's
+    /// armed Streams. The full clip is untouched (pocket + Apple Photos). Uses the retry completion path
+    /// (`maybeCompleteFrameAfterRetry`), so it doesn't collide with the original flick's delivery tally.
+    func publishFirstSecondsFromGate(frame: LightTableFrame) {
+        guard let gate = presentedVideoCapGate, gate.frameID == frame.id else { return }
+        presentedVideoCapGate = nil
+        for clickID in gate.clickTargets {
+            startTrimmedStreamPublish(frame: frame, into: clickID)
+        }
+    }
+
+    /// Upgrade CTA — the stub hook for the future bolt-on that lifts the distribution cap (raises both length and
+    /// resolution). For now it closes the gate honestly; the full clip stays on the Light Table (and in Photos if
+    /// developed). No purchase flow yet — this is the single seam that grows into one.
+    func requestVideoCapUpgrade() {
+        presentedVideoCapGate = nil
+        flash("Full-length sharing is coming soon — your full video stays with you.")
+    }
+
+    /// Back out of the gate. The photo stays on the Light Table; nothing was published.
+    func dismissVideoCapGate() {
+        presentedVideoCapGate = nil
+    }
+
+    /// A retry-style trimmed publish (mirrors `retryStreamPublish` but seals the first-N-seconds clip). Kept
+    /// separate so the gate re-dispatch reuses the retry completion path rather than the flick tally.
+    private func startTrimmedStreamPublish(frame: LightTableFrame, into clickID: UUID) {
+        let glyphID = UUID()
+        assignVisualLane(for: clickID)
+        flowing[clickID, default: []].append(
+            LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: false))
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let blob = try await self.relay.publishStreamBlob(
+                    capture: self.streamCapture(for: frame, into: clickID, trimToDistributionCap: true),
+                    into: clickID,
+                    publishBatchID: UUID(),
+                    onProgress: { [weak self] p in
+                        Task { @MainActor in self?.setProgress(glyphID, in: clickID, to: p) }
+                    })
+                self.setProgress(glyphID, in: clickID, to: 1)
+                self.markDelivered(glyphID, in: clickID, blob: blob)
+                self.flash("Published the first \(Int(StreamDistributionCap.current.maxDurationSeconds.rounded()))s → \(self.clickName(clickID))")
+                Haptics.keepLanded()
+                self.maybeCompleteFrameAfterRetry(frame.id)
+                try? await Task.sleep(nanoseconds: UInt64(self.departureBeat * 1_000_000_000))
+                self.depart(glyphID, in: clickID)
+            } catch is CancellationError {
+                self.flowing[clickID]?.removeAll { $0.id == glyphID }
+                self.refreshActiveVisualLanes()
+            } catch {
+                let detail = self.makeFailureDetail(error: error, glyphID: glyphID, band: clickID,
+                                                    frameID: frame.id)
+                self.markFailed(glyphID, in: clickID, detail: detail)
+                self.presentedFailure = detail
+                self.flash("Publish to \(self.clickName(clickID)) failed — \(detail.shortSummary)")
+                Haptics.cutTear()
+            }
+        }
+        attachTask(task, to: glyphID, in: clickID)
+    }
+
     /// Re-attempt publish for the destination named in `presentedFailure`. The host resolves the frame from
     /// pocket state; if the photo is gone, the sheet closes with no-op.
     func retryPresentedFailure(frame: LightTableFrame) {
         guard let detail = presentedFailure else { return }
         presentedFailure = nil
         flowing[detail.bandID]?.removeAll { $0.id == detail.glyphID }
+        // AN15 / UI2S-2: re-arm the host's publish handshake before the retry task starts. The original flick
+        // inserted the id into the host's `consumingFrameIDs`; the failure evicted it. Without this re-arm the
+        // retry's success outcome is dropped by the host guard and the frame is never consumed/shredded.
+        onRetryArmed(frame.id)
         if detail.isMyPhotos {
             retryMyPhotosSave(frame: frame)
         } else {
@@ -1136,14 +1376,63 @@ final class LightTablePublishModel: ObservableObject {
                         message: "The server sent something myClick didn't expect while publishing to \(destination). Try again in a moment.",
                         technicalDetail: nil,
                         shortSummary: "unexpected server response")
+            case .videoOverDistributionCap:
+                // The honest video-length reason. Normally the gate intercepts this BEFORE any glyph freezes;
+                // this copy only shows in the rare case it surfaces as a failure. Never the fake "upload didn't
+                // finish / Retry" — a Retry could never succeed on an over-length clip.
+                return (title: "Longer than a Stream allows",
+                        message: "This clip is longer than a Stream can carry. Your full video stays with you — publish the first few seconds to share it to \(destination).",
+                        technicalDetail: nil,
+                        shortSummary: "longer than a Stream allows")
+            // `.retiredWorld` is a RECEIVE-side classification (a viewer opening a pre-reset blob); it cannot
+            // arise on this publish/send path, but it is folded into the generic "couldn't publish" copy for
+            // switch-exhaustiveness rather than given publish-specific wording that would never show.
             case .notLive, .distributionRevoked, .scopeMismatch, .scopeNotPermitted,
-                 .versionConflict:
+                 .versionConflict, .retiredWorld:
                 return (title: isMyPhotos ? "Couldn't save" : "Couldn't publish",
                         message: isMyPhotos
                             ? "myClick couldn't save this photo to Apple Photos. Nothing was written."
                             : "The upload to \(destination) didn't finish. Your photo is still on the Light Table.",
                         technicalDetail: String(describing: relay),
                         shortSummary: "upload didn't finish")
+            }
+        }
+
+        // A video that can't be shared as-is (an unfinished render, or a clip still over the byte cap after
+        // trimming). HONEST — never "the upload didn't finish", which would be a lie: nothing was wrong with the
+        // connection. The full video is safe; only the shareable copy was refused.
+        if let store = resolved as? StoreError, case .streamVideoPublicationBlocked = store {
+            return (title: isMyPhotos ? "Couldn't save" : "Can't share this video",
+                    message: isMyPhotos
+                        ? "myClick couldn't save this video to Apple Photos. Nothing was written."
+                        : "myClick couldn't prepare this video to share to \(destination). Your full video is safe on the Light Table.",
+                    technicalDetail: String(describing: store),
+                    shortSummary: "can't share this video")
+        }
+
+        // A LIVE PHOTO whose pair can't be shared as-is. Live sharing now works — so this is NEVER a blanket
+        // "Live Photos can't be shared" (that would be false), NEVER the video copy above (nothing is wrong with
+        // the video), and NEVER "the upload didn't finish" (nothing was on the wire). Two honest, Live-specific
+        // reasons: one half of the pair is missing (an incomplete Live), or the photo + motion together are
+        // larger than a Stream can carry. Either way the original Live Photo is untouched on the Light Table.
+        if let store = resolved as? StoreError {
+            switch store {
+            case .streamLiveAggregateIncomplete:
+                return (title: isMyPhotos ? "Couldn't save" : "Can't share this Live Photo",
+                        message: isMyPhotos
+                            ? "myClick couldn't save this Live Photo to Apple Photos. Nothing was written."
+                            : "This Live Photo is missing part of its pair, so myClick can't share it to \(destination). Your Live Photo is safe on the Light Table.",
+                        technicalDetail: String(describing: store),
+                        shortSummary: "can't share this Live Photo")
+            case .streamLiveAggregateOverBudget:
+                return (title: isMyPhotos ? "Couldn't save" : "This Live Photo is too big to share",
+                        message: isMyPhotos
+                            ? "myClick couldn't save this Live Photo to Apple Photos. Nothing was written."
+                            : "This Live Photo's photo and motion together are larger than a Stream can carry, so it can't be shared to \(destination). Your Live Photo is safe on the Light Table.",
+                        technicalDetail: String(describing: store),
+                        shortSummary: "Live Photo too big to share")
+            default:
+                break
             }
         }
 
@@ -1209,6 +1498,25 @@ struct LightTablePublishFailureDetail: Identifiable, Equatable {
     var id: UUID { glyphID }
 }
 
+// MARK: - VideoCapGate — the honest "publish the first N seconds" sheet for an over-length clip
+
+/// Presented BEFORE publishing when a clip is longer than the §11.2.1 distribution cap. Carries what the sheet
+/// needs to be honest and to act: which frame, which armed Streams to trim-and-send, and the cap length for the
+/// copy. Reassuring, not a failure — the full clip is never touched.
+struct VideoCapGate: Identifiable, Equatable {
+    /// The over-length video frame awaiting the user's choice (one gate per frame).
+    let frameID: UUID
+    /// The armed, valid Click streams to publish the first-N-seconds trim into on confirm.
+    let clickTargets: [UUID]
+    /// A short destination label for the copy (a single Click's name, or "N Streams").
+    let destinationName: String
+    /// The distribution cap length in whole seconds, read from `StreamDistributionCap` so the copy and the
+    /// countdown never disagree.
+    let capSeconds: Int
+
+    var id: UUID { frameID }
+}
+
 // MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)
 //
 // The horizontal position across the band = REAL upload progress (INV-4), NOT a retention timer. The glyph
@@ -1220,8 +1528,8 @@ struct LightTablePublishFailureDetail: Identifiable, Equatable {
 // as STUCK) → `.delivered` (server confirmed; departs after the beat) OR `.failed` (frozen + error badge —
 // never slides off). So: indeterminate work CHASES, measurable bytes FILL. The glyph holds its publish `Task`
 // through `.sealing`/`.uploading`/`.chasing` so a catch can cancel at any point before the server commits.
-// (The My Photos LOCAL save runs a SIMULATED schedule, build 911: spawns `.sealing` for a 1s PREP chase →
-//  `.uploading` 3s determinate fill → `.chasing` 1s ACK → `.delivered` depart; no relay seal/ack — the local
+// (The My Photos LOCAL save runs a SIMULATED schedule, build 911; K23: spawns `.sealing` for a 0.5s PREP chase →
+//  `.uploading` 1.5s determinate fill → `.chasing` 0.5s ACK → `.delivered` depart; no relay seal/ack — the local
 //  save IS the completion, awaited in parallel to gate departure.)
 struct LightTableFlowingGlyph: Identifiable, Equatable {
     enum Phase: Equatable { case sealing, uploading, chasing, delivered, failed }
@@ -1249,7 +1557,8 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     /// failure). The frozen glyph stays until caught/retracted, so this is the durable source the popup reads.
     /// nil unless `.failed`.
     var failureReason: String? = nil
-    /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
+    /// The in-flight publish task (present through `.sealing`/`.uploading`/`.chasing`) so a catch can abort
+    /// before the server commits; cleared by `markDelivered`/`markFailed`. Excluded
     /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
     var task: Task<Void, Never>? = nil
     /// Plain-English failure copy for the tap-to-open sheet; present only while `.failed`.
@@ -1283,10 +1592,9 @@ struct LightTableTeleport: Equatable {
     /// `finishTeleport` at the end.
     let startedAt: TimeInterval
     let duration: TimeInterval
-    /// Build 902: the FROZEN on-screen rect of the flicked photo, snapshotted at flick time (in the host's
-    /// `teleportSpace`). Because the frame is OPTIMISTICALLY removed from the strip on flick (so swiping isn't
-    /// blocked), the live strip-photo-rect preference is gone immediately — so the DRAIN reads this frozen
-    /// snapshot instead. nil only if the host had no captured rect yet (the overlay then no-ops the drain).
+    /// Build 908: the FROZEN on-screen rect of the flicked photo (in the host's `teleportSpace`). Normally nil —
+    /// the flicked frame stays in the strip (slot held) and the drain reads the LIVE cell rect; this frozen rect
+    /// is only the fallback for a teleport entry that passed no live cell.
     let frozenPhotoRect: CGRect?
     /// Vestigial model-side mirror (kept for source compatibility); the overlay drives `p` off the clock now.
     var p: Double = 0

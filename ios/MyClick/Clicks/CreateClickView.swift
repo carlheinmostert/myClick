@@ -46,7 +46,7 @@ struct CreateClickView: View {
     }
 
     private let presets: [Preset] = [
-        Preset(category: .school, title: "School",
+        Preset(category: .school, title: "Organization",
                blurb: "Admins and chosen staff take photos; everyone else just opts their people in. The safe shape for a big group."),
         Preset(category: .peer, title: "Peer cohort",
                blurb: "Every adult member can take photos — a class parents' group or a team, where the grown-ups all share."),
@@ -145,8 +145,14 @@ struct CreateClickView: View {
                     // #endregion
                     return
                 }
+                // The Click's IMMUTABLE purpose set (migration 0078 / consent-purposes-spec §5.3).
+                // EMPTY for now — the purposes screen (which sits after the type step and is where the
+                // admin actually picks them) is a later slice, #817. Threaded explicitly so that slice
+                // has exactly one line to change: pass the picked set here. Note this is the ONLY
+                // moment a Click can acquire purposes — the set is write-once, so #817 must supply
+                // them at creation, not afterwards.
                 let clickID = try await Backend.provisioner.createClickEstablishingGroupKey(
-                    name: defaultName, category: category, accountID: accountID)
+                    name: defaultName, category: category, accountID: accountID, purposes: [])
                 // #region agent log
                 // LT3-H1 + F6-H5: the create RPC SUCCEEDED. Stamp the new Click id so the
                 // refreshRoster + validBands instrumentation can answer "is the new Click in the
@@ -187,7 +193,7 @@ struct CreateClickView: View {
     /// generic "New Click" rather than ever minting a "family"-named Click from this flow.
     static func defaultName(for category: ClickCategory) -> String {
         switch category {
-        case .school: return "New school Click"
+        case .school: return "New organization Click"
         case .peer:   return "New Click"
         case .family: return "New Click"
         }

@@ -30,8 +30,10 @@ public enum StreamingTheme {
         /// A BRIGHTER white than `lit`, used for the publish-glyph chase comet (build 891) so the looping
         /// "awaiting-ack" highlight reads above the steady border. Same accent family — still monochrome.
         public static let litBright = Color.white
-        /// The ONE colour: Shred (destroy). Reuses the Light Table laser red (Theme.swift `.chinagraph`).
-        public static let shred     = Color(red: 225 / 255, green: 29 / 255, blue: 42 / 255)   // #E11D2A
+        /// The ONE colour: Shred (destroy). Reuses the Light Table laser red — literally the same constant.
+        /// `Color.chinagraph` (Theme.swift) is the SINGLE definition site of the value (#E11D2A lives only
+        /// there), so the two surfaces can never drift. Pinned in `ThemePaletteTests`.
+        public static let shred     = Color.chinagraph
 
         // FUNCTIONAL COLOUR on the Publish band labels (streaming-publish wave, APPROVED). These are the
         // ONLY two colours used on the band rack, and ONLY on the label: a RED band = armed but this photo

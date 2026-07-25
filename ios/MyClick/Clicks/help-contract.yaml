@@ -1,0 +1,143 @@
+schema_version: 1
+id: clicks-membership-premises
+title: Clicks, roles, invitations and premises
+wave: 4
+owns:
+- ios/MyClick/Clicks/**/*.swift
+implemented:
+  since_build: current
+  purpose: Let people form private recognition circles and govern who belongs, captures and is recognised.
+  mental_model: Membership, photographer permission, administration and recognised-person opt-in are separate relationships.
+  why_it_works_this_way: Separate approvals prevent joining a Click from silently granting photography or biometric-processing
+    power.
+  facts:
+  - id: click-creation
+    statement: Creating a Click mints a named circle with a category and the creator as its initial administrator
+      and photographer.
+    load_bearing: true
+    roles:
+    - admin
+    screens:
+    - clicks-list
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Clicks/CreateClickView.swift
+      - ios/MyClick/Clicks/ClicksListModel.swift
+      tests:
+      - ios/MyClickTests/Clicks/ClicksListModelTests.swift
+  - id: my-clicks-hub
+    statement: My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface.
+    load_bearing: false
+    roles:
+    - member
+    - admin
+    - guardian
+    screens:
+    - clicks-list
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Clicks/MyClicksHubView.swift
+      - ios/MyClick/Clicks/ClicksHubSyncCoordinator.swift
+      tests:
+      - ios/MyClickTests/Clicks/ClicksHubSyncCoordinatorTests.swift
+  - id: organization-click-category
+    statement: The Click category for an institution reads as Organization everywhere a person meets it — the
+      preset offered when creating a Click, the category shown on the Click itself, the name a new one starts
+      with, the join screen, and the opt-in copy for a person's own child. A school is only one kind of
+      organization that runs a Click, so the app never calls the category a school.
+    load_bearing: false
+    roles:
+    - new
+    - member
+    - admin
+    screens:
+    - clicks-list
+    - click-detail
+    - join
+    - click-invite
+    evidence:
+      code:
+      - ios/MyClick/Clicks/CreateClickView.swift
+      - ios/MyClick/Clicks/ClickDetailView.swift
+      - ios/MyClick/Clicks/ClickNameCache.swift
+      - ios/MyClick/Clicks/ClickRecognisedPeopleSection.swift
+      - ios/MyClick/Clicks/JoinView.swift
+      tests:
+      - ios/MyClickTests/Clicks/JoinViewModelTests.swift
+  - id: invite-and-join
+    statement: People join through an invitation and may wait for admission before becoming active members.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    - admin
+    screens:
+    - join
+    - click-invite
+    evidence:
+      code:
+      - ios/MyClick/Clicks/JoinView.swift
+      - ios/MyClick/Clicks/JoinViewModel.swift
+      tests:
+      - ios/MyClickTests/Clicks/JoinViewModelTests.swift
+      - ios/MyClickTests/Clicks/InviteLinksTests.swift
+  - id: photographer-request-approval
+    statement: A member requests photographer permission and an administrator approves or declines it; admission
+      alone does not grant capture.
+    load_bearing: true
+    roles:
+    - member
+    - admin
+    - photographer
+    screens:
+    - click-members
+    evidence:
+      code:
+      - ios/MyClick/Clicks/ClickMembersSection.swift
+      - ios/MyClick/Clicks/ClickMembersModel.swift
+      tests:
+      - ios/MyClickTests/Clicks/ClickMembersModelTests.swift
+  - id: premises-scope
+    statement: A Click can be unrestricted or scoped to permanent and time-bounded event premises evaluated on-device.
+    load_bearing: true
+    roles:
+    - admin
+    - photographer
+    screens:
+    - premises
+    evidence:
+      code:
+      - ios/MyClick/Clicks/Premises/PremisesGeometry.swift
+      - ios/MyClick/Clicks/Premises/PremisesEditorView.swift
+      tests:
+      - ios/MyClickTests/Backend/PremisesEvaluatorTests.swift
+      - ios/MyClickTests/Clicks/PremisesEventWindowTests.swift
+  honest_limits:
+  - Member removal and opt-out are forward-only for copies already exported.
+  failures: []
+planned:
+  status: accepted-not-shipped
+  references:
+  - 'issue #812 / slice 780-1: a Click''s immutable purpose set. The store and the create call accept a
+    purpose set, but every Click is created with an empty one, no surface offers a choice, and nothing reads
+    a purpose. No user-visible behavior, so no claim is recorded here.'
+  - 'issue #817: the purposes screen that would let an admin declare a purpose set at creation. Not shipped.
+    Purposes are write-once at creation, so this is the only moment that could ever set them.'
+  - 'issue #814 / ADR-0045 (Accepted, on main): on-device biometric identity verification. The comparison
+    runs on-device and files a metadata-only record, but nothing calls it — no surface starts a verification.
+    No user-visible behavior, so no claim is recorded here.'
+  - 'issues #819 / #822: the surfaces that would start a verification and show a verified marker. Not shipped.'
+  - 'The 0.55 verification confidence threshold is a bench-gated placeholder, not a calibrated number. It
+    must not be described to anyone as final until a bench run has calibrated it.'
+help:
+  atoms:
+  - what-is-a-click
+  - creating-a-click
+  - inviting-people
+  - photographer-approval-for-staff
+  - premises-manage
+  - capturer-acl-symmetric-vs-asymmetric
+  concepts: []
+  icons: []

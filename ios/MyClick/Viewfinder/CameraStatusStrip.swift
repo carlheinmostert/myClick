@@ -65,40 +65,13 @@ enum CameraStatus {
             // Taking pictures: only the mic state is relevant.
             return [.microphone(enabled: micEnabled)]
         case .lightTable:
-            // Reviewing: mute, plus the tool pill's Manual obscure and Markers toggles. INTEGRATION
-            // POINT for feat/floating-tool-pill: mount `CameraStatusStrip` on the Light Table view and
-            // feed `manualObscureOn` / `markersOn` from the pill's shared (strip+loupe) toggle state.
+            // Reviewing: mute, plus the tool pill's Manual obscure and Markers toggles. The dedicated
+            // always-on HUD strip that once painted these was never mounted in production (the merged
+            // floating toolbar owns the live glyphs); this table remains the pure mode-discrimination
+            // rule pinned by CameraStatusTests.
             return [.microphone(enabled: micEnabled),
                     .manualObscure(on: manualObscureOn),
                     .markers(on: markersOn)]
         }
-    }
-}
-
-/// A small, always-on row of status glyphs — a heads-up display of the camera's environment state.
-/// Deliberately quiet: small, low-key, and `.allowsHitTesting(false)` so it never intercepts a tap.
-/// The caller supplies the already-filtered glyph set (via `CameraStatus.glyphs(for:...)`). Model B
-/// refactor: the UI auto-rotates, so these icons stay upright with no manual counter-rotation.
-///
-/// MONOCHROME (item 7). Every glyph is plain white; state reads from the FILLED-vs-OUTLINE symbol and a
-/// full-vs-dimmed opacity, never from the brand accent (held entirely in reserve now).
-struct CameraStatusStrip: View {
-    let glyphs: [StatusGlyph]
-
-    var body: some View {
-        HStack(spacing: 10) {
-            ForEach(glyphs) { glyph in
-                Image(systemName: glyph.systemName)
-                    .font(.footnote.weight(.semibold))
-                    // NO colour: state is the filled/outline symbol (from the spec) plus full-vs-dimmed
-                    // opacity. ON = full white; OFF = a quieter white. Consistent for every toggle, both
-                    // surfaces — the brand accent encodes nothing here any more.
-                    .foregroundStyle(.white.opacity(glyph.on ? 0.95 : 0.55))
-                    .accessibilityLabel(glyph.label)
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(.black.opacity(0.4), in: Capsule())
-        .allowsHitTesting(false)
     }
 }

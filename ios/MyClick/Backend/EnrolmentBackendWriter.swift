@@ -18,15 +18,34 @@ protocol PersonProvisioningApi {
     /// under the person's content key, E2EE at rest — migrations 0020 + 0025). A plaintext name or
     /// age band is NEVER sent; the server decodes the ciphertexts in-SQL and stores only ciphertext.
     /// `ageBandCiphertextBase64` is `nil` when the age band is unset (the default enrolment case).
+    ///
+    /// #813 — `firstNameCiphertextBase64` / `surnameCiphertextBase64` carry the STRUCTURED name
+    /// (migration 0079), sealed under the SAME content key. Both may be `nil` (no structured name; the
+    /// surname is optional by design). NB: these are spelled out in the requirement rather than left to
+    /// `ApiClient`'s default arguments — a protocol witness must match the FULL parameter list, and default
+    /// arguments do NOT satisfy a shorter requirement.
     @discardableResult
-    func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID
+    func createPerson(id: UUID,
+                      displayNameCiphertextBase64: String,
+                      isSelf: Bool,
+                      ageBandCiphertextBase64: String?,
+                      firstNameCiphertextBase64: String?,
+                      surnameCiphertextBase64: String?) async throws -> UUID
 
-    /// Edit an already-registered person's display name (the `update_person` RPC, guardian-gated),
-    /// passing the new name as BASE64 CIPHERTEXT (sealed under the person's content key). Distinct
-    /// from `create_person`'s fire-once registration: a rename happens AFTER the person exists on
-    /// the backend, so it must be replayable on every save/edit. This is the seam the enrolment
-    /// writer's `syncDisplayName` calls; tests record it via a mock conformer.
-    func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws
+    /// Edit an already-registered person's name (the `update_person` RPC, guardian-gated), passing the new
+    /// display name AND (#813) the STRUCTURED first name + surname as BASE64 CIPHERTEXT (sealed under the
+    /// person's content key). Distinct from `create_person`'s fire-once registration: a rename happens AFTER
+    /// the person exists on the backend, so it must be replayable on every save/edit. This is the seam the
+    /// enrolment writer's `syncDisplayName` calls; tests record it via a mock conformer.
+    ///
+    /// #813 — this is also the PROPAGATION seam: the structured pair is written on the FAMILY record, and
+    /// because every inheriting Click reads that one person row, the edit reaches them with nothing to sync.
+    /// All three ciphertexts go in ONE call (`update_person` takes them together), so a rename can never
+    /// half-land. A `nil` structured field means "leave unchanged", never "clear".
+    func updateDisplayName(personID: UUID,
+                           displayNameCiphertextBase64: String,
+                           firstNameCiphertextBase64: String?,
+                           surnameCiphertextBase64: String?) async throws
 
     /// Clear an already-registered person's stale embedding slots ahead of re-storing a fresh
     /// template set (the `reenroll_person` RPC, guardian-gated). Distinct from `create_person`: a
@@ -37,10 +56,18 @@ protocol PersonProvisioningApi {
 }
 
 extension ApiClient: PersonProvisioningApi {
-    /// Forward the protocol's name-only edit to the full `update_person` RPC, leaving the age band
-    /// unchanged (`nil`). The name crosses as base64 ciphertext (migration 0020).
-    func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {
-        try await updatePerson(personID: personID, displayNameCiphertextBase64: displayNameCiphertextBase64, ageBandCiphertextBase64: nil)
+    /// Forward the protocol's name edit to the full `update_person` RPC, leaving the age band unchanged
+    /// (`nil`). The display name and (#813) the structured pair all cross as base64 ciphertext in ONE call
+    /// (migrations 0020 + 0079).
+    func updateDisplayName(personID: UUID,
+                           displayNameCiphertextBase64: String,
+                           firstNameCiphertextBase64: String?,
+                           surnameCiphertextBase64: String?) async throws {
+        try await updatePerson(personID: personID,
+                               displayNameCiphertextBase64: displayNameCiphertextBase64,
+                               ageBandCiphertextBase64: nil,
+                               firstNameCiphertextBase64: firstNameCiphertextBase64,
+                               surnameCiphertextBase64: surnameCiphertextBase64)
     }
 
     /// Forward the protocol's re-enrolment clear to the `reenroll_person` RPC (data-model.md §7.3),
@@ -89,6 +116,10 @@ extension ApiClient: OptInApi {}
 /// server half-written. Named as a protocol so the writer is unit-testable with a double; the
 /// client computes ALL crypto in memory and hands this seam only ciphertext + opaque wraps + ids.
 /// `ApiClient` already implements `enrolPerson`, so the conformance adds nothing.
+///
+/// #813 — this is also the FAMILY CAPTURE POINT for the structured name (migration 0079): the first name +
+/// surname ciphertexts ride the same one-shot commit. The requirement spells them out rather than relying
+/// on `ApiClient`'s default arguments — a protocol witness must match the FULL parameter list.
 protocol AtomicEnrolApi {
     @discardableResult
     func enrolPerson(
@@ -101,7 +132,9 @@ protocol AtomicEnrolApi {
         embeddings: [EnrolEmbedding],
         vaultWrappedContentKeyBase64: String,
         groupWrappedContentKeyBase64: String,
-        modelVersion: String
+        modelVersion: String,
+        firstNameCiphertextBase64: String?,
+        surnameCiphertextBase64: String?
     ) async throws -> UUID
 }
 
@@ -282,11 +315,22 @@ actor EnrolmentBackendWriter {
         //    so the default `.unknown` is sealed — but the path is uniform: even `.unknown` goes up
         //    as ciphertext, never a plaintext enum. FAIL-LOUD: a seal error throws and aborts the
         //    write before anything is sent; never a plaintext field.
-        let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        //
+        // #813 — THIS IS THE FAMILY CAPTURE of the structured name (migration 0079). The first name and
+        // surname are sealed here, under that SAME content key, at that SAME instant — so the audience is
+        // identical and no new key material appears. Every Click the child later joins INHERITS this one
+        // person row; none of them ever re-captures a name. The legacy single-blob display name is the
+        // COMBINED "first surname" (`person.fullName`), so a client still reading only the blob shows the
+        // whole name exactly as before; the structured pair is what an admin uses to tell five Sallys apart.
+        // The surname is optional — `nil`/blank seals nothing and the row simply carries no surname.
+        let displayName = person.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let sealed = try crypto.sealEnrolment(
             templates: templates,
             displayName: displayName.isEmpty ? person.name : displayName,
-            ageBand: .unknown)
+            ageBand: .unknown,
+            firstName: firstName.isEmpty ? person.name : firstName,
+            surname: person.surname)
 
         // §4.6 / ADR-0007: zero the in-memory plaintext templates the INSTANT they are sealed —
         // UNCONDITIONALLY, on every exit path. The remaining steps (held-group-key fetch, group
@@ -342,7 +386,11 @@ actor EnrolmentBackendWriter {
             embeddings: embeddings,
             vaultWrappedContentKeyBase64: sealed.wrappedContentKey.base64EncodedString(),
             groupWrappedContentKeyBase64: groupWrappedContentKey.base64EncodedString(),
-            modelVersion: modelVersion)
+            modelVersion: modelVersion,
+            // #813 — the structured name, captured at the family (0079). Optional: a person with no surname
+            // sends nil, which the RPC stores as "no surname captured" rather than an encrypted empty string.
+            firstNameCiphertextBase64: sealed.firstNameCiphertext?.base64EncodedString(),
+            surnameCiphertextBase64: sealed.surnameCiphertext?.base64EncodedString())
 
         // Mark written only AFTER the single transaction succeeded — a failure leaves the person
         // unmarked so the next auto-save retries cleanly. The retry is safe to resume: enrol_person
@@ -373,7 +421,9 @@ actor EnrolmentBackendWriter {
         person: EnrolledPerson, accountID: UUID, clickID: UUID, modelVersion: String
     ) async throws {
         let personID = person.id
-        let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // #813 — the legacy blob is the COMBINED name (`fullName`), matching the first-enrol path, so a
+        // client reading only the blob still shows the whole name.
+        let displayName = person.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Convert embeddings to the crypto core's [Data] form, zeroed in place after re-sealing (§4.6).
         var templates: [Data] = person.embeddings.map(\.blob)
@@ -399,8 +449,22 @@ actor EnrolmentBackendWriter {
         // Sync the re-sealed display name (under the SAME content key) so the refreshed name reaches the
         // server and every other account. The age band is sealed under the same key inside the core; the
         // name is the field a re-import refreshes, mirroring the rename seam (update_person, ciphertext).
+        //
+        // #813 — the STRUCTURED pair is re-sealed under that SAME (recovered, never re-minted) content key
+        // and rides the SAME single `update_person` call, so a re-import refreshes the whole name atomically.
+        // Sealed via `sealStructuredName`, which recovers the key once for both fields. A person with no
+        // surname seals nothing for it (nil), which the RPC reads as "leave unchanged" — so a re-import can
+        // never wipe a surname the family captured, matching the server's coalesce-on-resume rule.
+        let reusedStructured = try await crypto.sealStructuredName(
+            firstName: person.name,
+            surname: person.surname,
+            forOwnedPerson: personID,
+            inClick: clickID)
         try await personApi.updateDisplayName(
-            personID: personID, displayNameCiphertextBase64: reused.displayNameCiphertext.base64EncodedString())
+            personID: personID,
+            displayNameCiphertextBase64: reused.displayNameCiphertext.base64EncodedString(),
+            firstNameCiphertextBase64: reusedStructured.firstNameCiphertext?.base64EncodedString(),
+            surnameCiphertextBase64: reusedStructured.surnameCiphertext?.base64EncodedString())
     }
 
     /// Sync a person's display name to the backend via `update_person`, so the chosen name reaches
@@ -443,17 +507,40 @@ actor EnrolmentBackendWriter {
     /// there was nothing to send, not a failure. (A durable retry QUEUE — the pending-ops pattern the finding
     /// floats as Option B — is a larger cross-cutting change tracked separately; this hardening makes the
     /// failure observable at the seam without that plumbing.)
+    ///
+    /// #813 — this is ALSO the structured-name write (migration 0079), and the PROPAGATION seam. `displayName`
+    /// is the person's FIRST name (what every caller passes: the local roster's `name`, the inline field's
+    /// buffer); `surname` is the optional second half. The legacy single-blob display name is sealed as the
+    /// COMBINED "first surname" so a client reading only the blob still shows the whole name, while the
+    /// structured pair goes up as two independent ciphertexts. All three ride ONE `update_person` call, so a
+    /// rename can never half-land. Because the guardian edits the FAMILY record and every inheriting Click
+    /// reads that one person row, this write is what propagates a corrected surname to a school Click — there
+    /// is nothing to fan out. `surname` defaults to `nil` so existing call sites compile unchanged; a `nil`
+    /// means "leave the stored surname unchanged", never "clear it".
     @discardableResult
-    func syncDisplayName(personID: UUID, displayName: String, accountID: UUID) async -> Swift.Result<Void, Error> {
+    func syncDisplayName(personID: UUID,
+                         displayName: String,
+                         accountID: UUID,
+                         surname: String? = nil) async -> Swift.Result<Void, Error> {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .success(()) }
         guard let clickID = homeClick.homeClickID(forAccount: accountID) else { return .success(()) }
+        let trimmedSurname = surname?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The legacy blob stays the COMBINED name (back-compat for any reader that only knows the blob).
+        let combined = [trimmed, trimmedSurname].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
         do {
             // Seal under the person's existing content key (recovered from the Click roster), then
             // send ciphertext. A seal failure throws here and is caught below — never a plaintext send.
-            let ciphertext = try await crypto.sealDisplayName(trimmed, forOwnedPerson: personID, inClick: clickID)
+            let ciphertext = try await crypto.sealDisplayName(combined, forOwnedPerson: personID, inClick: clickID)
+            // #813 — the structured pair, re-sealed under that SAME recovered content key (never re-minted),
+            // so every Click that already inherits this person opens the new name with the wrap it holds.
+            let structured = try await crypto.sealStructuredName(
+                firstName: trimmed, surname: trimmedSurname, forOwnedPerson: personID, inClick: clickID)
             try await personApi.updateDisplayName(
-                personID: personID, displayNameCiphertextBase64: ciphertext.base64EncodedString())
+                personID: personID,
+                displayNameCiphertextBase64: ciphertext.base64EncodedString(),
+                firstNameCiphertextBase64: structured.firstNameCiphertext?.base64EncodedString(),
+                surnameCiphertextBase64: structured.surnameCiphertext?.base64EncodedString())
             return .success(())
         } catch {
             // Don't crash or block — the local name is preserved and the next save retries. But
@@ -573,10 +660,19 @@ actor EnrolmentBackendWriter {
     ///   - accountID: the signed-in account (whose home Click roster the content key is recovered from).
     ///   - localName: the device's plaintext name for a person id, or `nil` when this device has none.
     ///     Defaults to the on-disk `RosterStore` (the local source of truth for owned persons' names).
+    ///   - localSurname: #813 — the device's plaintext SURNAME for a person id, or `nil`. Defaults to the
+    ///     same on-disk `RosterStore`. `nil` is ordinary (the surname is optional), so it never blocks a heal.
     func backfillLegacyPersonNames(
         accountID: UUID,
+        // These `@Sendable` defaults mint a fresh `RosterStore.production()` per lookup rather than
+        // capturing a (non-Sendable) shared store. That is a pure warm READ and is safe post-DP3: the
+        // destructive §4.8 reconcile is no longer a construction side effect (it is launch-scoped on the
+        // shared store), so building one here can never crypto-shred an in-flight enrolment sidecar.
         localName: @Sendable (UUID) -> String? = { id in
             RosterStore.production().all().first(where: { $0.id == id })?.name
+        },
+        localSurname: @Sendable (UUID) -> String? = { id in
+            RosterStore.production().all().first(where: { $0.id == id })?.surname
         }
     ) async {
         // Enumerate the account's OWN persons (guardianship-gated). A transport failure here is not
@@ -590,7 +686,13 @@ actor EnrolmentBackendWriter {
             return
         }
 
-        for person in persons where person.nameNeedsBackfill {
+        // #813 — heal BOTH legacy gaps in the one pass, since both are re-sealed by the same rename seam
+        // under the same recovered content key: a pre-0020 row with no display-name ciphertext, AND a
+        // pre-0079 row that has a display name but no STRUCTURED name. Detection stays the server's truth,
+        // so the pass is idempotent — a person already carrying both is skipped and nothing is re-sealed.
+        // `structuredNameNeedsBackfill` keys on the FIRST name only: a person legitimately without a
+        // surname is NOT dragged through a heal on every launch.
+        for person in persons where person.nameNeedsBackfill || person.structuredNameNeedsBackfill {
             // Only this device's local plaintext name can seed the heal — the server never returns the
             // legacy plaintext (server-blindness). No local name → nothing to re-seal on THIS device; skip.
             guard let name = localName(person.personID) else { continue }
@@ -599,7 +701,10 @@ actor EnrolmentBackendWriter {
             // Reuse the rename seam: recover the content key from the home Click roster, seal the name
             // under it, store the ciphertext. Fail-soft per person (caught + logged inside); never a
             // plaintext send. One failure does not stop the others.
-            await syncDisplayName(personID: person.personID, displayName: trimmed, accountID: accountID)
+            await syncDisplayName(personID: person.personID,
+                                  displayName: trimmed,
+                                  accountID: accountID,
+                                  surname: localSurname(person.personID))
         }
     }
 }

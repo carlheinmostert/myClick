@@ -1,0 +1,171 @@
+schema_version: 1
+id: stream-publish-receive
+title: Stream publish and receive
+wave: 5
+owns:
+- ios/MyClick/StreamingUI/**/*.swift
+implemented:
+  since_build: current
+  purpose: Publish protected results to Clicks and let authorized members receive the appropriate stream.
+  mental_model: The Light Table destination bands send per-Click encrypted copies; the Stream decrypts and caches
+    authorized inbound copies.
+  why_it_works_this_way: Per-Click encryption and receive scope support shared delivery without cloud-readable photos.
+  facts:
+  - id: publish-destination-bands
+    statement: The publish surface exposes eligible Click destinations and reports delivery failures instead of
+      silently claiming success.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Publish/PublishView.swift
+      - ios/MyClick/Review/LightTable/Publish/PublishBandRack.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
+  - id: spine-in-view-marks
+    statement: The Stream's timeline spine marks the photos you are looking at right now in white — in the thin
+      strip and in the expanded spine alike — so the white is what tells you where you are in the feed. Zoom out
+      until the whole feed is on screen and the whole ribbon is white. The expanded spine carries those marks
+      alone, with no dividers drawn between date buckets.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/TimelineSpine.swift
+      tests:
+      - ios/MyClickTests/Stream/TimelineSpineGeometryTests.swift
+  - id: grid-columns-readout
+    statement: When the Stream grid settles after a pinch, the readout tells you how many photos are across, and
+      it matches the grid you are actually looking at — at every stop, on every screen width.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      - ios/MyClick/StreamingUI/Stream/StreamLayoutEstimate.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamViewModelViewTimeTests.swift
+  - id: receive-scope
+    statement: A member's receive scope controls whether they receive nothing, photos of their own people, or all
+      eligible photos subject to Click rules.
+    load_bearing: true
+    roles:
+    - receiver
+    - member
+    screens:
+    - stream-prefs
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamSettings.swift
+      - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamWave2Tests.swift
+  - id: stream-local-cache
+    statement: Inbound stream media is decrypted on-device into a protected local display cache with retention handling.
+    load_bearing: true
+    roles:
+    - receiver
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamDisplayCacheStore.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamCrypto.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamViewModelCacheTests.swift
+      - ios/MyClickTests/Crypto/StreamCryptoTests.swift
+  - id: live-photo-aggregate
+    statement: A Live Photo shares as one atomic pair, so its still frame and its motion travel together, arrive
+      as a real press-and-hold Live Photo in the Stream, and save to Apple Photos as a genuine Live Photo; if
+      either half is missing the whole item is refused rather than sharing a flattened still.
+    load_bearing: true
+    roles:
+    - photographer
+    - receiver
+    screens:
+    - capture-review
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Crypto/StreamLiveWire.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamEnvelopeCrypto.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamEnvelopeCryptoTests.swift
+  - id: grid-autoplay
+    statement: Live Photos and videos play by themselves, muted, in the Stream grid. The Stream section of
+      Settings turns that off, which leaves the grid still; tapping any one still plays it, and opening one
+      full-screen plays it either way. Changing the switch takes effect the next time you open the app.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayController.swift
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayPolicy.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamAutoplayControllerTests.swift
+      - ios/MyClickTests/Stream/StreamAutoplayPolicyTests.swift
+  - id: marks-on-any-media-kind
+    statement: A video or a Live Photo can be loved and hidden exactly like a still. Those marks are yours and
+      stay on this phone in their own protected store, so clearing the display cache, re-blurring a photo or
+      refreshing the feed cannot take them with it; a mark lasts as long as the publication it belongs to.
+    load_bearing: true
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamUserStateStore.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamUserStateStoreTests.swift
+      - ios/MyClickTests/Stream/StreamHideTests.swift
+  - id: unseen-holds-what-arrived
+    statement: With the Unseen filter on, a photo that arrives while you are watching stays put once you have
+      looked at it, instead of disappearing under your eyes the moment it counts as seen. Pull to refresh to
+      clear the ones you have seen.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamViewModelViewTimeTests.swift
+  honest_limits:
+  - A publisher cannot retract a copy after a receiver exports it.
+  - Loves, hides and dwell live only on the phone that made them. They are never escrowed or backed up, so a
+    replaced or restored phone starts with none.
+  - A recipient whose app predates Live sharing shows a can't-display placeholder for a Live Photo rather than a wrong render.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - what-streaming-is
+  - receive-scope-dial
+  - what-you-see-when-receiving
+  - who-publishes
+  - live-photos-in-streams
+  concepts: []
+  icons: []

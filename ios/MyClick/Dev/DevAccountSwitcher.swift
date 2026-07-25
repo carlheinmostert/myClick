@@ -1,5 +1,5 @@
 // MyClick/Dev/DevAccountSwitcher.swift
-#if MYCLICK_DEVELOPER
+#if MYCLICK_ACCOUNT_SWITCHER
 import Foundation
 import Security
 import Supabase
@@ -26,7 +26,7 @@ protocol IdentityKeyPublishApi {
 
 extension ApiClient: IdentityKeyPublishApi {}
 
-/// A DEBUG / internal-build store that lets ONE physical iPhone hold several signed-in accounts
+/// A DEBUG-only store that lets ONE physical iPhone hold several signed-in accounts
 /// and switch the live one — so the two-user Clicks flow (admit / opt-in / approve) can be
 /// exercised end-to-end on a single phone.
 ///
@@ -37,9 +37,12 @@ extension ApiClient: IdentityKeyPublishApi {}
 /// never re-keyed — so production for the single-account case is byte-identical. Only ADDITIONAL
 /// switcher accounts get suffixed tags.
 ///
-/// **The whole type is gated behind `MYCLICK_DEVELOPER`** (ADR-0004): it is compiled out of the
-/// public App Store build, exactly like the Settings -> Developer section. A non-developer build has
-/// no multi-account surface and behaves as today.
+/// **The whole type is gated behind `MYCLICK_ACCOUNT_SWITCHER`, a DEBUG-ONLY condition** (ADR-0047):
+/// it is genuinely compiled OUT of the Release / App Store build. Unlike the rest of the Settings ->
+/// Developer section (which now SHIPS in Release and is merely hidden at runtime), the switcher changes
+/// auth + deep-link behaviour, so it must not ship at all. Keeping it on its own condition — never
+/// `MYCLICK_DEVELOPER` — ensures a future MYCLICK_DEVELOPER-guard sweep cannot re-expose it. A Release
+/// build has no multi-account surface and behaves as today.
 ///
 /// **What the Supabase SDK does vs. what this does.** The SDK only ever persists ONE session (the
 /// `supabase.auth.token` Keychain item) — exactly one account is the live RPC principal at a time.

@@ -1,0 +1,68 @@
+schema_version: 1
+id: encrypted-pocket
+title: Encrypted pocket and retention
+wave: 3
+owns:
+- ios/MyClick/Store/**/*.swift
+implemented:
+  since_build: current
+  purpose: Keep undecided source material protected while the user reviews it.
+  mental_model: Pocket items are encrypted local working copies with a durable journal and explicit shredding lifecycle.
+  why_it_works_this_way: Crash-safe reconciliation and per-item keys prevent an interrupted review from becoming
+    a cleartext leak.
+  facts:
+  - id: encrypted-at-rest
+    statement: Light Table working items are sealed in the local encrypted pocket and protected from backup.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
+      - ios/MyClick/Store/FileProtection.swift
+      tests:
+      - ios/MyClickTests/Pocket/EncryptedPocketStoreTests.swift
+  - id: shred-removes-item
+    statement: Discarding or completing the relevant lifecycle removes the pocket item and its key material.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
+      - ios/MyClick/Store/Pocket/PocketJournal.swift
+      tests:
+      - ios/MyClickTests/Pocket/PocketReconcileTests.swift
+      - ios/MyClickTests/Pocket/PocketCommitTests.swift
+  - id: diagnostic-files-carry-the-scratch-posture
+    statement: The diagnostic files myClick writes on your device are treated like working photos — encrypted at
+      rest and kept out of iCloud and iTunes backups — so switching a diagnostic on never leaves an unprotected
+      copy behind. Append-mode writers re-apply the posture after every write, not only when the file is created.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Store/FileProtection.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
+  honest_limits:
+  - Encrypted working items persist until their lifecycle completes or the user discards them.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - finished-photo-and-originals
+  - where-photos-go
+  concepts: []
+  icons: []

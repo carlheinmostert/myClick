@@ -118,10 +118,10 @@ struct MyClicksHubView: View {
     /// The footer's ALWAYS-shown "last updated" line — renders regardless of staleness, so a successful
     /// manual refresh visibly advances to "just now" instead of the footer disappearing (the old
     /// `hubIsStale`-gated behaviour made a successful sync look like nothing happened).
-    static func lastUpdatedCopy(lastSynced: Date) -> String {
+    static func lastUpdatedCopy(lastSynced: Date, relativeTo now: Date) -> String {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        let relative = formatter.localizedString(for: lastSynced, relativeTo: Date())
+        let relative = formatter.localizedString(for: lastSynced, relativeTo: now)
         return "Clicks list last updated \(relative)."
     }
 
@@ -135,20 +135,54 @@ struct MyClicksHubView: View {
     /// the coordinator used to only log the failure while the UI silently kept spinning-then-stopping.
     static let refreshFailedCopy = "Refresh failed. Showing your last-known Clicks list."
 
+    /// AN10 — the generic section header/caption a live-but-unnamed recognising Click wears in place of a
+    /// pin. No place name (the whole point is that the premises has none yet), just the honest, positive
+    /// state. A section header like "Everywhere" / "Checking", not a policy reason string.
+    static let recognisingHereUnnamedCaption = "Recognising here"
+
+    /// AN10 — the gentle name-the-place nudge shown beneath a `.recognisingHereUnnamed` row. A lightweight,
+    /// additive affordance that routes to the Click where its place can be named inline.
+    static let nameThePlaceNudge = "Name this place"
+
     static let connectToLoadCopy =
         "Connect to load your Clicks. We need one online refresh before this list can appear offline."
 
+    /// The My Family row's spoken label — folds the enrolled count AND any owed co-guardian requests into
+    /// one phrase, so VoiceOver reads the same facts the row's caption + attention badge show (mirrors the
+    /// My Clicks button's label). Static and pure so it is testable without mounting the hub.
+    static func familyRowAccessibilityLabel(enrolledPeopleCount: Int,
+                                            coGuardianRequests: Int,
+                                            isStale: Bool) -> String {
+        var phrase = "My Family. \(enrolledPeopleCount) enrolled."
+        if coGuardianRequests > 0 {
+            // Plain interpolation, NOT `^[…](inflect: true)`: that markup is only resolved by
+            // `LocalizedStringKey`, and this is a plain `String` handed to `.accessibilityLabel` — the
+            // markup would be spoken verbatim.
+            let noun = coGuardianRequests == 1 ? "co-guardian request" : "co-guardian requests"
+            phrase += isStale
+                ? " \(coGuardianRequests) \(noun) waiting on you, last known."
+                : " \(coGuardianRequests) \(noun) waiting on you."
+        }
+        phrase += " Opens your family to enrol."
+        return phrase
+    }
+
+    /// Hub streaming rows keep `.animated` motion and pause via `HubScrollDecorationPolicy.matrixAnimates`
+    /// while the list is scrolling (X12 — permanent `.frozen(at: 0)` was the build-1598 resume regression).
+    static let rowMatrixMotion: MatrixFlowMotion = .animated
+
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
-        // them to an `.equatable()` child row list. `displayImage` republishes per camera frame (~15–30 Hz)
-        // and `ViewfinderModel` also forwards the Light Table's `objectWillChange`, so the hub — which holds
-        // `@ObservedObject model` for the live mute/placement data it genuinely needs — is invalidated at
-        // frame rate. The child compares these snapshots by value (`HubRowList: Equatable`); a pure
-        // `displayImage` tick leaves them all equal, so the expensive List body (the rows, the per-Click
-        // groupings, the placement dictionary) is SKIPPED and only recomputes on a real data change (a mute,
-        // a placement refresh, a Clicks/counts reload). The frosted backdrop tracks the camera through the
-        // injected `LiveFrameStore` (see `.translucentCardList()` below) — NOT through this body — so the
-        // live feed stays smooth while the hub stops re-rendering at framerate.
+        // them to an `.equatable()` child row list. `ViewfinderModel` forwards the Light Table's
+        // `objectWillChange`, so the hub — which holds `@ObservedObject model` for the live mute/placement
+        // data it genuinely needs — is invalidated far more often than its rows actually change. The child
+        // compares these snapshots by value (`HubRowList: Equatable`); a tick that moved none of them leaves
+        // them all equal, so the expensive List body (the rows, the per-Click groupings, the placement
+        // dictionary) is SKIPPED and only recomputes on a real data change (a mute, a placement refresh, a
+        // Clicks/counts reload). The per-camera-frame traffic no longer reaches this body at all: the
+        // display frame lives on `model.livePreview` (AF99c), which nothing here observes, and the frosted
+        // backdrop tracks the camera through the injected `LiveFrameStore` (see `.translucentCardList()`
+        // below) — so the live feed stays smooth while the hub never re-renders at framerate.
         let placements = Self.placementMap(model.clickPlacements)
         let recognising = Set(model.contributingClicks.map(\.clickID))
         // F6-H1 (device fix, build 1116): the pop-to-root closure is extracted ONCE here so it can be
@@ -229,7 +263,12 @@ struct MyClicksHubView: View {
                 hubIsStale: hubSync.isStale,
                 hubLastSyncedAt: hubSync.lastSyncedAt,
                 hubNeedsConnect: hubSync.needsConnectToLoad,
-                hubRefreshFailed: hubSync.lastSyncError != nil)
+                hubRefreshFailed: hubSync.lastSyncError != nil,
+                // COVERED: a pushed destination (`path`) or the create flow
+                // (`showCreate`, an isPresented destination that never enters `path`)
+                // hides the whole list. Both routes must be here or the rain keeps
+                // running behind the screen that covered it.
+                isCovered: !path.isEmpty || showCreate)
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -255,7 +294,7 @@ struct MyClicksHubView: View {
                 showCreate = false
                 path = [.family]
             }
-            // The frosted backdrop reads the injected `LiveFrameStore` (NOT `model.displayImage`) so the hub
+            // The frosted backdrop reads the injected `LiveFrameStore` (NOT `model.livePreview.displayImage`) so the hub
             // body no longer touches the per-frame published frame — that's what lets the `.equatable()` child
             // above skip its body on a frame tick. The store is re-injected onto this sheet by ViewfinderView,
             // and resolves to the SAME obscured display frame the Light Table floats over.
@@ -263,10 +302,7 @@ struct MyClicksHubView: View {
             .navigationTitle("My Clicks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         Task { await manualRefresh() }
                     } label: {
@@ -274,7 +310,7 @@ struct MyClicksHubView: View {
                     }
                     .accessibilityIdentifier("hub-refresh")
                     .accessibilityLabel("Refresh Clicks list")
-                    // The "+ Add a Click" labelled button, pinned to the title bar top-right (item 19).
+                    // The "+ Add a Click" labelled button, pinned beside Refresh on the title bar's left.
                     Button {
                         showCreate = true
                     } label: {
@@ -282,6 +318,9 @@ struct MyClicksHubView: View {
                     }
                     .accessibilityIdentifier("hub-add-click")
                     .accessibilityLabel("Add a Click")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
                 }
             }
             .navigationDestination(isPresented: $showCreate) {
@@ -328,6 +367,8 @@ struct MyClicksHubView: View {
             if newPath.last != .family { familyAutoEnrol = false }
         }
         .task { await reload() }
+        // X12: also prewarm from whatever the list already hydrated (ClickNameCache) before reload returns.
+        .onAppear { prewarmHubMatrixRain() }
         // Freshness (§8): reload list + counts when the hub returns to the foreground (e.g. after the
         // join sheet dismisses and a new pending row + stashed link name should appear).
         .onChange(of: scenePhase) { _, phase in
@@ -342,6 +383,18 @@ struct MyClicksHubView: View {
         async let list: Void = clicks.load()
         async let owed: Void = counts.load()
         _ = await (list, owed)
+        // X12: raster Reduce-Motion / permanently-frozen rain bitmaps before the user scrolls so the
+        // first flick never pays UIGraphicsImageRenderer on the main thread.
+        prewarmHubMatrixRain()
+    }
+
+    /// Seeds the process-wide Matrix bitmap cache for every streaming Click currently in the hub list
+    /// (Reduce Motion + any `.frozen` caller). Animated hub rows use paused TimelineView instead.
+    private func prewarmHubMatrixRain() {
+        let seeds = clicks.clicks
+            .filter(\.streamingEnabled)
+            .map { MatrixFlowView.clickSeed(for: $0.clickID) }
+        MatrixFlowRasterCache.prewarmHubRain(seeds: seeds)
     }
 
     /// Manual hub refresh: full encrypted snapshot bundle, then rebind list + owed badges from cache/API.
@@ -499,9 +552,98 @@ private struct RefreshFailedBanner: View {
     }
 }
 
+/// WHERE A CLICK SITS in the My Clicks hub right now — the verdict behind the Everywhere / place /
+/// Checking / Unavailable sections. Pure and testable (like `HubScrollDecorationPolicy`), because the
+/// grouping is the whole point of the hub and it used to over-claim: a Click with no placement yet was
+/// reported as being at the wrong PLACE, which sent a debugging session hunting a geofence problem that
+/// did not exist.
+enum HubAvailability: Equatable {
+    /// Unrestricted scope — applies anywhere, no place to be at.
+    case everywhere
+    /// Placed and the device is inside this premises now; the label is the pin the row shows.
+    case atPlace(String)
+    /// Actively recognising you here, but this premises has no name yet — so there is no pin to show.
+    /// AVAILABLE, not dormant: recognition is genuinely live and a missing label must never suppress a
+    /// true recognition state (AN10). The row renders as a normal available Click under a generic
+    /// "Recognising here" section, carrying a name-the-place nudge so the label can be filled in.
+    case recognisingHereUnnamed
+    /// We do not KNOW yet — the placements have not arrived (cold hub open, mid-refresh). Neutral, not a
+    /// verdict: the row still renders, quietly, and re-groups the moment placements land. Never claim a
+    /// cause here; not knowing where a Click applies is not the same as being somewhere else.
+    case checking
+    /// Dormant, with the honest reason (the user's mute, no location fix, no held key, or wrong place).
+    case unavailable(String)
+}
+
+/// The classification itself, split from the view so it can be tested without a `List`.
+enum HubAvailabilityPolicy {
+    static let mutedReason = "Turned off for this session"
+    static let locationUnavailableReason = "We can't check your places right now"
+    static let orphanedReason = "Re-join to recognise people here"
+    /// The quiet caption a row wears while its placement is still resolving.
+    static let checkingCaption = "Checking where this one applies"
+    /// Stand-in for a premises whose own label is blank, so the DORMANT copy still reads as a sentence:
+    /// "Not at this Click's place".
+    ///
+    /// CAREFUL, two ways:
+    ///   1. `.checking` above must NEVER be folded back into this string. Sharing one constant between the
+    ///      two would resurrect the original defect, where "we haven't checked yet" was rendered as "you
+    ///      are not at the place."
+    ///   2. This is the copy for a Click that is genuinely ELSEWHERE / dormant at an unnamed place
+    ///      (`.outOfPremises` with a blank label) — NOT for one that is actively recognising there. A live
+    ///      `.recognisingHere` at an unnamed place is AVAILABLE (`.recognisingHereUnnamed`), handled in
+    ///      `classify` before the dormant fallback (AN10, Carl's ruling). A missing name demotes nothing
+    ///      that is actually recognising; it only shapes the sentence for the truly-dormant case.
+    static let unnamedPlace = "this Click's place"
+
+    /// Classify one Click. `placement` is nil when the camera has not published placements yet;
+    /// `isRecognising` is the live contributing set (a Click actively feeding recognition is, by
+    /// definition, applicable right now — so it can be grouped before its placement lands).
+    static func classify(placement: BackendRosterProvider.ClickPlacement?,
+                         isMuted: Bool,
+                         isRecognising: Bool) -> HubAvailability {
+        // Mute always wins: it is the user's own choice this session, and it is true regardless of place.
+        if isMuted { return .unavailable(mutedReason) }
+        guard let placement else {
+            // No placement yet. The ONLY thing we may infer is the live contributing set; anything else is
+            // a guess, and a guess here reads to the user as a diagnosis.
+            return isRecognising ? .everywhere : .checking
+        }
+        if placement.isUnrestricted { return .everywhere }
+        if placement.isHere, let label = placement.premisesLabel { return .atPlace(label) }
+        // AN10 (Carl's ruling, this session): recognition is genuinely LIVE here, but this premises has no
+        // name, so there is no pin to group it under. A missing name must NOT demote a true recognition
+        // state to Unavailable — the old behaviour fell through the `atPlace` guard (which needs a label)
+        // straight into "Not at this Click's place", wrongly filing a Click that IS recognising you as
+        // dormant. Show it as AVAILABLE instead: a generic "Recognising here", carrying a name-the-place
+        // nudge in the hub. Only `.recognisingHere` earns this; the other here-reasons are honestly not
+        // recognising anyone (muted, or no roster) and keep the dormant fallback below.
+        if placement.isHere, placement.reason == .recognisingHere {
+            return .recognisingHereUnnamed
+        }
+        switch placement.reason {
+        case .locationUnavailable:
+            return .unavailable(locationUnavailableReason)
+        case .orphaned:
+            return .unavailable(orphanedReason)
+        case .outOfPremises, .recognisingHere, .mutedHere, .hereNoRoster:
+            // Genuinely dormant — name the place when we have one. A live `.recognisingHere` at an unnamed
+            // place is intercepted ABOVE as available (AN10); it is always `isHere`, so with a label it is
+            // `.atPlace` and without one it is `.recognisingHereUnnamed` — it can never actually reach this
+            // branch, but stays in the case list to keep the switch exhaustive. `.mutedHere` /
+            // `.hereNoRoster` / `.outOfPremises` are the real occupants: honestly not recognising anyone
+            // here, so the dormant place copy is the right fallback. Exhaustive on purpose: a new reason
+            // must be classified deliberately, not silently blamed on the place.
+            return .unavailable("Not at \(placement.premisesLabel ?? unnamedPlace)")
+        }
+    }
+}
+
 /// THE HUB ROW LIST (HIGH-1 + MED-1) — the actual `List` of Click rows, split out of `MyClicksHubView` so a
-/// per-camera-frame `displayImage` tick on the parent's `@ObservedObject model` can't rebuild it. Grouped by
-/// availability (Everywhere / place / Unavailable / Waiting), not the old Here / Not here now split.
+/// tick on the parent's `@ObservedObject model` that moved no row data can't rebuild it (the Light Table
+/// `objectWillChange` relay is the live source of those; the per-camera-frame traffic moved off the model
+/// entirely in AF99c). Grouped by availability (Everywhere / place / Unavailable / Waiting), not the old
+/// Here / Not here now split.
 private struct HubRowList: View, Equatable {
     /// The Clicks list + on-device name resolution — observed (low-frequency; republishes only on `load`).
     @ObservedObject var clicks: ClicksListModel
@@ -525,6 +667,18 @@ private struct HubRowList: View, Equatable {
     /// failed" footer row (fail-loud; the coordinator used to only log this).
     let hubRefreshFailed: Bool
 
+    /// True while a pushed screen or the create flow covers this list — published into the environment as
+    /// `\.surfaceIsCovered` so each row's Matrix rain pauses its clock.
+    ///
+    /// It MUST be a stored property that takes part in `==` below, not something read from the
+    /// environment here: this view is wrapped in `.equatable()`, so a flag that does not move the view
+    /// value would be short-circuited away and the rain would never learn it was covered.
+    let isCovered: Bool
+
+    /// X12 — true while the Hub `List` is mid-drag / decelerating (offset motion + ~0.2s idle arm).
+    /// Pauses Matrix TimelineView schedules without swapping Canvas ↔ bitmap.
+    @State private var listIsScrolling = false
+
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
         lhs.clicks === rhs.clicks
             && lhs.counts === rhs.counts
@@ -537,6 +691,7 @@ private struct HubRowList: View, Equatable {
             && lhs.hubLastSyncedAt == rhs.hubLastSyncedAt
             && lhs.hubNeedsConnect == rhs.hubNeedsConnect
             && lhs.hubRefreshFailed == rhs.hubRefreshFailed
+            && lhs.isCovered == rhs.isCovered
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
             && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
@@ -559,8 +714,8 @@ private struct HubRowList: View, Equatable {
     private var familyRow: MyClickRow? { clicks.clicks.first { $0.category == .family } }
     private var waitingToJoinClicks: [MyClickRow] { clicks.pendingClicks }
 
-    /// Classify every active non-family Click into Everywhere, a place section, or Unavailable. Placement is
-    /// the authority; mute always wins → Unavailable with a session caption.
+    /// Classify every active non-family Click into Everywhere, a place section, Checking, or Unavailable.
+    /// Placement is the authority; mute always wins → Unavailable with a session caption.
     private var everywhereClicks: [MyClickRow] {
         clicks.activeClicks.filter { classify($0) == .everywhere }
     }
@@ -575,6 +730,20 @@ private struct HubRowList: View, Equatable {
         return byLabel.keys.sorted().map { PlaceSection(label: $0, clicks: byLabel[$0]!) }
     }
 
+    /// Rows whose placement has not arrived yet — shown QUIETLY in their own section, never hidden and
+    /// never blamed on a place. They re-group into Everywhere / their place / Unavailable as soon as the
+    /// camera publishes placements.
+    private var checkingClicks: [MyClickRow] {
+        clicks.activeClicks.filter { classify($0) == .checking }
+    }
+
+    /// Clicks actively recognising you at a place that has no name yet (AN10). Available — same coverage
+    /// as a named place — under a generic "Recognising here" section, each row carrying a name-the-place
+    /// nudge so the label can be filled in. A missing name never suppresses a true recognition state.
+    private var recognisingHereUnnamedClicks: [MyClickRow] {
+        clicks.activeClicks.filter { classify($0) == .recognisingHereUnnamed }
+    }
+
     private var unavailableEntries: [UnavailableEntry] {
         clicks.activeClicks.compactMap { row in
             if case .unavailable(let reason) = classify(row) {
@@ -584,34 +753,12 @@ private struct HubRowList: View, Equatable {
         }
     }
 
-    private enum Availability: Equatable {
-        case everywhere
-        case atPlace(String)
-        case unavailable(String)
-    }
-
-    private func classify(_ row: MyClickRow) -> Availability {
-        if mutedClickIDs.contains(row.clickID) {
-            return .unavailable("Turned off for this session")
-        }
-        if let placement = placements[row.clickID] {
-            if placement.isUnrestricted { return .everywhere }
-            if placement.isHere, let label = placement.premisesLabel {
-                return .atPlace(label)
-            }
-            let placeName = placement.premisesLabel ?? "this Click's place"
-            switch placement.reason {
-            case .locationUnavailable:
-                return .unavailable("We can't check your places right now")
-            case .orphaned:
-                return .unavailable("Re-join to recognise people here")
-            default:
-                return .unavailable("Not at \(placeName)")
-            }
-        }
-        // Placements not loaded yet — fall back to the live contributing set so the hub never blanks.
-        if recognisingIDs.contains(row.clickID) { return .everywhere }
-        return .unavailable("Not at this Click's place")
+    /// The grouping verdict for one row. The rule itself lives in `HubAvailabilityPolicy` (pure, tested);
+    /// this only supplies the three live inputs.
+    private func classify(_ row: MyClickRow) -> HubAvailability {
+        HubAvailabilityPolicy.classify(placement: placements[row.clickID],
+                                       isMuted: mutedClickIDs.contains(row.clickID),
+                                       isRecognising: recognisingIDs.contains(row.clickID))
     }
 
     private func isUnrestrictedScope(_ row: MyClickRow) -> Bool {
@@ -622,16 +769,16 @@ private struct HubRowList: View, Equatable {
         "No Clicks are set to recognise people everywhere. Only your family will be recognised in photos until you add or enable one."
 
     var body: some View {
-        // ONE shared TimelineView clock for every streaming row's Matrix rain (MED-2 hub variant) — avoids N
-        // independent animation drivers while scrolling.
-        TimelineView(.animation) { timeline in
-            let rainNow = timeline.date.timeIntervalSinceReferenceDate
-            listBody(rainNow: rainNow)
-        }
+        listBody()
+            .modifier(HubListScrollPhaseModifier(isScrolling: $listIsScrolling))
+            // Pauses every row's Matrix clock while a pushed screen covers the list. Purely a pause —
+            // when `isCovered` goes false again the schedules resume on their own, because the
+            // TimelineView + Canvas identity was never torn down.
+            .surfaceCovered(isCovered)
     }
 
     @ViewBuilder
-    private func listBody(rainNow: TimeInterval) -> some View {
+    private func listBody() -> some View {
         List {
             if hubNeedsConnect {
                 Section {
@@ -651,9 +798,12 @@ private struct HubRowList: View, Equatable {
 
             Section {
                 ForEach(everywhereClicks) { row in
-                    clickRow(row, unavailableReason: nil, rainNow: rainNow)
+                    clickRow(row, statusCaption: nil)
                 }
-                if everywhereClicks.isEmpty {
+                // Held back while anything is still Checking: "no Clicks recognise people everywhere" is a
+                // VERDICT, and we have not finished resolving the rows that could contradict it. It appears
+                // as soon as the placements land and the section is genuinely, knowably empty.
+                if everywhereClicks.isEmpty, checkingClicks.isEmpty {
                     Text(Self.everywhereEmptyCopy)
                         .font(.footnote)
                         .onFrostedBackdrop()
@@ -668,7 +818,7 @@ private struct HubRowList: View, Equatable {
                 // manual refresh are secondary cues stacked underneath, not gates on visibility.
                 VStack(alignment: .leading, spacing: 2) {
                     if let synced = hubLastSyncedAt {
-                        Text(MyClicksHubView.lastUpdatedCopy(lastSynced: synced)).onFrostedBackdrop()
+                        HubLastUpdatedText(lastSynced: synced)
                     }
                     if hubRefreshFailed {
                         Text(MyClicksHubView.refreshFailedCopy)
@@ -686,7 +836,7 @@ private struct HubRowList: View, Equatable {
             ForEach(placeSections) { section in
                 Section {
                     ForEach(section.clicks) { row in
-                        clickRow(row, unavailableReason: nil, rainNow: rainNow)
+                        clickRow(row, statusCaption: nil)
                     }
                 } header: {
                     Text(section.label)
@@ -695,10 +845,43 @@ private struct HubRowList: View, Equatable {
                 .cardSurface()
             }
 
+            // AN10: Clicks recognising you at an unnamed place. AVAILABLE — the row renders exactly like a
+            // named-place row (`statusCaption: nil` keeps the full N/M · scope · role caption, so coverage
+            // never shrinks below a named place), just under a generic "Recognising here" header with no
+            // place name (there is none yet). Each row is followed by a gentle name-the-place nudge.
+            if !recognisingHereUnnamedClicks.isEmpty {
+                Section {
+                    ForEach(recognisingHereUnnamedClicks) { row in
+                        clickRow(row, statusCaption: nil)
+                        nameThePlaceNudge(for: row)
+                    }
+                } header: {
+                    Text(MyClicksHubView.recognisingHereUnnamedCaption)
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+            }
+
+            // The LOADING MOMENT: placements have not arrived for these rows yet. They stay visible and
+            // quiet under their own header — never hidden (the hub must not blink rows out mid-refresh),
+            // and never filed under Unavailable, which would state a cause we have not established. They
+            // move into Everywhere / their place / Unavailable the moment placements land.
+            if !checkingClicks.isEmpty {
+                Section {
+                    ForEach(checkingClicks) { row in
+                        clickRow(row, statusCaption: HubAvailabilityPolicy.checkingCaption)
+                    }
+                } header: {
+                    Text("Checking")
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+            }
+
             if !unavailableEntries.isEmpty {
                 Section {
                     ForEach(unavailableEntries) { entry in
-                        clickRow(entry.row, unavailableReason: entry.reason, rainNow: rainNow)
+                        clickRow(entry.row, statusCaption: entry.reason)
                     }
                 } header: {
                     Text("Unavailable")
@@ -722,16 +905,29 @@ private struct HubRowList: View, Equatable {
                 .cardSurface()
             }
         }
+        // X12: scroll phase via `HubListScrollPhaseModifier` (iOS 18 `onScrollGeometryChange` +
+        // contentOffset KVO — NOT `onScrollPhaseChange`, which is silent on automatic List @1602).
+        // Never a competing DragGesture (Fail @1595). Rain stays visible; `animates` pauses
+        // TimelineView only while scrolling, resumes after ~0.2s idle. Reduce-Motion / permanent-
+        // frozen callers still use the raster cache + prewarm path.
     }
 
     // MARK: - Rows
 
+    /// One Click row. `statusCaption` REPLACES the usual scope caption when the row is not simply
+    /// available — the Unavailable reason, or the neutral "still checking" line. Nil renders the normal
+    /// recognised-count + scope caption. (Was `unavailableReason`; the Checking section passes a caption
+    /// that is explicitly NOT an unavailability.)
     @ViewBuilder private func clickRow(_ row: MyClickRow,
-                                       unavailableReason: String?,
-                                       rainNow: TimeInterval) -> some View {
+                                       statusCaption: String?) -> some View {
         StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
+                                  showMatrixRain: HubScrollDecorationPolicy.showsMatrixRain(
+                                    streamingEnabled: row.streamingEnabled,
+                                    isScrolling: listIsScrolling),
                                   seed: MatrixFlowView.clickSeed(for: row.clickID),
-                                  rainNow: rainNow) {
+                                  motion: MyClicksHubView.rowMatrixMotion,
+                                  animates: HubScrollDecorationPolicy.matrixAnimates(
+                                    isScrolling: listIsScrolling)) {
             HStack(spacing: 12) {
                 actionRail(for: row)
 
@@ -750,8 +946,8 @@ private struct HubRowList: View, Equatable {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.tertiary)
                             }
-                            if let reason = unavailableReason {
-                                Text(reason)
+                            if let statusCaption {
+                                Text(statusCaption)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else {
@@ -767,6 +963,32 @@ private struct HubRowList: View, Equatable {
         .accessibilityIdentifier("hub-click-\(row.clickID.uuidString)")
     }
 
+    /// AN10 — the name-the-place nudge beneath a `.recognisingHereUnnamed` row. A lightweight, additive,
+    /// unobtrusive affordance: it does NOT try to re-plumb premises editing into the hub (the placement
+    /// carries no premises id, and the hub holds no policy). It routes to the Click, where the Places
+    /// section's existing inline editor (house mint-with-default / dashed-underline rename) fills in the
+    /// name. A SOLID-underline call-to-action, not the dashed inline-edit affordance (house rule: dashed =
+    /// edit-in-place, solid = tappable), tinted with `AccentColor` (the single blue action accent).
+    @ViewBuilder private func nameThePlaceNudge(for row: MyClickRow) -> some View {
+        Button {
+            onOpenClick(row.clickID)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "mappin.slash")
+                Text(MyClicksHubView.nameThePlaceNudge)
+                    .underline()
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            .foregroundStyle(Color.accentColor)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("hub-name-place-\(row.clickID.uuidString)")
+        .accessibilityLabel("Name this Click's place")
+        .accessibilityHint("Opens the Click so you can name the place it's recognising you at.")
+    }
+
     /// Left rail: share (top) + eye (bottom) with thumb-friendly vertical separation. Family rows have no rail.
     @ViewBuilder private func actionRail(for row: MyClickRow) -> some View {
         VStack(spacing: 10) {
@@ -778,6 +1000,10 @@ private struct HubRowList: View, Equatable {
         .frame(width: 28, height: 52)
     }
 
+    /// The pinned My Family row. Unlike a Click row it carries no action rail, and its badge is the
+    /// ACCOUNT-scoped co-guardian request count (`counts.coGuardianRequests`) rather than a Click-keyed
+    /// total — the accept/decline inbox for those requests lives at the top of the `RosterListView` this
+    /// row opens, so the badge is the drill-down cue that something is waiting in there.
     @ViewBuilder private func familyRowView(_ row: MyClickRow) -> some View {
         HStack(spacing: 12) {
             Button {
@@ -792,6 +1018,7 @@ private struct HubRowList: View, Equatable {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    CountBadge(count: counts.coGuardianRequests, isStale: counts.isStale)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -801,7 +1028,10 @@ private struct HubRowList: View, Equatable {
             .buttonStyle(.plain)
         }
         .accessibilityIdentifier("hub-family")
-        .accessibilityLabel("My Family. \(enrolledPeopleCount) enrolled. Opens your family to enrol.")
+        .accessibilityLabel(MyClicksHubView.familyRowAccessibilityLabel(
+            enrolledPeopleCount: enrolledPeopleCount,
+            coGuardianRequests: counts.coGuardianRequests,
+            isStale: counts.isStale))
     }
 
     @ViewBuilder private func waitingToJoinRow(_ row: MyClickRow) -> some View {
@@ -884,6 +1114,19 @@ private struct HubRowList: View, Equatable {
             return "\(mine)"
         }
         return "\(mine)/\(total)"
+    }
+}
+
+/// Refreshes only the relative-time footer once per minute. The Hub's `List` and rows remain outside this
+/// timeline so scrolling never inherits an animation-rate invalidation clock.
+private struct HubLastUpdatedText: View {
+    let lastSynced: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            Text(MyClicksHubView.lastUpdatedCopy(lastSynced: lastSynced, relativeTo: timeline.date))
+                .onFrostedBackdrop()
+        }
     }
 }
 

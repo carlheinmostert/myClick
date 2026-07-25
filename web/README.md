@@ -5,8 +5,9 @@
 1. [What is here](#1-what-is-here)
 2. [apple-app-site-association (passkeys + applinks)](#2-apple-app-site-association-passkeys--applinks)
 3. [Hosting requirements](#3-hosting-requirements)
-4. [The TEAMID a human must fill in](#4-the-teamid-filled)
+4. [The TEAMID (filled)](#4-the-teamid-filled)
 5. [join/ — the universal-link invite landing page](#5-join--the-universal-link-invite-landing-page)
+6. [help/ — product Help shell + content pack](#6-help--product-help-shell--content-pack)
 
 ## 1. What is here
 
@@ -18,13 +19,15 @@
   website instead of the app.
 - `index.html` — a deliberately minimal, brand-neutral placeholder holding page (adapts to
   light/dark; commits to no accent colour, which is pending the brand sprint). To be replaced
-  by the real marketing splash after brand identity is decided.
+  by the real marketing splash after brand identity is decided. Links to `/help/`.
 - `join/index.html` — the universal-link invite landing page, served at the clean path `/join`
   (see §5). When the app is NOT installed, a tapped invite link lands here.
+- `help/` — product Help UI + versioned content pack (ADR-0036). **Authored in `myclick-help`**,
+  synced here for the `myclick-web` Vercel deploy. Do not edit atoms in this tree by hand.
 - `vercel.json` — Vercel static-hosting config. Its one load-bearing job is forcing
   `Content-Type: application/json` on the extension-less AASA file (see §3).
 
-Deploy target is Vercel (the planned marketing-site / status-page host). This directory is the
+Deploy target is Vercel project **`myclick-web`** (`https://myclick.camera`). This directory is the
 deploy root.
 
 ## 2. apple-app-site-association (passkeys + applinks)
@@ -76,7 +79,9 @@ issued passkey is invalidated (spec §4).
 
 `<TEAMID>` is the Apple Developer **Team ID** — the same value as `DEVELOPMENT_TEAM` in
 `ios/project.yml`. **Filled 2026-06-27: `J9R837QRR6`** in both `webcredentials` entries. No
-further action needed on the file contents; the remaining work is hosting (§3) + DNS.
+further action needed: the file is filled, deployed, and live. A request to
+`https://myclick.camera/.well-known/apple-app-site-association` returns HTTP 200 with
+`Content-Type: application/json` and no redirect, satisfying §3 (verified 2026-07-19).
 
 Cross-check: the entitlement side is `webcredentials:myclick.camera` +
 `applinks:myclick.camera` in `ios/project.yml` (`com.apple.developer.associated-domains`). The
@@ -106,3 +111,25 @@ What it does, entirely client-side (no server call, server-blind):
 
 It matches the brand-neutral `index.html` style (same CSS variables, light/dark via
 `prefers-color-scheme`, the `my`**`Click`** wordmark, no accent colour) and is `noindex`.
+
+## 6. help/ — product Help shell + content pack
+
+Served at `https://myclick.camera/help/` (pack at `/help/pack/`).
+
+**Source of truth:** private repo [`myclick-help`](https://github.com/carlheinmostert/myclick-help)
+(ADR-0036). Atoms, hubs, articles, and diagrams are authored there. This `web/help/` tree is a
+**vendored snapshot** for the `myclick-web` Vercel project so Help ships with the same deploy as
+passkeys and `/join` — without a second domain or a second Vercel project.
+
+Sync (from a checkout of `myclick-help`):
+
+```bash
+python3 scripts/validate_corpus.py
+python3 scripts/build_pack.py
+python3 scripts/sync_to_myclick_web.py /path/to/myClick/web
+```
+
+Or manually: copy `web/*` + `dist/pack/*` into `myClick/web/help/` and `myClick/web/help/pack/`.
+
+Do **not** edit Help prose under `web/help/` in the app repo — it will be overwritten on the next
+sync. Do not place Help files under `/.well-known/` or `/join`.

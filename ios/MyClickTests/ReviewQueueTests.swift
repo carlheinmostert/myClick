@@ -14,10 +14,12 @@ private struct ThrowingSaver: PhotoSaving {
     func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { throw Boom() }
 }
 private struct PassThroughObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { image }
 }
 private struct FailingObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { nil }   // render failure
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { nil }   // render failure
 }
 private struct NoFaceDetector: FaceDetecting {
     func detectFaces(in image: CGImage) throws -> [FaceBox] { [] }
@@ -492,6 +494,9 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertFalse(face.isHidden, "the identified face is un-blurred in this photo")
         XCTAssertTrue(face.isMatch, "it is now a recognised member")
         XCTAssertEqual(face.name, "Alice", "the member name is stamped for the review caption")
+        XCTAssertEqual(face.personID, alice.id,
+                       "the ROSTER PERSON ID is stamped too (build-1518 lens ledger fix) — without it the "
+                       + "publish/distribute path fail-closed obscures the identified member in every shared copy")
         XCTAssertEqual(q.current?.hiddenCount, 0, "it left the blur set")
         XCTAssertEqual(correction.taughtPersonID, alice.id, "the profile is taught for the SELECTED member")
     }

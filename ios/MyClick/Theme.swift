@@ -19,8 +19,9 @@ extension Color {
     /// dots' red bloom and their contact sparkle (`LaserCurtain`). Red here is DESCRIPTIVE of the object (a
     /// laser point), not a colour-coded verdict, so it does not break the no-colour-coding rule (#135): cut
     /// and keep are told apart by geography, motion, the word, and the haptic, never by hue. Originally
-    /// chosen as a chinagraph wax-pencil red for the keep mark; the keep mark is now a white peg on the
-    /// drying line, so this red lives only on the lasers — the one sanctioned colour on the surface. It is a
+    /// chosen as a chinagraph wax-pencil red for the keep mark; the keep-mark chinagraph use is retired with the
+    /// drying line; this red now lives only on the laser curtain — the one sanctioned colour on the Light Table
+    /// surface. It is a
     /// DELIBERATE, named domain colour, NOT the retired homefit coral (#FF6B35) and NOT the dock orange. The
     /// final brand signature colour is still pending the brand sprint and is unrelated to this red.
     static let chinagraph = Color(red: 225 / 255, green: 29 / 255, blue: 42 / 255)   // #E11D2A
@@ -30,6 +31,185 @@ extension Color {
 /// marker annotation view's handle buttons; those are now white. Unreferenced — kept only to document
 /// the value. DO NOT reintroduce as a UI colour.
 let brandAccentUIColor = UIColor(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0)
+
+// MARK: - Floating tools glass (toolbar + ring navigation)
+
+/// The two accessibility-aware appearances shared by every floating tool surface. Keeping the choice
+/// independent of SwiftUI lets tests cover the Reduce Transparency contract without rendering a view.
+enum FloatingToolsGlassStyle: Equatable {
+    case frosted
+    case opaque
+}
+
+/// Render recipes are intentionally fewer than call sites: panels share one shadow scale; compact controls
+/// share another. `FloatingToolsGlassWiring` is the production mapping between the two.
+enum FloatingToolsGlassRole: Equatable {
+    case panel
+    case compactControl
+}
+
+/// Every production call site selects one of these concrete surfaces.
+enum FloatingToolsGlassSurface: String, CaseIterable, Hashable {
+    case expandedToolbar
+    case toolsCapsule
+    case collapseChevron
+    case ringBean
+}
+
+/// One production-consumed wiring table for every supported floating-glass surface.
+enum FloatingToolsGlassWiring {
+    static func role(for surface: FloatingToolsGlassSurface) -> FloatingToolsGlassRole {
+        switch surface {
+        case .expandedToolbar, .toolsCapsule:
+            return .panel
+        case .collapseChevron, .ringBean:
+            return .compactControl
+        }
+    }
+}
+
+/// Resolved visual recipe. The modifier below reads Reduce Transparency itself, so callers cannot forget to
+/// forward the accessibility value. Tests cover every role through this same resolver.
+struct FloatingToolsGlassAppearance: Equatable {
+    let style: FloatingToolsGlassStyle
+    let hasOpaqueBase: Bool
+    let strokeOpacity: Double
+    let shadowRadius: CGFloat
+    let shadowY: CGFloat
+
+    static func resolve(surface: FloatingToolsGlassSurface, reduceTransparency: Bool) -> Self {
+        let role = FloatingToolsGlassWiring.role(for: surface)
+        let shadow: (radius: CGFloat, y: CGFloat)
+        switch role {
+        case .panel:
+            shadow = (18, 8)
+        case .compactControl:
+            shadow = (10, 4)
+        }
+        return Self(
+            style: reduceTransparency ? .opaque : .frosted,
+            hasOpaqueBase: reduceTransparency,
+            strokeOpacity: reduceTransparency ? 0.46 : 0.32,
+            shadowRadius: shadow.radius,
+            shadowY: shadow.y
+        )
+    }
+}
+
+/// Injectable production seam for shared floating-tools glass. Every call site goes through
+/// `View.floatingToolsGlassChrome`, which reads this applicator from the environment. Production
+/// uses the default (real modifier only). Host/integration tests install a recording applicator so
+/// removing a production `.floatingToolsGlassChrome` call fails the suite — without source-text asserts.
+struct FloatingToolsGlassChromeApplicator {
+    /// Optional probe fired once per applied surface when the modifier body evaluates.
+    var onApply: ((FloatingToolsGlassSurface) -> Void)?
+
+    /// App default — applies real glass chrome and does not record.
+    static let production = FloatingToolsGlassChromeApplicator(onApply: nil)
+
+    /// Test helper — applies the same production modifier while recording each surface.
+    static func recording(_ onApply: @escaping (FloatingToolsGlassSurface) -> Void) -> Self {
+        FloatingToolsGlassChromeApplicator(onApply: onApply)
+    }
+
+    @ViewBuilder
+    func apply<V: View, S: InsettableShape>(
+        _ content: V,
+        shape: S,
+        surface: FloatingToolsGlassSurface
+    ) -> some View {
+        content.modifier(FloatingToolsGlassModifier(shape: shape, surface: surface, onApply: onApply))
+    }
+}
+
+private struct FloatingToolsGlassChromeApplicatorKey: EnvironmentKey {
+    static let defaultValue = FloatingToolsGlassChromeApplicator.production
+}
+
+extension EnvironmentValues {
+    /// Override in host tests with `FloatingToolsGlassChromeApplicator.recording(...)`.
+    var floatingToolsGlassChromeApplicator: FloatingToolsGlassChromeApplicator {
+        get { self[FloatingToolsGlassChromeApplicatorKey.self] }
+        set { self[FloatingToolsGlassChromeApplicatorKey.self] = newValue }
+    }
+}
+
+/// Bridges `View.floatingToolsGlassChrome` to the environment applicator so production and tests
+/// share one call path.
+private struct FloatingToolsGlassChromeBridge<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let surface: FloatingToolsGlassSurface
+    @Environment(\.floatingToolsGlassChromeApplicator) private var applicator
+
+    func body(content: Content) -> some View {
+        applicator.apply(content, shape: shape, surface: surface)
+    }
+}
+
+/// App-level glass modifier used by the expanded toolbar, collapsed Tools capsule, collapse chevron, and ring
+/// beans. Fill is clipped first; exactly one outer shadow is then applied to the clipped result.
+private struct FloatingToolsGlassModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let surface: FloatingToolsGlassSurface
+    let onApply: ((FloatingToolsGlassSurface) -> Void)?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let appearance = FloatingToolsGlassAppearance.resolve(
+            surface: surface,
+            reduceTransparency: reduceTransparency
+        )
+        // Record during body evaluation so UIHostingController layout sees the surface without
+        // waiting on appear timing. Production passes nil.
+        onApply?(surface)
+        return content
+            .background {
+                shape
+                    .fill(
+                        appearance.style == .frosted
+                            ? AnyShapeStyle(.ultraThinMaterial)
+                            : AnyShapeStyle(Color(white: 0.10))
+                    )
+                    .overlay(
+                        shape.fill(
+                            LinearGradient(
+                                colors: appearance.style == .frosted
+                                    ? [
+                                        Color.white.opacity(0.22),
+                                        Color.white.opacity(0.06),
+                                        Color.black.opacity(0.28),
+                                    ]
+                                    : [
+                                        Color.white.opacity(0.11),
+                                        Color.black.opacity(0.16),
+                                    ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    )
+                    .overlay(shape.stroke(Color.white.opacity(appearance.strokeOpacity), lineWidth: 1))
+            }
+            .clipShape(shape)
+            .shadow(
+                color: .black.opacity(0.38),
+                radius: appearance.shadowRadius,
+                y: appearance.shadowY
+            )
+    }
+}
+
+extension View {
+    /// Shared floating-tools glass. Production call sites: expanded toolbar, Tools capsule, collapse
+    /// chevron (`FloatingToolPill`), ring bean (`PeanutHandle`). Always routes through the injectable
+    /// `floatingToolsGlassChromeApplicator` environment value.
+    func floatingToolsGlassChrome<S: InsettableShape>(
+        _ shape: S,
+        surface: FloatingToolsGlassSurface
+    ) -> some View {
+        modifier(FloatingToolsGlassChromeBridge(shape: shape, surface: surface))
+    }
+}
 
 // MARK: - Solid dark card surface (legibility-first, app-wide)
 
@@ -46,6 +226,11 @@ enum CardSurfacePalette {
     /// everywhere" Carl expects behind form content: `CardPlate` fills with it, and any screen that draws its
     /// own box (rather than going through `cardSurface()`) uses the same value so the app reads consistent.
     static let panel = Color(white: 0.16)
+    /// White's alpha for a hairline drawn ON a panel — the separators between a card's rows. The system's
+    /// default separator tint disappears against `panel`, so `cardSurface()` pins this instead. Sits between
+    /// `MultiLevelSelectBar`'s 0.07 (a whisper, on near-black) and a full `Divider()`: legible on the panel
+    /// at the designed 0.65 card opacity without drawing a ladder of lines across the card.
+    static let separatorAlpha: Double = 0.18
 }
 
 // MARK: - On-backdrop text legibility (app-wide, OS-vibrancy driven)
@@ -99,7 +284,7 @@ private struct FrostedBackdropTextModifier: ViewModifier {
 // MARK: - Dark card surface (the Light Table aesthetic, app-wide)
 
 /// The live camera frame the card screens float their glass plates over — the SAME frame the Light Table
-/// uses (`ViewfinderModel.displayImage`, the obscured display frame). There is one shared `ViewfinderModel`
+/// uses (`ViewfinderModel.livePreview.displayImage`, the obscured display frame). There is one shared `ViewfinderModel`
 /// for the whole app (`MyClickApp.viewfinder`), but only 3 of the 12 card screens can reach it directly;
 /// the other 9 (Clicks list/detail, roster, premises, create-Click, sign in, …) are pushed/sheet-presented
 /// several hops away with no model in scope. Rather than thread a `CGImage` through every navigation hop and
@@ -114,7 +299,7 @@ private struct FrostedBackdropTextModifier: ViewModifier {
 /// ## Backdrop refresh cap (application-wide standard)
 ///
 /// Card screens (`translucentCardList()` → `FrostedBackdropFromStore`) read `frame` here. The live camera
-/// preview uses `ViewfinderModel.displayImage` at full rate; this store is throttled to **1 Hz** so every
+/// preview uses `ViewfinderModel.livePreview.displayImage` at full rate; this store is throttled to **1 Hz** so every
 /// frosted card backdrop (Settings, Clicks hub, roster, sign-in gate, …) does not repaint a full-screen
 /// blur on every camera frame — that was causing heat and scroll jank on device. Writers call `publish(_:)`
 /// at camera rate; consumers observe at most one `@Published` tick per second (first frame immediate, then
@@ -129,7 +314,8 @@ final class LiveFrameStore: ObservableObject {
     static let backdropRefreshInterval: TimeInterval = 1.0
 
     /// The throttled obscured display frame card backdrops read. `nil` before the first publish (simulator,
-    /// cold launch) — `FrostedViewfinderBackdrop` falls back to plain black + sheen.
+    /// cold launch) — `FrostedViewfinderBackdrop` falls back to its light `noFrameSurface` grey, so the
+    /// `onFrostedBackdrop` copy below stays legible until the camera has something to show.
     @Published private(set) var frame: CGImage?
 
     /// The latest frame the camera handed in — may be ahead of `frame` until the next allowed publish.
@@ -188,7 +374,7 @@ final class LiveFrameStore: ObservableObject {
 
 private struct LiveFrameStoreKey: EnvironmentKey {
     /// No store by default — a card screen mounted in a visual rig / SwiftUI preview that didn't inject one
-    /// simply renders the black + sheen fallback rather than trapping on a missing `@EnvironmentObject`.
+    /// simply renders the no-frame frosted-grey fallback rather than trapping on a missing `@EnvironmentObject`.
     static let defaultValue: LiveFrameStore? = nil
 }
 
@@ -248,18 +434,26 @@ extension View {
     ///      sits full-bleed behind the whole list — the see-through Light Table aesthetic, kept on purpose.
     ///      It reads `LiveFrameStore.frame`, capped at **1 Hz** app-wide (`LiveFrameStore.backdropRefreshInterval`)
     ///      so card screens do not full-screen-blur at camera frame rate. When there is no frame (cold launch,
-    ///      simulator) it is the component's own black + sheen fallback.
-    ///   3. Every section is backed by `CardPlate` — a SOLID dark-grey panel with a 1px light rim — applied
-    ///      per-`Section` via `cardSurface()`. The panel is the legibility fix: content reads white-on-grey
-    ///      on a solid box, while the transparent backdrop still shows in the gaps between panels. (Carl's
-    ///      correction: add a readable panel behind the content, do NOT flatten the transparency everywhere.)
+    ///      simulator) it is the component's own light `noFrameSurface` grey — the section headers and footer
+    ///      paragraphs below are dark grey, so a black fallback would render them unreadable — cross-fading
+    ///      to the camera picture once the first frame lands.
+    ///   3. Every section is backed by `CardPlate` — a dark-grey panel — via `cardSurface()` on the
+    ///      `Section`, which SwiftUI propagates to each of that section's ROWS as their `.listRowBackground`.
+    ///      The row plates are flat and EDGE-TO-EDGE, so they butt into one continuous slab and a section
+    ///      with N rows reads as ONE card with N rows inside it, not as N stacked cards. The rounded outer
+    ///      corners and the hairline separators between rows are both drawn by the system's inset-grouped
+    ///      section container — `cardSurface()` only TINTS the hairlines, since the system's default tint is
+    ///      invisible against the panel grey. The panel is the legibility fix: content
+    ///      reads white-on-grey on a solid box, while the transparent backdrop still shows in the gaps
+    ///      BETWEEN sections. (Carl's correction: add a readable panel behind the content, do NOT flatten
+    ///      the transparency everywhere.)
     ///   4. `.environment(\.colorScheme, .dark)` forces these screens dark regardless of the system
     ///      appearance — so every `.primary` / `.secondary` label, toggle, menu and inline affordance (the
     ///      eye, the share icon, the dashed "Your name" underline, the owed-approvals badge) flips to a LIGHT
     ///      foreground automatically: white-on-grey, legible on the dark panels.
     ///
     /// `frame` is retained for source compatibility with the 3 screens that hold the `ViewfinderModel` and
-    /// passed `model.displayImage`; the solid page no longer needs a camera frame, so it is currently unused.
+    /// passed `model.livePreview.displayImage`; the solid page no longer needs a camera frame, so it is currently unused.
     ///
     /// Monochrome throughout: no hue, no colour-coding — the page/panel value step and the rim hairline carry
     /// the card shape (house rule). An earlier translucent-glass wave (frosted `.ultraThinMaterial` cards over
@@ -273,15 +467,15 @@ extension View {
 /// Backs `translucentCardList(frame:)`. A `ViewModifier` (not a plain chained extension) so it can read the
 /// shared `LiveFrameStore` from the environment when no explicit frame was passed — a `View` extension
 /// method can't hold an `@EnvironmentObject`. The store is OPTIONAL (`@EnvironmentObject?`-style via a
-/// defaulted reader) so a screen mounted in a rig/preview with no store injected still renders (black +
-/// sheen fallback) rather than trapping on a missing environment object.
+/// defaulted reader) so a screen mounted in a rig/preview with no store injected still renders (the
+/// no-frame frosted-grey fallback) rather than trapping on a missing environment object.
 private struct TranslucentCardListModifier: ViewModifier {
-    /// A frame handed in directly by a screen that holds the `ViewfinderModel` (`model.displayImage`).
+    /// A frame handed in directly by a screen that holds the `ViewfinderModel` (`model.livePreview.displayImage`).
     /// Takes precedence over the environment store.
     let explicitFrame: CGImage?
 
     /// The injected shared frame store, OPTIONAL (custom environment key, default nil) so a screen mounted
-    /// in a rig/preview with no store injected still renders (black + sheen fallback) rather than trapping.
+    /// in a rig/preview with no store injected still renders (the no-frame frosted grey) rather than trapping.
     @Environment(\.liveFrameStore) private var liveFrames: LiveFrameStore?
 
     func body(content: Content) -> some View {
@@ -308,9 +502,30 @@ private struct TranslucentCardListModifier: ViewModifier {
 }
 
 extension View {
-    /// The PER-SECTION card surface. Apply to each `Section` (or row) inside a `translucentCardList()` List /
-    /// Form so the frosted-glass `CardPlate` becomes the cell's ACTUAL background — driven by the user's
-    /// "Card transparency" setting.
+    /// The card surface for a `Section` inside a `translucentCardList()` List / Form, so the `CardPlate`
+    /// becomes the cell's ACTUAL background. Applied to the `Section`; SwiftUI propagates a
+    /// `.listRowBackground` to every ROW in that section, so the plate lands on each cell. (It is only ever
+    /// applied to Sections — there is no row-level call site anywhere in the app.)
+    ///
+    /// **A `Section` renders as ONE card, not one per row.** The plate is deliberately flat and
+    /// EDGE-TO-EDGE — no corner rounding, no inset, no per-row rim or shadow — so the rows' plates butt into
+    /// a single continuous slab. The rounded outer corners and the hairline separators BETWEEN the rows are
+    /// then drawn by the system's inset-grouped section container, correctly for any row count and without
+    /// any row needing to know whether it is first or last (which matters: 22 of these sections are dynamic
+    /// `ForEach` lists whose row count is only known at runtime). Rounding and insetting each row plate
+    /// individually — what this used to do — is what made a 5-row section render as 5 stacked pills.
+    ///
+    /// The one thing this DOES draw is the separator TINT: the system's default hairline colour is invisible
+    /// against the panel grey, which would leave the card one undifferentiated block rather than "one thing
+    /// with sub sections".
+    ///
+    /// A caption that must read as belonging to the control above it rather than as a peer sub-row goes in
+    /// the SAME List row as that control (a `VStack`) — the `FeelSlider` / `GatedOptInCard` house pattern.
+    /// Do not reach for `.listRowSeparator(.hidden, edges: .top)` on the caption: SwiftUI draws a separator
+    /// as the BOTTOM edge of the row above, so hiding a row's top edge is a silent no-op here (measured in
+    /// `PlatingRig`, variant A). Hiding the control's `.bottom` works, but a caption that renders
+    /// conditionally then has to drive that modifier from the same condition, in two places; one row is the
+    /// simpler truth.
     ///
     /// Why it lives on the Section and not in `translucentCardList()` itself: `.listRowBackground` only
     /// reaches cells when applied to a Section or row INSIDE the List. Applied to the List *container* (as a
@@ -338,48 +553,59 @@ private struct CardRowSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.listRowBackground(
-            // The whole solid dark-grey panel (fill + lit rim + drop shadow), at the user's card-transparency
-            // opacity (default 1.0 = the solid box; 0.0 = the panel gone, only the row content floating over
-            // the dark page).
+            // The dark-grey panel at the designed card opacity (`AppSettings.cardOpacityDefault`, 0.65 — the
+            // plate is TRANSLUCENT on purpose, so the frosted backdrop reads through it; 0.0 would be the
+            // panel gone entirely, only the row content floating over the page).
+            //
+            // NO padding. The plate fills the cell edge-to-edge so consecutive rows in a section join into
+            // one continuous slab. The 2pt vertical / 1pt horizontal inset that used to sit here is exactly
+            // what cut each row into its own free-floating pill. Re-adding padding would not just re-notch
+            // the card: at 0.65 opacity the gap lets the bright frosted backdrop through, striping a light
+            // band across every row join.
             CardPlate(opacity: plateOpacity)
-                .padding(.vertical, 2)
-                .padding(.horizontal, 1)
         )
+        // The hairlines that separate the rows INSIDE the card. The system already draws these (nothing in
+        // the app ever calls `.listRowSeparator`), but at their default tint they are INVISIBLE on the
+        // panel grey — the card then reads as one undifferentiated block instead of "one thing with sub
+        // sections" (Carl). Tinting them to the house white-hairline value is what makes the rows read as
+        // rows. Same idiom as `GatedOptInCard`'s `Divider().opacity(0.4)`; a lit hairline, never a colour.
+        .listRowSeparatorTint(Color.white.opacity(CardSurfacePalette.separatorAlpha))
     }
 }
 
-/// The solid dark CARD PLATE — a `CardSurfacePalette.panel` dark-grey pane with a 1px light rim and a soft
-/// drop shadow — that backs every `translucentCardList()` row. This is the "dark grey panel behind
-/// everywhere" (Carl) that the earlier frosted-glass plate had dissolved into the live camera feed. Its
-/// visibility is still the user's "Card transparency" setting: at `opacity == 1` it is the solid dark-grey
-/// box, at `0` it is fully transparent so only the row content floats over the dark page. The fade scales
-/// each layer's colour alpha by `opacity` (a bare view `.opacity()` is avoided so the behaviour stays
-/// identical to how the slider worked before — predictable, per-layer).
+/// The dark CARD PLATE — a `CardSurfacePalette.panel` dark-grey pane — that backs every
+/// `translucentCardList()` row. This is the "dark grey panel behind everywhere" (Carl) that the earlier
+/// frosted-glass plate had dissolved into the live camera feed. Its visibility is the designed card opacity:
+/// at `opacity == 1` it is a solid dark-grey box, at `0` it is fully transparent so only the row content
+/// floats over the dark page. The fade scales the fill's colour alpha by `opacity` (a bare view `.opacity()`
+/// is avoided so the behaviour stays predictable).
+///
+/// A FLAT, SQUARE, edge-to-edge rectangle on purpose. One plate is not one card — a card is a whole
+/// `Section`, and a section's card is the union of its rows' plates butted together. So the plate draws no
+/// corner rounding, no rim and no shadow of its own:
+///
+///   * **Rounding** would notch every row join, which is what made a multi-row section read as N pills.
+///     The system's inset-grouped section container rounds the section's real outer corners instead —
+///     including all four for a single-row section, so those render exactly as they always did.
+///   * **A rim** drawn per row would either stripe a doubled hairline across every join or, clipped by the
+///     container's corner radius, leave the four corner arcs unpainted. The `page`/`panel` value step
+///     carries the card shape on its own (house rule: monochrome, no hue).
+///   * **A shadow** cast by each row would fall on its neighbours and band the card.
+///
+/// The hairlines that separate rows INSIDE the card are the system's own row separators — already on by
+/// default app-wide (`.listRowSeparator` is never called), which is why nothing here draws them.
 private struct CardPlate: View {
     /// 0 = fully transparent (panel gone), 1 = the solid dark-grey box. Already clamped by the caller.
     let opacity: Double
 
     var body: some View {
-        // Fade by scaling each layer's colour alpha by `opacity`. At `opacity == 0` every layer is fully
-        // clear, so the panel genuinely disappears and only the row content remains over the dark page.
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            // The SOLID dark-grey box — not a see-through material. This is what makes content read as
-            // white-on-grey and legible, instead of floating over whatever is behind the list.
+        // At `opacity == 0` the fill is fully clear, so the panel genuinely disappears and only the row
+        // content remains over the dark page.
+        Rectangle()
+            // The dark-grey box — translucent at the designed 0.65, so the frosted backdrop still reads
+            // through. This is what makes content read as white-on-grey and legible, instead of floating
+            // over whatever is behind the list.
             .fill(CardSurfacePalette.panel.opacity(opacity))
-            .overlay(
-                // A gradient RIM — brighter at the top edge, fading down the sides — so the box has a clean
-                // lit edge against the dark page rather than a flat join. White at low opacity: a lit edge,
-                // never a colour.
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.18 * opacity), Color.white.opacity(0.05 * opacity)],
-                            startPoint: .top, endPoint: .bottom),
-                        lineWidth: 1)
-            )
-            // Soft elevation so the panel sits above the dark page — its alpha also scales with the setting,
-            // so the shadow fades out with the box it casts.
-            .shadow(color: .black.opacity(0.35 * opacity), radius: 8, x: 0, y: 4)
     }
 }
 
@@ -387,7 +613,7 @@ private struct CardPlate: View {
 /// frame source. An explicit frame (handed in by a screen that holds the `ViewfinderModel`) wins; otherwise
 /// it OBSERVES the shared `LiveFrameStore` so the backdrop tracks the live camera. Split into its own view
 /// so the `@ObservedObject` only exists when a store is actually present — a `nil` store (rig/preview) takes
-/// the no-observation branch and falls back to black + sheen, never trapping.
+/// the no-observation branch and falls back to the no-frame frosted grey, never trapping.
 private struct FrostedBackdropFromStore: View {
     let explicitFrame: CGImage?
     let store: LiveFrameStore?
@@ -398,7 +624,7 @@ private struct FrostedBackdropFromStore: View {
         } else if let store {
             ObservedFrostedBackdrop(store: store)
         } else {
-            // No explicit frame and no store (rig / preview): the component's own black + sheen fallback.
+            // No explicit frame and no store (rig / preview): the component's own no-frame grey fallback.
             FrostedViewfinderBackdrop(frame: nil)
         }
     }
@@ -410,20 +636,48 @@ private struct FrostedBackdropFromStore: View {
     }
 }
 
-/// A PRIMARY action button with an explicit, STATIC accent fill — stable under frequent parent
-/// re-renders. The card screens repaint the live camera frame as their frosted backdrop on EVERY camera
-/// frame (`translucentCardList` -> `FrostedBackdropFromStore` observes `LiveFrameStore`), which re-renders
-/// the whole List, buttons included, at frame rate. The system `.borderedProminent` material re-animates
-/// its fill on each of those repaints, which reads as a continuous blue FLICKER — invisible while a button
-/// was white-on-white, but obvious once the fill is the blue action accent. A plain shape fill has nothing
-/// to re-animate, so it stays rock-steady. Blue = actions (house rule); white label + spinner. It DIMS
-/// (never flickers) when disabled, and dips slightly on press. Use this for the prominent action on any
-/// card screen instead of `.borderedProminent` + `.tint`.
+/// A PRIMARY action button with an explicit, STATIC accent fill — stable under parent re-renders.
+///
+/// HISTORY (the claim this comment used to make is no longer true). Card screens once repainted the live
+/// camera frame as their frosted backdrop on EVERY camera frame, re-rendering the whole List — buttons
+/// included — at frame rate. The system `.borderedProminent` material re-animates its fill on each such
+/// repaint, which read as a continuous blue FLICKER: invisible while the button was white-on-white,
+/// obvious once the fill became the blue action accent. That is what this style was written for.
+///
+/// BOTH halves of that mechanism have since been fixed, so do NOT cite it as a live per-frame cost:
+///   * `LiveFrameStore` throttles backdrop refreshes to 1 Hz (`backdropRefreshInterval`), so the frame is
+///     not per-camera-frame any more; and
+///   * the `@ObservedObject` lives in the leaf `FrostedBackdropFromStore.ObservedFrostedBackdrop`, so a
+///     store tick redraws that backdrop leaf, not the enclosing List and its buttons.
+///
+/// The style is still the right default: a plain shape fill has nothing to re-animate, so it stays
+/// rock-steady under whatever re-renders do still occur, at any rate. Blue = actions (house rule); white
+/// label + spinner. It DIMS (never flickers) when disabled, and dips slightly on press. Use this for the
+/// prominent action on any card screen instead of `.borderedProminent` + `.tint`.
+///
+/// ## Why this is also the LEGIBILITY fix on card screens
+///
+/// `translucentCardList()` pins the whole List's `.tint` to `CardSurfacePalette.panel` (white 0.16 ~ #292929)
+/// so the NAV BAR chrome reads panel-grey. `.tint` is an environment value, so it reaches every descendant:
+/// any button in the list BODY whose style FOLLOWS the tint (`.automatic`, `.borderless`) renders its label
+/// in that near-black on the near-black card plate — measured 1.07:1 to 2.23:1 depending on what the camera
+/// is pointed at, i.e. effectively invisible. This style never consults the tint: it paints an opaque
+/// `Color.accentColor` fill with a hard-coded white label, so contrast is a constant 4.02:1 on ANY backdrop.
+/// That is why it — not a tint override at the call site — is the house answer for an action on a card screen.
+///
+/// ## Width
+///
+/// `expandsToFullWidth` (default `true`) stretches the pill across its container: correct when the button is
+/// the SCREEN's main action. Pass `false` for an action that sits INLINE in a row beside other content, where
+/// a full-width capsule would shout — the pill then hugs its label with symmetric horizontal padding.
 struct StableProminentButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 12
+    /// `true` (default) = the pill fills its container, for a screen's main action. `false` = it hugs its
+    /// label, for an inline row action. Defaulted so every existing call site keeps its current full width.
+    var expandsToFullWidth: Bool = true
 
     func makeBody(configuration: Configuration) -> some View {
-        Content(configuration: configuration, cornerRadius: cornerRadius)
+        Content(configuration: configuration, cornerRadius: cornerRadius, expandsToFullWidth: expandsToFullWidth)
     }
 
     // Internal (not private): the opaque return type of `makeBody` must be as accessible as the conforming
@@ -432,6 +686,8 @@ struct StableProminentButtonStyle: ButtonStyle {
     struct Content: View {
         let configuration: ButtonStyleConfiguration
         let cornerRadius: CGFloat
+        /// See `StableProminentButtonStyle.expandsToFullWidth`.
+        let expandsToFullWidth: Bool
         /// `.disabled(...)` on the button sets this; we DIM the static fill rather than swapping to the
         /// system material (the dim is a constant opacity, so it can't flicker under the per-frame repaint).
         @Environment(\.isEnabled) private var isEnabled
@@ -440,9 +696,15 @@ struct StableProminentButtonStyle: ButtonStyle {
             configuration.label
                 .font(.body.weight(.semibold))
                 // White label + white inline ProgressView spinner (`.tint`) on the blue fill, both schemes.
+                // This is a HARD-CODED white, deliberately: it is what makes the style immune to the ambient
+                // `.tint(CardSurfacePalette.panel)` that `translucentCardList()` puts in the environment.
                 .foregroundStyle(.white)
                 .tint(.white)
-                .frame(maxWidth: .infinity)
+                // Full width for a screen's main action; hug the label for an inline row action. The hugging
+                // case needs its own horizontal padding — the stretched case gets its breathing room from the
+                // container, but a content-width pill would otherwise sit flush against the fill's edge.
+                .frame(maxWidth: expandsToFullWidth ? .infinity : nil)
+                .padding(.horizontal, expandsToFullWidth ? 0 : 16)
                 .padding(.vertical, 14)        // ~ the height of `.controlSize(.large)`
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -487,6 +749,20 @@ enum Haptics {
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
+    /// Two-section destination chip — ARMING a live stream (the LIVE section tap). Firmer than a lens flip:
+    /// arming commits a publish destination, so it lands with weight (chip-polish package). Feel is
+    /// device-only truth.
+    static func armLive() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// Two-section destination chip — flipping the LENS (the name-section tap). Deliberately LIGHTER than
+    /// `armLive()`: a lens is an inspection, not a commitment, and the pairing (light look / firm arm) is
+    /// part of the chip's language (chip-polish package).
+    static func lensFlip() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     /// Light Table CUT tear (#153, item 6): a SHARPER snap as the lifted negative tears apart in the air. A
     /// `.rigid` impact reads as the crisp rip of film — deliberately more incisive than the keep thunk, so
     /// the two verdicts feel distinct in the hand (the WORD/haptic carry the meaning, never colour).
@@ -511,6 +787,15 @@ enum Haptics {
     /// device-only — verify on glass).
     static func boundaryGate() {
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1.0)
+    }
+
+    /// The ring bean/handle SURFACE-CHANGE cue — fired the moment a bean handle tap actually crosses,
+    /// wraps, or opens the Light Table (a real surface change), never on the double-tap reset or the
+    /// reposition drag. Deliberately SOFTER than `navTap()`'s `.rigid` press: a `.light` impact reads as
+    /// a gentle "you moved" nudge, distinct from the crisp nav press, so the bean handle has its own feel
+    /// in the hand (device-only truth — verify on glass).
+    static func beanTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     /// The Clicks Hub's manual-refresh-failed cue (K4 follow-up — a louder failure signal). Uses the

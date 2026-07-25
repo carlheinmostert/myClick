@@ -1,0 +1,127 @@
+schema_version: 1
+id: app-shell
+title: Navigation and app shell
+wave: 1
+owns:
+- ios/MyClick/*.swift
+- ios/MyClick/Shared/**/*.swift
+- ios/MyClick/Support/**/*.swift
+implemented:
+  since_build: current
+  purpose: Give every primary surface a consistent camera-centred route.
+  mental_model: The ring, Bean handles, and floating tool pill are one depth-based navigation system.
+  why_it_works_this_way: A single shell preserves camera continuity while people move between Clicks, Stream, Settings,
+    Help and the Light Table.
+  facts:
+  - id: ring-depth-navigation
+    statement: The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating
+      separate app roots.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    screens:
+    - home
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      tests:
+      - ios/MyClickTests/Pill/PillNavTests.swift
+  - id: bean-handles-and-floating-toolbar
+    statement: Bean edge handles and the floating tool pill expose the same depth-based routes from the camera-centred shell.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/Review/LightTable/Pill/FloatingToolPill.swift
+      tests:
+      - ios/MyClickTests/Pill/PillNavTests.swift
+      - ios/MyClickTests/Pill/PillSurfaceTests.swift
+  - id: tap-only-ring-handles
+    statement: A tap is the only thing that moves you between surfaces. Tapping a Bean edge handle routes straight
+      to the destination drawn on it, including wrapping between Stream and Light Table. Dragging a handle moves
+      the handle itself and never navigates.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      tests: []
+  - id: bean-handle-placement
+    statement: A Bean handle slides up and down its own screen edge, so you can put it where your thumb actually
+      falls. Each handle keeps its own height — separately for every edge on every surface — and is still there
+      the next time you come back; a double-tap puts it back where it started. A handle cannot be parked under
+      the notch or the home indicator.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/Review/AppSettings.swift
+      tests: []
+  - id: shell-steady-under-live-camera
+    statement: The navigation shell holds still while the camera is running. The live preview no longer repaints
+      the ring, the Bean handles and the floating tool pill on every camera frame, so dragging a handle tracks
+      your finger instead of stuttering against the preview.
+    load_bearing: false
+    roles:
+    - photographer
+    - member
+    screens:
+    - home
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/ShellRenderProbe.swift
+      - ios/MyClick/Viewfinder/LivePreviewStore.swift
+      tests:
+      - ios/MyClickTests/RingNavShellVisibilityTests.swift
+  - id: orientation-aware-shell
+    statement: Navigation chrome and camera controls adapt to device orientation.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/OrientationGate.swift
+      - ios/MyClick/RingNavShell.swift
+      tests:
+      - ios/MyClickTests/CameraOrientationTests.swift
+  honest_limits:
+  - Some development-only diagnostics are intentionally outside the user contract.
+  - The shell's steadiness depends on which camera state each view observes. A view that observes the whole
+    viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather
+    than one the structure guarantees on its own.
+  failures: []
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - first-open
+  - stuck-where-is-help
+  concepts: []
+  icons: []

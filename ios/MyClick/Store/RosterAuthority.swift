@@ -61,6 +61,21 @@ final class RosterAuthority: ObservableObject {
     /// calm "checking your account…" affordance without ever blanking the warm list.
     @Published private(set) var isRehydrating: Bool = false
 
+    /// How many deliberately-deleted people are still waiting on a confirmed SERVER purge. Non-zero means
+    /// exactly one thing: those people are gone from this device but may still be live on the server, and
+    /// the reconciler owes them a retry. Seeded from disk at init so a relaunch reports the true backlog
+    /// before anything runs, and republished by every delete and every reconcile pass.
+    ///
+    /// Surfaced (Settings › Developer) rather than left to `os_log` alone: a purge that keeps failing is a
+    /// FAIL-OPEN — the person is invisible locally while the camera would still recognise them from the
+    /// server roster — and the house rule is that load-bearing failures are visible, not silent.
+    @Published private(set) var unconfirmedPurgeCount: Int = 0
+
+    /// The most recent server-purge failure, as a short human line plus when it happened, or `nil` when the
+    /// last attempt succeeded (or none has run). Cleared the moment a reconcile pass drains the backlog, so
+    /// it never lingers as a stale alarm after the purge finally lands.
+    @Published private(set) var lastPurgeFailure: (reason: String, at: Date)?
+
     /// A factory for the durable, reinstall-surviving name + row source (#473). A factory (not a stored
     /// instance) so each rehydrate gets a fresh server round-trip, matching `mergeServerPeople`, which
     /// constructed a new `ServerBackedNameSource()` every call. Injectable for tests.
@@ -71,30 +86,48 @@ final class RosterAuthority: ObservableObject {
     /// decrypt round-trip is a deterministic seam.
     private let reconstructFamilyPersons: () async -> [UUID: EnrolledPerson]
 
-    /// The durable record of deliberately-deleted person ids — the half of the "delete must purge the
-    /// server" fix that tells a DELIBERATE delete apart from a REINSTALL gap. A `delete` records the id
-    /// here; `rehydrateFromServerIfNeeded` SKIPS any tombstoned id (so a heal before the server purge
-    /// confirms can never resurrect a deliberately-deleted person), and prunes the entry once the server
-    /// no longer returns it. Persisted (survives launches); injectable for tests.
+    /// The durable record of deliberately-deleted person ids AND how far each one's server purge has got —
+    /// the half of the "delete must purge the server" fix that tells a DELIBERATE delete apart from a
+    /// REINSTALL gap, and the intent record that keeps an unfinished purge owed. A `delete` records the id
+    /// here as purge-unconfirmed; `rehydrateFromServerIfNeeded` SKIPS any tombstoned id (so a heal before
+    /// the server purge confirms can never resurrect a deliberately-deleted person), and prunes the entry
+    /// once the server no longer returns it. `reconcilePendingPurges` drives the unconfirmed entries to
+    /// completion. Persisted (survives launches); injectable for tests.
     private let tombstone: DeletionTombstone
 
     /// The SERVER purge seam: `delete_person` (migration 0056) removes the person's crypto rows, opt-ins,
     /// guardianships, and the person row. Defaults to the shared `Backend.api`; injectable for tests as a
-    /// spy. Called fail-soft inside `delete` — a transport failure rethrows so the caller can retry, but
-    /// the tombstone + local removal have already landed (the tombstone is what blocks resurrection until a
-    /// later purge succeeds).
+    /// spy. Called from `delete` and re-called from `reconcilePendingPurges`; the RPC is idempotent by
+    /// construction (it returns silently when the person is already gone), which is what makes an
+    /// unconditional retry safe.
     private let deleteApi: PersonDeletionApi
 
     /// The account id of the LAST rehydrate, so a repeat call for the same account can short-circuit the
     /// already-done work. Cleared when the account changes. Lets the sign-in fire be safely idempotent.
     private var lastRehydratedAccountID: UUID?
 
+    /// The encrypted hub-snapshot store (offline hardening, 2026-07-08): the durable home of the
+    /// NON-BIOMETRIC owned-person identity metadata (`ClicksHubSnapshot.personNames`, id + display name
+    /// only). A successful rehydrate WRITES it through; a cold OFFLINE launch reads it back via
+    /// `hydrateCloudPersonsFromSnapshot` so cloud-enrolled people are still confirmable. Injectable so
+    /// tests run against an isolated store.
+    private let snapshotStore: ClicksHubSnapshotStore
+
     // MARK: - Construction
 
     /// The production authority: owns the shared production `RosterStore` (with its real encrypted
-    /// sidecar store, already launch-reconciled). The app root constructs exactly one of these.
+    /// sidecar store). The app root constructs exactly one of these.
+    ///
+    /// This is the ONE place the §4.8 launch reconciliation runs (DP3): the sweep is no longer a
+    /// `RosterStore.init` side effect (which any ad-hoc mid-session construction re-triggered against a
+    /// private snapshot, crypto-shredding in-flight enrolment sidecars), so we run it here — once, on the
+    /// SHARED store, right after construction — before any surface can enrol into it. The server name
+    /// source is wired to the SAME shared store, so its local-name reads never mint a fresh store either.
     static func production() -> RosterAuthority {
-        RosterAuthority(store: RosterStore.production())
+        let store = RosterStore.production()
+        store.reconcileSidecarsAtLaunch()
+        return RosterAuthority(store: store,
+                               serverNames: { ServerBackedNameSource.production(store: store) })
     }
 
     /// Build over an explicit `RosterStore` (the production path passes the shared store). The server
@@ -105,14 +138,19 @@ final class RosterAuthority: ObservableObject {
              await OwnerFamilyRoster.reconstructedFamilyPersons()
          },
          tombstone: DeletionTombstone = DeletionTombstone(),
-         deleteApi: PersonDeletionApi = Backend.api) {
+         deleteApi: PersonDeletionApi = Backend.api,
+         snapshotStore: ClicksHubSnapshotStore = .shared) {
         self.rosterStore = store
         self.serverNames = serverNames
         self.reconstructFamilyPersons = reconstructFamilyPersons
         self.tombstone = tombstone
         self.deleteApi = deleteApi
+        self.snapshotStore = snapshotStore
         // Seed synchronously so the first render already shows the warm on-disk roster.
         self.people = store.all()
+        // Seed the outstanding-purge backlog from DISK, so a relaunch reports the truth immediately —
+        // including the legacy-format ids the tombstone just migrated forward as unconfirmed.
+        self.unconfirmedPurgeCount = tombstone.pendingPurgeIDs().count
     }
 
     #if DEBUG
@@ -123,11 +161,13 @@ final class RosterAuthority: ObservableObject {
                         serverNames: @escaping () -> ServerNameSourcing = { ServerBackedNameSource() },
                         reconstructFamilyPersons: @escaping () async -> [UUID: EnrolledPerson] = { [:] },
                         tombstone: DeletionTombstone = DeletionTombstone(),
-                        deleteApi: PersonDeletionApi = Backend.api)
+                        deleteApi: PersonDeletionApi = Backend.api,
+                        snapshotStore: ClicksHubSnapshotStore = .shared)
         -> RosterAuthority {
         RosterAuthority(store: store, serverNames: serverNames,
                         reconstructFamilyPersons: reconstructFamilyPersons,
-                        tombstone: tombstone, deleteApi: deleteApi)
+                        tombstone: tombstone, deleteApi: deleteApi,
+                        snapshotStore: snapshotStore)
     }
     #endif
 
@@ -177,33 +217,112 @@ final class RosterAuthority: ObservableObject {
     /// guarded by a durable tombstone so a heal can never resurrect them.
     ///
     /// Order is deliberate and is the whole fix:
-    ///   1. RECORD the id in the persisted tombstone FIRST. This is what blocks `rehydrateFromServerIfNeeded`
-    ///      from re-adding the person if the server purge fails or a relaunch races it. It must land before
-    ///      anything that can throw, so a deliberate delete is never silently undone.
+    ///   1. RECORD the id in the persisted tombstone FIRST, as purge-UNCONFIRMED. This is what blocks
+    ///      `rehydrateFromServerIfNeeded` from re-adding the person if the server purge fails or a relaunch
+    ///      races it. It must land before anything that can throw, so a deliberate delete is never silently
+    ///      undone. Do NOT invert this ordering: tombstone-after-purge would let a heal that runs between
+    ///      the local removal and the purge resurrect a person whose delete already succeeded locally.
     ///   2. Remove the person from the LOCAL roster + re-publish (`store.delete` shreds their sidecars; the
     ///      published `people` refresh is the #504 fix — the live list updates at once).
-    ///   3. Call the SERVER purge RPC (`delete_person`, migration 0056). Fail-soft on transport: a failure
-    ///      RETHROWS so the caller can surface a retry, but the tombstone + local removal have already
-    ///      landed — the person stays gone locally and the tombstone keeps them out of the heal until a
-    ///      later purge succeeds. The tombstone entry is pruned by the next heal once the server confirms
-    ///      the person is gone.
+    ///   3. Call the SERVER purge RPC (`delete_person`, migration 0056). On SUCCESS the tombstone entry is
+    ///      marked purge-confirmed (it is not dropped — `rehydrateFromServerIfNeeded` prunes it once the
+    ///      server's own roster stops listing the id). On FAILURE the entry STAYS unconfirmed, the failure
+    ///      is published (`unconfirmedPurgeCount` / `lastPurgeFailure`), and the error RETHROWS so the
+    ///      caller can tell the user. The retry is not the caller's problem to remember:
+    ///      `reconcilePendingPurges` re-runs every unconfirmed id at launch, on foreground and on reconnect.
     ///
     /// `throws` from step 2 (a local disk / sidecar-shred error) also surfaces loudly — but the tombstone
     /// is already recorded, so even that path cannot leave a delete that the heal would resurrect.
     func delete(_ id: UUID) async throws {
-        // 1. Durable tombstone FIRST — the resurrection guard, recorded before anything that can throw.
+        // 1. Durable tombstone FIRST — the resurrection guard AND the owed-purge record, written before
+        //    anything that can throw.
         tombstone.record(id)
+        refreshPurgeBacklog()
         // 2. Local removal + re-publish (the #504 live-list refresh).
         try rosterStore.delete(id)
         reloadFromStore()
-        // 3. Server purge (fail-soft: rethrow for retry, but the tombstone already protects against the heal).
+        // 3. Server purge. A failure leaves the entry unconfirmed so the reconciler picks it up later.
         do {
             try await deleteApi.deletePerson(personID: id)
+            tombstone.markPurgeConfirmed(id)
+            refreshPurgeBacklog()
         } catch {
             Self.log.error(
-                "server purge failed for a deleted person (tombstoned + removed locally; will retry; heal stays blocked): \(String(describing: error), privacy: .public)")
+                "server purge FAILED for a deleted person — they are gone locally but may still be live on the server; the id stays purge-unconfirmed and reconcilePendingPurges will retry it (heal stays blocked meanwhile): \(String(describing: error), privacy: .public)")
+            notePurgeFailure(error)
             throw error
         }
+    }
+
+    // MARK: - Purge reconciliation (the retry the tombstone's contract always promised)
+
+    /// Drive every purge-UNCONFIRMED tombstone entry to completion by re-calling the server purge RPC.
+    ///
+    /// ## Why this exists
+    ///
+    /// `delete` records a durable tombstone, removes the person locally, then calls `delete_person`. When
+    /// that RPC failed there was — until this method — NO retry anywhere in the app: no queue, no
+    /// reconciler, no driver. The person vanished from My Family permanently while remaining fully live on
+    /// the server (embedding, opt-in and key wrap intact), and the camera went on recognising them by name.
+    /// An app restart did not help, because a restart re-read the tombstone and did nothing with it. The
+    /// doc comment on `delete` claimed the purge "will retry"; nothing implemented that claim. This is that
+    /// mechanism, and the reason the tombstone now carries state at all.
+    ///
+    /// ## Why re-calling is safe
+    ///
+    /// `delete_person` (migration 0056) is idempotent by construction — it returns silently when the person
+    /// no longer exists — so re-running it for an id whose purge actually landed costs one cheap no-op RPC
+    /// and nothing else. That is why an entry may be retried even when the previous attempt's outcome is
+    /// unknown, and why the legacy on-disk format migrates forward as unconfirmed.
+    ///
+    /// ## Shape
+    ///
+    /// Fail-soft and idempotent: an id that purges successfully is marked confirmed and never retried; an
+    /// id that fails again stays unconfirmed and is retried on the next drive. It never throws — every
+    /// caller is a lifecycle hook (launch / foreground / reconnect) where throwing would take out unrelated
+    /// work — and it publishes the outcome instead, so a persistent failure is visible rather than silent.
+    /// A no-op (no awaits, no RPCs) when nothing is pending, which is the healthy resting state.
+    func reconcilePendingPurges() async {
+        let pending = tombstone.pendingPurgeIDs()
+        guard !pending.isEmpty else {
+            // Nothing owed. Clear any stale alarm from an earlier failure that has since been resolved.
+            if lastPurgeFailure != nil || unconfirmedPurgeCount != 0 { refreshPurgeBacklog() }
+            return
+        }
+        Self.log.log(
+            "reconciling \(pending.count, privacy: .public) unconfirmed server purge(s) for deleted people")
+        var lastError: Error?
+        // Deterministic order so a repeated failure logs the same sequence run to run (easier to read).
+        for id in pending.sorted(by: { $0.uuidString < $1.uuidString }) {
+            do {
+                try await deleteApi.deletePerson(personID: id)
+                tombstone.markPurgeConfirmed(id)
+            } catch {
+                lastError = error
+                Self.log.error(
+                    "purge retry failed for a deleted person (still unconfirmed; will retry on the next launch / foreground / reconnect): \(String(describing: error), privacy: .public)")
+            }
+        }
+        if let lastError {
+            notePurgeFailure(lastError)
+        } else {
+            Self.log.log("all outstanding server purges confirmed")
+            refreshPurgeBacklog()
+        }
+    }
+
+    /// Republish the outstanding-purge backlog from the tombstone's truth, and clear `lastPurgeFailure`
+    /// once the backlog is empty (a resolved failure must not linger as a stale alarm).
+    private func refreshPurgeBacklog() {
+        unconfirmedPurgeCount = tombstone.pendingPurgeIDs().count
+        if unconfirmedPurgeCount == 0 { lastPurgeFailure = nil }
+    }
+
+    /// Record a purge failure for the developer-visible readout, alongside the loud log. Keeps the
+    /// backlog count in step so the two can never disagree.
+    private func notePurgeFailure(_ error: Error) {
+        unconfirmedPurgeCount = tombstone.pendingPurgeIDs().count
+        lastPurgeFailure = (reason: error.localizedDescription, at: Date())
     }
 
     func rename(_ id: UUID, to name: String) throws {
@@ -303,12 +422,21 @@ final class RosterAuthority: ObservableObject {
         let local = rosterStore.all()
         let localIDs = Set(local.map(\.id))
         // TOMBSTONE PRUNE (the "delete must purge the server" fix, confirmation half): any id we
-        // deliberately deleted that the server NO LONGER returns has had its purge confirmed — drop its
-        // tombstone so it doesn't linger forever. The set of ids the server still owns is exactly `rows`.
+        // deliberately deleted that the server NO LONGER returns has had its purge OBSERVED complete — drop
+        // its tombstone so it doesn't linger forever. The set of ids the server still owns is exactly `rows`.
+        //
+        // This is the ONLY thing that prunes, and it prunes on the SERVER's word, never on a local write.
+        // It intentionally also clears an entry still marked purge-unconfirmed: the server not listing the
+        // person is stronger evidence than our own RPC's return value (it covers a purge that landed from
+        // another device, or one whose response we lost). The `rows.isEmpty` guard above keeps this
+        // conservative — a FAILED refresh returns no rows, and pruning every tombstone on a failed refresh
+        // would unblock the heal and resurrect people. Better a tombstone that lingers than one dropped on
+        // no evidence.
         let serverIDs = Set(rows.map(\.personID))
         for tombstoned in tombstone.all() where !serverIDs.contains(tombstoned) {
             tombstone.remove(tombstoned)
         }
+        refreshPurgeBacklog()
         var cloud: [EnrolledPerson] = []
         var synced: Set<UUID> = []
         var serverSourced: Set<UUID> = []
@@ -358,6 +486,59 @@ final class RosterAuthority: ObservableObject {
         cloudOnlyIDs = synced
         serverSourcedIDs = serverSourced
         lastRehydratedAccountID = accountID
+
+        // OFFLINE HARDENING WRITE-THROUGH (2026-07-08): persist the heal's IDENTITY METADATA — person id
+        // + display name, for EVERY server-owned person — into the encrypted hub snapshot
+        // (`personNames`), so the NEXT cold launch can confirm these identities OFFLINE (see
+        // `hydrateCloudPersonsFromSnapshot`). Strictly non-biometric: no captures, no embeddings, no key
+        // material — a cloud-only person still never lands in `roster.json` (the privacy rule above is
+        // untouched). No-op when no hub snapshot exists yet (the hub sync mints the bundle; identity
+        // metadata joins it once there is one).
+        let identityMetadata = Dictionary(
+            rows.map { ($0.personID, names[$0.personID] ?? Self.cloudPersonNamePlaceholder) },
+            uniquingKeysWith: { first, _ in first })
+        snapshotStore.updateIfPresent(accountID: accountID) { snapshot in
+            snapshot.personNames = identityMetadata
+        }
+    }
+
+    /// OFFLINE IDENTITY HYDRATION (offline hardening, 2026-07-08): publish cloud-person identity
+    /// metadata (id + name ONLY) from the persisted hub snapshot, so a cold launch WITHOUT connectivity
+    /// still lists — and can confirm — people enrolled from another device. The server rehydrate
+    /// (`rehydrateFromServerIfNeeded`) cannot run offline (provisioning fails before its seam fires), so
+    /// this is the launch-path counterpart that reads back what the last successful heal wrote through.
+    ///
+    /// SAME PRIVACY SHAPE as the online heal's cloud-only branch: published, never persisted to
+    /// `roster.json` (no biometric is written — a snapshot row has no captures to write). Recognition of
+    /// these people offline does NOT depend on this method — the camera already decrypts them from the
+    /// snapshot's `perClickCapture` roster ciphertext; this restores the id+name half (the published
+    /// roster row, the identify picker, and the `FaceIdentityHydration` name→id heal for id-less legacy
+    /// faces), which is what lens verdicts key consent on.
+    ///
+    /// FAIL-SOFT + NON-CLOBBERING: no snapshot / empty metadata → keep the local list; a TOMBSTONED id
+    /// is skipped (a deliberate delete stays deleted offline); ids already in the local roster are
+    /// untouched; and once the ONLINE heal has run for this account (`lastRehydratedAccountID`), this is
+    /// a no-op — the server truth already published.
+    func hydrateCloudPersonsFromSnapshot(accountID: UUID) {
+        guard lastRehydratedAccountID != accountID else { return }
+        guard let snapshot = snapshotStore.load(accountID: accountID), !snapshot.personNames.isEmpty else {
+            return
+        }
+        let local = rosterStore.all()
+        let localIDs = Set(local.map(\.id))
+        var cloudOnly: [EnrolledPerson] = []
+        var hydratedIDs: Set<UUID> = []
+        for (personID, name) in snapshot.personNames
+        where !localIDs.contains(personID) && !tombstone.contains(personID) {
+            cloudOnly.append(EnrolledPerson(id: personID, name: name, captures: []))
+            hydratedIDs.insert(personID)
+        }
+        guard !hydratedIDs.isEmpty else { return }
+        // Deterministic order (by name, then id) so the published list is stable across launches.
+        cloudOnly.sort { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+        people = local + cloudOnly
+        cloudOnlyIDs = hydratedIDs
+        serverSourcedIDs = hydratedIDs
     }
 
     /// The honest label for a server-sourced person whose name could not be resolved (server decrypt
@@ -386,8 +567,10 @@ extension ServerBackedNameSource: ServerNameSourcing {}
 /// with a spy (no live server / crypto / auth); `ApiClient` already implements `deletePerson`, so the
 /// conformance adds nothing.
 protocol PersonDeletionApi: Sendable {
-    /// Purge the person server-side (guardian-gated + idempotent server-side). Throws on transport failure
-    /// so the caller can retry; the tombstone keeps the heal blocked until a retry succeeds.
+    /// Purge the person server-side. Guardian-gated, and IDEMPOTENT — the RPC returns silently when the
+    /// person no longer exists, which is what lets `RosterAuthority.reconcilePendingPurges` re-run it for
+    /// any id whose outcome is unknown. Throws on transport failure; the tombstone keeps the heal blocked,
+    /// and keeps the purge owed, until a retry succeeds.
     func deletePerson(personID: UUID) async throws
 }
 
