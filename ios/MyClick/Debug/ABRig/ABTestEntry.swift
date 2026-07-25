@@ -27,7 +27,10 @@ enum ABTestEntry {
             log.fault("ABTestEntry post-provision: no accountID after provision — cannot build world")
             return
         }
-        if config.buildWorld {
+        // `run()` is the sole entry point for both the world build AND the `-ABRekey` admin action (it
+        // branches on `config.rekey` internally) — so a rekey-only launch (no `-ABBuildWorld`) must also
+        // reach it, or `-ABRekey` is a dead flag.
+        if config.buildWorld || config.rekey {
             await ABWorldBuilder().run(config, accountID: accountID)
         }
         if config.importFixture != nil {
