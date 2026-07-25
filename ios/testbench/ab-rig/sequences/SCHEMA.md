@@ -11,7 +11,8 @@
 7. [The recognition threshold is not a field](#the-recognition-threshold-is-not-a-field)
 8. [`check:"tree"` with no `assert`](#checktree-with-no-assert)
 9. [`check:"eye"` steps](#checkeye-steps)
-10. [Validating a sequence file](#validating-a-sequence-file)
+10. [The schema is closed — unknown keys fail](#the-schema-is-closed--unknown-keys-fail)
+11. [Validating a sequence file](#validating-a-sequence-file)
 
 ## Purpose
 
@@ -21,10 +22,13 @@ executes across the two simulator accounts (A and B), what each step is
 expected to produce, and how that expectation is checked — either
 programmatically (`check:"tree"`, optionally with a typed `assert`) or by a
 human/vision judgement (`check:"eye"`). The schema is intentionally small and
-closed: every field is one of the enums below, so a sequence file cannot grow
+closed: every field is one of the enums below, and every object (the
+top-level document, each step, each `assert`) accepts only its documented
+keys — nothing outside them is valid, so a sequence file cannot grow
 undocumented shapes over time. `scripts/ab-rig/validate-sequence.mjs`
-enforces this schema and is the single source of truth for what is legal —
-this document explains what the validator checks and why.
+enforces this schema, including the closed-key-set rule, and is the single
+source of truth for what is legal — this document explains what the
+validator checks and why.
 
 ## Top-level object
 
@@ -106,7 +110,11 @@ recognised or stranger is decided on-device against `Matcher.defaultThreshold`
 at run time — the sequence file only asserts the resulting subject/marker, it
 never encodes a similarity-score literal. This keeps the rig honest: it
 proves what the real matcher decided, not what the sequence author expected
-it to decide.
+it to decide. This is not just a convention: the validator's closed `assert`
+key sets (see [Assert shapes](#assert-shapes)) do not include a `threshold`
+key under any `kind`, so a sequence file that adds one — e.g.
+`{"kind":"marker","faceIndex":0,"subject":"lauren","threshold":0.4}` — fails
+validation with an unknown-key error rather than being silently accepted.
 
 ## `check:"tree"` with no `assert`
 
@@ -129,6 +137,32 @@ correctly) is always its own separate step with `check:"eye"` — it is never
 folded into a `check:"tree"` step's `assert`. This keeps the field set closed
 (an `assert` object always means a programmatic, typed gate) and keeps the
 one human-judgement call per step legible in the step table.
+
+The validator enforces this directly: a step with `check:"eye"` must not
+carry an `assert` object at all. A sequence author who attaches a typed
+`assert` to an eye step (mixing a human judgement with a machine-checkable
+gate on the same step) gets a `FAIL` naming the step, not a silently-ignored
+field.
+
+## The schema is closed — unknown keys fail
+
+Every object in a sequence file accepts only its documented keys, and the
+validator checks this, not just the values of the keys it recognises:
+
+- The **top-level document** accepts only `flow`, `description`,
+  `resetAccounts`, `steps`.
+- Each **step object** accepts only `n`, `actor`, `action`, `expect`,
+  `check`, `args`, `assert`.
+- Each **`assert` object** accepts only `kind` plus the fields documented
+  for that `kind` in [Assert shapes](#assert-shapes) — e.g. a `marker`
+  assert accepts only `kind`, `faceIndex`, `subject`; a `provenance` assert
+  accepts only `kind`, `kept`, `obscured`, `removed`, `comparator`.
+
+Any key outside these lists — a typo, a copy-pasted field from a different
+`assert.kind`, or a speculative addition like `threshold` — produces its own
+`FAIL <path>: ... unknown key(s): <name>` line naming the offending step and
+key. Nothing is silently dropped or ignored; an unrecognised key is always a
+validation failure, never a no-op.
 
 ## Validating a sequence file
 
