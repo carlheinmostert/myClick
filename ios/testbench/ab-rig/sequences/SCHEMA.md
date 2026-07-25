@@ -70,9 +70,13 @@ from a specific on-screen source:
 - **`provenance`** — `{ kept?, obscured?, removed?, comparator? }`. At least
   one of `kept`/`obscured`/`removed` must be present (integer counts).
   `comparator` is optional, one of `"eq"` (default meaning) or `"gte"`. Read
-  from the `lt-band-provenance-label` accessibility identifier, and only
-  meaningful **after** an `enableProvenance` step has mounted the provenance
-  summary.
+  from the `lt-band-provenance-label` accessibility identifier, which is
+  always present on the control band (strip and loupe alike) — no toggle
+  required to read it. The separate `lighttable.provenance.pill` on the
+  loupe **is** gated by the Provenance toggle (`enableProvenance` /
+  `session.showProvenance`); it is not what this assert kind reads, but
+  sequence files still run `enableProvenance` before `readProvenance` so the
+  pill is mounted for any `eye` sign-off that wants to look at it too.
 - **`marker`** — `{ faceIndex, subject }`. `faceIndex` is a required integer
   (0-based, matches the face index in the fixture's `ground-truth/<n>.json`).
   `subject` is a required non-empty string: either a person's `NAME` or the

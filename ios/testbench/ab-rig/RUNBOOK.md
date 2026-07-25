@@ -183,12 +183,16 @@ to read against at each relaunch. **`relay-handoff <A_udid> <B_udid>`** must run
 before B's **first** member launch (which reads that same file from its own container to
 join) — B's world build fails loud with nothing to join if the handoff hasn't landed yet.
 
-**Re-key: relaunch Sim A with BOTH `-ABBuildWorld` AND `-ABRekey`.** The rekey action is
-not a UI control the orchestrator taps — it is a dedicated admin build action.
-`runRekey()` lives inside `ABWorldBuilder.run(_:accountID:)`, and it only runs when
-`config.rekey` is true *and* the call site (`ABTestEntry.runPostProvision`) only invokes
-`ABWorldBuilder` at all when `config.buildWorld` is true — so `-ABRekey` on its own,
-without `-ABBuildWorld`, is a no-op. Launch A (admin) with both flags present:
+**Re-key: relaunch Sim A with `-ABRekey` (the sequences additionally pass
+`-ABBuildWorld` as belt-and-braces).** The rekey action is not a UI control the
+orchestrator taps — it is a dedicated admin build action. `runRekey()` lives inside
+`ABWorldBuilder.run(_:accountID:)`, and it only runs when `config.rekey` is true; the call
+site (`ABTestEntry.runPostProvision`) invokes `ABWorldBuilder` whenever `config.buildWorld`
+**or** `config.rekey` is true, so `-ABRekey` on its own, without `-ABBuildWorld`, now runs
+the builder and rotates the key — it is not a no-op. `rekey.json` still launches with both
+flags present, since a settled world is the precondition the rekey assumes and re-running
+`buildWorld` is a harmless, idempotent no-op once the world has already settled. Launch A
+(admin) with both flags present:
 `-ABTestAccount A -ABTestTokenHash <token> -ABBuildWorld -ABRekey -ABRole admin
 -ABClickName "AB Rig Click"`. `runRekey()` resolves the *already-existing* shared Click by
 its persisted stamp (it never creates one), finds the one active peer member, removes
