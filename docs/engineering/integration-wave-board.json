@@ -2893,7 +2893,8 @@
             {
               "id": "C-T4",
               "text": "In the full-screen view, swipe UP on the photo. Nothing happens - it is no longer destroyed. Swipe DOWN. Nothing happens. [C7]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2220"
             },
             {
               "id": "C-T5",
@@ -2935,7 +2936,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "db5b721e",
+      "tip": "4cf729f9",
       "deviceBuild": null
     }
   ],
