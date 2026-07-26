@@ -2680,10 +2680,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return .blocked(reason: "An import is already running. Let it finish or stop it first.")
         }
         // Still-fidelity recogniser built at the current threshold + small-face floor, exactly as the
-        // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`).
-        let recognizer = CaptureProcessor(
-            detector: TiledFaceDetector(minFaceRatioInTile: Self.currentMinFaceRatio()),
-            pipeline: DefaultRecognitionPipeline(threshold: Self.currentThreshold()))
+        // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`). Both
+        // knobs are resolved ONCE here so the recogniser and the DEBUG diagnostics below record the same
+        // operating point the import actually ran at.
+        let threshold = Self.currentThreshold()
+        let minFaceRatio = Self.currentMinFaceRatio()
+        let processor = CaptureProcessor(
+            detector: TiledFaceDetector(minFaceRatioInTile: minFaceRatio),
+            pipeline: DefaultRecognitionPipeline(threshold: threshold))
+        #if DEBUG
+        // A-B rig: append the per-face recognition detail (best candidate + best score, even for rejected
+        // strangers) to `Documents/ab-rig/diagnostics/recognition.log` so a DEVICE run can be read back
+        // with `xcrun devicectl device copy from`. Logs what the pipeline decided; never re-runs it.
+        let recognizer = processor.withABRecognitionDiagnostics(threshold: threshold,
+                                                                minFaceRatio: minFaceRatio)
+        #else
+        let recognizer = processor
+        #endif
         // Resume hint co-located with the pocket (ADR-0026): the importer stamps how far the batch got so a
         // forced suspend can tell an interrupted batch from no import. nil only if Application Support can't
         // resolve (never, in practice) — the importer then just runs without the hint.
