@@ -131,6 +131,31 @@ Preconditions — **HALT and ask** rather than papering over:
 Fail loud on any git error — do not continue to registration with a
 half-created worktree.
 
+### Generate the Xcode project immediately (iOS worktrees)
+
+A fresh worktree has **no `.xcodeproj`** — it is XcodeGen-generated and git-ignored.
+Until it exists, SourceKit has no build context, so the editor reports phantom
+errors for every file touched in that tree:
+
+```
+No such module 'UIKit'          ← UIKit is not missing
+Cannot find type 'FaceRecord'   ← same-module type, needs a project to resolve
+Cannot infer key path type      ← downstream of the above
+```
+
+These look exactly like real compile failures and have already been misread as
+such, costing a round trip chasing a build break that did not exist. The tell is
+a "missing" system framework: if `UIKit` or `XCTest` is reportedly absent, it is
+the project that is missing, not the module.
+
+So generate it as part of creating the worktree — seconds, once:
+
+```bash
+(cd <new-worktree-path>/ios && xcodegen generate)
+```
+
+Skip only for a worktree that will never hold iOS sources (a docs-only tree).
+
 ## 4. Move the session into the new worktree
 
 Use the **EnterWorktree** tool with the new worktree path so this chat's
