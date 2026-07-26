@@ -1697,19 +1697,24 @@ var body: some View {
                         .allowsHitTesting(false)
                 }
             }
-            // THE CONTROL BAND (feat/lt-overlay-band) — the static chrome band directly below the centred photo,
-            // carrying the Lens + Provenance tap-to-popup labels and the merged Status chip. ONE row for every
-            // media type: C5 took the plain-video play/pause + scrubber row off the strip (the loupe owns every
-            // transport), so the band no longer changes height with the centred frame. An OUTER overlay AFTER
-            // Streams/teleport so those bands cannot bury it, and NOT a plate descendant so the filmstrip's
+            // THE CONTROL BAND (feat/lt-overlay-band) — the static chrome band on the bottom edge of the centred
+            // photo, carrying the Lens + Provenance tap-to-popup labels and the merged Status chip. ONE row for
+            // every media type: C5 took the plain-video play/pause + scrubber row off the strip (the loupe owns
+            // every transport), so the band no longer changes height with the centred frame. An OUTER overlay
+            // AFTER Streams/teleport so those bands cannot bury it, and NOT a plate descendant so the filmstrip's
             // `.highPriorityGesture(drag)` cannot starve its tap targets (the reason the old in-aperture
-            // play/pause lived here too). Positioned over the strip the centred plate reserves at its aperture
-            // bottom — from the SAME `LightTableControlBandLayout` numbers the plate reserves with, so the
-            // reserved space and the band can never separate.
+            // play/pause lived here too).
+            //
+            // C3 — IT OVERLAYS THE PICTURE AND RESERVES NOTHING. The centred plate used to give the band a strip
+            // of its own aperture, which shrank every photo as it reached the centre and grew it back as it left
+            // (the pulse Carl filmed). Now `bandCentreOffsetY` seats the band's BOTTOM edge on the picture
+            // aperture's bottom edge — the bottom of the photo — and its soft scrim fades up over the picture
+            // from there. Inset by `plateGutter` so it stays inside the picture and never rides the plate's
+            // rebate / sprocket bands.
             .overlay(alignment: .center) {
                 // Hidden while a drag is live (paging / keep-cut) — the band is a fixed root overlay and must not
-                // slide out of sync with the moving plate. The plate keeps its RESERVED band space during the
-                // drag (it travels with the plate), so the band simply reappears on settle with no layout jump.
+                // slide out of sync with the moving plate. Nothing in the plate changes when it disappears (it
+                // reserves nothing), so it simply reappears on settle with no layout jump.
                 if centreBandVisible, !dragActive, let frame = current {
                     let bandH = LightTableControlBandLayout.bandHeight
                     let bandW = LightTableControlBandLayout.bandWidth(plateSize: plateSize, gutter: plateGutter)
@@ -2102,13 +2107,19 @@ var body: some View {
             // bottom edge. The reader is placed BEFORE the offset/scale transforms — it reports the resting
             // layout frame, which IS the on-screen rect because the plate is at rest during a teleport (the
             // flick released the drag and `springBackVertical` settled it). The picture area is the plate
-            // inset by the rebate (top/bottom) + gutter (left/right), matching where `plate` draws the photo.
+            // inset by the rebate (top/bottom) + gutter (left/right) — `pictureAperture`, which since C3 is
+            // exactly where `plate` draws the photo on the centred plate too (the band's reserve used to make
+            // the drawn picture `bandHeight` shorter than this rect, so the drain sat over a rect the photo did
+            // not fill).
             .background {
                 if isCurrent {
                     GeometryReader { g in
                         let f = g.frame(in: .named(Self.teleportSpace))
+                        let ap = LightTableControlBandLayout.pictureAperture(
+                            plateSize: f.size, gutter: plateGutter, rebate: plateRebate,
+                            isCentrePlate: true, bandVisible: centreBandVisible)
                         let picture = CGRect(x: f.minX + plateGutter, y: f.minY + plateRebate,
-                                             width: f.width - 2 * plateGutter, height: f.height - 2 * plateRebate)
+                                             width: ap.width, height: ap.height)
                         Color.clear.preference(key: TeleportGeometryKey.self,
                                                value: TeleportGeometry(stripPhotoRect: picture))
                     }
@@ -2172,12 +2183,18 @@ var body: some View {
                 // Un-project the plate-space tap to a FULL-RES image point (AH32). The picture area sits inset by
                 // the plate's gutter (left/right) and rebate (top/bottom), so shift the tap into picture space
                 // FIRST, then invert the SAME aspect-fill the `StripMarkerLayer` projects through — using the
-                // identical picture size (`plateSize` minus those insets), so the inverse matches the forward
-                // projection exactly and the mask lands under the finger. Image extent = the displayed render's
-                // pixel size (what the marker layer's `imagePixelSize` uses). Computed BEFORE the Blur-mode gate so
-                // a detected-face tap can open the identity menu in ANY mode (below).
-                let picture = CGSize(width: plateSize.width - 2 * plateGutter,
-                                     height: plateSize.height - 2 * plateRebate)
+                // identical picture size (`pictureAperture`), so the inverse matches the forward projection
+                // exactly and the mask lands under the finger. Image extent = the displayed render's pixel size
+                // (what the marker layer's `imagePixelSize` uses). Computed BEFORE the Blur-mode gate so a
+                // detected-face tap can open the identity menu in ANY mode (below).
+                //
+                // C3 — this basis and the DRAWN picture agree again. The centred plate used to reserve the
+                // band's height out of its aperture while this un-projection still assumed the full aperture, so
+                // every tap on the centred plate mapped through a picture ~34pt taller than the one on screen.
+                // The reserve is gone; both are `pictureAperture` and the projection maths is untouched.
+                let picture = LightTableControlBandLayout.pictureAperture(
+                    plateSize: plateSize, gutter: plateGutter, rebate: plateRebate,
+                    isCentrePlate: true, bandVisible: centreBandVisible)
                 let picturePoint = CGPoint(x: platePoint.x - plateGutter, y: platePoint.y - plateRebate)
                 let imageSize = CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
                 let imagePoint = StripFaceProjection.imagePoint(fromPicturePoint: picturePoint,
@@ -2513,22 +2530,14 @@ var body: some View {
         return publishModel.isMyPhotos(destination)
     }
 
-    // MARK: - Control band (feat/lt-overlay-band) — chrome relocated off the photo into a static band below it
+    // MARK: - Control band (feat/lt-overlay-band) — chrome gathered onto the photo's bottom edge, under a scrim
 
-    /// Whether the centred plate reserves band space AND the band overlay mounts. Inside the filmstrip `roomLit`
-    /// is always true (the reel only mounts when lit), so this is really "a centred photo, not inspecting, not
-    /// importing" — kept explicit so the plate content and the root overlay share ONE gate and cannot drift.
+    /// Whether the band overlay mounts over the centred photo. Inside the filmstrip `roomLit` is always true
+    /// (the reel only mounts when lit), so this is really "a centred photo, not inspecting, not importing".
+    /// C3: it no longer gates any plate GEOMETRY — the band reserves nothing, so the only thing this decides is
+    /// whether the overlay draws and whether the on-photo counter chip is suppressed in favour of the band's.
     private var centreBandVisible: Bool {
         current != nil && inspecting == nil && importProgress == nil && roomLit
-    }
-
-    /// The band's height — the height the centred plate reserves at its aperture bottom and the height the root
-    /// overlay draws. C5: the band is the base row for EVERY media type, so this no longer depends on the centred
-    /// frame at all. There is no strip transport to size for — the loupe owns every transport — and no
-    /// `localMotionPlaybackAllowed` gate to read: a stricter destination lens changed the band's HEIGHT only
-    /// because it suppressed a playback row, and there is none.
-    private var centreBandHeight: CGFloat {
-        LightTableControlBandLayout.bandHeight
     }
 
     /// The provenance summary for the band label, computed regardless of the toolbar toggle (the band's label is
@@ -2545,9 +2554,12 @@ var body: some View {
     /// starve the labels' taps — the same discipline as the in-aperture play/pause (build 1594).
     ///
     /// The loupe mounts this SAME view as its `bottomBandRack` (below), which is why it takes no surface
-    /// controller: there is exactly one band, and neither surface can duplicate the other's transport.
+    /// controller: there is exactly one band, and neither surface can duplicate the other's transport. The two
+    /// surfaces differ only by `contentInset` — the band's WIDTH must be the picture's width on both (C3: the
+    /// scrim's vertical edges have to land on the photo's edges, or they draw as visible seams over it), so the
+    /// loupe insets its TEXT by 22 rather than padding the whole band in by 22.
     @ViewBuilder
-    private func controlBand(for frame: LightTableFrame) -> some View {
+    private func controlBand(for frame: LightTableFrame, contentInset: CGFloat = 10) -> some View {
         let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
             (label: LensCornerLabel(activeLensName: model.activeLensName),
              context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
@@ -2558,7 +2570,8 @@ var body: some View {
             provenance: bandProvenance(for: frame),
             statusCounter: positionTop(frame),
             statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
-            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept))
+            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
+            contentInset: contentInset)
     }
 
     /// Load the centred plain video's obscured render into the film-strip aperture.
@@ -2790,8 +2803,9 @@ var body: some View {
                                  showMarkers: session.showMarkers)
                 )
             }()
-            // feat/lt-overlay-band: the on-photo provenance pill is RETIRED — provenance is now a tap-to-popup
-            // label in the control band below the photo (see `controlBand`). The picture stays a clean canvas.
+            // feat/lt-overlay-band: the floating on-photo provenance pill is RETIRED — provenance is now a
+            // tap-to-popup label in the control band on the photo's bottom edge (see `controlBand`), so the rest
+            // of the picture stays a clean canvas.
             let pictured: AnyView = picture
             // FILMSTRIP BRUSH (#676 / build 1570): mount PersonBrushOverlay on the CENTRE plate's picture
             // aperture when a DoF/removal brush is armed for THIS photo. The strip pan is already gated on
@@ -2830,21 +2844,14 @@ var body: some View {
                     pictured
                 }
             }
-            // feat/lt-overlay-band: RESERVE the control band's height at the aperture bottom of the CENTRE plate
-            // so the photo lifts to make room. For a landscape/letterboxed photo the reclaimed strip was black
-            // anyway; a portrait photo shrinks slightly. The band itself is a root overlay (see `controlBand`),
-            // positioned over exactly this reserved strip from the SAME `LightTableControlBandLayout` numbers.
-            // Neighbours are untouched.
-            if index == session.currentIndex, centreBandVisible {
-                VStack(spacing: 0) {
-                    centreCanvas
-                    Color.clear
-                        .frame(height: centreBandHeight)
-                        .allowsHitTesting(false)
-                }
-            } else {
-                centreCanvas
-            }
+            // C3 — NO BAND RESERVE. Every plate fills its whole picture aperture, centred or not, band up or
+            // band down. This used to be a `VStack { centreCanvas; Color.clear.frame(height: bandHeight) }` on
+            // the CENTRE plate only, so a photo shrank by the band's height on becoming centred and grew back on
+            // leaving — the pulse Carl filmed while scrolling the strip. The band is a pure root overlay now
+            // (see `controlBand` / `LightTableControlBandLayout.bandCentreOffsetY`) and takes nothing from the
+            // picture. It also makes the drawn picture equal `pictureAperture` again, which is the basis the
+            // tap un-projection and the teleport photo rect were already assuming.
+            centreCanvas
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -3213,15 +3220,19 @@ var body: some View {
                                 // §13 / INV-5 (build 896). The loupe NEVER shows the STREAMS / publish rack, at
                                 // ANY zoom: opening the loupe IS the level-1 zoom, an EDITING posture, not a place
                                 // you publish from — publishing stays the strip's flick only. But the loupe DOES
-                                // now carry the SAME bottom control band the strip mounts under its centred plate
-                                // (Lens · Provenance · `index / total`), so the two review surfaces read
+                                // now carry the SAME control band the strip draws on its centred picture's
+                                // bottom edge (Lens · Provenance · `index / total`), so the two review surfaces read
                                 // identically and the loupe's counter is no longer stranded top-right. There is
                                 // no playback argument to pass any more: since C5 the band NEVER carries a
-                                // transport on either surface, and the loupe's own transport rows sit above it
-                                // (`LoupeChromeStack`). The slot self-gates to fit; the inset makes it read as a
-                                // contained bottom bar.
-                                bottomBandRack: { AnyView(controlBand(for: $0)
-                                    .padding(.horizontal, 22)) })
+                                // transport on either surface, and the loupe's own transport row sits BELOW it
+                                // in the reserved strip under the picture (`LoupeChromeStack`). The slot
+                                // self-gates to fit.
+                                //
+                                // C3 — the 22pt inset is passed INTO the band rather than padded around it. The
+                                // band's scrim has to span the full seated width so its vertical edges fall
+                                // outside the photo; a `.padding(.horizontal, 22)` here would have drawn two
+                                // hard gradient edges 22pt inside the picture.
+                                bottomBandRack: { AnyView(controlBand(for: $0, contentInset: 22)) })
     }
 
     /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).
@@ -5131,9 +5142,10 @@ private struct LensedCentrePicture: View {
                 LensPendingVeil()
             }
         }
-        // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo — the Lens control
-        // is now a tap-to-popup label in the control band below the photo (see `controlBand`), built from the
-        // same `model.activeLensName` + `frame.contributingClickIDs`. The picture stays a clean canvas.
+        // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo's corner — the Lens
+        // control is now a tap-to-popup label in the control band on the photo's bottom edge (see `controlBand`),
+        // built from the same `model.activeLensName` + `frame.contributingClickIDs`. The rest of the picture
+        // stays a clean canvas.
         .task(id: key) { await drive(key) }
         // Treat the CURRENT lens render (id = its image identity) off the main actor. Cancellation on the
         // next change means a superseded treatment is never applied; the identity key means it could not be

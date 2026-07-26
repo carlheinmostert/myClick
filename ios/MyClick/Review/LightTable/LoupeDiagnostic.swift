@@ -50,10 +50,11 @@ enum LoupeDiagnostic {
         let rect: [String: Double]
     }
 
-    /// Bottom chrome stack numbers that diagnose AN-T4 (hoodie cut by transport / reserve drift).
+    /// Bottom chrome numbers that diagnose AN-T4 (hoodie cut by transport / reserve drift) and C3 (the photo
+    /// resizing under the band). `stackHeight` is gone: since C3 the reserve is a constant and the only number
+    /// worth recording is `chromeBottomReserve`, which a second derived field could only ever disagree with.
     struct ChromeDump: Codable, Equatable {
         let chromeBottomReserve: Double
-        let stackHeight: Double
         let photoBottomY: Double
         let pictureOverlap: Double
         let transportBottomY: Double?
@@ -174,7 +175,8 @@ enum LoupeDiagnostic {
          "leading": Double(insets.leading), "trailing": Double(insets.trailing)]
     }
 
-    /// Pure chrome dump builder — unit-tested without a device. `placement` nil means neither row is showing.
+    /// Pure chrome dump builder — unit-tested without a device. `placement` stays optional so a caller that has
+    /// not laid out yet can still write a dump; production always has one (C3 placed both rows unconditionally).
     static func chromeDump(chromeBottomReserve: CGFloat,
                            photoBottomY: CGFloat,
                            placement: LoupeChromeStack.Placement?,
@@ -183,7 +185,6 @@ enum LoupeDiagnostic {
                            measuredTransportHeight: CGFloat?,
                            region: CGRect,
                            interfaceOrientation: UIInterfaceOrientation) -> ChromeDump {
-        let stackHeight = LoupeChromeStack.stackHeight(hasTransport: hasTransport, hasBand: hasBand)
         let regionOrientation: String
         if region.width > region.height + 0.5 {
             regionOrientation = "landscape"
@@ -194,7 +195,6 @@ enum LoupeDiagnostic {
         }
         return ChromeDump(
             chromeBottomReserve: Double(chromeBottomReserve),
-            stackHeight: Double(stackHeight),
             photoBottomY: Double(photoBottomY),
             pictureOverlap: Double(placement?.pictureOverlap ?? 0),
             transportBottomY: placement.map { Double($0.transportBottomY) },

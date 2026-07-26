@@ -14,9 +14,8 @@ final class LoupeDiagnosticTests: XCTestCase {
     func test_chromeDump_recordsReservePlacementAndMeasuredHeight() {
         let region = CGRect(x: 0, y: 59, width: 402, height: 781)
         let photoBottomY: CGFloat = 650
-        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
-                                                   hasTransport: true, hasBand: true)
-        let reserve = LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true)
+        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region)
+        let reserve = LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true)
         let dump = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: reserve,
             photoBottomY: photoBottomY,
@@ -28,11 +27,10 @@ final class LoupeDiagnosticTests: XCTestCase {
             interfaceOrientation: .portrait
         )
         XCTAssertEqual(dump.chromeBottomReserve, Double(reserve), accuracy: 0.0001)
-        XCTAssertEqual(dump.stackHeight, Double(reserve), accuracy: 0.0001)
         XCTAssertEqual(dump.photoBottomY, Double(photoBottomY), accuracy: 0.0001)
-        XCTAssertEqual(dump.pictureOverlap, Double(placement?.pictureOverlap ?? -1), accuracy: 0.0001)
-        XCTAssertEqual(dump.transportBottomY ?? -1, Double(placement!.transportBottomY), accuracy: 0.0001)
-        XCTAssertEqual(dump.bandBottomY ?? -1, Double(placement!.bandBottomY), accuracy: 0.0001)
+        XCTAssertEqual(dump.pictureOverlap, Double(placement.pictureOverlap), accuracy: 0.0001)
+        XCTAssertEqual(dump.transportBottomY ?? -1, Double(placement.transportBottomY), accuracy: 0.0001)
+        XCTAssertEqual(dump.bandBottomY ?? -1, Double(placement.bandBottomY), accuracy: 0.0001)
         XCTAssertEqual(dump.reservedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
         XCTAssertEqual(dump.measuredTransportHeight ?? -1, 65.333, accuracy: 0.0001)
         XCTAssertEqual(dump.regionOrientation, "portrait")
@@ -65,10 +63,9 @@ final class LoupeDiagnosticTests: XCTestCase {
     func test_chromeDump_allowsNilMeasuredTransportHeight_forLiveWrite() {
         let region = CGRect(x: 0, y: 59, width: 402, height: 781)
         let dump = LoupeDiagnostic.chromeDump(
-            chromeBottomReserve: LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true),
+            chromeBottomReserve: LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true),
             photoBottomY: 650,
-            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region,
-                                                  hasTransport: true, hasBand: true),
+            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region),
             hasTransport: true,
             hasBand: true,
             measuredTransportHeight: nil,
@@ -141,10 +138,9 @@ final class LoupeDiagnosticTests: XCTestCase {
     func test_snapshot_roundTripsChromeAndFacesThroughJSON() throws {
         let region = CGRect(x: 0, y: 59, width: 402, height: 781)
         let chrome = LoupeDiagnostic.chromeDump(
-            chromeBottomReserve: 107,
+            chromeBottomReserve: LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true),
             photoBottomY: 650,
-            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region,
-                                                  hasTransport: true, hasBand: true),
+            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region),
             hasTransport: true,
             hasBand: true,
             measuredTransportHeight: 65,

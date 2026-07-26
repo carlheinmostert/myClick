@@ -57,11 +57,13 @@ struct LoupeChromeReproHarness: View {
                             safeArea: threaded,
                             onClose: {},
                             // THE LENS/PROVENANCE BAND. The rig used to leave this at its EmptyView default, so
-                            // the loupe's LOWER bottom-chrome row never rendered here and the rig could not show
-                            // the two rows' ORDER — the very thing it is named for. Mount the REAL
-                            // `LightTableControlBand` with the same 22pt inset the production host uses, so the
-                            // rig's band has production height and shape. Since C5 the band takes no playback
-                            // argument at all — it is one row on every surface for every media type.
+                            // the loupe's other bottom-chrome row never rendered here and the rig could not show
+                            // where the two rows land relative to the picture — the very thing it is named for.
+                            // Mount the REAL `LightTableControlBand` with the same 22pt content inset the
+                            // production host uses, so the rig's band has production height, width and scrim.
+                            // Since C5 the band takes no playback argument at all — it is one row on every
+                            // surface for every media type; since C3 it overlays the picture rather than sitting
+                            // under it, which is what this rig now photographs.
                             bottomBandRack: { f in
                                 AnyView(LightTableControlBand(
                                     lens: (label: LensCornerLabel(activeLensName: nil),
@@ -71,8 +73,8 @@ struct LoupeChromeReproHarness: View {
                                     statusCounter: "1 / 1",
                                     statusMode: CaptureMode.forLightTableMedia(isVideo: f.isVideo,
                                                                                isLivePhoto: f.isLivePhoto),
-                                    statusDot: LightTableStatusDot.resolve(isKept: f.isKept))
-                                    .padding(.horizontal, 22))
+                                    statusDot: LightTableStatusDot.resolve(isKept: f.isKept),
+                                    contentInset: 22))
                             }
                         )
                         // MEASUREMENT HUD — the threaded inset the loupe actually receives, stated in points so a
@@ -119,9 +121,10 @@ private final class ChromeReproModel: ObservableObject {
             // aperture, so the picture's bottom edge sits well above the safe floor: the case where the bottom
             // chrome stack has room to sit BELOW the picture, and the case whose mis-anchoring put the
             // Lens/Provenance band 148pt ABOVE the transport it should sit under.
-            // `-LoupeChromeTall` seeds the 9:16 shape a portrait VIDEO has: it nearly fills the region, leaving
-            // less room under the picture than the chrome stack needs, which is the case that exercises the
-            // stack's CLAMP (chrome rides up OVER the picture rather than off the glass).
+            // `-LoupeChromeTall` seeds the 9:16 shape a portrait VIDEO has: it nearly fills the region, so it is
+            // the shape with the least slack under the picture. Since C3 the aperture reserves the transport
+            // strip unconditionally, so even this shape leaves the capsule its own room and the placement's
+            // clamp stays a fail-safe — this seed is what photographs that.
             let original: CGImage
             if args.contains("-LoupeChromeLandscape") {
                 original = DeviceShapedImage.landscape()
