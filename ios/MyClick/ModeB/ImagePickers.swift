@@ -255,14 +255,6 @@ struct FilesImportPicker: UIViewControllerRepresentable {
             // stranded one), deleted by `decode` the moment its bytes are read, and any remainder is
             // deleted by `cleanup` when the importer exits on ANY path. A failed move keeps the DELIVERED
             // URL tracked in the batch — still deleted after use; never an untracked cleartext copy.
-            //
-            // TEMPORARY AN8 probe (#942 follow-up): record the DIRECTORY the OS staged these copies in —
-            // BEFORE `claim` moves them out — so the AN8 launch sweep can be narrowed from its safe
-            // superset to the one real landing dir. Directory + extension + count ONLY; never a filename or
-            // contents. DEBUG-only. Remove this call and `FilesImportLandingProbe` once the dir is pinned.
-            #if DEBUG
-            FilesImportLandingProbe.record(urls)
-            #endif
             let tracked = urls.map { ModeBImportTemp.claim($0, in: directory) }
             // Read + decode each lazily — one image's bytes in memory at a time — then delete the copy
             // immediately: eager delete by the holder is the PRIMARY mechanism, the sweep only a backstop.
