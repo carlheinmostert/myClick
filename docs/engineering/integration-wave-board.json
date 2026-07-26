@@ -2803,6 +2803,11 @@
               "id": "A-T5",
               "text": "Mic ON with music playing in another app: the music STOPS when you start recording, and your clip has the room, not the music. [A1]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T6",
+              "text": "Mic ON, record a Video: there is no beep at the start of the clip. The elapsed timer and haptic still tell you it started. [A1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2844,7 +2849,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e41e0395",
+      "tip": "d33af366",
       "deviceBuild": null
     }
   ],
