@@ -2901,6 +2901,11 @@
               "id": "C-T6",
               "text": "Confirm you can still LEAVE the full-screen view: double-tap the photo returns you to the strip. [C7]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T7",
+              "text": "In the full-screen view on a Live Photo, press and hold to play; on a video, drag the scrubber; with a brush armed, paint on the photo. Each still works, and a slow vertical drag does not steal any of them. [C7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2927,7 +2932,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5ff9f66d",
+      "tip": "d612b9d8",
       "deviceBuild": null
     }
   ],
