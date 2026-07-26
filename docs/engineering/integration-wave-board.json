@@ -10,7 +10,7 @@
       "integrationBranch": "integ/light-table-wave-july",
       "tip": "fd239f19",
       "stagingBase": "3644fc43",
-      "waveStatus": "On device test",
+      "waveStatus": "Shipped (build 2217)",
       "deviceBuild": {
         "number": "2116",
         "integTip": "4ccff65e",
@@ -2762,10 +2762,14 @@
       ]
     },
     {
-      "id": "staging",
-      "kind": "lane",
-      "integrationBranch": "staging",
-      "waveStatus": "Standing lane",
+      "id": "post-2217-wave",
+      "integrationBranch": "integ/post-2217-wave",
+      "tip": "a6835a63",
+      "stagingBase": "a6835a63",
+      "waveStatus": "In progress",
+      "deviceBuild": null,
+      "tier2PR": null,
+      "backlog": [],
       "rows": [
         {
           "label": "A",
@@ -2782,7 +2786,14 @@
           "notes": "",
           "onDeviceBuild": "Not merged"
         }
-      ],
+      ]
+    },
+    {
+      "id": "staging",
+      "kind": "lane",
+      "integrationBranch": "staging",
+      "waveStatus": "Standing lane",
+      "rows": [],
       "tip": "a6835a63",
       "deviceBuild": null
     },
@@ -2792,7 +2803,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8509beda",
+      "tip": "6c87eb6e",
       "deviceBuild": null
     }
   ],
