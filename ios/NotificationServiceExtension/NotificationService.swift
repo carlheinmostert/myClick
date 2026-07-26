@@ -80,11 +80,22 @@ final class NotificationService: UNNotificationServiceExtension {
 
         let clickName = Self.decryptClickName(entry.clickNameCiphertextB64, groupKey: groupKey)
 
-        guard let jpeg = await Self.downloadAndOpen(signedURL: poke.signedURL,
-                                                    wrappedBlobKeyB64: poke.wrappedBlobKeyB64,
-                                                    groupKey: groupKey) else {
-            Self.log.notice("enrich: download/open failed — delivering text-only enriched")
+        let jpeg: Data
+        switch await Self.downloadAndOpen(signedURL: poke.signedURL,
+                                          wrappedBlobKeyB64: poke.wrappedBlobKeyB64,
+                                          groupKey: groupKey) {
+        case .success(let data):
+            jpeg = data
+        case .failure(let error):
+            // Text-only fallback: the keys resolved (so we have the Click name) but the image
+            // step did not. Mark the banner the same way deliverGeneric does, or this is the one
+            // failure that delivers silently and leaves nobody able to say why the image is missing.
+            let reason = error.diagnosticSummary
+            Self.log.notice("enrich: download/open failed (\(reason, privacy: .public)) — delivering text-only enriched")
             setText(content, count: poke.count, clickName: clickName)
+            #if DEBUG || MYCLICK_STAGING
+            content.body = "\(content.body) [\(reason)]"
+            #endif
             finish(content)
             return
         }
@@ -115,7 +126,12 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private func deliverGeneric(_ content: UNMutableNotificationContent, count: Int, debugReason: String? = nil) {
         setText(content, count: count, clickName: nil)
-        #if DEBUG
+        // MYCLICK_STAGING as well as DEBUG: the dev TestFlight build is release-optimised and does
+        // NOT define DEBUG (ios/project.yml, NotificationServiceExtension > ReleaseDev), so under a
+        // bare #if DEBUG every reason string below was compiled out of the exact builds the test
+        // team runs — and os_log from an NSE is not readable there either. Production Release
+        // defines neither symbol, so the shipped banner is unchanged.
+        #if DEBUG || MYCLICK_STAGING
         if let debugReason {
             content.body = "\(content.body) [\(debugReason)]"
         }
@@ -139,24 +155,49 @@ final class NotificationService: UNNotificationServiceExtension {
         return name
     }
 
+    /// Why the image step failed. Carried back so the text-only fallback can name the branch on
+    /// the banner itself (see enrichAndDeliver) — the NSE's os_log is unreadable on a TestFlight
+    /// build, so a reason that only reaches the log reaches nobody.
+    private enum ImageFetchFailure: Error {
+        case malformedPayload
+        case http(Int)
+        case network(Int)
+        case decryptFailed
+
+        /// Compact, non-sensitive summary safe to render on a lock-screen banner.
+        /// Deliberately omits the signed URL (a bearer capability), the wrapped key, and the
+        /// underlying NSError description, which carries the failing URL for URLSession errors.
+        var diagnosticSummary: String {
+            switch self {
+            case .malformedPayload: return "malformed poke payload"
+            case .http(let status): return "HTTP \(status)"
+            case .network(let code): return "network \(code)"
+            case .decryptFailed: return "decrypt failed"
+            }
+        }
+    }
+
     private static func downloadAndOpen(signedURL: String, wrappedBlobKeyB64: String,
-                                        groupKey: SymmetricKey) async -> Data? {
+                                        groupKey: SymmetricKey) async -> Result<Data, ImageFetchFailure> {
         guard let url = URL(string: signedURL),
               let wrapped = Data(base64Encoded: wrappedBlobKeyB64, options: .ignoreUnknownCharacters) else {
             log.notice("downloadAndOpen: invalid signed URL or wrapped_blob_key")
-            return nil
+            return .failure(.malformedPayload)
         }
         do {
             let (ciphertext, response) = try await URLSession.shared.data(from: url)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 log.notice("downloadAndOpen: signed URL returned HTTP \(http.statusCode, privacy: .public)")
-                return nil
+                return .failure(.http(http.statusCode))
             }
             let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
-            return try BlobCrypto.open(ciphertext, with: contentKey)
+            return .success(try BlobCrypto.open(ciphertext, with: contentKey))
+        } catch let urlError as URLError {
+            log.notice("downloadAndOpen: transport failed — URLError \(urlError.code.rawValue, privacy: .public)")
+            return .failure(.network(urlError.code.rawValue))
         } catch {
             log.notice("downloadAndOpen: decrypt failed — \(String(describing: error), privacy: .public)")
-            return nil
+            return .failure(.decryptFailed)
         }
     }
 
