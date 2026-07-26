@@ -2381,6 +2381,11 @@
               "text": "Update phone A in TestFlight to the new dev build and open it — it launches and reads version 0.2 with the build number shown on the viewfinder.",
               "status": "Pass",
               "notes": "build 2217"
+            },
+            {
+              "id": "AN-T12",
+              "text": "Open the app once on phone A, then publish a photo from phone B to a shared Click — within about a minute A receives a notification. [CFG8 + APNs key]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2746,7 +2751,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9f11e088",
+      "tip": "dec4cf5f",
       "deviceBuild": null
     }
   ],
