@@ -2492,7 +2492,7 @@
               "branch": "fix/viewfinder-lt-stop-race",
               "role": "spawn",
               "mergeTarget": "integ/light-table-wave-july",
-              "status": "open",
+              "status": "merged",
               "stackId": "AN-T1"
             },
             {
@@ -2889,7 +2889,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bd471a48",
+      "tip": "c3196aba",
       "deviceBuild": null
     }
   ],
