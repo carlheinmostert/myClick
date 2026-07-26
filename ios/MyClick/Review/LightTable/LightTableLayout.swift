@@ -564,6 +564,7 @@ enum LoupeFrame {
 ///   - the Lens/Provenance BAND is a pure OVERLAY on the picture. Its bottom edge seats on the picture's bottom
 ///     edge and its soft scrim fades up over the photo — exactly what the filmstrip band does. Nothing is
 ///     reserved for it, so mounting it, hiding it at zoom, or paging between photos cannot resize anything.
+///     ITS WIDTH IS THE PICTURE'S TOO, not the screen's — see `Placement.bandWidth`.
 ///   - the play/scrub TRANSPORT still RESERVES its height BELOW the picture, and the reserve is now
 ///     UNCONDITIONAL: the aperture gives up `transportHeight` whether or not a transport is mounted. AN-T4 /
 ///     OCD46 is why the transport is not an overlay too — Carl's device report was the play/scrub capsule
@@ -674,7 +675,8 @@ enum LoupeChromeStack {
         max(0, transportHeight)
     }
 
-    /// Where each bottom-chrome row's BOTTOM edge sits, in true-glass screen space.
+    /// Where each bottom-chrome row sits, in true-glass screen space: both rows' BOTTOM edge, and the band's
+    /// horizontal extent (the transport's is the screen — it is padded chrome, not a thing laid on the photo).
     struct Placement: Equatable {
         /// Bottom edge of the play/scrub transport row, inside the reserved strip below the picture. Only
         /// meaningful when a transport is actually mounted; it is computed unconditionally because the strip is
@@ -684,38 +686,62 @@ enum LoupeChromeStack {
         /// ON the photo above this line (C3); nothing is reserved for them, which is why this is the same
         /// number as the transport row's TOP.
         let bandBottomY: CGFloat
+        /// LEFT edge of the Lens/Provenance band: the fitted picture's own left edge, not the screen's.
+        let bandMinX: CGFloat
+        /// WIDTH of the Lens/Provenance band: the FITTED PICTURE's width.
+        ///
+        /// THE DEFECT THIS FIXES (shipped with C3, caught 2026-07-26). The band's scrim is only invisible if its
+        /// vertical edges land ON the photo's edges; C3 stated that as a contract ("the band's width is the
+        /// picture's width on both surfaces") but the loupe's seat used `screen.width` regardless, and the loupe
+        /// aspect-FITS the picture. On every height-limited fit the scrim therefore painted black onto the
+        /// `FrostedViewfinderBackdrop` either side of the photo — which is documented as never opaque black.
+        /// Measured: portrait 402pt glass with a 9:16 photo, band 402 vs picture 398.25 (~2pt each side); a
+        /// LANDSCAPE 874x402 glass with a 16:9 photo, band 874 vs picture 547.6 — ~163pt of black scrim EACH
+        /// SIDE, and ~350pt each side for a portrait photo held landscape.
+        let bandWidth: CGFloat
         /// How far the TRANSPORT row rides UP over the picture because the clamp ran out of room below it. Zero
         /// in the steady state, since the aperture reserves the row's height (the AN-T4 promise: the play/scrub
-        /// capsule never cuts across a subject). Non-zero only as a fail-safe if a caller feeds a
-        /// `photoBottomY` that leaves no room. The BAND's overlap of the picture is by design and is NOT
-        /// counted here — that is `bandHeight`, always.
+        /// capsule never cuts across a subject). Non-zero only as a fail-safe if a caller feeds a picture rect
+        /// that leaves no room. The BAND's overlap of the picture is by design and is NOT counted here — that
+        /// is `bandHeight`, always.
         let pictureOverlap: CGFloat
     }
 
-    /// Place the bottom chrome against the picture's bottom edge, clamped inside the film region.
+    /// Place the bottom chrome against the picture, clamped inside the film region.
     ///
     /// - Parameters:
-    ///   - photoBottomY: the picture's aspect-fit BOTTOM edge in true-glass screen space.
+    ///   - pictureRect: the photo's aspect-FIT rect in true-glass screen space — the same rect the marker layer
+    ///     and the pan clamp read. Its `maxY` seats both rows; its `minX` / `width` seat the band. Taking the
+    ///     whole rect (rather than just a bottom Y) is the fix for the screen-wide scrim: there is no longer a
+    ///     width for a caller to get wrong, and no second copy of the `aspectFitRect` maths to drift.
     ///   - region: the loupe's film-frame region (`LoupeFrame.region`) — its `maxY` is the clamp floor and its
     ///     `minY` the ceiling, so the chrome always stays inside the safe insets.
     ///   - transportHeight: the SEAT height for the transport row — `effectiveTransportHeight`, which may exceed
     ///     the reserved floor under large Dynamic Type. The row then extends further DOWN, not up.
     ///
+    /// FAIL-SAFE: a degenerate `pictureRect` (mid-render, when `displayedImageSize` is still zero) falls back to
+    /// the REGION — bottom on the region floor, which is already inside the safe inset, and full region width.
+    /// That fallback lives here rather than at the call site so the loupe and the diagnostic dump cannot
+    /// disagree about it.
+    ///
     /// There is no `hasTransport` / `hasBand` here any more, and no optional return. Both rows are placed from
     /// one line — the picture's bottom edge — so there is nothing to decide: a caller that is not mounting a row
     /// simply does not read its Y.
-    static func placement(photoBottomY: CGFloat,
+    static func placement(pictureRect: CGRect,
                           region: CGRect,
                           transportHeight: CGFloat = LoupeChromeStack.transportHeight) -> Placement {
+        let picture = (pictureRect.width > 0 && pictureRect.height > 0) ? pictureRect : region
         let seat = max(0, transportHeight)
         // Prefer the picture's bottom edge (the transport BELOW it, the band overlaying ABOVE it), then clamp so
         // the transport's bottom never passes the region floor, then keep the line inside the region ceiling.
         // `max` last so a seat taller than the whole region degrades to "pinned at the top" rather than escaping
         // upward off the glass.
-        let line = max(region.minY, min(photoBottomY, region.maxY - seat))
+        let line = max(region.minY, min(picture.maxY, region.maxY - seat))
         return Placement(transportBottomY: line + seat,
                          bandBottomY: line,
-                         pictureOverlap: max(0, photoBottomY - line))
+                         bandMinX: picture.minX,
+                         bandWidth: picture.width,
+                         pictureOverlap: max(0, picture.maxY - line))
     }
 }
 

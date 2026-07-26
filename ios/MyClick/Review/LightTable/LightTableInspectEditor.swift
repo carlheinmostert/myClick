@@ -328,6 +328,14 @@ struct LightTableInspectEditor: View {
     /// the picture (AN-T4 A). C3: it moves the SEAT only — the aperture reserve stays constant, because a
     /// reserve that widens when the measurement lands resizes the photo as the clip finishes loading.
     @State private var measuredTransportHeight: CGFloat?
+    /// The Lens/Provenance band's TAP TARGETS in true-glass loupe space (`LightTableBandTargetsKey`), so
+    /// `handleCatcherTap` can swallow a tap that belongs to the band. Empty while the band is hidden (at zoom),
+    /// which is also when `LightTableBandHitGate.swallowsTap` is told not to swallow at all.
+    ///
+    /// WHY THIS IS NEEDED AT ALL — see `LightTableBandHitGate`. `LoupeTapCatcher` is a WINDOW-level recogniser
+    /// that never hit-tests, so putting a bigger `contentShape` on the band's labels (which is the whole fix on
+    /// the filmstrip) does not stop the loupe placing a mask underneath: both fired on the same touch.
+    @State private var bandTapTargets: [CGRect] = []
     /// THE PARKED SCRUB FRAME — what keeps "it stays on the frame I scrubbed to" true.
     ///
     /// `liveScrubActive` used to drop the instant the finger lifted (`isPlaying || isScrubbing` both false), so
@@ -749,8 +757,16 @@ struct LightTableInspectEditor: View {
                 }
 
                 // THE LENS / PROVENANCE BAND — the same band the filmstrip draws, in the same place: seated by
-                // its BOTTOM edge ON the picture's bottom edge, its soft scrim fading up over the photo. Shown
-                // only at fit, because at zoom it would cover pixels the user went in to inspect.
+                // its BOTTOM edge ON the picture's bottom edge AND at the picture's own left edge and width, its
+                // soft scrim fading up over the photo. Shown only at fit, because at zoom it would cover pixels
+                // the user went in to inspect.
+                //
+                // PICTURE-WIDE, NOT SCREEN-WIDE. C3 shipped this seated at `screen.width`, which is only the
+                // same thing when the fit happens to be width-limited. Aspect-fit a 16:9 photo into a landscape
+                // 874x402 glass and the picture is ~547.6pt wide inside an 874pt band — ~163pt of the scrim's
+                // black painted onto the `FrostedViewfinderBackdrop` on each side, which is documented right
+                // here in this file as never opaque black. `bandMinX` / `bandWidth` come off the SAME fitted
+                // rect the marker layer and the pan clamp read, so there is nothing to keep in sync.
                 //
                 // AF4 anchored this band to the PHOTO'S aspect-fit BOTTOM EDGE rather than the screen safe-area
                 // bottom — right instinct (on a letterboxed frame the picture ends well above the home indicator,
@@ -765,8 +781,19 @@ struct LightTableInspectEditor: View {
                 // first-pass and verified on device.
                 if showsBottomBand {
                     let stack = chromeStackPlacement(region: region)
+                    // The seat is NAMED so the band's Lens / Provenance / Status targets report their rects in
+                    // the SAME space `LoupeTapCatcher` reports its tap point in (both are screen-sized boxes
+                    // centred on the phantom geo), and `handleCatcherTap` can swallow a tap that belongs to the
+                    // band. Without that the window-level recogniser places a mask on the photo even when the
+                    // label's own SwiftUI gesture also fired — device-proven.
                     seatChromeRow(bottomBandRack(frame),
-                                  bottomY: stack.bandBottomY, screen: screen, geo: geo)
+                                  bottomY: stack.bandBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo,
+                                  coordinateSpaceName: LightTableBandHitGate.targetSpace)
+                        .onPreferenceChange(LightTableBandTargetsKey.self) { rects in
+                            if bandTapTargets != rects { bandTapTargets = rects }
+                        }
                         .transition(.opacity)
                 }
 
@@ -2071,6 +2098,15 @@ struct LightTableInspectEditor: View {
             LoupeTapDiag.log("video-play-pause swallow single-tap loc=\(LoupeTapDiag.p(local))")
             return
         }
+        // THE LENS / PROVENANCE BAND, same convention. Its labels sit ON the photo since C3, so a tap that opens
+        // the Lens popover must not ALSO place a manual mask under it — which is exactly what happened on device
+        // once the labels got real targets, because this recogniser is a window-level observer that no SwiftUI
+        // shape can outrank. ONLY the three drawn elements' reported rects swallow; the band's empty middle is
+        // not in `bandTapTargets`, so a face in the bottom 34pt of the picture is still tappable through it.
+        if LightTableBandHitGate.swallowsTap(local, targets: bandTapTargets, bandVisible: showsBottomBand) {
+            LoupeTapDiag.log("control-band swallow single-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
         // BUG B (K16 unification) — CONTROL TAPS FIRST, and they NEVER fall through to place/select. The catcher
         // is the SOLE tap authority: a tap on the DELETE button (reported rect grown to a >=44pt target plus the
         // handle slop) deletes; a tap on the move/resize handles is a deliberate no-op (they are drag
@@ -2100,6 +2136,12 @@ struct LightTableInspectEditor: View {
                local,
                controlCenter: EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)) {
             LoupeTapDiag.log("video-play-pause swallow double-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
+        // And the band swallows the DOUBLE tap too: at fit a double-tap DISMISSES the loupe, so two quick taps
+        // on the Lens label would otherwise open the popover and walk out from under it.
+        if LightTableBandHitGate.swallowsTap(local, targets: bandTapTargets, bandVisible: showsBottomBand) {
+            LoupeTapDiag.log("control-band swallow double-tap loc=\(LoupeTapDiag.p(local))")
             return
         }
         let aperture = apertureSize(in: region.size)
@@ -2575,19 +2617,36 @@ struct LightTableInspectEditor: View {
             || (frame.isLivePhoto && !frame.isRendering)
     }
 
-    /// Where this frame's bottom chrome sits — the ONE anchor shared by the transport and the band: the
-    /// picture's bottom edge, with the transport reserved BELOW it and the band overlaying ABOVE it.
+    /// THE FITTED PICTURE, in true-glass screen space — the ONE rect every bottom-chrome seat reads.
     ///
-    /// That edge comes from the SAME aspect-fit geometry the marker layer and the pan clamp read (`aspectFitRect`
-    /// inside the rebate/gutter-free aperture), so the chrome tracks the real picture bottom at ANY aspect with
-    /// no hard-coded offset. FAIL-SAFE: a degenerate image size (mid-render) falls back to the region bottom,
-    /// which is already inside the safe inset, so the chrome is never placed over the home indicator.
+    /// It is the SAME aspect-fit geometry the marker layer and the pan clamp read (`aspectFitRect` inside the
+    /// rebate/gutter-free aperture), shifted by the aperture's screen origin. Returned as a whole RECT rather
+    /// than just a bottom Y because the Lens/Provenance band needs the picture's WIDTH and LEFT EDGE too: it is
+    /// laid ON the photo, so its scrim's vertical edges have to fall on the photo's edges. Nothing here
+    /// recomputes the fit — the loupe already computed it, and a second copy is exactly how the band's width and
+    /// the photo's width drifted apart in the first place.
+    ///
+    /// A degenerate image size (mid-render) yields `.zero`; `LoupeChromeStack.placement` owns the fallback to
+    /// the region, so this and the diagnostic dump cannot disagree about it.
+    private func loupePictureRect(region: CGRect) -> CGRect {
+        let aperture = apertureSize(in: region.size)
+        let fit = aspectFitRect(imageSize: displayedImageSize, in: aperture)
+        guard fit.width > 0, fit.height > 0 else { return .zero }
+        let origin = apertureOrigin(region: region)
+        return CGRect(x: origin.x + fit.minX, y: origin.y + fit.minY, width: fit.width, height: fit.height)
+    }
+
+    /// Where this frame's bottom chrome sits — the ONE anchor shared by the transport and the band: the
+    /// picture's bottom edge, with the transport reserved BELOW it and the band overlaying ABOVE it. The band
+    /// also takes the picture's LEFT EDGE and WIDTH from the same rect, so its scrim spans exactly the photo.
+    ///
+    /// The chrome tracks the real picture at ANY aspect with no hard-coded offset. FAIL-SAFE: a degenerate image
+    /// size (mid-render) makes `loupePictureRect` return `.zero` and the placement falls back to the region —
+    /// bottom on the region floor, which is already inside the safe inset, so the chrome is never placed over
+    /// the home indicator.
     private func chromeStackPlacement(region: CGRect) -> LoupeChromeStack.Placement {
-        let bandAperture = apertureSize(in: region.size)
-        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
-        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
-        return LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
-                                          transportHeight: effectiveTransportHeight)
+        LoupeChromeStack.placement(pictureRect: loupePictureRect(region: region), region: region,
+                                   transportHeight: effectiveTransportHeight)
     }
 
     // MARK: - the Live key-photo prompt
@@ -2711,11 +2770,24 @@ struct LightTableInspectEditor: View {
         withAnimation(.easeOut(duration: 0.18)) { keyPhotoOffer = nil }
     }
 
-    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space: a `[0, bottomY]`-tall
-    /// wrapper pins the row to its own bottom, then a full screen-tall wrapper pinned to the TOP places that edge
-    /// exactly at `bottomY`. The trailing `.position` is the same true-glass centring every other loupe surface
-    /// uses (item 22), so screen-space Ys map straight through the phantom `geo` — the rows line up with the
-    /// photo, not with the phantom width.
+    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space, SCREEN-WIDE. Correct for
+    /// the play/scrub transport, which is padded chrome sitting in its own reserved strip BELOW the picture and
+    /// so has no photo edge to line up with.
+    ///
+    /// NOT correct for the Lens/Provenance band — that one lies ON the photo, so it takes the picture-width
+    /// overload below. Seating the band here (which is what C3 shipped) is what painted its scrim across the
+    /// frosted backdrop either side of an aspect-fit picture.
+    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
+                                        screen: CGSize, geo: GeometryProxy) -> some View {
+        seatChromeRow(row, bottomY: bottomY, minX: 0, width: screen.width, screen: screen, geo: geo)
+    }
+
+    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` and its LEFT edge at `minX`, `width` wide, in
+    /// true-glass screen space: a `[0, bottomY]`-tall wrapper pins the row to its own bottom, a leading pad
+    /// carries it out to `minX`, then a full screen-sized wrapper pinned TOP-LEADING places that corner exactly.
+    /// The trailing `.position` is the same true-glass centring every other loupe surface uses (item 22), so
+    /// screen-space coordinates map straight through the phantom `geo` — the rows line up with the photo, not
+    /// with the phantom width.
     ///
     /// Pinning by the BOTTOM (rather than the top) is deliberate: it is what keeps the clamp's promise — chrome
     /// never runs off the bottom of the screen — even if a row's intrinsic height ever drifts from the constant.
@@ -2723,12 +2795,20 @@ struct LightTableInspectEditor: View {
     /// `LoupeTransportRow.height`. Since C3 the placement hands this a `bottomY` measured DOWN from the picture's
     /// bottom edge, so a taller row eats into the bottom rebate and safe margin rather than riding up over the
     /// picture — but it is still an overflow, and the row's height is still pinned by test.
-    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
-                                        screen: CGSize, geo: GeometryProxy) -> some View {
+    ///
+    /// `coordinateSpaceName` names the finished screen-sized box — applied BEFORE the `.position`, so the named
+    /// space's origin is the true-glass origin, the same origin `LoupeTapCatcher` reports its tap points against.
+    /// Anything inside the row that reports `frame(in: .named(...))` therefore yields catcher-comparable
+    /// coordinates. Only the band asks for it (so its labels can be swallowed); the transport passes nil.
+    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat, minX: CGFloat, width: CGFloat,
+                                        screen: CGSize, geo: GeometryProxy,
+                                        coordinateSpaceName: String? = nil) -> some View {
         row
-            .frame(width: screen.width)
-            .frame(width: screen.width, height: max(0, bottomY), alignment: .bottom)
-            .frame(width: screen.width, height: screen.height, alignment: .top)
+            .frame(width: max(0, width))
+            .frame(width: max(0, width), height: max(0, bottomY), alignment: .bottom)
+            .padding(.leading, max(0, minX))
+            .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+            .coordinateSpace(name: coordinateSpaceName ?? "loupeChromeSeat")
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
     }
 
@@ -3545,10 +3625,11 @@ struct LightTableInspectEditor: View {
         let chipLoupe = diagChromeFrames[.chip] ?? .null
         let photoLoupe = diagChromeFrames[.photo] ?? .null
 
-        let bandAperture = apertureSize(in: region.size)
-        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
-        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
-        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region)
+        // The SAME fitted rect the live seat reads, so the dump records what was actually drawn — including the
+        // band's width, which is the number the screen-wide-scrim defect got wrong.
+        let picture = loupePictureRect(region: region)
+        let photoBottomY = picture.height > 0 ? picture.maxY : region.maxY
+        let placement = LoupeChromeStack.placement(pictureRect: picture, region: region)
         let measuredTransport = diagChromeFrames[.transport].map(\.height)
         let chrome = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: chromeBottomReserve,

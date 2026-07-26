@@ -2558,6 +2558,13 @@ var body: some View {
     /// surfaces differ only by `contentInset` — the band's WIDTH must be the picture's width on both (C3: the
     /// scrim's vertical edges have to land on the photo's edges, or they draw as visible seams over it), so the
     /// loupe insets its TEXT by 22 rather than padding the whole band in by 22.
+    ///
+    /// EACH SURFACE HAS TO EARN THAT WIDTH SEPARATELY — the C3 build claimed it for both and only delivered it
+    /// here. On the STRIP the photo fills its plate aperture, so the band takes `bandWidth(plateSize:gutter:)`
+    /// and lines up. In the LOUPE the photo is aspect-FIT inside a full-screen-wide aperture, so the band has to
+    /// be seated at the FITTED PICTURE's x-origin and width (`LoupeChromeStack.Placement.bandMinX` /
+    /// `.bandWidth`); it was seated at the screen's, which spread the scrim's black across the frosted backdrop
+    /// on both sides of any height-limited fit — worst in landscape, ~163pt each side of a 16:9 photo.
     @ViewBuilder
     private func controlBand(for frame: LightTableFrame, contentInset: CGFloat = 10) -> some View {
         let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
@@ -3229,9 +3236,11 @@ var body: some View {
                                 // self-gates to fit.
                                 //
                                 // C3 — the 22pt inset is passed INTO the band rather than padded around it. The
-                                // band's scrim has to span the full seated width so its vertical edges fall
-                                // outside the photo; a `.padding(.horizontal, 22)` here would have drawn two
-                                // hard gradient edges 22pt inside the picture.
+                                // band's scrim has to span the full seated width so its vertical edges land on
+                                // the PICTURE's edges (where they are invisible); a `.padding(.horizontal, 22)`
+                                // here would have drawn two hard gradient edges 22pt inside the picture. The
+                                // seat itself is the loupe's own — `LoupeChromeStack.Placement.bandMinX` /
+                                // `.bandWidth`, the fitted picture's, not the screen's.
                                 bottomBandRack: { AnyView(controlBand(for: $0, contentInset: 22)) })
     }
 

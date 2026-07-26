@@ -59,6 +59,11 @@ enum LoupeDiagnostic {
         let pictureOverlap: Double
         let transportBottomY: Double?
         let bandBottomY: Double?
+        /// The Lens/Provenance band's LEFT edge and WIDTH — which must equal the FITTED PICTURE's, or the band's
+        /// scrim is painting black onto the frosted backdrop either side of the photo. Recorded because that is
+        /// exactly what C3 shipped (the band was seated at `screen.width`) and the dump could not show it.
+        let bandMinX: Double?
+        let bandWidth: Double?
         /// Constant reserved for the transport row (`LoupeChromeStack.transportHeight`).
         let reservedTransportHeight: Double
         /// Measured on-screen transport row height from the preference reporter, when available.
@@ -199,6 +204,8 @@ enum LoupeDiagnostic {
             pictureOverlap: Double(placement?.pictureOverlap ?? 0),
             transportBottomY: placement.map { Double($0.transportBottomY) },
             bandBottomY: placement.map { Double($0.bandBottomY) },
+            bandMinX: placement.map { Double($0.bandMinX) },
+            bandWidth: placement.map { Double($0.bandWidth) },
             reservedTransportHeight: Double(LoupeChromeStack.transportHeight),
             measuredTransportHeight: measuredTransportHeight.map { Double($0) },
             hasTransport: hasTransport,

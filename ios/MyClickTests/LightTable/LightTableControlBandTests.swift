@@ -95,10 +95,12 @@ final class LightTableControlBandTests: XCTestCase {
                        "the loupe's band and the strip's band must stay the same height")
     }
 
-    // MARK: - Band width
+    // MARK: - Band width (the FILMSTRIP's; the loupe seats its own — see `LoupeChromeStack.Placement.bandWidth`)
 
     func test_bandWidth_isApertureWidth() {
-        // Plate width minus the two black gutters (6 each) = the picture aperture width.
+        // Plate width minus the two black gutters (6 each) = the picture aperture width. On the strip the photo
+        // FILLS that aperture, so this is the picture's width too — which is why the strip was never affected by
+        // the loupe's screen-wide-band defect.
         XCTAssertEqual(LightTableControlBandLayout.bandWidth(plateSize: CGSize(width: 320, height: 444),
                                                              gutter: 6), 308)
     }
@@ -106,6 +108,115 @@ final class LightTableControlBandTests: XCTestCase {
     func test_bandWidth_neverNegative() {
         let tiny = CGSize(width: 4, height: 10)
         XCTAssertEqual(LightTableControlBandLayout.bandWidth(plateSize: tiny, gutter: 6), 0)
+    }
+
+    // MARK: - The band's TAP TARGETS (the C3 near-miss that edited the photo)
+
+    /// THE DEFECT, IN ONE ASSERTION. C3 removed the band's solid plate so face taps reach the photo behind the
+    /// scrim — deliberate, and it stays. But the labels stayed bare 11pt `Text` with a glyph-tight
+    /// `contentShape`: about a 14pt-tall target inside a 34pt row that is now LIVE PHOTO. On the simulator a tap
+    /// at the right-hand glyph edge of "As Taken" fell straight through and PLACED A MANUAL MASK. Every drawn
+    /// element in the band now claims the row's full height, so a tap anywhere in the row's vertical extent over
+    /// a label lands on that label.
+    func test_labelHitTarget_fillsTheWholeBandRow_notJustTheGlyphs() {
+        // Roughly what "Lens: As Taken" measures at 11pt medium — the point is the HEIGHT, which must not be it.
+        let glyphs = CGSize(width: 92, height: 13.5)
+        let hit = LightTableControlBandLayout.labelHitSize(textSize: glyphs)
+
+        XCTAssertEqual(hit.height, LightTableControlBandLayout.baseRowHeight, accuracy: 0.0001,
+                       "a label's hit rect is the band row's full height")
+        XCTAssertEqual(hit.height, 34, accuracy: 0.0001)
+        XCTAssertGreaterThan(hit.height, glyphs.height * 2,
+                             "and more than double the glyph box it used to be")
+        XCTAssertEqual(hit.width, glyphs.width + 2 * LightTableControlBandLayout.labelHitSlop, accuracy: 0.0001,
+                       "plus a little reach either side, for the near-miss on the glyph edge")
+    }
+
+    /// The Status chip opens nothing, so its tap is a SWALLOW — but it still needs a real target, for the same
+    /// reason: it DRAWS as a control on a band lying on the photo, and a tap on it must not place a mask.
+    func test_statusChipHitTarget_fillsTheWholeBandRow() {
+        // The drawn plate: glyph row (13pt icon / 9pt counter / 6pt dot) inside 4pt vertical padding.
+        let plate = CGSize(width: 74, height: 21)
+        let hit = LightTableControlBandLayout.chipHitSize(plateSize: plate)
+
+        XCTAssertEqual(hit.height, LightTableControlBandLayout.baseRowHeight, accuracy: 0.0001)
+        XCTAssertGreaterThan(hit.height, plate.height, "the plate alone is a 21pt target inside a 34pt row")
+        XCTAssertEqual(hit.width, plate.width, accuracy: 0.0001,
+                       "no horizontal slop — the plate's own padding is the chip's reach")
+    }
+
+    /// THE LIMIT ON THE FIX. Widening the labels sideways is what could make two targets collide, so the slop is
+    /// paid for out of the `HStack` spacing: the DRAWN gap is unchanged, and what is left between the two hit
+    /// rects is strictly positive. At zero the boundary tap would be a coin flip between two popovers.
+    func test_labelHitTargets_doNotOverlap_andTheDrawnGapIsUnchanged() {
+        let slop = LightTableControlBandLayout.labelHitSlop
+        let spacing = LightTableControlBandLayout.labelStackSpacing
+
+        XCTAssertGreaterThan(spacing, 0, "the two labels' hit rects must not touch")
+        XCTAssertEqual(spacing + 2 * slop, LightTableControlBandLayout.labelGap, accuracy: 0.0001,
+                       "slop is paid for out of the spacing — the gap on screen does not change")
+        XCTAssertEqual(LightTableControlBandLayout.labelGap, 12, accuracy: 0.0001)
+    }
+
+    // MARK: - The loupe's swallow gate (a contentShape cannot outrank a window-level recogniser)
+
+    /// THE SECOND HALF OF THE FIX, device-proven. `LoupeTapCatcher` observes every touch from the WINDOW and
+    /// never hit-tests, so widening the labels made a tap 13pt above "As Taken" open the Lens popover AND place
+    /// a manual mask on the photo — both recognisers saw the same touch. The band therefore joins the catcher's
+    /// swallow-first convention: a tap inside a reported target is the band's and stops there.
+    func test_bandHitGate_swallowsATapOnALabel() {
+        let lens = CGRect(x: 20, y: 737, width: 88, height: 34)
+        let chip = CGRect(x: 300, y: 737, width: 74, height: 34)
+
+        // Squarely on the glyphs, and — the actual defect — high in the row, well above them.
+        XCTAssertTrue(LightTableBandHitGate.swallowsTap(CGPoint(x: 60, y: 754),
+                                                        targets: [lens, chip], bandVisible: true))
+        XCTAssertTrue(LightTableBandHitGate.swallowsTap(CGPoint(x: 60, y: 741),
+                                                        targets: [lens, chip], bandVisible: true),
+                      "13pt above the glyphs is still the label's row — the tap that placed a mask")
+        XCTAssertTrue(LightTableBandHitGate.swallowsTap(CGPoint(x: 330, y: 769),
+                                                        targets: [lens, chip], bandVisible: true),
+                      "and the Status chip swallows rather than editing the photo under it")
+    }
+
+    /// THE TRADE, PINNED. Only the drawn elements report, so the band's empty middle passes through and a face in
+    /// the bottom 34pt of the picture stays tappable. If someone ever "fixes" a near-miss by swallowing the whole
+    /// band row, this is the test that says what it cost.
+    func test_bandHitGate_letsTheEmptyGapsThroughToThePhoto() {
+        let lens = CGRect(x: 20, y: 737, width: 88, height: 34)
+        let chip = CGRect(x: 300, y: 737, width: 74, height: 34)
+
+        XCTAssertFalse(LightTableBandHitGate.swallowsTap(CGPoint(x: 200, y: 754),
+                                                         targets: [lens, chip], bandVisible: true),
+                       "the band's empty middle is live photo, deliberately")
+        XCTAssertFalse(LightTableBandHitGate.swallowsTap(CGPoint(x: 60, y: 700),
+                                                         targets: [lens, chip], bandVisible: true),
+                       "and above the band row is photo too — the scrim fades up but takes no hits")
+    }
+
+    /// At zoom the band is unmounted; its last reported rects linger in state, and they must not keep swallowing
+    /// taps on a photo the user zoomed in to edit. A `.null` or empty rect never matches either.
+    func test_bandHitGate_doesNotSwallowWhileTheBandIsHidden_orOnDegenerateRects() {
+        let lens = CGRect(x: 20, y: 737, width: 88, height: 34)
+        XCTAssertFalse(LightTableBandHitGate.swallowsTap(CGPoint(x: 60, y: 754),
+                                                         targets: [lens], bandVisible: false))
+        XCTAssertFalse(LightTableBandHitGate.swallowsTap(CGPoint(x: 60, y: 754),
+                                                         targets: [], bandVisible: true))
+        XCTAssertFalse(LightTableBandHitGate.swallowsTap(CGPoint(x: 60, y: 754),
+                                                         targets: [.null, .zero], bandVisible: true))
+    }
+
+    /// A degenerate content size must not produce a negative hit rect (a text measure can arrive as zero on the
+    /// first layout pass), and the row-height law holds regardless of what the glyphs measure.
+    func test_hitSize_neverNegative_andAlwaysTheRowHeight() {
+        let zero = LightTableControlBandLayout.hitSize(contentSize: .zero, horizontalSlop: 0)
+        XCTAssertEqual(zero.width, 0)
+        XCTAssertEqual(zero.height, LightTableControlBandLayout.baseRowHeight, accuracy: 0.0001)
+
+        let negative = LightTableControlBandLayout.hitSize(contentSize: CGSize(width: -50, height: -50),
+                                                           horizontalSlop: -4)
+        XCTAssertEqual(negative.width, 0)
+        XCTAssertEqual(negative.height, LightTableControlBandLayout.baseRowHeight, accuracy: 0.0001)
     }
 
     // MARK: - Band position (the load-bearing alignment invariant)

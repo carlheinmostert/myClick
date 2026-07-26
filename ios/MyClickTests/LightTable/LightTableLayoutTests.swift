@@ -993,21 +993,32 @@ final class LightTableLayoutTests: XCTestCase {
 
     // MARK: - the loupe BOTTOM CHROME (C3 — band ON the picture, transport reserved BELOW it)
 
-    /// The picture's aspect-fit bottom edge in screen space, computed exactly as
-    /// `LightTableInspectEditor.chromeStackPlacement` does: the aperture is the region MINUS the constant
-    /// transport reserve (the loupe's own rebate/gutter are 0), and the photo fits inside THAT.
-    private func photoBottomY(imageSize: CGSize, region: CGRect) -> CGFloat {
+    /// The picture's aspect-fit RECT in screen space, computed exactly as
+    /// `LightTableInspectEditor.loupePictureRect` does: the aperture is the region MINUS the constant transport
+    /// reserve (the loupe's own rebate/gutter are 0), the photo fits inside THAT, and the fit is shifted by the
+    /// region's origin. The WHOLE rect, because the band is seated by the picture's left edge and width as well
+    /// as its bottom.
+    private func picture(imageSize: CGSize, region: CGRect) -> CGRect {
         let aperture = CGSize(width: region.width,
                               height: max(0, region.height - loupeApertureReserve))
         let fit = aspectFitRect(imageSize: imageSize, in: aperture)
-        return fit.height > 0 ? region.minY + fit.maxY : region.maxY
+        guard fit.width > 0, fit.height > 0 else { return .zero }
+        return fit.offsetBy(dx: region.minX, dy: region.minY)
     }
 
-    /// The same fit WITHOUT the reserve — a full-bleed picture bottom. Not a state production can reach; it is
-    /// the input the clamp fail-safe is pinned against.
-    private func unreservedPhotoBottomY(imageSize: CGSize, region: CGRect) -> CGFloat {
+    /// The picture's aspect-fit bottom edge in screen space — `picture(imageSize:region:).maxY`, with the same
+    /// degenerate fallback `LoupeChromeStack.placement` applies (the region floor).
+    private func photoBottomY(imageSize: CGSize, region: CGRect) -> CGFloat {
+        let p = picture(imageSize: imageSize, region: region)
+        return p.height > 0 ? p.maxY : region.maxY
+    }
+
+    /// The same fit WITHOUT the reserve — a full-bleed picture. Not a state production can reach; it is the
+    /// input the clamp fail-safe is pinned against.
+    private func unreservedPicture(imageSize: CGSize, region: CGRect) -> CGRect {
         let fit = aspectFitRect(imageSize: imageSize, in: region.size)
-        return fit.height > 0 ? region.minY + fit.maxY : region.maxY
+        guard fit.width > 0, fit.height > 0 else { return .zero }
+        return fit.offsetBy(dx: region.minX, dy: region.minY)
     }
 
     /// The production reserve, read through the live-gated signature so these tests exercise the same call the
@@ -1071,7 +1082,9 @@ final class LightTableLayoutTests: XCTestCase {
         // stack, which only made sense while the band was reserved for.
         let region = chromeRegionPortrait
         let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
-        let s = LoupeChromeStack.placement(photoBottomY: bottom, region: region)
+        let s = LoupeChromeStack.placement(pictureRect: picture(imageSize: CGSize(width: 1920, height: 1080),
+                                                                region: region),
+                                           region: region)
 
         XCTAssertEqual(s.bandBottomY, bottom, accuracy: 0.0001,
                        "the band's bottom edge sits ON the picture's bottom edge")
@@ -1088,7 +1101,9 @@ final class LightTableLayoutTests: XCTestCase {
         // strip and rides over nothing.
         let region = chromeRegionPortrait
         let bottom = photoBottomY(imageSize: CGSize(width: 1080, height: 1920), region: region)
-        let s = LoupeChromeStack.placement(photoBottomY: bottom, region: region)
+        let s = LoupeChromeStack.placement(pictureRect: picture(imageSize: CGSize(width: 1080, height: 1920),
+                                                                region: region),
+                                           region: region)
 
         XCTAssertEqual(s.pictureOverlap, 0, accuracy: 0.0001)
         XCTAssertEqual(s.bandBottomY, bottom, accuracy: 0.0001)
@@ -1097,39 +1112,129 @@ final class LightTableLayoutTests: XCTestCase {
     }
 
     func test_chromeStack_unreservedPortraitBottom_stillClampsRatherThanEscapingTheRegion() {
-        // FAIL-SAFE only: if a caller ever fed a full-bleed portrait `photoBottomY` without the aperture
-        // reserve, placement must still clamp inside the region rather than run past the home indicator. Steady
-        // state is the reserved path above — this pins the backstop.
+        // FAIL-SAFE only: if a caller ever fed a full-bleed portrait picture without the aperture reserve,
+        // placement must still clamp inside the region rather than run past the home indicator. Steady state is
+        // the reserved path above — this pins the backstop.
         let region = chromeRegionPortrait
-        let bottom = unreservedPhotoBottomY(imageSize: CGSize(width: 1080, height: 1920), region: region)
-        let s = LoupeChromeStack.placement(photoBottomY: bottom, region: region)
+        let full = unreservedPicture(imageSize: CGSize(width: 1080, height: 1920), region: region)
+        let s = LoupeChromeStack.placement(pictureRect: full, region: region)
 
         XCTAssertEqual(s.transportBottomY, region.maxY, accuracy: 0.0001, "clamped flush to the region floor")
         XCTAssertGreaterThanOrEqual(s.bandBottomY, region.minY)
         XCTAssertGreaterThan(s.pictureOverlap, 0, "and the overlap is REPORTED rather than hidden")
+        XCTAssertEqual(s.bandWidth, full.width, accuracy: 0.0001,
+                       "the VERTICAL clamp must never widen the band — its width stays the picture's")
     }
 
     func test_chromeStack_landscapeOrientation_staysInsideTheRegion_bandStillAbove() {
         // LANDSCAPE GLASS (the repo rule: every affordance works in both orientations). Rotated, the region is
         // only ~373pt tall and a 16:9 photo fills the reserved aperture top to bottom, so the transport's strip
         // is exactly the slack the reserve created. Order and containment must both still hold.
+        //
+        // THIS TEST USED TO CHECK ONLY Y, which is why nothing caught the screen-wide band: rotated, a 16:9
+        // photo is height-limited and only ~547.6 of the 874pt glass wide, and the band was seated at 874. It
+        // now asserts the horizontal extent too — landscape is where that defect is worst, not an afterthought.
         let region = LoupeFrame.region(screen: CGSize(width: 874, height: 402), safeTop: 0, safeBottom: 21,
                                        edgeMargin: loupeEdgeMargin)
-        let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
-        let s = LoupeChromeStack.placement(photoBottomY: bottom, region: region)
+        let image = CGSize(width: 1920, height: 1080)
+        let pic = picture(imageSize: image, region: region)
+        let s = LoupeChromeStack.placement(pictureRect: pic, region: region)
 
         XCTAssertLessThanOrEqual(s.transportBottomY, region.maxY + 0.0001, "never past the landscape safe floor")
         XCTAssertGreaterThanOrEqual(s.bandBottomY, region.minY, "and never pushed off the top of the region")
         XCTAssertLessThan(s.bandBottomY, s.transportBottomY, "still band-above-transport when rotated")
+        XCTAssertEqual(s.bandBottomY, photoBottomY(imageSize: image, region: region), accuracy: 0.0001)
+
+        // THE HORIZONTAL HALF. The 16:9 fit is height-limited here, so the picture is ~547.56pt inside an 874pt
+        // region: the band must be the picture's width and centred on it, NOT the region's.
+        XCTAssertEqual(s.bandWidth, pic.width, accuracy: 0.0001)
+        XCTAssertEqual(s.bandWidth, 547.5556, accuracy: 0.001, "the measured landscape 16:9 picture width")
+        XCTAssertEqual(s.bandMinX, pic.minX, accuracy: 0.0001)
+        XCTAssertEqual(s.bandMinX, 163.2222, accuracy: 0.001,
+                       "~163pt of scrim per side is exactly what the screen-wide band painted on the backdrop")
+        XCTAssertLessThan(s.bandWidth, region.width - 300,
+                          "and it is nowhere near the full glass — the assertion the old Y-only test lacked")
     }
 
-    func test_chromeStack_degenerateImageSize_fallsBackToTheRegionFloor_neverOverTheHomeIndicator() {
-        // FAIL-SAFE: mid-render `displayedImageSize` can be zero, so the editor feeds `region.maxY`. The chrome
-        // must then clamp to the floor — inside the safe inset — rather than run past the glass edge.
+    func test_chromeStack_degenerateImageSize_fallsBackToTheRegion_neverOverTheHomeIndicator() {
+        // FAIL-SAFE: mid-render `displayedImageSize` can be zero, so `loupePictureRect` returns `.zero` and the
+        // placement falls back to the REGION — chrome clamped to the floor (inside the safe inset) rather than
+        // past the glass edge, and a band spanning the region rather than a zero-width sliver.
         let region = chromeRegionPortrait
-        let s = LoupeChromeStack.placement(photoBottomY: region.maxY, region: region)
+        let s = LoupeChromeStack.placement(pictureRect: .zero, region: region)
         XCTAssertEqual(s.transportBottomY, region.maxY, accuracy: 0.0001)
         XCTAssertGreaterThanOrEqual(s.bandBottomY, region.minY)
+        XCTAssertEqual(s.bandMinX, region.minX, accuracy: 0.0001)
+        XCTAssertEqual(s.bandWidth, region.width, accuracy: 0.0001)
+    }
+
+    // MARK: the loupe band is PICTURE-wide, in both orientations (the C3 screen-wide-scrim defect)
+
+    /// THE DEFECT, IN ONE TABLE. C3's contract — "the band's WIDTH is the picture's width on both surfaces, so
+    /// the scrim's vertical edges land on the photo's edges and are invisible" — was true on the filmstrip
+    /// (`bandWidth(plateSize:gutter:)` IS the aperture, which the strip photo fills) and FALSE in the loupe,
+    /// where the seat used `screen.width` and the photo is aspect-FIT. Every height-limited fit therefore
+    /// painted the scrim's black onto the `FrostedViewfinderBackdrop`, which this codebase documents as never
+    /// opaque black.
+    ///
+    /// Both orientations, both aspect ratios, because the repo rule is that every affordance works in both and
+    /// LANDSCAPE is where this is worst: 163pt of black per side for a 16:9 photo, 350pt for a 9:16 one.
+    func test_loupeBand_isTheFittedPictureWidth_inBothOrientations_atBothAspects() {
+        let portrait = chromeRegionPortrait                                     // 402 x 874 glass
+        let landscape = LoupeFrame.region(screen: CGSize(width: 874, height: 402), safeTop: 0, safeBottom: 21,
+                                          edgeMargin: loupeEdgeMargin)
+        let wide = CGSize(width: 1920, height: 1080)                            // 16:9
+        let tall = CGSize(width: 1080, height: 1920)                            // 9:16
+
+        for (label, region, image) in [("portrait/16:9", portrait, wide), ("portrait/9:16", portrait, tall),
+                                       ("landscape/16:9", landscape, wide), ("landscape/9:16", landscape, tall)] {
+            let pic = picture(imageSize: image, region: region)
+            let s = LoupeChromeStack.placement(pictureRect: pic, region: region)
+            XCTAssertEqual(s.bandWidth, pic.width, accuracy: 0.0001, "\(label): band width == picture width")
+            XCTAssertEqual(s.bandMinX, pic.minX, accuracy: 0.0001, "\(label): band left edge == picture's")
+            XCTAssertEqual(s.bandMinX + s.bandWidth, pic.maxX, accuracy: 0.0001,
+                           "\(label): and its right edge lands on the picture's right edge")
+            XCTAssertLessThanOrEqual(s.bandWidth, region.width + 0.0001,
+                                     "\(label): a band wider than the region would overhang the glass")
+        }
+    }
+
+    /// The HEIGHT-LIMITED cases specifically — the ones where the old screen-wide seat was visibly wrong. Each
+    /// records the measured surplus the defect painted onto the backdrop, per side, so a regression states its
+    /// own cost rather than just failing.
+    func test_loupeBand_heightLimitedFits_areNarrowerThanTheGlass_byTheMeasuredSurplus() {
+        let portrait = chromeRegionPortrait
+        let landscape = LoupeFrame.region(screen: CGSize(width: 874, height: 402), safeTop: 0, safeBottom: 21,
+                                          edgeMargin: loupeEdgeMargin)
+
+        // Portrait, 9:16: 398.25 of a 402pt glass — the mild case Carl measured on the seed (~2pt per side).
+        let portraitTall = LoupeChromeStack.placement(
+            pictureRect: picture(imageSize: CGSize(width: 1080, height: 1920), region: portrait),
+            region: portrait)
+        XCTAssertEqual(portraitTall.bandWidth, 398.25, accuracy: 0.01)
+        XCTAssertEqual((portrait.width - portraitTall.bandWidth) / 2, 1.875, accuracy: 0.01)
+
+        // Landscape, 16:9: 547.56 of an 874pt glass — ~163pt of scrim per side.
+        let landscapeWide = LoupeChromeStack.placement(
+            pictureRect: picture(imageSize: CGSize(width: 1920, height: 1080), region: landscape),
+            region: landscape)
+        XCTAssertEqual(landscapeWide.bandWidth, 547.5556, accuracy: 0.01)
+        XCTAssertEqual((landscape.width - landscapeWide.bandWidth) / 2, 163.2222, accuracy: 0.01)
+
+        // Landscape, 9:16: 173.25 of an 874pt glass — the worst case, ~350pt of scrim per side.
+        let landscapeTall = LoupeChromeStack.placement(
+            pictureRect: picture(imageSize: CGSize(width: 1080, height: 1920), region: landscape),
+            region: landscape)
+        XCTAssertEqual(landscapeTall.bandWidth, 173.25, accuracy: 0.01)
+        XCTAssertEqual((landscape.width - landscapeTall.bandWidth) / 2, 350.375, accuracy: 0.01)
+
+        // Portrait, 16:9 is WIDTH-limited, so there the band legitimately spans the glass — the one combination
+        // the old screen-wide seat happened to get right, which is why the defect survived portrait testing.
+        let portraitWide = LoupeChromeStack.placement(
+            pictureRect: picture(imageSize: CGSize(width: 1920, height: 1080), region: portrait),
+            region: portrait)
+        XCTAssertEqual(portraitWide.bandWidth, portrait.width, accuracy: 0.0001)
+        XCTAssertEqual(portraitWide.bandMinX, portrait.minX, accuracy: 0.0001)
     }
 
     // MARK: - the transport row fits its reserve (the device-confirmed overflow, 2026-07-21)
@@ -1179,14 +1284,16 @@ final class LightTableLayoutTests: XCTestCase {
         // touches the reserve. Feed the placement a row 25pt taller than the reserve: the band's seat (the
         // picture's bottom edge) is unmoved, and the extra height appears BELOW, in the rebate and safe margin.
         let region = chromeRegionPortrait
-        let bottom = photoBottomY(imageSize: CGSize(width: 1920, height: 1080), region: region)
-        let reserved = LoupeChromeStack.placement(photoBottomY: bottom, region: region)
+        let pic = picture(imageSize: CGSize(width: 1920, height: 1080), region: region)
+        let reserved = LoupeChromeStack.placement(pictureRect: pic, region: region)
         let overflowing = LoupeChromeStack.placement(
-            photoBottomY: bottom, region: region,
+            pictureRect: pic, region: region,
             transportHeight: LoupeTransportRow.height(extraStackedChildren: [19]))
 
         XCTAssertEqual(overflowing.bandBottomY, reserved.bandBottomY, accuracy: 0.0001,
                        "the picture's bottom edge — and so the band — must not move")
+        XCTAssertEqual(overflowing.bandWidth, reserved.bandWidth, accuracy: 0.0001,
+                       "nor its width — a taller transport is a vertical event only")
         XCTAssertEqual(overflowing.pictureOverlap, 0, accuracy: 0.0001,
                        "and the surplus must not ride up over the photo")
         XCTAssertEqual(overflowing.transportBottomY - reserved.transportBottomY, 25, accuracy: 0.0001,

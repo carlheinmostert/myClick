@@ -39,8 +39,25 @@
 // the rule that also put the in-aperture play/pause at the root when the band still had interactive transport
 // controls to protect (EmbeddedVideoPlayPauseChrome / build 1594). Its frame comes from
 // `LightTableControlBandLayout`, which seats it by its BOTTOM edge on the plate's picture-aperture bottom; the
-// scrim reaches UP over the picture from there. The scrim itself is non-interactive, so a tap that lands on the
-// photo behind it still reaches the picture (face taps, manual masks) — only the labels and the chip take hits.
+// scrim reaches UP over the picture from there. In the LOUPE the seat comes from `LoupeChromeStack.placement`,
+// which hands the band the FITTED PICTURE's x-origin and width — see `contentInset` below for why that matters.
+//
+// WHO TAKES A TAP, AND WHO LETS IT THROUGH (the C3 follow-up, device-proven 2026-07-26). Losing the solid plate
+// means the band's row is LIVE PHOTO: whatever the band does not claim, the picture underneath gets. Both halves
+// of that are deliberate, and they are a pair — change one and the other stops making sense:
+//
+//   - EVERY DRAWN ELEMENT CLAIMS THE FULL ROW HEIGHT. The Lens label, the Provenance label and the Status chip
+//     each carry a `contentShape` padded out to `baseRowHeight` (plus `labelHitSlop` either side of the labels'
+//     glyphs). Before that they were bare 11pt `Text` with a glyph-tight shape — a ~14pt target inside a 34pt
+//     row — so a tap a few points off "As Taken" fell through and PLACED A MANUAL MASK on the photo behind it.
+//     The chip has nothing to open, so its tap is a deliberate no-op SWALLOW: a tap on a thing that draws as a
+//     control must never edit the picture. In the LOUPE each of the three also REPORTS its rect
+//     (`LightTableBandTargetsKey`), because a `contentShape` alone cannot outrank that surface's window-level
+//     tap observer — see `LightTableBandHitGate`.
+//   - THE GAPS BETWEEN THEM STAY TRANSPARENT ON PURPOSE. The scrim is `allowsHitTesting(false)` and the band
+//     adds no full-width shape, so a face in the bottom 34pt of the picture is still tappable through the empty
+//     middle of the band. DO NOT "fix" that by restoring a band-wide swallow: it would take the bottom strip of
+//     every photo away from face taps and manual masks, which is the whole reason C3 dropped the solid plate.
 
 import SwiftUI
 
@@ -96,10 +113,58 @@ enum LightTableControlBandLayout {
         (1.00, 0.74),
     ]
 
-    /// The band spans the plate's picture APERTURE width (plate width minus the two black gutters), so it lines
-    /// up exactly with the photo, not with the film sprocket margins.
+    /// THE FILMSTRIP's band width: the plate's picture APERTURE width (plate width minus the two black gutters),
+    /// so it lines up exactly with the photo, not with the film sprocket margins. On the strip the photo FILLS
+    /// its aperture, so aperture width IS picture width and this one number serves both.
+    ///
+    /// THE LOUPE DOES NOT USE THIS. There the photo is aspect-FIT inside a full-screen-wide aperture, so the
+    /// aperture is wider than the picture on every height-limited fit, and the loupe seats its band at the
+    /// FITTED PICTURE's width instead (`LoupeChromeStack.Placement.bandWidth`). Reaching for this function there
+    /// is what painted the scrim across the frosted backdrop either side of the photo.
     static func bandWidth(plateSize: CGSize, gutter: CGFloat) -> CGFloat {
         max(0, plateSize.width - 2 * gutter)
+    }
+
+    // MARK: the band's TAP TARGETS (C3 follow-up — the near-miss that edited the photo)
+
+    /// How far a tap-to-popup label's hit rect reaches PAST its glyphs, left and right. Small on purpose: the
+    /// Lens and Provenance targets sit `labelGap` apart on the drawn band, and a slop that ate the whole gap
+    /// would let a tap aimed at one label open the other's popover.
+    static let labelHitSlop: CGFloat = 4
+
+    /// The gap DRAWN between the Lens and Provenance labels. Held as a constant rather than written into the
+    /// `HStack` so `labelStackSpacing` can trade spacing for slop without the gap on screen changing.
+    static let labelGap: CGFloat = 12
+
+    /// The `HStack` spacing that still DRAWS `labelGap` once each label carries `labelHitSlop` on both sides:
+    /// `slop + spacing + slop == labelGap`. Floored at zero, and pinned by test to stay strictly positive — at
+    /// zero the two labels' hit rects would touch, and a tap on the boundary is a coin flip between two popovers.
+    static var labelStackSpacing: CGFloat { max(0, labelGap - 2 * labelHitSlop) }
+
+    /// A tap-to-popup label's HIT RECT for glyphs measuring `textSize` — the glyphs plus `labelHitSlop` either
+    /// side, and ALWAYS the band's full row height.
+    ///
+    /// THE DEFECT THIS EXISTS TO PIN. C3 took away the band's opaque plate (so face taps reach the photo behind
+    /// the scrim) but left the labels as bare 11pt `Text` with a glyph-tight `contentShape` — roughly 14pt tall
+    /// inside a 34pt row that is now live photo. On device a tap at the right-hand glyph edge of "As Taken", and
+    /// a tap in the band's empty middle, BOTH fell through and placed a manual mask. The empty middle falling
+    /// through is the deliberate trade (see the file header); the near-miss on a label is not.
+    static func labelHitSize(textSize: CGSize) -> CGSize {
+        hitSize(contentSize: textSize, horizontalSlop: labelHitSlop)
+    }
+
+    /// The Status chip's HIT RECT: its drawn plate widened by nothing (the plate already carries its own
+    /// padding) and raised to the full row height. The chip opens nothing — its tap is a SWALLOW, so that a tap
+    /// on a thing that draws as a control cannot place a mask on the photo underneath it.
+    static func chipHitSize(plateSize: CGSize) -> CGSize {
+        hitSize(contentSize: plateSize, horizontalSlop: 0)
+    }
+
+    /// THE ROW-HEIGHT LAW, in one place: anything in the band that takes a tap claims the row's FULL vertical
+    /// extent, whatever its glyphs measure. Horizontal reach is per-element (`horizontalSlop`) because widening
+    /// sideways is what risks two neighbours overlapping; widening vertically cannot.
+    static func hitSize(contentSize: CGSize, horizontalSlop: CGFloat) -> CGSize {
+        CGSize(width: max(0, contentSize.width) + 2 * max(0, horizontalSlop), height: baseRowHeight)
     }
 
     /// THE PLATE'S PICTURE APERTURE — the container `NegativeTrimFrame` hands the photo, and the basis every
@@ -132,6 +197,58 @@ enum LightTableControlBandLayout {
     }
 }
 
+// MARK: - The band's tap targets, reported (so the loupe's window-level tap observer can swallow them)
+
+/// WHY A REPORTED RECT AND NOT JUST A `contentShape`. On the FILMSTRIP a bigger `contentShape` is the whole fix:
+/// the strip routes taps through SwiftUI's hit-test graph, so the topmost shape wins and the label takes it. The
+/// LOUPE does not work that way. `LoupeTapCatcher` is a WINDOW-LEVEL `UITapGestureRecognizer` that observes every
+/// touch, recognises simultaneously with everything, and is scoped only by "is the point inside the loupe's
+/// bounds" — it never hit-tests, so a SwiftUI view on top of it cannot take a tap away from it. Device-proven:
+/// after the labels were widened, a tap 13pt above "As Taken" opened the Lens popover AND placed a manual mask,
+/// because both the label's SwiftUI gesture and the window recogniser saw the same touch.
+///
+/// So the band joins the catcher's existing SWALLOW-FIRST convention (the same one the video play/pause, the Live
+/// key-photo prompt and the marker handles use): each drawn element publishes its hit rect, and
+/// `LightTableInspectEditor.handleCatcherTap` returns early for a tap inside one. The rects are REPORTED rather
+/// than computed because their widths are text — "Lens: As Taken" measures what the type renderer says it does.
+struct LightTableBandTargetsKey: PreferenceKey {
+    static var defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+extension View {
+    /// Publish this band element's frame as a tap target, in `space`. Applied AFTER the element's `contentShape`
+    /// so the reported rect is the padded target, not the glyph box.
+    func lightTableBandTarget(in space: CoordinateSpace) -> some View {
+        background(
+            GeometryReader { g in
+                Color.clear.preference(key: LightTableBandTargetsKey.self, value: [g.frame(in: space)])
+            }
+        )
+    }
+}
+
+/// THE SWALLOW DECISION, pure — which loupe taps belong to the band's chrome rather than to the photo.
+enum LightTableBandHitGate {
+    /// The coordinate space the band's targets report into. The loupe names its band SEAT with this, and the
+    /// seat is a screen-sized box positioned exactly where `LoupeTapCatcher`'s tracked view sits, so a reported
+    /// rect and the catcher's tap point are in the SAME space with no conversion.
+    static let targetSpace = "lightTableBandTargets"
+
+    /// True when a loupe-space tap lands on one of the band's drawn elements and must NOT reach the photo.
+    ///
+    /// THE GAPS ARE NOT IN `targets`, DELIBERATELY. Only the Lens label, the Provenance label and the Status chip
+    /// report, so a tap in the band's empty middle returns false and goes on to the photo — a face in the bottom
+    /// 34pt of the picture stays reachable. That is the trade C3 bought by dropping the band's opaque plate; do
+    /// not "fix" a near-miss by swallowing the whole band row instead.
+    static func swallowsTap(_ point: CGPoint, targets: [CGRect], bandVisible: Bool) -> Bool {
+        guard bandVisible else { return false }
+        return targets.contains { !$0.isNull && $0.width > 0 && $0.height > 0 && $0.contains(point) }
+    }
+}
+
 // MARK: - Status chip (merged counter + media glyph + state dot)
 
 /// The RIGHT-hand chip: the media-type shutter glyph, the `index / total` counter, and the per-photo state dot,
@@ -161,6 +278,14 @@ struct LightTableStatusChip: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
         .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        // FULL-ROW TARGET, AND IT SWALLOWS (`chipHitSize`). The chip is a READ — it opens nothing — but it draws
+        // as a control on a band that now lies ON the photo, so a tap that lands on it must do NOTHING rather
+        // than fall through and place a manual mask on the picture behind it. The empty tap gesture is the
+        // swallow; the frame + shape are what make the plate's ~21pt of glyphs a 34pt target.
+        .frame(height: LightTableControlBandLayout.baseRowHeight)
+        .contentShape(Rectangle())
+        .onTapGesture { }
+        .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("lt-band-status-chip")
         .accessibilityLabel(
@@ -204,11 +329,21 @@ struct LensBandLabel: View {
         }
         .font(.system(size: 11, weight: .medium))
         .lineLimit(1)
+        // FULL-ROW TARGET (`labelHitSize`). 11pt glyphs are a ~14pt-tall target inside a 34pt row, and since C3
+        // the rest of that row is live photo — so a tap a few points high, low or wide of "As Taken" placed a
+        // manual mask instead of opening the popover. Slop first, then the row height, then the shape, so the
+        // shape covers the padded box and not just the glyphs. The popover anchors off this box too, which is
+        // why its arrow now points at the band's row edge rather than at the text's own baseline.
+        .padding(.horizontal, LightTableControlBandLayout.labelHitSlop)
+        .frame(height: LightTableControlBandLayout.baseRowHeight)
         .contentShape(Rectangle())
+        // A tap while a lens is ACTIVE opens nothing — and must still be swallowed here rather than fall
+        // through to the photo, for the same reason the Status chip swallows.
         .onTapGesture {
             guard label.opensContextPopover else { return }
             showingContext = true
         }
+        .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
         .popover(isPresented: $showingContext, arrowEdge: .bottom) {
             ContributingClicksPopover(context: context)
                 .presentationCompactAdaptation(.popover)
@@ -264,8 +399,13 @@ struct ProvenanceBandLabel: View {
             .foregroundStyle(.white)
             .underline(true, color: .white.opacity(0.6))
             .lineLimit(1)
+            // FULL-ROW TARGET (`labelHitSize`) — same law as the Lens label beside it: since C3 the band's row
+            // is live photo, so a glyph-tight shape means a near-miss places a manual mask.
+            .padding(.horizontal, LightTableControlBandLayout.labelHitSlop)
+            .frame(height: LightTableControlBandLayout.baseRowHeight)
             .contentShape(Rectangle())
             .onTapGesture { showing.toggle() }
+            .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
             .popover(isPresented: $showing, arrowEdge: .bottom) {
                 ProvenanceBandPopover(content: content)
                     .presentationCompactAdaptation(.popover)
@@ -326,9 +466,13 @@ struct BandPlayPauseButton: View {
 /// The band's backing: black fading UP into the photo, drawn from `LightTableControlBandLayout.scrimStops`.
 ///
 /// NON-INTERACTIVE BY CONTRACT. The band lies on the picture now, so anything in it that takes a hit takes it
-/// away from the photo — a face tap, a manual mask placement. Only the Lens and Provenance labels (and the
-/// Status chip, which is a read) have shapes; the scrim behind them must not, or the bottom of every photo
-/// becomes untappable. The caller applies `allowsHitTesting(false)`; this view adds no shape of its own.
+/// away from the photo — a face tap, a manual mask placement. Only the three DRAWN elements have shapes (the
+/// Lens label, the Provenance label, and the Status chip, which swallows rather than acts); the scrim behind
+/// them must not, or the bottom 34pt of every photo becomes untappable. The caller applies
+/// `allowsHitTesting(false)`; this view adds no shape of its own.
+///
+/// That is the other half of the tap-target law in the file header: the drawn elements' targets were widened to
+/// the full row height precisely BECAUSE the scrim between them stays transparent to taps.
 struct LightTableBandScrim: View {
     var body: some View {
         LinearGradient(
@@ -357,13 +501,23 @@ struct LightTableControlBand: View {
     let statusCounter: String
     let statusMode: CaptureMode
     let statusDot: LightTableStatusDot
-    /// Inset from the band's own left/right edges to its content. The band's WIDTH is the picture's width on
+    /// Inset from the band's own left/right edges to its content. The band's WIDTH is the PICTURE's width on
     /// both surfaces (so the scrim's vertical edges land on the photo's edges and are invisible); the text is
     /// inset by this instead. The strip's plate is narrow (10); the loupe is full-glass and breathes wider (22).
+    ///
+    /// HOW EACH SURFACE ACTUALLY DELIVERS THAT WIDTH — they do it differently, and assuming otherwise was a
+    /// shipped defect. On the FILMSTRIP the photo fills its plate aperture, so `bandWidth(plateSize:gutter:)`
+    /// is both. In the LOUPE the photo is aspect-FIT inside a full-screen-wide aperture, so the band must be
+    /// seated at the FITTED PICTURE's x-origin and width (`LoupeChromeStack.Placement.bandMinX` / `.bandWidth`);
+    /// it used to be seated at `screen.width`, which painted the scrim onto the frosted backdrop either side of
+    /// the picture — ~163pt each side of a 16:9 photo in landscape.
     var contentInset: CGFloat = 10
 
     var body: some View {
-        HStack(spacing: 12) {
+        // SPACING PAYS FOR SLOP. Each label carries `labelHitSlop` either side so its hit rect is not glyph-
+        // tight; the `HStack` gives back exactly that much, so the DRAWN gap is still `labelGap` and the two
+        // targets stay `labelStackSpacing` apart rather than touching.
+        HStack(spacing: LightTableControlBandLayout.labelStackSpacing) {
             if let lens {
                 LensBandLabel(label: lens.label, context: lens.context)
             }
@@ -377,7 +531,12 @@ struct LightTableControlBand: View {
                 .layoutPriority(1)
         }
         .frame(height: LightTableControlBandLayout.baseRowHeight)
-        .padding(.horizontal, contentInset)
+        // ASYMMETRIC, so the hit slop costs the layout nothing: the leading inset gives back the leading
+        // label's slop, which puts the first glyph back at exactly `contentInset` from the band's edge (and
+        // lets its target reach that much closer to the edge). The trailing side is untouched — the Status
+        // chip carries no slop, so it still sits `contentInset` in.
+        .padding(.leading, max(0, contentInset - LightTableControlBandLayout.labelHitSlop))
+        .padding(.trailing, contentInset)
         // Legibility over the worst case (a blown-out sky). Applied BEFORE the scrim so it shadows the text and
         // the chip, not the gradient.
         .shadow(color: .black.opacity(0.65), radius: 2.5, y: 0.5)

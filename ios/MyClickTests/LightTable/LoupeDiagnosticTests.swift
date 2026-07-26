@@ -13,8 +13,10 @@ final class LoupeDiagnosticTests: XCTestCase {
 
     func test_chromeDump_recordsReservePlacementAndMeasuredHeight() {
         let region = CGRect(x: 0, y: 59, width: 402, height: 781)
-        let photoBottomY: CGFloat = 650
-        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region)
+        // A fitted picture NARROWER than the region — the height-limited case the band's width has to follow.
+        let picture = CGRect(x: 40, y: 100, width: 322, height: 550)
+        let photoBottomY: CGFloat = picture.maxY
+        let placement = LoupeChromeStack.placement(pictureRect: picture, region: region)
         let reserve = LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true)
         let dump = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: reserve,
@@ -31,6 +33,12 @@ final class LoupeDiagnosticTests: XCTestCase {
         XCTAssertEqual(dump.pictureOverlap, Double(placement.pictureOverlap), accuracy: 0.0001)
         XCTAssertEqual(dump.transportBottomY ?? -1, Double(placement.transportBottomY), accuracy: 0.0001)
         XCTAssertEqual(dump.bandBottomY ?? -1, Double(placement.bandBottomY), accuracy: 0.0001)
+        // THE BAND'S HORIZONTAL EXTENT IS THE PICTURE'S, and the dump says so — the field exists because C3
+        // shipped a band seated at the screen's width and no device-truth number showed it.
+        XCTAssertEqual(dump.bandMinX ?? -1, Double(picture.minX), accuracy: 0.0001)
+        XCTAssertEqual(dump.bandWidth ?? -1, Double(picture.width), accuracy: 0.0001)
+        XCTAssertNotEqual(dump.bandWidth ?? -1, Double(region.width), accuracy: 0.0001,
+                          "a height-limited fit must NOT record the region/screen width")
         XCTAssertEqual(dump.reservedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
         XCTAssertEqual(dump.measuredTransportHeight ?? -1, 65.333, accuracy: 0.0001)
         XCTAssertEqual(dump.regionOrientation, "portrait")
@@ -54,6 +62,8 @@ final class LoupeDiagnosticTests: XCTestCase {
         XCTAssertEqual(dump.regionOrientation, "landscape")
         XCTAssertEqual(dump.interfaceOrientation, "landscapeLeft")
         XCTAssertNil(dump.transportBottomY)
+        XCTAssertNil(dump.bandMinX)
+        XCTAssertNil(dump.bandWidth)
         XCTAssertNil(dump.measuredTransportHeight)
         XCTAssertEqual(dump.pictureOverlap, 0, accuracy: 0.0001)
     }
@@ -65,7 +75,8 @@ final class LoupeDiagnosticTests: XCTestCase {
         let dump = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true),
             photoBottomY: 650,
-            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region),
+            placement: LoupeChromeStack.placement(
+                pictureRect: CGRect(x: 40, y: 100, width: 322, height: 550), region: region),
             hasTransport: true,
             hasBand: true,
             measuredTransportHeight: nil,
@@ -140,7 +151,8 @@ final class LoupeDiagnosticTests: XCTestCase {
         let chrome = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true),
             photoBottomY: 650,
-            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region),
+            placement: LoupeChromeStack.placement(
+                pictureRect: CGRect(x: 40, y: 100, width: 322, height: 550), region: region),
             hasTransport: true,
             hasBand: true,
             measuredTransportHeight: 65,
@@ -194,6 +206,9 @@ final class LoupeDiagnosticTests: XCTestCase {
         let decoded = try JSONDecoder().decode(LoupeDiagnostic.Snapshot.self, from: data)
         XCTAssertEqual(decoded.trigger, "loupeOpen")
         XCTAssertEqual(decoded.chrome.measuredTransportHeight ?? -1, 65, accuracy: 0.0001)
+        XCTAssertEqual(decoded.chrome.bandWidth ?? -1, 322, accuracy: 0.0001,
+                       "the band's picture-wide extent survives the JSON round trip")
+        XCTAssertEqual(decoded.chrome.bandMinX ?? -1, 40, accuracy: 0.0001)
         XCTAssertEqual(decoded.faces.sx ?? -1, Double(4032.0 / 1440.0), accuracy: 0.0001)
         XCTAssertNil(decoded.faces.keyPhotoBranch)
     }
