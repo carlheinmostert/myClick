@@ -2520,7 +2520,7 @@
               "branch": "fix/loupe-diagnostic-ant4-dump",
               "role": "spawn",
               "mergeTarget": "integ/light-table-wave-july",
-              "status": "open",
+              "status": "merged",
               "stackId": "AN-T4"
             },
             {
@@ -2890,7 +2890,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "121fa92d",
+      "tip": "cb27ab46",
       "deviceBuild": null
     }
   ],
