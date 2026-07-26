@@ -2785,6 +2785,21 @@
           },
           "notes": "Spec on main: docs/design/video-audio-capture-and-playback-spec.md (7977bf7a). Two parts - capture the AAC track (mic input missing entirely), and the three-state playback sound control (Stream needs state 3; Light Table loupe + Film Strip have no control at all). Render passthrough + PROTOCOL 8.18 already done. No code written yet.",
           "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "B",
+          "featureBranch": "fix/nse-stream-poke-thumbnail",
+          "base": "integ/post-2217-wave",
+          "mergeTarget": "integ/post-2217-wave",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/an39-nse-thumbnail",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -2803,7 +2818,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7977bf7a",
+      "tip": "bd5d3696",
       "deviceBuild": null
     }
   ],
