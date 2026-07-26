@@ -1,20 +1,23 @@
 # Light Table and Stream overlay design
 
 > The rules for where every overlay lives on the two photo surfaces — the Light Table (the post-capture edit surface) and the Stream (the browse surface) — across the three media types a myClick item can be: photo, video, and Live Photo. Approved by Carl on 2026-07-12. This spec is the shared home for four worklines: **X52** (the Lens label lost behind the video Play/Pause), **X48** (the Stream media-type glyph), **X49** (the Stream bucket number), and the removal of the per-cell **YOURS** tag. It settles the structural question those four each poked at from a different angle: what is allowed to sit on top of a photo, and where does each thing go.
+>
+> **Amended 2026-07-26 — the filmstrip control band does NOT grow a playback row, for any media type. The band is the base row only (Lens / Provenance on the left, the merged status chip on the right) whether the item is a still, a video, or a Live Photo; playback transport lives in the Loupe. The Live half of the original went stale on 2026-07-22 when PR [#929](https://github.com/carlheinmostert/myClick/pull/929) (`23e78ffa`) deleted `BandLivePlaybackRow` and flipped `isLivePhoto` to `.none`; the video half goes stale with change C5, landing alongside this amendment. [The "Video and Live — the band grows a playback row" section](#video-and-live--the-band-grows-a-playback-row), three rows of the [overlay-to-zone reference](#overlay-to-zone-reference), and one [open dial](#open-dials) are superseded and preserved below as history — see [section 12](#12-amendment-2026-07-26--the-strip-band-grows-no-playback-row-transport-lives-in-the-loupe). The governing reserved-zone principle is untouched, and the strip keeps its playback GESTURES.**
 
 ## Table of contents
 
 1. [What this settles](#what-this-settles)
 2. [Governing principle — every overlay has a reserved zone](#governing-principle--every-overlay-has-a-reserved-zone)
 3. [Edit versus view — clean canvas versus convenience](#edit-versus-view--clean-canvas-versus-convenience)
-4. [The Light Table plate](#the-light-table-plate)
+4. [The Light Table plate](#the-light-table-plate) *(the playback-row subsection is superseded — see §12)*
 5. [The Stream cell](#the-stream-cell)
 6. [The Live hold-ring glyph](#the-live-hold-ring-glyph)
-7. [Overlay-to-zone reference](#overlay-to-zone-reference)
+7. [Overlay-to-zone reference](#overlay-to-zone-reference) *(three Light Table rows superseded — see §12)*
 8. [What each workline gets from this spec](#what-each-workline-gets-from-this-spec)
 9. [Diagrams](#diagrams)
-10. [Open dials](#open-dials)
+10. [Open dials](#open-dials) *(the internal-seam dial is closed — see §12)*
 11. [Provenance](#provenance)
+12. [Amendment 2026-07-26 — the strip band grows no playback row; transport lives in the Loupe](#12-amendment-2026-07-26--the-strip-band-grows-no-playback-row-transport-lives-in-the-loupe)
 
 ---
 
@@ -85,6 +88,8 @@ It is **one continuous band with an internal seam** between the playback row and
 
 Because playback lives in the band, **off the image**, the Light Table keeps its clean canvas even for video and Live — and, critically, the video Play/Pause is in the band's playback row, structurally unable to land on the Lens label. This is the same X52 collision, resolved by the same zone rule.
 
+**Amended 2026-07-26 — this whole subsection is superseded; the band grows nothing (see [§12](#12-amendment-2026-07-26--the-strip-band-grows-no-playback-row-transport-lives-in-the-loupe)).** The filmstrip control band is the **base row only** — Lens and Provenance on the left, the merged status chip on the right — for **every** media type: still, video, and Live Photo. There is no playback row, no scrubber, and no internal seam on the strip band. Playback **transport** lives in the **Loupe**. The Live half went stale on 2026-07-22 (PR [#929](https://github.com/carlheinmostert/myClick/pull/929), `23e78ffa`) and the video half with change C5 on 2026-07-26. The X52 fix survives intact and is in fact stronger — see §12. The text above is preserved as the original 2026-07-12 decision.
+
 ### The FloatingToolPill floats free
 
 The FloatingToolPill is **excluded from this band**. It floats wherever the user pulls it (consistent with the [Light Table layout spec](../light-table-layout-spec.md), where the tool pill is excluded from the band math). The control band is for the fixed, always-there status and playback overlays; the pill is the movable action surface, and the two do not merge.
@@ -133,17 +138,19 @@ Which overlays are present, and the zone each occupies, on each surface. Empty c
 | Photo counter | Merged into the right-hand status chip | Bottom bar as `# / total` bucket position (X49) |
 | Media-type glyph | Merged into the right-hand status chip | Bottom bar, left, as an indicator (X48) |
 | Seen/kept state | Merged into the right-hand status chip (state dot) | Bottom bar, right, as the state mnemonic |
-| Play/Pause (video) | Band playback row (grows on top, internal seam) | Centre of the cell, on the picture |
-| Scrubber (video / Live) | Band playback row (full-width) | Not on the cell |
-| Hold-ring (Live) | Playback via the band's play/pause row | Centre of the cell, on the picture |
+| Play/Pause (video) | Band playback row (grows on top, internal seam) *(superseded — see §12)* | Centre of the cell, on the picture |
+| Scrubber (video / Live) | Band playback row (full-width) *(superseded — see §12)* | Not on the cell |
+| Hold-ring (Live) | Playback via the band's play/pause row *(superseded — see §12)* | Centre of the cell, on the picture |
 | Ownership (YOURS) | n/a | Removed — carried by the Outbound / Inbound toggle |
 | FloatingToolPill | Floats free, excluded from the band | n/a |
 
 The single row that used to collide — Lens label versus video Play/Pause — is now two rows in two different zones (band-left label; band playback row on the Light Table, centre-of-cell on the Stream), and they can never occupy the same space again.
 
+**Amended 2026-07-26 — the three Light Table playback rows above are superseded (see [§12](#12-amendment-2026-07-26--the-strip-band-grows-no-playback-row-transport-lives-in-the-loupe)).** On the Light Table **strip**, Play/Pause, the scrubber, and the Live hold-ring have **no band zone at all** — the strip band carries only the left labels and the right status chip. Their zone is in the **Loupe**. The Stream column of every row is unchanged. §12 carries the replacement rows.
+
 ## What each workline gets from this spec
 
-- **X52 — Lens label lost behind the video Play/Pause.** Root cause: ad-hoc placement let two overlays claim one un-owned image corner. Fix: the zone principle ([above](#governing-principle--every-overlay-has-a-reserved-zone)) plus relocating the Lens label off the image into the Light Table band's left, and moving video playback into the band's playback row. On the Stream, the Lens label is not a cell overlay at all, so no collision is possible there either.
+- **X52 — Lens label lost behind the video Play/Pause.** Root cause: ad-hoc placement let two overlays claim one un-owned image corner. Fix: the zone principle ([above](#governing-principle--every-overlay-has-a-reserved-zone)) plus relocating the Lens label off the image into the Light Table band's left, and moving video playback into the band's playback row. On the Stream, the Lens label is not a cell overlay at all, so no collision is possible there either. *(Amended 2026-07-26 — the second half of the fix landed differently: video playback moved out of the strip entirely, into the Loupe, rather than into a band playback row. The X52 collision is still impossible, and by a stronger argument — the two overlays are now on two different **surfaces**, not merely in two zones of one band. See [§12](#12-amendment-2026-07-26--the-strip-band-grows-no-playback-row-transport-lives-in-the-loupe).)*
 - **X48 — Stream media-type glyph.** The media-type glyph indicator on the Stream cell's bottom bar (left), so a still, a video, and a Live are distinguishable at a glance. Mirrored in the Light Table status chip's glyph.
 - **X49 — Stream bucket number.** The `# / total` bucket position on the Stream cell's bottom bar (left), so the user knows where a cell sits within its time bucket. Mirrored in the Light Table status chip's counter.
 - **YOURS removal.** Drop the per-cell YOURS tag; the Outbound | Inbound toggle already carries ownership for the whole feed.
@@ -159,7 +166,7 @@ Three self-contained companion diagrams accompany this spec (house dark style, t
 ## Open dials
 
 - **State-glyph vocabulary.** The exact shapes for unseen / seen-kept / hidden, and whether the heart reads as "kept" or "favourite" — tie to the Stream seen-map semantics before final art.
-- **Internal-seam treatment of the band's playback row.** Weight and inset of the seam between the playback row and the label/chip row — a shared feel dial with the FloatingToolPill's own seam; prototype off-device.
+- **Internal-seam treatment of the band's playback row.** Weight and inset of the seam between the playback row and the label/chip row — a shared feel dial with the FloatingToolPill's own seam; prototype off-device. *(**Closed 2026-07-26 — moot.** There is no playback row on the strip band and therefore no seam to tune. The FloatingToolPill's own seam is unaffected and keeps its dial. See [§12](#12-amendment-2026-07-26--the-strip-band-grows-no-playback-row-transport-lives-in-the-loupe).)*
 - **Hold-ring race duration.** The ring races the clip length (~1.5s); decide the behaviour for an unusually long clip (cap the race, or let it run the full length).
 - **Portrait band lift.** How far a portrait photo lifts to open the band — a feel dial to settle on device.
 
@@ -168,3 +175,61 @@ Three self-contained companion diagrams accompany this spec (house dark style, t
 Approved by Carl on 2026-07-12. This spec is the shared home for worklines X52 (Lens label loss), X48 (Stream media glyph), X49 (Stream bucket number), and the per-cell YOURS removal.
 
 Related documents: the [Light Table layout spec](../light-table-layout-spec.md) (the vertical band math and the tool-pill exclusion), the [video and Live Photo capture and Light Table note](video-live-photo/video-live-photo-capture-and-light-table.md) and [ADR-0034](../adr/0034-video-and-live-photo-async-pocket-render.md) (the FloatingToolPill grow-a-row grammar and the media-type model), the [obscure styles and destination lenses design](../superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md) (the origin of the Lens label, relocated here), [ADR-0014](../adr/0014-unified-photo-provenance.md) (the identity-free provenance stamp behind the provenance label), and [myClick Streaming](../myclick-streaming.md) (the Stream browse model, the Outbound/Inbound toggle, and the seen-map behind the state mnemonic).
+
+## 12. Amendment 2026-07-26 — the strip band grows no playback row; transport lives in the Loupe
+
+*Supersedes the ["Video and Live — the band grows a playback row"](#video-and-live--the-band-grows-a-playback-row) subsection in full, three Light Table rows of the [overlay-to-zone reference](#overlay-to-zone-reference), the second half of the [X52 workline note](#what-each-workline-gets-from-this-spec), and one [open dial](#open-dials). The [governing reserved-zone principle](#governing-principle--every-overlay-has-a-reserved-zone), the [edit-versus-view distinction](#edit-versus-view--clean-canvas-versus-convenience), the [clean editing canvas](#the-clean-editing-canvas), the [always-carries base row](#the-band-always-carries--left-labels-right-status), the whole [Stream cell](#the-stream-cell) section, the [Live hold-ring glyph](#the-live-hold-ring-glyph), and the [X48 / X49 / YOURS](#what-each-workline-gets-from-this-spec) worklines are all untouched. Original text preserved in place as history.*
+
+### 12.1 The shipped model
+
+**The filmstrip control band is the base row only, for every media type.** A still, a plain video, and a Live Photo all get exactly the same band:
+
+- **Left** — Lens and Provenance, as tap-to-popup labels.
+- **Right** — the merged status chip (counter + media-type glyph + seen/kept state dot).
+
+That is the whole band. There is no playback row, no play/pause button, no scrubber, and no internal seam anywhere on the strip band. The band's height is a single constant for all three media types, and it no longer changes when the centred item changes type.
+
+**Playback transport lives in the Loupe.** Play/pause, the scrubber, and Make Key Photo are Loupe controls. The Loupe is where you work on the photo; the strip is where you work on the set.
+
+### 12.2 Why both halves went stale
+
+The original subsection was wrong in two independent steps, on two different dates.
+
+- **The Live half went stale on 2026-07-22.** PR [#929](https://github.com/carlheinmostert/myClick/pull/929) (commit `23e78ffa`, *"strip Live is long-press play-once, no scrub chrome"*) **deleted `BandLivePlaybackRow`** and flipped `isLivePhoto` to `.none` in `ControlBandPlaybackKind.resolve`. From that commit onward a Live Photo grew no band row. **Nobody updated this document** — that is the four-day gap this amendment closes.
+- **The video half goes stale with change C5, 2026-07-26.** C5 removes plain video's playback row from the strip as well, landing alongside this amendment. With it, `ControlBandPlaybackKind` resolves to the base row for every media type and the strip band's grow-a-row behaviour is gone entirely.
+
+### 12.3 What the strip KEEPS — gestures, not chrome
+
+**Removing the playback row removed chrome, not capability.** Every playback gesture the strip already had survives, unchanged:
+
+- **Autoplay when centred.** A plain video autoplays as soon as the focused plate's surface is ready, and pauses when it is scrolled past or when the Loupe takes over.
+- **Tap the centred plate to toggle play/pause.** A browse-mode tap on a focused plain video toggles play/pause in place (after the face and score handlers have had their look at the tap).
+- **Long-press a Live Photo to play it once.** The in-aperture press-and-hold play-once is the strip's Live affordance and is unchanged.
+
+These are **gestures**, and gestures are not overlays — they occupy no zone, draw nothing over the picture, and reserve no space in the band. That is precisely why they stay while the chrome goes: the reason to remove the row was that a control bar belongs to the photo, and the photo belongs to the Loupe. A gesture on the centred plate belongs to the strip's own browse posture.
+
+### 12.4 The standing rule this follows
+
+> **The Filmstrip owns the SET of photos — import, shred, publish. The Loupe owns the PHOTO — every edit and every transport.**
+>
+> Founder rule, 2026-07-26.
+
+This is the rule to apply to any future Light Table control, and it is the reason the split falls where it does. Transport is an operation on one photo, so it is the Loupe's. Shred and publish are operations on the set — which photos survive, which leave the device — so they are the strip's. The same rule, on the same day, removed the Loupe's north and south decision gestures ([ADR-0016 §6](../adr/0016-streaming-relay-distribution-and-light-table-publish.md#6-amendment-2026-07-26--the-loupes-north-and-south-gestures-are-gone-and-the-loupes-south-was-never-a-publish)) — the mirror-image correction, cutting set-level actions out of the Loupe as this one cuts photo-level chrome out of the strip.
+
+### 12.5 The X52 fix is stronger, not weaker
+
+X52 was the Lens label being lost behind the video Play/Pause. The original fix put the two overlays in two zones of one band. The shipped model puts them on **two different surfaces**: the Lens label is on the strip band, and the Play/Pause is in the Loupe. Two overlays that never render at the same time cannot collide, so the guarantee is now structural at a level above the zone rule rather than dependent on it.
+
+The [reserved-zone principle](#governing-principle--every-overlay-has-a-reserved-zone) itself is unchanged and still governs everything drawn on both surfaces. What changed is only which overlays are present on the Light Table strip — and per rule 2 of that principle, media type deciding *presence* is exactly what the principle permits. The strip band now happens to present the same set for all three media types, which is the most stable form that rule can take.
+
+### 12.6 The replacement overlay-to-zone rows
+
+These rows replace the three superseded Light Table entries in [§7](#overlay-to-zone-reference). The Stream column is unchanged in every case.
+
+| Overlay | Light Table strip (edit surface) | Light Table Loupe | Stream cell (view surface) |
+|---|---|---|---|
+| Play/Pause (video) | No zone — not present. Autoplay when centred; tap the centred plate to toggle | Transport controls | Centre of the cell, on the picture |
+| Scrubber (video) | No zone — not present | Transport controls (with Make Key Photo for Live) | Not on the cell |
+| Hold-ring (Live) | No band zone — long-press the centred plate to play once, in-aperture | Transport controls | Centre of the cell, on the picture |
+
+Every other row of §7 stands as written.
