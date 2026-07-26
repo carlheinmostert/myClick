@@ -2320,7 +2320,7 @@
           "featureBranch": "fix/photos-permission-string",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "To test",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/wb-baseline-photos-perm",
           "tests": [
             {
@@ -2417,8 +2417,8 @@
             "count": 22,
             "building": 2
           },
-          "notes": "CLOSED OUT 2026-07-25. Shipped 0.2 build 2217 to dev TestFlight (attached to Internal, HTTP 204) = light-table wave + CFG8 revert + deploy timeout fix. NOTIFICATIONS NOW WORK end-to-end (device-confirmed): root cause was a Sandbox-scoped APNs auth key (prod sends failed 14/14 all history) + a missing APNS_KEY_ID; CFG8 was a wrong fix and was reverted (TestFlight gets PRODUCTION tokens despite APS_ENVIRONMENT=development, because the App Store profile forces it). SB4 deployed on staging (send-stream-notifications v24). First released What's New entry since the v0.1 seed. Deploy hardened: showBuildSettings measures ~20s vs fastlane's 24s ceiling -> raised to 180s/5 retries. Prod items captured in docs/production-readiness-todo.md (on main + Library). AWAITING Carl's device tests on 2217.",
-          "onDeviceBuild": "Not merged",
+          "notes": "RETIRED 2026-07-26. Light-table wave SHIPPED as 0.2 build 2217 (dev TestFlight, Internal group); 15 device tests AN-T1..AN-T16 all Pass. Delivered this session: promotion #963 (signing conflict resolved staging-authoritative; runner 'iPhone 17' sim recreated; 4 stale tests fixed), CFG8 APNs saga (wrong fix #966 REVERTED by #968 — TestFlight gets PRODUCTION tokens despite APS_ENVIRONMENT=development; real cause was a Sandbox-scoped APNs auth key + missing APNS_KEY_ID; notifications now work end-to-end, device-confirmed), SB4 R2 signer deployed on staging, first released What's New entry since the v0.1 seed (#967) + runbook step 4b so it happens every ship, deploy hardened (#969: showBuildSettings measures ~20s vs fastlane's 24s ceiling). Post-ship into integ/post-2217-wave: #975 AN8 probe removed (landing dir = <tmp>/<bundle-id>-Inbox; sweep deliberately stays broad), #976 confirmShred can no longer half-mutate. Stack CLOSED: 0 open (19 built, 14 verified, 6 dropped). Handed off with briefs: AN4 audio (wave row A), AN39 NSE thumbnail (wave row B), filmstrip video transport -> Loupe (separate session). Prod items in docs/production-readiness-todo.md. NOTE: close-check stays exit 1 — spawn branches record mergeTarget=head (stale) while the real integration went via the wave to staging; every one verified an ancestor of staging with 0 commits ahead, so this is a wiring artifact, not lost work.",
+          "onDeviceBuild": "Needs rebuild",
           "branches": [
             {
               "branch": "fix/photos-permission-string",
@@ -2582,7 +2582,8 @@
             934,
             937,
             938
-          ]
+          ],
+          "mergedAtSha": "1391492c"
         },
         {
           "label": "AO",
@@ -2944,7 +2945,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "12194235",
+      "tip": "a5953d57",
       "deviceBuild": null
     }
   ],
