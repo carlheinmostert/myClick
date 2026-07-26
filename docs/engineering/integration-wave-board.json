@@ -2793,6 +2793,11 @@
               "id": "A-T3",
               "text": "Mic ON, record 5 seconds while someone talks. Wait for the tile to finish rendering, develop it, play it in Photos: you hear the talking, in sync, on the OBSCURED video - not just the raw capture. [A1]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T4",
+              "text": "Mic ON, record a Live Photo. Develop it and press-and-hold it in Photos: the little clip has sound. [A1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2834,7 +2839,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "760965c7",
+      "tip": "75150211",
       "deviceBuild": null
     }
   ],
