@@ -3043,7 +3043,7 @@
           "featureBranch": "fix/nse-stream-poke-thumbnail",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/an39-nse-thumbnail",
           "tests": [
             {
@@ -3061,8 +3061,8 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "AN39 merged to integ/post-2217-wave at d6a28039. Three commits: fe1a5bce instrumentation rider (NSE failure reasons readable on dev TestFlight), 0788ab9c crypto refactor (Stream envelope still core into NotificationCryptoKit, video split to app so the extension is structurally barred from video per PROTOCOL 12.2), 3521a967 the fix (sidecar-free open per ADR-0054, both dead BlobCrypto call sites replaced by one shared function, bounded CGImageSource decode at 360px replacing a ~1GB allocation, worldID added to NotifCacheEntry behind schemaVersion 2 with fail-closed on legacy entries). Merged wave verified: Debug + ReleaseDev BUILD SUCCEEDED, 3438/3438 tests passed, 0 restarts. PROTOCOL section 12 reconciled and published public at 1c04335. ADR-0054 at a7228a00. Known behaviour change: photos published before 2026-07-11 no longer thumbnail on the notification path. B-T1 and B-T2 pending device verification.",
+          "onDeviceBuild": null
         },
         {
           "label": "C",
@@ -3139,7 +3139,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "94cdd3f6",
+      "tip": "61873026",
       "deviceBuild": null
     }
   ],
