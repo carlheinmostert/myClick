@@ -1,4 +1,5 @@
 import Foundation
+import NotificationCryptoKit
 import Supabase
 import CryptoKit
 import os
@@ -176,12 +177,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// runtime `SupabaseConfig.isStagingBranch` check — is deliberate: the fallback must be compiled OUT of
     /// staging so a staging build can never silently bind the dead constant, and NO resolve is ever attempted
     /// on Release.
+    ///
+    /// The rule itself lives in `StreamCryptoWorld` (Crypto/World.swift) rather than here, because the poke
+    /// prefetch and the NSE key-cache write must bind the SAME value this seal does or their opens fail
+    /// `worldMismatch`; one home is what stops them drifting.
     private func streamWorldID() async throws -> UUID {
-        #if DEBUG || MYCLICK_STAGING
-        return try await worldResolver.ensureResolved()
-        #else
-        return StreamEnvelopeCrypto.productionFallbackWorldID
-        #endif
+        try await StreamCryptoWorld.resolved(worldResolver)
     }
 
     /// True when the client has everything it needs to run the REAL byte plane for a given capture: a

@@ -480,6 +480,12 @@ final class NotifKeyCacheRefresher {
             return NotifCache.WriteOutcome(ok: false, stage: "notificationKey", errorMessage: msg)
         }
 
+        // The world every Stream seal binds (ADR-0054 §5), recorded so the NSE can run the cross-world check
+        // the app runs. `nil` when this client has not pinned one yet — written honestly rather than
+        // defaulted; the extension then declines the thumbnail instead of skipping a check silently, and the
+        // next warm (every launch) fills it in.
+        let worldID = StreamCryptoWorld.pinned()
+
         var entries: [NotifCacheEntry] = []
         var wrapFailures: [String] = []
         for gkv in versions {
@@ -489,7 +495,8 @@ final class NotifKeyCacheRefresher {
                     clickID: clickID,
                     groupKeyVersionID: gkv.versionID,
                     wrappedGroupKeyB64: wrapped.base64EncodedString(),
-                    clickNameCiphertextB64: clickNameCiphertextBase64))
+                    clickNameCiphertextB64: clickNameCiphertextBase64,
+                    worldID: worldID))
             } catch {
                 let ns = error as NSError
                 let detail = "\(gkv.versionID.uuidString.prefix(8)): \(ns.domain) code=\(ns.code) \(ns.localizedDescription)"
@@ -586,6 +593,12 @@ final class NotifKeyCacheRefresher {
         }
 
         let activeRows = rows.filter { $0.state == .active }
+        // The world every Stream seal binds (ADR-0054 §5), recorded against each entry so the NSE can run the
+        // same cross-world check the app runs. This path can afford to await a resolve; `nil` (a world that
+        // genuinely cannot be obtained) is written honestly, and the extension then declines the thumbnail
+        // rather than skipping the check silently.
+        let worldID = try? await StreamCryptoWorld.resolved()
+
         var entries: [NotifCacheEntry] = []
         for row in activeRows {
             let wrapRows: [GroupKeyWrapRow]
@@ -621,7 +634,8 @@ final class NotifKeyCacheRefresher {
                         clickID: row.clickID,
                         groupKeyVersionID: gkv.versionID,
                         wrappedGroupKeyB64: wrapped.base64EncodedString(),
-                        clickNameCiphertextB64: row.nameCiphertextBase64))
+                        clickNameCiphertextB64: row.nameCiphertextBase64,
+                        worldID: worldID))
                 } catch {
                     Self.log.notice("refresh: notification wrap failed click=\(row.clickID, privacy: .public) gkv=\(gkv.versionID, privacy: .public): \(String(describing: error), privacy: .public)")
                 }
