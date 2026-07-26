@@ -2391,7 +2391,8 @@
             {
               "id": "AN-T13",
               "text": "Stream: select a received photo and tap Download ONCE — it arms with the ring AND shows a capsule reading 'This saves the photo to your Photos, outside the Stream. The sender can't retract a copy you've already saved.' [AN11]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2217"
             }
           ],
           "stack": {
@@ -2757,7 +2758,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d8055e0d",
+      "tip": "decfda30",
       "deviceBuild": null
     }
   ],
