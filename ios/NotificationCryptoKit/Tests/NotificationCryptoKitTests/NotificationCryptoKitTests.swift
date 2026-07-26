@@ -43,8 +43,9 @@ final class NotificationCryptoKitTests: XCTestCase {
             clickID: UUID(),
             groupKeyVersionID: UUID(),
             wrappedGroupKeyB64: Data("wrap".utf8).base64EncodedString(),
-            clickNameCiphertextB64: Data("name".utf8).base64EncodedString())
-        let file = NotifCacheFile(schemaVersion: 1, entries: [entry])
+            clickNameCiphertextB64: Data("name".utf8).base64EncodedString(),
+            worldID: UUID())
+        let file = NotifCacheFile(entries: [entry])
         let data = try JSONEncoder().encode(file)
         let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: data)
         XCTAssertEqual(decoded, file)
@@ -55,11 +56,11 @@ final class NotificationCryptoKitTests: XCTestCase {
         let clickID = UUID()
         let entries = [
             NotifCacheEntry(clickID: clickID, groupKeyVersionID: UUID(),
-                            wrappedGroupKeyB64: "a", clickNameCiphertextB64: nil),
+                            wrappedGroupKeyB64: "a", clickNameCiphertextB64: nil, worldID: UUID()),
             NotifCacheEntry(clickID: clickID, groupKeyVersionID: UUID(),
-                            wrappedGroupKeyB64: "b", clickNameCiphertextB64: nil),
+                            wrappedGroupKeyB64: "b", clickNameCiphertextB64: nil, worldID: UUID()),
         ]
-        let file = NotifCacheFile(schemaVersion: 1, entries: entries)
+        let file = NotifCacheFile(entries: entries)
         let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: JSONEncoder().encode(file))
         XCTAssertEqual(decoded.entries.count, 2)
     }
@@ -71,16 +72,16 @@ final class NotificationCryptoKitTests: XCTestCase {
         let gkvB1 = UUID()
         let existing = [
             NotifCacheEntry(clickID: clickA, groupKeyVersionID: gkvA1,
-                            wrappedGroupKeyB64: "a1", clickNameCiphertextB64: nil),
+                            wrappedGroupKeyB64: "a1", clickNameCiphertextB64: nil, worldID: UUID()),
         ]
         let initial = NotifCache.replaceAll(with: existing)
         XCTAssertTrue(initial.ok, initial.summary)
 
         let update = [
             NotifCacheEntry(clickID: clickB, groupKeyVersionID: gkvB1,
-                            wrappedGroupKeyB64: "b1", clickNameCiphertextB64: nil),
+                            wrappedGroupKeyB64: "b1", clickNameCiphertextB64: nil, worldID: UUID()),
             NotifCacheEntry(clickID: clickA, groupKeyVersionID: gkvA1,
-                            wrappedGroupKeyB64: "a1-updated", clickNameCiphertextB64: "name"),
+                            wrappedGroupKeyB64: "a1-updated", clickNameCiphertextB64: "name", worldID: UUID()),
         ]
         let upserted = NotifCache.upsertWithOutcome(update)
         XCTAssertTrue(upserted.ok, upserted.summary)
@@ -101,8 +102,9 @@ final class NotificationCryptoKitTests: XCTestCase {
             clickID: UUID(),
             groupKeyVersionID: UUID(),
             wrappedGroupKeyB64: wrapped.base64EncodedString(),
-            clickNameCiphertextB64: Data("cipher".utf8).base64EncodedString())
-        let encoded = try JSONEncoder().encode(NotifCacheFile(schemaVersion: 1, entries: [entry]))
+            clickNameCiphertextB64: Data("cipher".utf8).base64EncodedString(),
+            worldID: UUID())
+        let encoded = try JSONEncoder().encode(NotifCacheFile(entries: [entry]))
         XCTAssertFalse(encoded.isEmpty)
         let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: encoded)
         XCTAssertEqual(decoded.entries.first?.wrappedGroupKeyB64, entry.wrappedGroupKeyB64)

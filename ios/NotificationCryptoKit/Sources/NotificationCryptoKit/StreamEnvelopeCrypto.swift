@@ -379,7 +379,8 @@ public enum StreamEnvelopeCrypto {
     ///
     /// This is the module-split core (ADR-0054 §2.3). App callers go through
     /// `StreamEnvelopeCrypto.openPublication` in the app target, which is this call with the Live unpacker
-    /// supplied; the notification extension calls here directly because it cannot see the app.
+    /// supplied. The notification path does NOT come here — it has no sidecar to hand this, and calls
+    /// ``openStillJPEGWithoutSidecar`` instead.
     ///
     /// `expectedWorldID` (AN6, §2.1 / §11.2.1) is this client's resolved+pinned deployment world. When
     /// non-nil, the publication's bound `world_id` — reconstructed from the transport binding — MUST equal
@@ -403,37 +404,14 @@ public enum StreamEnvelopeCrypto {
         expectedWorldID: UUID? = nil,
         unpackLiveComponent: LiveComponentUnpacker? = nil
     ) throws -> OpenedPublication {
-        let transport = try decodeTransportWrap(transportWrap)
-        let context = transport.context
-        if let expectedWorldID, context.worldID != expectedWorldID {
-            throw Error.worldMismatch
-        }
-        let streamEpochKey = bootstrapStreamEpochKey(
+        let payload = try openPayload(
+            payloadEnvelope: payloadEnvelope,
+            transportWrap: transportWrap,
             groupKey: groupKey,
-            worldID: context.worldID,
-            clickID: context.clickID,
-            streamEpochID: transport.streamEpochID)
-        let kWrap = deriveWrapKey(
-            streamEpochKey: streamEpochKey,
-            context: context,
-            streamEpochID: transport.streamEpochID,
-            streamEpochGeneration: transport.streamEpochGeneration,
-            groupKeyVersionID: transport.groupKeyVersionID)
-        let blobKey = try openKeyWrap(
-            transport.keyWrap,
-            wrapKey: kWrap,
-            aad: context.wrapAAD(
-                streamEpochID: transport.streamEpochID,
-                streamEpochGeneration: transport.streamEpochGeneration,
-                groupKeyVersionID: transport.groupKeyVersionID))
-
-        let kPayload = derivePayloadKey(blobKey: blobKey, context: context)
-        let manifestPlain = try openEnvelope(
-            payloadEnvelope, key: kPayload, aad: context.payloadAAD, kind: .payload)
-        let parsed = try decodeMediaManifest(manifestPlain, expectedContext: context)
-        guard parsed.mediaKind == 0 || parsed.mediaKind == 1 || parsed.mediaKind == 2 else {
-            throw Error.unsupportedMediaKind
-        }
+            expectedWorldID: expectedWorldID)
+        let context = payload.context
+        let parsed = payload.manifest
+        let blobKey = payload.blobKey
 
         let kSidecar = deriveSidecarKey(blobKey: blobKey, context: context)
         let sidecarPlain = try openEnvelope(
@@ -477,6 +455,108 @@ public enum StreamEnvelopeCrypto {
             liveStillComponentCBOR: liveStillComponentCBOR,
             liveMovieComponentCBOR: liveMovieComponentCBOR,
             livePairing: livePairing)
+    }
+
+    /// ADR-0054 — open a published **still** to its JPEG bytes **without its observation sidecar**.
+    ///
+    /// This is the notification path's opener, and the ONLY caller family allowed to use it: the Notification
+    /// Service Extension (which must build a lock-screen thumbnail) and the in-app poke prefetch (which warms
+    /// the same blob from the same payload). Both are handed a poke payload that carries no sidecar —
+    /// `claim_stream_notification_deliveries` returns none, and ADR-0054 §3 refuses to add one, because the
+    /// sidecar's serialized length is a near-exact readout of the recognised-face count and APNs would see it.
+    ///
+    /// **Exactly one check is skipped:** step 6 of the §11.2.1 recipient verification order — redeem the
+    /// sidecar ticket, derive `K_sidecar`, authenticate and decrypt the sidecar, require its deterministic-CBOR
+    /// digest to equal the manifest's `sidecar_digest`, and require its `media_digest` to match. Everything
+    /// else runs byte-for-byte as it does in-app, because it runs through the SAME ``openPayload`` the full
+    /// open uses: the transport wrap is AEAD-authenticated under `K_wrap` with `wrapAAD` (epoch id, epoch
+    /// generation, group-key-version id), the payload envelope under `K_payload` with `payloadAAD`, and
+    /// `decodeMediaManifest` equality-checks every bound context field against the transport binding.
+    ///
+    /// Skipping the sidecar cannot change a pixel: obscuration is baked into the published bytes at publish
+    /// time and the sidecar only *records* what was obscured (ADR-0054 §1.2). The residual — a Click member
+    /// who already holds `K_blob` could commit to a sidecar that was never uploaded — is an inconsistency
+    /// between the banner and the in-app Stream, not a disclosure (§2.2).
+    ///
+    /// **Still-only, and there is no unpacker to pass.** A manifest declaring video (kind 1) or a Live
+    /// aggregate (kind 2) throws ``Error/stillOnlyRequired`` before any component is touched, so the caller
+    /// fails closed to a text-only banner. PROTOCOL §12.2 forbids the extension fetching or decrypting moving
+    /// media; the extension's binary contains no video decoder at all (ADR-0054 §2.3), so this is structural.
+    ///
+    /// `expectedWorldID` behaves exactly as in ``openPublicationCore``. Callers on the notification path pass
+    /// the world recorded in the NSE key cache and fail closed when they have none — never `nil`, which would
+    /// silently skip a check rather than perform it (ADR-0054 §5).
+    public static func openStillJPEGWithoutSidecar(
+        payloadEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey,
+        expectedWorldID: UUID?
+    ) throws -> Data {
+        let payload = try openPayload(
+            payloadEnvelope: payloadEnvelope,
+            transportWrap: transportWrap,
+            groupKey: groupKey,
+            expectedWorldID: expectedWorldID)
+        guard payload.manifest.mediaKind == 0 else { throw Error.stillOnlyRequired }
+        return try StreamStillWire.decodeStillComponentJPEG(payload.manifest.componentCBOR)
+    }
+
+    /// Everything both opens do BEFORE the sidecar step: transport wrap → `K_blob` → `K_payload` → media
+    /// manifest. Factored out so the sidecar-free notification open (ADR-0054) cannot drift from the full
+    /// in-app open — the sidecar is the ONLY thing the two do differently, and that is enforced here by
+    /// construction rather than by two parallel bodies staying in sync.
+    ///
+    /// The decrypted CBOR manifest buffer is zeroed on the way out (PROTOCOL §12.2 step 8). Everything the
+    /// caller receives — the component CBOR, both digests, the provenance token — is already a copy, because
+    /// `DeterministicCBOR.decode` copies each `bstr` out with `subdata(in:)` and the component is re-encoded.
+    private static func openPayload(
+        payloadEnvelope: Data,
+        transportWrap: Data,
+        groupKey: SymmetricKey,
+        expectedWorldID: UUID?
+    ) throws -> OpenedPayload {
+        let transport = try decodeTransportWrap(transportWrap)
+        let context = transport.context
+        if let expectedWorldID, context.worldID != expectedWorldID {
+            throw Error.worldMismatch
+        }
+        let streamEpochKey = bootstrapStreamEpochKey(
+            groupKey: groupKey,
+            worldID: context.worldID,
+            clickID: context.clickID,
+            streamEpochID: transport.streamEpochID)
+        let kWrap = deriveWrapKey(
+            streamEpochKey: streamEpochKey,
+            context: context,
+            streamEpochID: transport.streamEpochID,
+            streamEpochGeneration: transport.streamEpochGeneration,
+            groupKeyVersionID: transport.groupKeyVersionID)
+        let blobKey = try openKeyWrap(
+            transport.keyWrap,
+            wrapKey: kWrap,
+            aad: context.wrapAAD(
+                streamEpochID: transport.streamEpochID,
+                streamEpochGeneration: transport.streamEpochGeneration,
+                groupKeyVersionID: transport.groupKeyVersionID))
+
+        let kPayload = derivePayloadKey(blobKey: blobKey, context: context)
+        var manifestPlain = try openEnvelope(
+            payloadEnvelope, key: kPayload, aad: context.payloadAAD, kind: .payload)
+        defer {
+            manifestPlain.resetBytes(in: 0..<manifestPlain.count)
+            manifestPlain.removeAll(keepingCapacity: false)
+        }
+        let parsed = try decodeMediaManifest(manifestPlain, expectedContext: context)
+        guard parsed.mediaKind == 0 || parsed.mediaKind == 1 || parsed.mediaKind == 2 else {
+            throw Error.unsupportedMediaKind
+        }
+        return OpenedPayload(context: context, blobKey: blobKey, manifest: parsed)
+    }
+
+    private struct OpenedPayload {
+        let context: PublicationContext
+        let blobKey: SymmetricKey
+        let manifest: ParsedManifest
     }
 
     /// True when bucket bytes look like `stream-envelope-v1` (CBOR map), not legacy BlobCrypto combined.
