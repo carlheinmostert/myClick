@@ -2,42 +2,35 @@
 //
 // THE LIGHT TABLE CONTROL BAND (feat/lt-overlay-band). Moves the Light Table's system chrome OFF the centred
 // photo and into ONE static band directly BELOW it, so the picture is a clean editing canvas carrying only the
-// content-anchored face markers. The band ALWAYS shows the Lens + Provenance tap-to-popup labels (left) and a
-// merged Status chip (right); for plain VIDEO it GROWS a playback row on top (play/pause + a full-width
-// scrubber) — one continuous band with an internal seam.
+// content-anchored face markers. The band is ONE row for EVERY media type: the Lens + Provenance tap-to-popup
+// labels (left) and a merged Status chip (right).
 //
-// AN12 / AN-T6 (Carl 2026-07-22): Live Photos do NOT grow strip transport. Strip Live plays via long-press
-// play-once in the aperture; slider + play + Make Key Photo live only in the loupe.
+// C5 (Carl 2026-07-26, the standing set-vs-photo rule): THE BAND CARRIES NO PLAYBACK TRANSPORT. The FILMSTRIP
+// owns the SET of photos (import, shred, publish); the LOUPE owns the PHOTO — every edit and every transport.
+// The band used to GROW a second row (play/pause + a full-width scrubber, joined by an internal hairline seam)
+// for a plain video; AN12 / AN-T6 had already taken that row away from Live Photos on 2026-07-22, and C5 takes
+// it away from plain video too, so the whole two-row mechanism — the playback-kind resolver, the row height and
+// the seam — is gone rather than left as one-case scaffolding.
+//
+// WHAT PLAYS A STRIP MOVIE NOW, none of it chrome:
+//   - plain video: AUTOPLAYS when its plate is centred, and TAPPING THE CENTRED PLATE toggles play/pause
+//     (AN35 / AN-T9 — `StripVideoFocusPlayback`, wired in `LightTableView`). The plate tap is the only way to
+//     pause a strip video without opening the loupe.
+//   - Live Photo: LONG-PRESS plays through once, then returns to the key still (`StripLivePressCatcher` /
+//     `LivePhotoAperturePlayback`). Live-only — it is NOT a fallback transport for plain video.
+// Scrubbing, seeking and Make Key Photo live in the loupe (`LoupeTransportRow` / `LightTableInspectEditor`).
 //
 // TWO COORDINATED PIECES, ONE GEOMETRY. The band is drawn as a ROOT overlay (a sibling of the filmstrip, not a
-// plate descendant) so the strip's `.highPriorityGesture(drag)` can never starve its buttons/scrubber — the
-// same reason the in-aperture play/pause is a root overlay (EmbeddedVideoPlayPauseChrome / build 1594). The
+// plate descendant) so the strip's `.highPriorityGesture(drag)` can never starve the taps that open its Lens and
+// Provenance popovers — the rule that also put the in-aperture play/pause at the root when the band still had
+// interactive transport controls to protect (EmbeddedVideoPlayPauseChrome / build 1594). The
 // centred plate meanwhile RESERVES the band's height at the bottom of its picture aperture so the photo lifts
 // to make room. Both the reserved space and the overlay frame come from `LightTableControlBandLayout`, from the
 // SAME numbers, so they cannot drift.
 
-import AVFoundation
 import SwiftUI
 
 // MARK: - Pure models (testable without SwiftUI)
-
-/// Which playback controls the band grows for the centred item. Resolved purely from the frame's media flags
-/// (never from surface readiness), so the band's height is stable per frame and never jumps as a movie loads.
-enum ControlBandPlaybackKind: Equatable {
-    case none      // still photo OR Live Photo — no strip playback row (Live: long-press play-once in aperture)
-    case video     // plain video — play/pause + a seek scrubber
-
-    static func resolve(isVideo: Bool, isLivePhoto: Bool, isRendering: Bool) -> ControlBandPlaybackKind {
-        guard !isRendering else { return .none }   // mid-render: not yet playable, no transport
-        // Live carries isVideo == true but strip transport is loupe-only (AN-T6). Long-press play-once
-        // is the strip affordance; developing still uses the shutter key unless loupe Make Key Photo.
-        if isLivePhoto { return .none }
-        if isVideo { return .video }
-        return .none
-    }
-
-    var showsPlaybackRow: Bool { self != .none }
-}
 
 /// The band's per-photo state dot. The Light Table (pocket review) has no Stream "seen / heart" read-state —
 /// pocket photos are pre-publish — so the honest local per-photo signal is KEPT vs still PENDING: a filled dot
@@ -57,16 +50,14 @@ enum LightTableStatusDot: Equatable {
 /// PURE so the reserved space (inside the plate) and the interactive overlay (outside the filmstrip's pan) are
 /// computed from the SAME numbers and can never separate.
 enum LightTableControlBandLayout {
-    /// The always-present row (Lens · Provenance … Status). Device-tunable.
+    /// The base row (Lens · Provenance … Status) — since C5 the band's ONLY row. Device-tunable.
     static let baseRowHeight: CGFloat = 34
-    /// The playback row (play/pause + scrubber) that plain video grows on top. Device-tunable.
-    static let playbackRowHeight: CGFloat = 44
-    /// The internal hairline between the two rows ("one continuous band with an internal seam").
-    static let seam: CGFloat = 1
 
-    static func bandHeight(playback: ControlBandPlaybackKind) -> CGFloat {
-        playback.showsPlaybackRow ? playbackRowHeight + seam + baseRowHeight : baseRowHeight
-    }
+    /// The band's TOTAL height — what the centred plate reserves at its aperture bottom and what the root
+    /// overlay draws. C5: exactly the base row, for stills, Live Photos and plain video alike, because no media
+    /// type grows a playback row on the strip any more. It takes no media argument on purpose: a band height
+    /// that could vary by media type is precisely the mechanism C5 removed.
+    static var bandHeight: CGFloat { baseRowHeight }
 
     /// The band spans the plate's picture APERTURE width (plate width minus the two black gutters), so it lines
     /// up exactly under the photo, not under the film sprocket margins.
@@ -245,11 +236,14 @@ private struct ProvenanceBandPopover: View {
     }
 }
 
-// MARK: - Compact play/pause (band-sized)
+// MARK: - Compact play/pause
 
-/// A band-sized play/pause. The in-aperture `EmbeddedVideoPlayPauseControl` is a 56pt centre-of-photo control;
-/// the band needs a compact one, so this is its small sibling — same accessibility identifiers
-/// (`EmbeddedVideoPlayPauseChrome.accessibilityIdentifier`) so automation still finds it.
+/// A compact play/pause. The in-aperture `EmbeddedVideoPlayPauseControl` is a 56pt centre-of-photo control; this
+/// is its small sibling — same accessibility identifiers (`EmbeddedVideoPlayPauseChrome.accessibilityIdentifier`)
+/// so automation still finds it. It was named for the band, which is where it started; since C5 the band grows no
+/// playback row and the ONLY caller is the loupe's Live key-photo scrub row (`LivePhotoKeyPhotoScrub`, which
+/// passes `surface: .loupe`). It stays here because it is the band file's compact-chrome vocabulary, not because
+/// the band still mounts it.
 struct BandPlayPauseButton: View {
     let isPlaying: Bool
     let surface: EmbeddedVideoPlayPauseChrome.Surface
@@ -270,77 +264,35 @@ struct BandPlayPauseButton: View {
     }
 }
 
-// MARK: - Playback rows
-
-/// Plain-video playback row: play/pause + a full-width seek scrubber over the strip's `EmbeddedRenderMovieController`.
-/// Disabled until the obscured render movie is loaded (honest — never a fake transport).
-struct BandVideoPlaybackRow: View {
-    @ObservedObject var controller: EmbeddedRenderMovieController
-
-    @State private var scrub: Double = 0
-    @State private var isScrubbing = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            BandPlayPauseButton(isPlaying: controller.isPlaying, surface: .strip,
-                                onToggle: { controller.togglePlayPause() })
-            ExclusiveScrubSlider(
-                value: $scrub,
-                range: 0...max(controller.durationSeconds, 0.01),
-                onEditingChanged: { editing in
-                    isScrubbing = editing
-                    controller.setScrubbing(editing)
-                },
-                onValueChanged: { controller.seek(to: $0) })
-                .frame(height: 30)
-                .accessibilityIdentifier("lt-band-video-scrub")
-        }
-        .disabled(!controller.isReady)
-        .opacity(controller.isReady ? 1 : 0.5)
-        .onAppear { scrub = controller.currentSeconds }
-        .onChange(of: controller.currentSeconds) { _, s in if !isScrubbing { scrub = s } }
-    }
-}
-
 // MARK: - The assembled band
 
-/// The static control band under the centred photo. `playbackRow` is supplied by the host (plain video) so this
-/// view stays free of the surface controllers; when nil, only the base row shows.
-struct LightTableControlBand<Playback: View>: View {
+/// The static control band under the centred photo: ONE row, identical for every media type. C5 removed the
+/// host-supplied `playbackRow` slot (and with it the `playbackKind` selector and the internal seam) — the band
+/// is chrome for the SET's context labels, never a transport, so it stays free of the surface controllers by
+/// construction rather than by the host politely passing `EmptyView`.
+struct LightTableControlBand: View {
     let lens: (label: LensCornerLabel, context: ContributingClicksContext)?
     let provenance: ProvenanceOverlaySummary?
     let statusCounter: String
     let statusMode: CaptureMode
     let statusDot: LightTableStatusDot
-    let playbackKind: ControlBandPlaybackKind
-    @ViewBuilder var playbackRow: () -> Playback
 
     var body: some View {
-        VStack(spacing: 0) {
-            if playbackKind.showsPlaybackRow {
-                playbackRow()
-                    .frame(height: LightTableControlBandLayout.playbackRowHeight)
-                    .padding(.horizontal, 10)
-                Rectangle()                              // the internal seam
-                    .fill(.white.opacity(0.12))
-                    .frame(height: LightTableControlBandLayout.seam)
+        HStack(spacing: 12) {
+            if let lens {
+                LensBandLabel(label: lens.label, context: lens.context)
             }
-            HStack(spacing: 12) {
-                if let lens {
-                    LensBandLabel(label: lens.label, context: lens.context)
-                }
-                if let provenance {
-                    ProvenanceBandLabel(summary: provenance)
-                }
-                Spacer(minLength: 8)
-                // X66 — give the Status chip layout priority so it holds its one-line `index / total` and the
-                // Lens / Provenance labels give way (truncate) when the aperture is narrow.
-                LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
-                    .layoutPriority(1)
+            if let provenance {
+                ProvenanceBandLabel(summary: provenance)
             }
-            .frame(height: LightTableControlBandLayout.baseRowHeight)
-            .padding(.horizontal, 10)
+            Spacer(minLength: 8)
+            // X66 — give the Status chip layout priority so it holds its one-line `index / total` and the
+            // Lens / Provenance labels give way (truncate) when the aperture is narrow.
+            LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
+                .layoutPriority(1)
         }
+        .frame(height: LightTableControlBandLayout.baseRowHeight)
+        .padding(.horizontal, 10)
         .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

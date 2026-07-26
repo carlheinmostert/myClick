@@ -556,10 +556,13 @@ enum LoupeFrame {
 /// The band also overlapped the picture by its full height in every case, because its bottom was seated ON the
 /// picture's bottom edge rather than starting there.
 ///
-/// THE MODEL. Both bands are ONE stack with ONE anchor: the picture's bottom edge. The order matches the
-/// filmstrip's composite `LightTableControlBand` — transport on top, Lens/Provenance beneath it — so the two
-/// review surfaces read identically. The stack prefers to sit BELOW the picture, and is CLAMPED so its bottom
-/// never passes `region.maxY`, the same safe-inset floor the film region itself already respects.
+/// THE MODEL. Both bands are ONE stack with ONE anchor: the picture's bottom edge, transport on top and
+/// Lens/Provenance beneath it. That order was originally inherited from the filmstrip's then-composite
+/// `LightTableControlBand`, which stacked its own transport row over the same labels; C5 removed the strip's
+/// transport entirely (the loupe owns playback), so the loupe is now the ONLY surface with a transport and this
+/// order is its own. The shared part still matches: the Lens/Provenance band is the same view, at the same
+/// height, on both surfaces. The stack prefers to sit BELOW the picture, and is CLAMPED so its bottom never
+/// passes `region.maxY`, the same safe-inset floor the film region itself already respects.
 ///
 /// THE PICTURE MAKES ROOM — same law as the filmstrip band. A portrait Live Photo / video fills the glass, so
 /// there is not naturally ~107pt under the picture for the stack. The loupe therefore RESERVES
@@ -625,11 +628,13 @@ enum LoupeChromeStack {
     /// the reserve and the prompt hang — the floor stays the composition check; the measured height is the
     /// seat. Prefer measuring over guessing a bigger caption constant for every Dynamic Type size.
     static let transportHeight: CGFloat = LoupeTransportRow.height
-    /// The Lens/Provenance band's height. The loupe mounts the control band with `.none` playback (it drives its
-    /// own transport, so the band never duplicates one), which is exactly the base row.
+    /// The Lens/Provenance band's height — exactly the control band's base row, which since C5 is the whole
+    /// band on every surface (it grows no playback row for any media type, so it can never duplicate the
+    /// transport rows this stack seats above it).
     static let bandHeight: CGFloat = LightTableControlBandLayout.baseRowHeight
-    /// The breathing gap between the transport row and the band below it. The two are separate floating rows in
-    /// the loupe (unlike the filmstrip, where one composite band joins them with a hairline seam).
+    /// The breathing gap between the transport row and the band below it — two separate floating rows. (The
+    /// filmstrip used to join its equivalents into one composite band with a hairline seam; C5 deleted that
+    /// band's transport row and the seam with it, so this gap has no counterpart on the strip any more.)
     static let rowGap: CGFloat = 8
 
     /// Seat height for the transport slot: the composed floor, or the mounted row's measured height when it is

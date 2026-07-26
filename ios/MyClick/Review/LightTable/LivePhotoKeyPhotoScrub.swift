@@ -34,7 +34,8 @@ struct LivePhotoKeyPhotoScrub: View {
     let isFullResShutter: Bool
     /// SCRUB-END — the house convention, unchanged: `ExclusiveScrubSlider` fires `onEditingChanged(false)` from
     /// the UISlider's own `touchUpInside/Outside/Cancel`, which is what "the user stopped scrubbing" has always
-    /// meant on this surface (and on the video transport and the strip band). No debounce, no timer: the finger
+    /// meant on this surface (and on the loupe's plain-video transport beside it — the strip's own scrub row was
+    /// removed by C5, so the loupe is the only place a scrub ends). No debounce, no timer: the finger
     /// lifting IS the event. The host raises the prompt from here.
     let onScrubEnded: (Double) -> Void
 

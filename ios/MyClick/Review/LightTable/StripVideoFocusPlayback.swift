@@ -36,6 +36,10 @@ enum StripVideoFocusPlayback {
 
     /// Whether a browse-mode single tap on the centred plate should toggle play/pause
     /// (after face / score / manual-obscure gates have declined the tap).
+    ///
+    /// C5 made this LOAD-BEARING. The control band's play/pause + scrubber row is gone (the loupe owns every
+    /// transport), so this tap is the ONLY way to pause a playing strip video without opening the loupe. It
+    /// survives C5 because it is a GESTURE on the photo, not chrome around it.
     static func shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: Bool,
                                        surfaceReadyForFocusedFrame: Bool,
                                        manualObscureMode: Bool) -> Bool {

@@ -1698,21 +1698,22 @@ var body: some View {
                 }
             }
             // THE CONTROL BAND (feat/lt-overlay-band) — the static chrome band directly below the centred photo,
-            // carrying the Lens + Provenance tap-to-popup labels, the merged Status chip, and (for video / live)
-            // a play/pause + full-width scrubber row. An OUTER overlay AFTER Streams/teleport so those bands
-            // cannot bury it, and NOT a plate descendant so the filmstrip's `.highPriorityGesture(drag)` cannot
-            // starve its controls (the reason the old in-aperture play/pause lived here too). Positioned over the
-            // strip the centred plate reserves at its aperture bottom — from the SAME `LightTableControlBandLayout`
-            // numbers the plate reserves with, so the reserved space and the band can never separate.
+            // carrying the Lens + Provenance tap-to-popup labels and the merged Status chip. ONE row for every
+            // media type: C5 took the plain-video play/pause + scrubber row off the strip (the loupe owns every
+            // transport), so the band no longer changes height with the centred frame. An OUTER overlay AFTER
+            // Streams/teleport so those bands cannot bury it, and NOT a plate descendant so the filmstrip's
+            // `.highPriorityGesture(drag)` cannot starve its tap targets (the reason the old in-aperture
+            // play/pause lived here too). Positioned over the strip the centred plate reserves at its aperture
+            // bottom — from the SAME `LightTableControlBandLayout` numbers the plate reserves with, so the
+            // reserved space and the band can never separate.
             .overlay(alignment: .center) {
                 // Hidden while a drag is live (paging / keep-cut) — the band is a fixed root overlay and must not
                 // slide out of sync with the moving plate. The plate keeps its RESERVED band space during the
                 // drag (it travels with the plate), so the band simply reappears on settle with no layout jump.
                 if centreBandVisible, !dragActive, let frame = current {
-                    let kind = centreBandPlaybackKind
-                    let bandH = LightTableControlBandLayout.bandHeight(playback: kind)
+                    let bandH = LightTableControlBandLayout.bandHeight
                     let bandW = LightTableControlBandLayout.bandWidth(plateSize: plateSize, gutter: plateGutter)
-                    controlBand(for: frame, kind: kind)
+                    controlBand(for: frame)
                         .frame(width: bandW, height: bandH)
                         .offset(y: LightTableControlBandLayout.bandCentreOffsetY(
                             plateCentreOffsetY: centreOffset, plateSize: plateSize,
@@ -2521,21 +2522,13 @@ var body: some View {
         current != nil && inspecting == nil && importProgress == nil && roomLit
     }
 
-    /// The playback transport the band grows for the centred frame (still/Live → none; plain video → video).
-    /// Live strip transport was removed (AN-T6) — long-press play-once in the aperture; loupe keeps scrub + Make Key.
-    /// Gated on `localMotionPlaybackAllowed` so a stricter destination lens (no honest local movie) shows
-    /// no transport; resolved purely from media flags so band height is stable per frame.
-    private var centreBandPlaybackKind: ControlBandPlaybackKind {
-        guard let frame = current, localMotionPlaybackAllowed else { return .none }
-        return ControlBandPlaybackKind.resolve(isVideo: frame.isVideo,
-                                               isLivePhoto: frame.isLivePhoto,
-                                               isRendering: frame.isRendering)
-    }
-
-    /// The band's total height for the centred frame — the height the centred plate reserves at its aperture
-    /// bottom and the height the root overlay draws.
+    /// The band's height — the height the centred plate reserves at its aperture bottom and the height the root
+    /// overlay draws. C5: the band is the base row for EVERY media type, so this no longer depends on the centred
+    /// frame at all. There is no strip transport to size for — the loupe owns every transport — and no
+    /// `localMotionPlaybackAllowed` gate to read: a stricter destination lens changed the band's HEIGHT only
+    /// because it suppressed a playback row, and there is none.
     private var centreBandHeight: CGFloat {
-        LightTableControlBandLayout.bandHeight(playback: centreBandPlaybackKind)
+        LightTableControlBandLayout.bandHeight
     }
 
     /// The provenance summary for the band label, computed regardless of the toolbar toggle (the band's label is
@@ -2545,12 +2538,16 @@ var body: some View {
                                             photographerEmail: accountEmail)   // X57 — "Taken by <email>"
     }
 
-    /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left), the merged
-    /// Status chip (right), and the plain-video playback row grown on top when applicable. The band is a ROOT
+    /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left) and the
+    /// merged Status chip (right). That is the whole band since C5 — the plain-video play/pause + scrubber row it
+    /// used to grow on top is gone, because playback transport belongs to the loupe. The band is still a ROOT
     /// overlay (mounted below), never a plate descendant, so the filmstrip's `.highPriorityGesture(drag)` cannot
-    /// starve its controls — the same discipline as the in-aperture play/pause (build 1594).
+    /// starve the labels' taps — the same discipline as the in-aperture play/pause (build 1594).
+    ///
+    /// The loupe mounts this SAME view as its `bottomBandRack` (below), which is why it takes no surface
+    /// controller: there is exactly one band, and neither surface can duplicate the other's transport.
     @ViewBuilder
-    private func controlBand(for frame: LightTableFrame, kind: ControlBandPlaybackKind) -> some View {
+    private func controlBand(for frame: LightTableFrame) -> some View {
         let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
             (label: LensCornerLabel(activeLensName: model.activeLensName),
              context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
@@ -2561,15 +2558,7 @@ var body: some View {
             provenance: bandProvenance(for: frame),
             statusCounter: positionTop(frame),
             statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
-            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
-            playbackKind: kind) {
-            switch kind {
-            case .none:
-                EmptyView()
-            case .video:
-                BandVideoPlaybackRow(controller: stripVideoSurface)
-            }
-        }
+            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept))
     }
 
     /// Load the centred plain video's obscured render into the film-strip aperture.
@@ -3226,11 +3215,12 @@ var body: some View {
                                 // you publish from — publishing stays the strip's flick only. But the loupe DOES
                                 // now carry the SAME bottom control band the strip mounts under its centred plate
                                 // (Lens · Provenance · `index / total`), so the two review surfaces read
-                                // identically and the loupe's counter is no longer stranded top-right. `.none`
-                                // playback: the loupe drives its own in-aperture video / Live controls, so the
-                                // band is the base row only (never a duplicate transport). The slot self-gates to
-                                // fit; the inset makes it read as a contained bottom bar.
-                                bottomBandRack: { AnyView(controlBand(for: $0, kind: .none)
+                                // identically and the loupe's counter is no longer stranded top-right. There is
+                                // no playback argument to pass any more: since C5 the band NEVER carries a
+                                // transport on either surface, and the loupe's own transport rows sit above it
+                                // (`LoupeChromeStack`). The slot self-gates to fit; the inset makes it read as a
+                                // contained bottom bar.
+                                bottomBandRack: { AnyView(controlBand(for: $0)
                                     .padding(.horizontal, 22)) })
     }
 

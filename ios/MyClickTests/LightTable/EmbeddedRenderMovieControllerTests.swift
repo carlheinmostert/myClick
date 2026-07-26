@@ -2,8 +2,10 @@ import AVFoundation
 import XCTest
 @testable import MyClick
 
-/// OCD3 — the film-strip control band's play/pause + scrubber are gated on
-/// `EmbeddedRenderMovieController.isReady` (`LightTableControlBand`). Opening the Light Table fires
+/// OCD3 — the film strip's video playback is gated on `EmbeddedRenderMovieController.isReady`: focus autoplay
+/// and the centred-plate play/pause tap both read it (`StripVideoFocusPlayback`). It used to gate a play/pause +
+/// scrubber row on the control band; C5 removed that row (the loupe owns transport) and left the same readiness
+/// gate behind the two surviving gestures. Opening the Light Table fires
 /// `syncStripEmbeddedVideo()` from SEVERAL triggers in the same beat — the `.onAppear` warm-up call plus the
 /// `session.currentIndex` and `session.negativeFrames` `onChange`s that `loadFromPocketAsync()` sets off — and
 /// the surface's re-entrancy guard (`loadedFrameID == frame.id, isReady`) cannot close until the FIRST decrypt

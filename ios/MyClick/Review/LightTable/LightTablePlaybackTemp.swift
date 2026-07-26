@@ -28,7 +28,9 @@ import os
 ///
 ///   - OCD3: several `syncStripEmbeddedVideo()` triggers fire in one beat when the Light Table opens,
 ///     each starting its own decrypt onto the one path; the next `load` deleted the very file it was
-///     about to play, and the band's play/pause + scrubber sat dead until the user paged away and back.
+///     about to play, and the centred video sat dead until the user paged away and back. (The dead
+///     surface showed then as the control band's play/pause + scrubber doing nothing; C5 removed that
+///     row and the same failure now shows as no autoplay and a plate tap that toggles nothing.)
 ///   - The loupe: the film-strip controller and the loupe controller decrypt the SAME frame
 ///     independently. Closing the loupe tore down its surface and unlinked the shared path out from
 ///     under the strip's live player — the same dead transport, a different trigger.

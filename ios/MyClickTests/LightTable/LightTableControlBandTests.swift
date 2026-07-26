@@ -2,37 +2,14 @@ import XCTest
 import CoreGraphics
 @testable import MyClick
 
-/// feat/lt-overlay-band — the pure models behind the Light Table control band: the playback-kind resolver, the
-/// per-photo status dot, and the band layout (heights + the root-overlay frame that must line up EXACTLY with
-/// the strip the centred plate reserves at its aperture bottom).
+/// feat/lt-overlay-band — the pure models behind the Light Table control band: the per-photo status dot and the
+/// band layout (height + the root-overlay frame that must line up EXACTLY with the strip the centred plate
+/// reserves at its aperture bottom).
+///
+/// C5 (2026-07-26) — THE BAND CARRIES NO PLAYBACK TRANSPORT, so there is no playback-kind resolver left to test.
+/// The strip owns the SET of photos; the loupe owns the PHOTO and every transport. The tests that used to pin
+/// which media type grew a playback row are replaced by the tests below, which pin that NONE of them can.
 final class LightTableControlBandTests: XCTestCase {
-
-    // MARK: - ControlBandPlaybackKind
-
-    func test_playbackKind_stillPhoto_none() {
-        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: false, isLivePhoto: false, isRendering: false), .none)
-    }
-
-    func test_playbackKind_plainVideo() {
-        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: false, isRendering: false), .video)
-    }
-
-    func test_playbackKind_live_hasNoStripTransport() {
-        // AN-T6: Live carries isVideo == true but strip transport is loupe-only (long-press play-once in aperture).
-        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: true, isRendering: false), .none)
-        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: false, isLivePhoto: true, isRendering: false), .none)
-    }
-
-    func test_playbackKind_midRender_none() {
-        // Not yet playable — no transport while the obscured render movie is still being produced.
-        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: false, isRendering: true), .none)
-        XCTAssertEqual(ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: true, isRendering: true), .none)
-    }
-
-    func test_showsPlaybackRow() {
-        XCTAssertFalse(ControlBandPlaybackKind.none.showsPlaybackRow)
-        XCTAssertTrue(ControlBandPlaybackKind.video.showsPlaybackRow)
-    }
 
     // MARK: - LightTableStatusDot
 
@@ -43,29 +20,28 @@ final class LightTableControlBandTests: XCTestCase {
         XCTAssertEqual(LightTableStatusDot.pending.accessibilityName, "pending")
     }
 
-    // MARK: - Band height
+    // MARK: - Band height (C5 — the base row only, for every media type)
 
-    func test_bandHeight_photo_isBaseRowOnly() {
-        XCTAssertEqual(LightTableControlBandLayout.bandHeight(playback: .none),
+    /// The whole band is the base row. Stills, Live Photos and plain video all get this and nothing else: the
+    /// playback row, its 1pt seam and the media-type resolver that chose between them are gone, because the
+    /// filmstrip owns the SET and the loupe owns the PHOTO's transport. If a second row is ever re-stacked into
+    /// `bandHeight`, this fails.
+    ///
+    /// Media-independence itself is a TYPE-LEVEL guarantee rather than an assertion — `bandHeight` takes no
+    /// media argument, so nothing can vary it and the strip cannot jump height as you page between a still and a
+    /// video. There is deliberately no "same height for every media type" test: one that fed frame flags into a
+    /// height that ignores them would be theatre. This pins the number; the compiler pins the invariance.
+    func test_bandHeight_isBaseRowOnly() {
+        XCTAssertEqual(LightTableControlBandLayout.bandHeight,
                        LightTableControlBandLayout.baseRowHeight)
     }
 
-    func test_bandHeight_live_isBaseRowOnly_likeStill() {
-        // Live no longer grows a playback row — same height as a still (AN-T6).
-        XCTAssertEqual(
-            LightTableControlBandLayout.bandHeight(
-                playback: ControlBandPlaybackKind.resolve(isVideo: true, isLivePhoto: true, isRendering: false)),
-            LightTableControlBandLayout.baseRowHeight)
-    }
-
-    func test_bandHeight_video_growsPlaybackRowPlusSeam() {
-        let expected = LightTableControlBandLayout.playbackRowHeight
-            + LightTableControlBandLayout.seam
-            + LightTableControlBandLayout.baseRowHeight
-        XCTAssertEqual(LightTableControlBandLayout.bandHeight(playback: .video), expected)
-        // The playback band is strictly taller than the still / Live band.
-        XCTAssertGreaterThan(LightTableControlBandLayout.bandHeight(playback: .video),
-                             LightTableControlBandLayout.bandHeight(playback: .none))
+    /// ONE band, TWO surfaces. The loupe mounts the same control band under its photo, and seats its own
+    /// transport rows ABOVE it (`LoupeChromeStack`) — which only stays coherent while the loupe reserves exactly
+    /// the height the band renders at. Since C5 that height is the band's whole height, not just its lower row.
+    func test_loupeBandRow_reservesTheWholeBandHeight() {
+        XCTAssertEqual(LoupeChromeStack.bandHeight, LightTableControlBandLayout.bandHeight,
+                       "the loupe's band reserve and the strip's band must stay the same height")
     }
 
     // MARK: - Band width
@@ -91,31 +67,38 @@ final class LightTableControlBandTests: XCTestCase {
         let rebate: CGFloat = 26
         let centreOffset: CGFloat = -18   // a representative lifted plate offset
 
-        for kind in [ControlBandPlaybackKind.none, .video] {
-            let bandH = LightTableControlBandLayout.bandHeight(playback: kind)
-            let centreY = LightTableControlBandLayout.bandCentreOffsetY(
-                plateCentreOffsetY: centreOffset, plateSize: plate, rebate: rebate, bandHeight: bandH)
-            let bandBottom = centreY + bandH / 2
-            let apertureBottom = centreOffset + plate.height / 2 - rebate
-            XCTAssertEqual(bandBottom, apertureBottom, accuracy: 0.0001,
-                           "band bottom must equal aperture bottom for \(kind)")
-        }
+        let bandH = LightTableControlBandLayout.bandHeight
+        let centreY = LightTableControlBandLayout.bandCentreOffsetY(
+            plateCentreOffsetY: centreOffset, plateSize: plate, rebate: rebate, bandHeight: bandH)
+        let bandBottom = centreY + bandH / 2
+        let apertureBottom = centreOffset + plate.height / 2 - rebate
+        XCTAssertEqual(bandBottom, apertureBottom, accuracy: 0.0001,
+                       "band bottom must equal aperture bottom")
     }
 
-    /// A taller band (video) reaches HIGHER up the photo (its centre and top move up) while its bottom stays
-    /// pinned to the aperture bottom — i.e. the photo lifts more to make room for the playback row.
-    func test_tallerBand_liftsPhotoMore() {
+    /// `bandCentreOffsetY` seats the band by its BOTTOM edge, so the seating law must hold for ANY height fed to
+    /// it: a taller band reaches further UP the photo while its bottom stays pinned to the aperture bottom. The
+    /// production band is one fixed height since C5 (no media type grows a second row), so this exercises the
+    /// pure function directly with two literal heights rather than through a retired media-kind resolver — it
+    /// guards the arithmetic, not a variation the strip can still produce.
+    func test_bandSeating_isBottomPinnedAtAnyHeight() {
         let plate = CGSize(width: 320, height: 444)
         let rebate: CGFloat = 26
         let centreOffset: CGFloat = 0
+        let apertureBottom = centreOffset + plate.height / 2 - rebate
 
-        let stillH = LightTableControlBandLayout.bandHeight(playback: .none)
-        let videoH = LightTableControlBandLayout.bandHeight(playback: .video)
-        let stillTop = LightTableControlBandLayout.bandCentreOffsetY(
-            plateCentreOffsetY: centreOffset, plateSize: plate, rebate: rebate, bandHeight: stillH) - stillH / 2
-        let videoTop = LightTableControlBandLayout.bandCentreOffsetY(
-            plateCentreOffsetY: centreOffset, plateSize: plate, rebate: rebate, bandHeight: videoH) - videoH / 2
-        XCTAssertLessThan(videoTop, stillTop, "the video band's top must sit higher (photo lifts more)")
+        let shortH = LightTableControlBandLayout.bandHeight   // the real band
+        let tallH = shortH + 45                               // a hypothetical taller row stack
+        func top(_ h: CGFloat) -> CGFloat {
+            LightTableControlBandLayout.bandCentreOffsetY(
+                plateCentreOffsetY: centreOffset, plateSize: plate, rebate: rebate, bandHeight: h) - h / 2
+        }
+        func bottom(_ h: CGFloat) -> CGFloat { top(h) + h }
+
+        XCTAssertEqual(bottom(shortH), apertureBottom, accuracy: 0.0001)
+        XCTAssertEqual(bottom(tallH), apertureBottom, accuracy: 0.0001,
+                       "the bottom edge must stay pinned however tall the band is")
+        XCTAssertLessThan(top(tallH), top(shortH), "a taller band's top must sit higher (photo lifts more)")
     }
 }
 

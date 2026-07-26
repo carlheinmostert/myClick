@@ -757,8 +757,10 @@ struct LightTableInspectEditor: View {
                     // indicator, so a screen-pinned band floated far below the image), but it left the play/scrub
                     // transport screen-pinned and seated the band's bottom ON the picture edge, so the band always
                     // sat fully OVER the picture and, on a letterboxed frame, ABOVE the transport it should sit
-                    // under. Both rows now come from ONE clamped, photo-anchored stack (`LoupeChromeStack`), in the
-                    // filmstrip's order: transport first, this band beneath it.
+                    // under. Both rows now come from ONE clamped, photo-anchored stack (`LoupeChromeStack`):
+                    // transport first, this band beneath it — an order inherited from the filmstrip's then-
+                    // composite control band, which since C5 carries no transport of its own (the loupe is the
+                    // only surface with one).
                     seatChromeRow(bottomBandRack(frame),
                                   bottomY: stack.bandBottomY, screen: screen, geo: geo)
                         .transition(.opacity)

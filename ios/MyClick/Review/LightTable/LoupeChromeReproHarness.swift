@@ -59,8 +59,9 @@ struct LoupeChromeReproHarness: View {
                             // THE LENS/PROVENANCE BAND. The rig used to leave this at its EmptyView default, so
                             // the loupe's LOWER bottom-chrome row never rendered here and the rig could not show
                             // the two rows' ORDER — the very thing it is named for. Mount the REAL
-                            // `LightTableControlBand` with the same `.none` playback kind and 22pt inset the
-                            // production host uses, so the rig's band has production height and shape.
+                            // `LightTableControlBand` with the same 22pt inset the production host uses, so the
+                            // rig's band has production height and shape. Since C5 the band takes no playback
+                            // argument at all — it is one row on every surface for every media type.
                             bottomBandRack: { f in
                                 AnyView(LightTableControlBand(
                                     lens: (label: LensCornerLabel(activeLensName: nil),
@@ -70,8 +71,7 @@ struct LoupeChromeReproHarness: View {
                                     statusCounter: "1 / 1",
                                     statusMode: CaptureMode.forLightTableMedia(isVideo: f.isVideo,
                                                                                isLivePhoto: f.isLivePhoto),
-                                    statusDot: LightTableStatusDot.resolve(isKept: f.isKept),
-                                    playbackKind: .none) { EmptyView() }
+                                    statusDot: LightTableStatusDot.resolve(isKept: f.isKept))
                                     .padding(.horizontal, 22))
                             }
                         )
