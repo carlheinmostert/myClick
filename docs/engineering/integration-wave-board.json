@@ -2534,7 +2534,7 @@
               "branch": "fix/filmstrip-live-longpress-only",
               "role": "spawn",
               "mergeTarget": "integ/light-table-wave-july",
-              "status": "open",
+              "status": "merged",
               "stackId": "AN12"
             },
             {
@@ -2890,7 +2890,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "edb24440",
+      "tip": "e98172f1",
       "deviceBuild": null
     }
   ],
