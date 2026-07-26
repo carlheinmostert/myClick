@@ -2385,7 +2385,8 @@
             {
               "id": "AN-T12",
               "text": "Open the app once on phone A, then publish a photo from phone B to a shared Click — within about a minute A receives a notification. [CFG8 + APNs key]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2217"
             }
           ],
           "stack": {
@@ -2751,7 +2752,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dec4cf5f",
+      "tip": "f70737d1",
       "deviceBuild": null
     }
   ],
