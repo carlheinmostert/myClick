@@ -2765,7 +2765,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "379d04e5",
+      "tip": "d6a28039",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -2881,7 +2881,7 @@
               "id": "C-T1",
               "text": "Open a plain VIDEO on the filmstrip. There is no play button and no scrubber under it. It still starts playing by itself when it is the centred photo, and tapping the centred video still pauses and resumes it. [C5]",
               "status": "Pending",
-              "notes": "build 2220"
+              "notes": "build 2225"
             },
             {
               "id": "C-T2",
@@ -2944,7 +2944,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a7228a00",
+      "tip": "7e877800",
       "deviceBuild": null
     }
   ],
