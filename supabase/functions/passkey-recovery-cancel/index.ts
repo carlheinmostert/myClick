@@ -63,10 +63,14 @@ async function cancelByToken(svc: any, token: string): Promise<boolean> {
     .maybeSingle();
   if (!rec) return false;
   if (!rec.canceled_at) {
-    await svc
+    const { error: updErr } = await svc
       .from("webauthn_recovery")
       .update({ canceled_at: new Date().toISOString() })
       .eq("id", rec.id);
+    if (updErr) {
+      console.error("failed to cancel recovery:", updErr);
+      return false;
+    }
   }
   return true;
 }

@@ -101,7 +101,8 @@ Deno.serve(async (req) => {
         counter: Number(cred.sign_count),
       },
     });
-  } catch (_e) {
+  } catch (e) {
+    console.error("assertion verification error:", e);
     return json({ error: "assertion verification failed" }, 400);
   }
 
@@ -119,10 +120,14 @@ Deno.serve(async (req) => {
   }
 
   // Advance the counter + stamp last_used_at. Consume the challenge (one-shot).
-  await svc.from("webauthn_credential").update({
+  const { error: updateErr } = await svc.from("webauthn_credential").update({
     sign_count: newCounter,
     last_used_at: new Date().toISOString(),
   }).eq("id", cred.id);
+  if (updateErr) {
+    console.error("failed to update sign_count:", updateErr);
+    return json({ error: "could not update credential" }, 500);
+  }
   await clearChallenges(svc, cred.account_id, "authentication");
 
   // Resolve the account email (needed to generate the magiclink token).
