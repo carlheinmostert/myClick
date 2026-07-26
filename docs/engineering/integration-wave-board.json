@@ -2850,7 +2850,13 @@
           "mergeTarget": "integ/post-2217-wave",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/an39-nse-thumbnail",
-          "tests": [],
+          "tests": [
+            {
+              "id": "B-T1",
+              "text": "On a dev TestFlight build, have the other phone publish a photo to a Click you are in. When the banner arrives without a picture, it now ends with a short reason in square brackets (for example [decrypt failed] or [HTTP 403]). PASS = the bracket is there and names something. FAIL = the banner looks exactly as it did before.",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -2890,7 +2896,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4633d3e8",
+      "tip": "008d9628",
       "deviceBuild": null
     }
   ],
