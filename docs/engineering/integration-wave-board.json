@@ -2808,6 +2808,11 @@
               "id": "A-T6",
               "text": "Mic ON, record a Video: there is no beep at the start of the clip. The elapsed timer and haptic still tell you it started. [A1]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T7",
+              "text": "Start recording with the mic ON, then tap the mic tile mid-recording. Nothing changes for that clip. The next clip follows the new setting. [A1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2849,7 +2854,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d33af366",
+      "tip": "5f298a1b",
       "deviceBuild": null
     }
   ],
