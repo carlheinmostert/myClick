@@ -2893,7 +2893,7 @@
               "id": "C-T3",
               "text": "Open a video in the full-screen view (pinch or tap in). The play button and scrubber are still there and still work. [C5]",
               "status": "Pending",
-              "notes": "build 2220"
+              "notes": "build 2225"
             },
             {
               "id": "C-T4",
@@ -2944,7 +2944,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d9e9e102",
+      "tip": "12194235",
       "deviceBuild": null
     }
   ],
