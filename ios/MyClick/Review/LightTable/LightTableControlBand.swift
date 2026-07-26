@@ -274,8 +274,19 @@ struct BandPlayPauseButton: View {
 
 /// Plain-video playback row: play/pause + a full-width seek scrubber over the strip's `EmbeddedRenderMovieController`.
 /// Disabled until the obscured render movie is loaded (honest — never a fake transport).
+///
+/// AN4 Part 2 adds the three-state SOUND glyph as a TRAILING control, beside the scrubber. It belongs in this
+/// existing transport row (Carl's decision 7) — not on the floating tool pill and not in the band's
+/// always-present base row, both of which are present for stills that have no transport at all. The row's
+/// height is pinned at `playbackRowHeight = 44` and the glyph is a 34pt sibling of `BandPlayPauseButton`, so
+/// this adds nothing to the band's geometry.
 struct BandVideoPlaybackRow: View {
     @ObservedObject var controller: EmbeddedRenderMovieController
+    /// The state the sound glyph shows, resolved by the host from `LightTableSession.playbackSoundOn` and the
+    /// controller's audio probe. Passed in rather than resolved here so this row stays free of the session,
+    /// exactly as `LightTableControlBand` stays free of the surface controllers.
+    let soundState: PlaybackSoundState
+    let onToggleSound: () -> Void
 
     @State private var scrub: Double = 0
     @State private var isScrubbing = false
@@ -294,6 +305,9 @@ struct BandVideoPlaybackRow: View {
                 onValueChanged: { controller.seek(to: $0) })
                 .frame(height: 30)
                 .accessibilityIdentifier("lt-band-video-scrub")
+            PlaybackSoundButton(state: soundState,
+                                accessibilityIdentifier: PlaybackSoundControlIdentifier.strip,
+                                onToggle: onToggleSound)
         }
         .disabled(!controller.isReady)
         .opacity(controller.isReady ? 1 : 0.5)

@@ -631,37 +631,28 @@ final class CameraSession: NSObject {
         DispatchQueue.main.async { [weak self] in self?.onMicrophoneGraphFailed?(message) }
     }
 
-    /// Apply the audio-session category for the current `microphoneEnabled` state. Returns false (no
-    /// silent fallback) if the session could not be configured, so the UI can revert + tell the user.
+    /// Raise or drop the camera's MICROPHONE demand on the app-wide audio-session owner, matching the current
+    /// `microphoneEnabled` state. Returns false (no silent fallback) if the session could not be configured, so
+    /// the UI can revert + tell the user.
+    ///
+    /// AN4 Part 2 — this method used to set the category on `AVAudioSession.sharedInstance()` itself, and it was
+    /// one of FOUR places in the app that did. Once a playback surface could also want sound, whoever ran last
+    /// won SILENTLY: the Light Table is reachable while the camera is alive, so unmuting a clip there could drop
+    /// this record-capable session out from under a mic-on capture, and the capture would seal a silent track
+    /// with the mic UI lit. `AppAudioSession` now takes the UNION of the demands and derives one category, so
+    /// the camera states what it NEEDS rather than what the session should BE. Both the record posture and the
+    /// polite mixing default are unchanged — they moved to `AppAudioSessionPlan.resolve`, which spells out why
+    /// `.mixWithOthers` is absent from the record branch (Carl's decision 8) and why `.ambient` is the default.
+    ///
+    /// MAIN THREAD ONLY — `AppAudioSession` is `@MainActor`, and both callers (`configure()` and
+    /// `setMicrophoneEnabled`) already document that they run on main.
     @discardableResult
     private func applyAudioSession() -> Bool {
-        let audio = AVAudioSession.sharedInstance()
-        do {
+        MainActor.assumeIsolated {
             if microphoneEnabled {
-                // Mic ON: a record-capable session that INTERRUPTS other audio, like Apple Camera (workline AN4,
-                // Carl's decision). `.mixWithOthers` is deliberately absent from this branch: with it, switching
-                // the mic on while music played left the music audible through the speaker AND recorded it into
-                // the clip — the photographer's "record the sound in the room" got them the room plus their own
-                // playlist. Politeness lives in the MUTED branch below, which is the default and the promise; a
-                // recording session is the one moment where taking the channel is the correct behaviour.
-                // (Requires NSMicrophoneUsageDescription, declared in project.yml.)
-                try audio.setCategory(.playAndRecord, mode: .videoRecording,
-                                      options: [.defaultToSpeaker, .allowBluetooth])
-                try audio.setActive(true)
-            } else {
-                // MUTED (default): an ambient (mixing, non-interrupting) session that claims no
-                // microphone, then hand the channel back so anything we may have interrupted resumes.
-                // This is what keeps YouTube playing when the camera opens.
-                try audio.setCategory(.ambient, options: [])
-                // Best-effort hand-back: deactivating a session that was never active can throw on
-                // some states, and that must NOT be treated as a failure (it would pop a spurious
-                // "couldn't update the microphone" alert on launch). The category above is what makes
-                // us non-interrupting; this only nudges others to resume.
-                try? audio.setActive(false, options: [.notifyOthersOnDeactivation])
+                return AppAudioSession.shared.raise(.microphone, owner: self)
             }
-            return true
-        } catch {
-            return false
+            return AppAudioSession.shared.drop(.microphone, owner: self)
         }
     }
 
@@ -1452,6 +1443,18 @@ final class CameraSession: NSObject {
         queue.async { if !self.session.isRunning { self.session.startRunning() } }
     }
     func stop()  {
+        // DROP THE MICROPHONE DEMAND WITH THE CAMERA (AN4 Part 2 — fixing a Part 1 defect). Part 1 detached the
+        // mic INPUT here but never re-applied the audio session, so closing the camera with the mic on left an
+        // ACTIVE, INTERRUPTING `.playAndRecord` session behind with no camera running: the user's music stayed
+        // dead until something else happened to reset the category. Dropping the demand resolves the union back
+        // to the polite `.ambient` default and hands the channel back, so anything we interrupted resumes.
+        //
+        // On MAIN, deliberately outside the `queue.async` below: `AppAudioSession` is `@MainActor`, and `stop()`
+        // is called from the view lifecycle (`onDisappear`) on the main thread — the same contract
+        // `setMicrophoneEnabled` states. The graph detach stays on the camera queue where every other graph
+        // mutation runs. `microphoneEnabled` itself is a persisted user setting and deliberately survives the
+        // close; `configure()` re-raises the demand on the next open.
+        MainActor.assumeIsolated { AppAudioSession.shared.drop(.microphone, owner: self) }
         queue.async {
             if self.session.isRunning { self.session.stopRunning() }
             // Hand the microphone back WITH the camera (workline AN4). `microphoneEnabled` is a persisted user

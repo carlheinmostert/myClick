@@ -87,11 +87,12 @@ protocol StreamGridScrolling: AnyObject {
 
 private enum StreamDisplayMediaResult {
     case image(display: UIImage, jpeg: Data, stamp: ProvenanceStamp?, expiresAt: Date?, version: Int)
-    case video(url: URL, version: Int)
+    /// `hasAudio` comes from the MATERIALIZED ASSET, never from the wire manifest — see `videoHasAudio`.
+    case video(url: URL, version: Int, hasAudio: Bool)
     /// §11.2.3 Live aggregate: the obscured key STILL (the grid poster) + the obscured paired MOVIE URL
     /// (surfaced through `decryptedVideoURLs` for press-and-hold playback, exactly as `.video` does) — plus
     /// `livePhotoBlobIDs.insert` on apply, so `cellCaptureMode == .live` lights the dormant glyph + hold-ring.
-    case live(still: UIImage, movieURL: URL, version: Int)
+    case live(still: UIImage, movieURL: URL, version: Int, hasAudio: Bool)
 }
 
 @MainActor
@@ -244,6 +245,24 @@ final class StreamViewModel: ObservableObject {
     private var decryptedVideoVersions: [BlobID: Int] = [:]
 
     func decryptedVideoURL(_ id: BlobID) -> URL? { decryptedVideoURLs[id] }
+
+    /// Whether a decrypted received clip carries an AUDIO TRACK (AN4 Part 2) — the third state of the Stream's
+    /// sound control. Absent = not known yet; the control renders `PlaybackSoundState.unknown` until it lands.
+    ///
+    /// THIS READS THE ASSET, NOT THE WIRE BIT, and that is deliberate on two counts. First, the publish side
+    /// resolves `StreamVideoWire.MeasuredCaps.hasAudio` with `try?`, so an asset-load failure at publish time
+    /// stamps `hasAudio: false` onto a clip that does have sound — a manifest bit is a hint, not a guarantee
+    /// (`decodeVideoComponent` says so too). Second, and decisively, the X71 on-disk video cache returns a
+    /// cached URL for a RE-OPENED clip WITHOUT ever calling the CBOR decode, so a wire-bit reader would have no
+    /// value at all on the most common path. Both the fresh-decrypt and the cache-hit paths probe the
+    /// materialized movie instead, which is the one source that is always present and always true.
+    ///
+    /// Memory-only, on-device only. Dropped with the URL in `discardVideo` so a re-blur at a new version
+    /// re-probes rather than trusting a stale answer.
+    @Published private(set) var videoHasAudio: [BlobID: Bool] = [:]
+
+    /// The audio-capability answer for a decrypted clip, or nil while it is still unknown.
+    func videoHasAudioTrack(_ id: BlobID) -> Bool? { videoHasAudio[id] }
 
     /// FIX 5 — a real POSTER FRAME extracted from a decrypted PLAIN video (which has no stored still), so a
     /// non-playing video cell shows a frame instead of a black plate. Cached per blob id; `@Published` so the cell
@@ -479,6 +498,7 @@ final class StreamViewModel: ObservableObject {
                 decryptedVideoURLs[id] = cachedURL
                 decryptedVideoVersions[id] = blobVersion
                 noteMotionBlob(id)   // FIX 6a — a cached movie means this blob is motion (sticky pre-decrypt hint)
+                probeCachedVideoAudio(id, url: cachedURL)   // AN4 Part 2 — the cache path skips the decode entirely
                 markFirstPhotoRenderedIfNeeded()
                 return
             }
@@ -501,11 +521,12 @@ final class StreamViewModel: ObservableObject {
                     // marked in `livePhotoBlobIDs` so the cell reads `.live`. Both-or-nothing — never a flat still.
                     if let live = ref.live {
                         let liveEntry = await self.entries.first(where: { $0.id == id })
-                        let movieURL = try await Self.materializeValidatedMovie(live.movie, blobID: id)
+                        let movie = try await Self.materializeValidatedMovie(live.movie, blobID: id)
                         guard let still = await Self.downsampledImage(jpeg: live.stillJPEG, maxPixel: Self.displayMaxPixel) else {
                             throw StreamDisplayDecryptError.downsampleFailed
                         }
-                        return .live(still: still, movieURL: movieURL, version: liveEntry?.version ?? 0)
+                        return .live(still: still, movieURL: movie.url, version: liveEntry?.version ?? 0,
+                                     hasAudio: movie.hasAudio)
                     }
                     guard let plaintext = ref.decryptedJPEG else {
                         throw StreamDisplayDecryptError.noPlaintext
@@ -516,9 +537,13 @@ final class StreamViewModel: ObservableObject {
                     if let componentMovie = try? StreamVideoWire.decodeVideoComponentMovie(plaintext) {
                         // X71 — write the validated movie straight into the protected on-disk cache (`videoDest`)
                         // when caching; nil keeps the legacy shorter-lived stream-receive-*.mov temp.
-                        let movieURL = try await Self.materializeValidatedMovie(componentMovie, blobID: id,
-                                                                                destination: videoDest)
-                        return .video(url: movieURL, version: entry?.version ?? 0)
+                        //
+                        // AN4 Part 2 — the audio answer comes from the materialized ASSET here, not from the
+                        // component's `hasAudio` field, even though we have just decoded it. The publish side
+                        // writes that field under `try?`, so it can say `false` about a clip that has sound.
+                        let movie = try await Self.materializeValidatedMovie(componentMovie, blobID: id,
+                                                                            destination: videoDest)
+                        return .video(url: movie.url, version: entry?.version ?? 0, hasAudio: movie.hasAudio)
                     }
                     if let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel) {
                         let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
@@ -531,9 +556,10 @@ final class StreamViewModel: ObservableObject {
                                       expiresAt: entry?.expiresAt, version: entry?.version ?? 0)
                     }
                     let movie = try StreamVideoWire.extractMoviePlaintext(plaintext)
-                    let movieURL = try await Self.materializeValidatedMovie(movie, blobID: id,
-                                                                            destination: videoDest)
-                    return .video(url: movieURL, version: entry?.version ?? 0)
+                    let materialized = try await Self.materializeValidatedMovie(movie, blobID: id,
+                                                                                destination: videoDest)
+                    return .video(url: materialized.url, version: entry?.version ?? 0,
+                                  hasAudio: materialized.hasAudio)
                 }
             } catch is CancellationError {
                 StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: .cancelled,
@@ -573,9 +599,10 @@ final class StreamViewModel: ObservableObject {
                 markFirstPhotoRenderedIfNeeded()
                 try? cache?.store(blobID: id, displayJPEG: jpeg, expiresAt: expiresAt, version: version)
                 recordDisplayAspect(id, from: display)
-            case let .video(url, version):
+            case let .video(url, version, hasAudio):
                 decryptedVideoURLs[id] = url
                 decryptedVideoVersions[id] = version
+                videoHasAudio[id] = hasAudio   // AN4 Part 2 — the sound control's third state
                 noteMotionBlob(id)   // FIX 6a — recognised as motion; re-resolve autoplay for a resting feed
 
                 // X71 — the movie just materialized straight into the protected cache (`url == videoDest`): drop
@@ -587,7 +614,7 @@ final class StreamViewModel: ObservableObject {
                     videoCache?.enforceSizeCap()
                 }
                 markFirstPhotoRenderedIfNeeded()
-            case let .live(still, movieURL, version):
+            case let .live(still, movieURL, version, hasAudio):
                 // Live cell: the still is the grid poster (`StreamProtectedMediaContent` shows it first), the
                 // movie rides `decryptedVideoURLs` for press-and-hold playback, and `livePhotoBlobIDs` flips
                 // `cellCaptureMode` to `.live` so the dormant glyph + `StreamLiveHoldRing` light up. Not
@@ -596,6 +623,7 @@ final class StreamViewModel: ObservableObject {
                 decryptedImages[id] = still
                 decryptedVideoURLs[id] = movieURL
                 decryptedVideoVersions[id] = version
+                videoHasAudio[id] = hasAudio   // AN4 Part 2 — a Live's paired clip can carry sound too
                 livePhotoBlobIDs.insert(id)
                 noteMotionBlob(id)   // FIX 6a — recognised as motion (Live); re-resolve autoplay for a resting feed
                 markFirstPhotoRenderedIfNeeded()
@@ -609,8 +637,13 @@ final class StreamViewModel: ObservableObject {
     /// way the bytes land through `FileProtection.writeProtected` (`NSFileProtectionComplete` + backup exclusion),
     /// and a movie that fails the playability check is removed rather than left behind — so a bad blob never
     /// pollutes the cache.
+    ///
+    /// AN4 Part 2 — the AUDIO-TRACK probe rides the validation that was already here. It costs one more
+    /// `loadTracks` on an asset this function has already opened, and it is what feeds `videoHasAudio` (see
+    /// there for why the UI reads the asset rather than the wire manifest).
     nonisolated private static func materializeValidatedMovie(_ plaintext: Data, blobID: BlobID,
-                                                              destination: URL? = nil) async throws -> URL {
+                                                              destination: URL? = nil)
+    async throws -> (url: URL, hasAudio: Bool) {
         try await Task.detached(priority: .userInitiated) {
             let url = destination ?? FileManager.default.temporaryDirectory
                 .appendingPathComponent("stream-receive-\(blobID.uuidString)-\(UUID().uuidString).mov")
@@ -620,12 +653,30 @@ final class StreamViewModel: ObservableObject {
                 let playable = try await asset.load(.isPlayable)
                 let videoTrack = try await asset.loadTracks(withMediaType: .video).first
                 guard playable, videoTrack != nil else { throw StreamDisplayDecryptError.unplayableVideo }
-                return url
+                let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                return (url, !audioTracks.isEmpty)
             } catch {
                 try? FileManager.default.removeItem(at: url)
                 throw error
             }
         }.value
+    }
+
+    /// One-shot audio probe for a clip served straight from the X71 on-disk video cache, which never reaches
+    /// `materializeValidatedMovie` at all (that is the whole point of the cache: no re-decrypt, no re-validate).
+    /// Without this, a RE-OPENED clip — the common case — would show the sound control's unknown state forever.
+    ///
+    /// Fail-CLOSED and quiet about it: a probe that throws leaves `videoHasAudio` absent, so the control stays
+    /// dimmed and non-interactive rather than offering an unmute we cannot honour. The clip itself still plays;
+    /// the cache hit already proved it readable when it was written.
+    private func probeCachedVideoAudio(_ id: BlobID, url: URL) {
+        guard videoHasAudio[id] == nil else { return }
+        Task { @MainActor in
+            let asset = AVURLAsset(url: url)
+            guard let tracks = try? await asset.loadTracks(withMediaType: .audio) else { return }
+            guard decryptedVideoURLs[id] == url else { return }   // superseded by a re-decrypt: drop the answer
+            videoHasAudio[id] = !tracks.isEmpty
+        }
     }
 
     private func discardVideo(_ id: BlobID) {
@@ -635,6 +686,9 @@ final class StreamViewModel: ObservableObject {
         // stale poster is never served for a superseded/re-blurred clip).
         videoPosterFrames.removeValue(forKey: id)
         videoPosterGenerating.remove(id)
+        // AN4 Part 2 — same reasoning for the audio answer: a re-blur at a new version must re-probe rather
+        // than serve a stale verdict about a clip it no longer describes.
+        videoHasAudio.removeValue(forKey: id)
         // X71 — a cache-backed URL PERSISTS across Stream exits (that is the whole point of the on-disk video
         // cache): only the transient stream-receive-*.mov temps are removed here. The cache owns its own
         // lifecycle — shred on retract + the size-cap sweep — so leaving its files in place is correct.
@@ -3143,7 +3197,9 @@ final class StreamViewModel: ObservableObject {
     /// develop, so it uses a transient temp rather than the persistent display video cache. A throw propagates to
     /// `download`'s loud "Download failed" catch — never a silent or lying "saved".
     private func developVideoToPhotos(_ movie: Data, id: BlobID, stamp: ProvenanceStamp?) async throws {
-        let url = try await Self.materializeValidatedMovie(movie, blobID: id)
+        // The audio answer is irrelevant on the develop path — the movie is written to Photos verbatim, sound
+        // and all (PROTOCOL §8.18: pass-through, never re-encoded). Only the URL is used here.
+        let url = try await Self.materializeValidatedMovie(movie, blobID: id).url
         defer { try? FileManager.default.removeItem(at: url) }
         try await videoSaver.save(videoAt: url, stamp: stamp)
     }

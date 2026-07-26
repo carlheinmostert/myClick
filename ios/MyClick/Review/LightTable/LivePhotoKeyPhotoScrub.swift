@@ -37,6 +37,14 @@ struct LivePhotoKeyPhotoScrub: View {
     /// meant on this surface (and on the video transport and the strip band). No debounce, no timer: the finger
     /// lifting IS the event. The host raises the prompt from here.
     let onScrubEnded: (Double) -> Void
+    /// AN4 Part 2 / decision 8 — the loupe's Live key-photo scrub IS in scope for the three-state sound
+    /// control, because it drives a REAL `AVPlayer` over the paired clip's obscured render, and a mic-on Live
+    /// Photo's paired clip carries sound through the same path a plain video does. Resolved by the host from
+    /// `LightTableSession.playbackSoundOn` + this controller's audio probe, so the strip, the loupe video
+    /// transport and this row always agree. (The X5 press-and-hold `PHLivePhotoView` motion preview is a
+    /// SEPARATE player and is out of scope — see `LivePhotoApertureView`.)
+    let soundState: PlaybackSoundState
+    let onToggleSound: () -> Void
 
     @State private var scrub: Double = 0
     @State private var isScrubbing = false
@@ -68,6 +76,12 @@ struct LivePhotoKeyPhotoScrub: View {
                     },
                     onValueChanged: { controller.seek(to: $0) })
                     .frame(height: LoupeTransportRow.sliderHeight)
+                // The sound glyph is a TRAILING sibling on the SAME line, never a stacked child: this row's
+                // whole scar is that a second stacked child took it past `LoupeChromeStack.transportHeight`
+                // and rode up over the picture. A horizontal 34pt glyph inside a 36pt line adds no height.
+                PlaybackSoundButton(state: soundState,
+                                    accessibilityIdentifier: PlaybackSoundControlIdentifier.loupeLive,
+                                    onToggle: onToggleSound)
             }
 
             HStack {

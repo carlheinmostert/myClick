@@ -102,6 +102,24 @@ final class LightTableSession: ObservableObject {
         didSet { AppSettings.storeShowProvenance(showProvenance, defaults: settingsDefaults) }
     }
 
+    /// THE LIGHT TABLE'S SOUND PREFERENCE (AN4 Part 2, decision 5/6). ONE flag for the whole surface — the
+    /// film strip's playback row, the loupe's video transport and the loupe's Live key-photo scrub all read
+    /// and write this same value, so reviewing a batch does not mean unmuting every clip.
+    ///
+    /// WHY IT LIVES HERE. Those three rows drive THREE SEPARATE `@StateObject` instances of
+    /// `EmbeddedRenderMovieController` (`LightTableView.stripVideoSurface`,
+    /// `LightTableInspectEditor.videoSurface`, `LightTableInspectEditor.liveScrubSurface`) — they do not share
+    /// an instance, so a `@State` in either view would silently desync them, and the loupe is `.id`-reminted on
+    /// every page anyway. This session is constructed once by `ViewfinderModel` and lives for the process,
+    /// which is exactly the lifetime the decision asks for.
+    ///
+    /// DELIBERATELY NOT PERSISTED and deliberately NOT reset by `setSurfaceActive(false)`. "For the session"
+    /// means until app relaunch: it survives closing the table and survives the loupe being reminted, and it
+    /// does NOT survive a kill. Every `AppSettings` store writes to `UserDefaults`, which is why this one is
+    /// a plain `@Published` with no `didSet` — the persistence the neighbours above have is the thing decision
+    /// 5 forbids here. Stream is separate on purpose: it opens muted per CLIP (`StreamProtectedVideoSurface`).
+    @Published var playbackSoundOn: Bool = false
+
 
     /// PER-PHOTO obscure style (spec section 5 layer 4 — the Light Table override). Seeded from each
     /// frame's persisted sidecar token on `load()`, written by the style rack via `setStyleOverride`.

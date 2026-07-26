@@ -2567,7 +2567,11 @@ var body: some View {
             case .none:
                 EmptyView()
             case .video:
-                BandVideoPlaybackRow(controller: stripVideoSurface)
+                BandVideoPlaybackRow(
+                    controller: stripVideoSurface,
+                    soundState: PlaybackSoundState.resolve(hasAudio: stripVideoSurface.hasAudioTrack,
+                                                           userWantsSound: session.playbackSoundOn),
+                    onToggleSound: toggleStripPlaybackSound)
             }
         }
     }
@@ -2602,6 +2606,10 @@ var body: some View {
                     return
                 }
                 stripVideoSurface.load(url: url, frameID: id)
+                // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load`
+                // tears the old one down (dropping its audio demand and returning to the muted default), so
+                // without this a remembered unmute would silently lapse on every page change.
+                stripVideoSurface.setSoundOn(session.playbackSoundOn)
                 applyStripVideoFocusAction(
                     StripVideoFocusPlayback.focusAction(focusedIsPlayablePlainVideo: true,
                                                         surfaceReadyForFocusedFrame: stripVideoSurface.isReady,
@@ -2612,6 +2620,19 @@ var body: some View {
                 print("[LightTable] embedded video: could not decrypt render movie for \(id): \(error)")
             }
         }
+    }
+
+    /// The film strip's sound glyph (AN4 Part 2). Flip the Light Table-wide preference FIRST, then let the
+    /// controller raise/drop the audio-session demand and mute/unmute its player in that order
+    /// (`EmbeddedRenderMovieController.setSoundOn`). The flag is the authority; the player is the follower.
+    ///
+    /// Only the strip's controller is touched here, and that is sufficient rather than sloppy: opening the
+    /// loupe fires `onChange(of: inspecting?.id) -> syncStripEmbeddedVideo()`, whose first guard tears this
+    /// surface down entirely, so the strip player and the loupe players are never live at the same time. The
+    /// loupe re-applies `session.playbackSoundOn` when it loads.
+    private func toggleStripPlaybackSound() {
+        session.playbackSoundOn.toggle()
+        stripVideoSurface.setSoundOn(session.playbackSoundOn)
     }
 
     private func applyStripVideoFocusAction(_ action: StripVideoFocusPlayback.FocusAction) {

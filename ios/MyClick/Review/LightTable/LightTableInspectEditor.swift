@@ -703,7 +703,12 @@ struct LightTableInspectEditor: View {
                     // the band photo-anchored and the transport screen-anchored the two drifted apart, and on a
                     // letterboxed frame they swapped order outright. One anchor now serves both.
                     if let stack = chromeStackPlacement(region: region, hasTransport: true) {
-                        seatChromeRow(EmbeddedVideoPlaybackControls(controller: videoSurface)
+                        seatChromeRow(EmbeddedVideoPlaybackControls(
+                                        controller: videoSurface,
+                                        soundState: PlaybackSoundState.resolve(
+                                            hasAudio: videoSurface.hasAudioTrack,
+                                            userWantsSound: session.playbackSoundOn),
+                                        onToggleSound: { togglePlaybackSound(on: videoSurface) })
                                         .padding(.horizontal, 22)
                                         .modifier(LoupeTransportFrameReporter()),
                                       bottomY: stack.transportBottomY, screen: screen, geo: geo)
@@ -731,7 +736,11 @@ struct LightTableInspectEditor: View {
                                     controller: liveScrubSurface,
                                     currentTimeSeconds: frame.keyPhotoTimeSeconds,
                                     isFullResShutter: frame.keyPhotoIsFullResShutter,
-                                    onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) })
+                                    onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) },
+                                    soundState: PlaybackSoundState.resolve(
+                                        hasAudio: liveScrubSurface.hasAudioTrack,
+                                        userWantsSound: session.playbackSoundOn),
+                                    onToggleSound: { togglePlaybackSound(on: liveScrubSurface) })
                                     .padding(.horizontal, 22)
                                     .modifier(LoupeTransportFrameReporter()),
                                   bottomY: stack.transportBottomY, screen: screen, geo: geo)
@@ -3367,6 +3376,18 @@ struct LightTableInspectEditor: View {
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
+    /// The loupe's sound glyph (AN4 Part 2). Flip the Light Table-wide preference FIRST, then hand it to the
+    /// player, which raises the audio-session demand before it unmutes (`EmbeddedRenderMovieController.
+    /// setSoundOn` — category before unmute, the same ordering `CameraSession.setMicrophoneEnabled` documents).
+    ///
+    /// ONE flag, three players. `videoSurface` and `liveScrubSurface` are mutually exclusive (a frame is a
+    /// plain video or a Live, never both) and the film strip's surface is torn down while the loupe is open, so
+    /// applying to the caller's controller alone is complete — every other surface re-reads the flag on load.
+    private func togglePlaybackSound(on controller: EmbeddedRenderMovieController) {
+        session.playbackSoundOn.toggle()
+        controller.setSoundOn(session.playbackSoundOn)
+    }
+
     private func loadEmbeddedVideoSurface() {
         guard isEmbeddedVideo else {
             videoSurface.tearDown()
@@ -3382,6 +3403,10 @@ struct LightTableInspectEditor: View {
                     return
                 }
                 videoSurface.load(url: url, frameID: id)
+                // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load` tears
+                // the previous one down (dropping its audio-session demand and returning to the muted default),
+                // so without this the remembered unmute would lapse on every loupe open and every page.
+                videoSurface.setSoundOn(session.playbackSoundOn)
             } catch {
                 videoSurface.tearDown()
                 print("[LightTable] loupe embedded video: could not decrypt render movie for \(id): \(error)")
@@ -3422,6 +3447,9 @@ struct LightTableInspectEditor: View {
                     return
                 }
                 liveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
+                // AN4 Part 2 — same re-apply as the video surface above: a Live's paired clip carries sound
+                // through the identical path, and its player is torn down and rebuilt on every page.
+                liveScrubSurface.setSoundOn(session.playbackSoundOn)
             } catch {
                 liveScrubSurface.tearDown()
                 print("[LightTable] loupe live scrub: could not decrypt render movie for \(id): \(error)")
@@ -3834,23 +3862,37 @@ private struct MarkerShape: View {
 }
 
 /// In-loupe seek bar for the embedded obscured movie. Exclusive touch keeps it out of the photo-pan lane.
+///
+/// AN4 Part 2 adds the three-state SOUND glyph as a LEADING control on the slider line (Carl's decision 7 —
+/// the control lives in each surface's existing transport row). The addition is strictly HORIZONTAL: the
+/// glyph is 34pt inside a 36pt slider line, so `LoupeTransportRow.height` (slider + spacing + caption +
+/// padding) is untouched and the `LoupeChromeStack` reserve — and the tests that pin the row against it —
+/// keep measuring the same 65.33pt.
 private struct EmbeddedVideoPlaybackControls: View {
     @ObservedObject var controller: EmbeddedRenderMovieController
+    /// Resolved by the host from `LightTableSession.playbackSoundOn` + the controller's audio probe.
+    let soundState: PlaybackSoundState
+    let onToggleSound: () -> Void
     @State private var scrubSeconds: Double = 0
     @State private var isScrubbing = false
 
     var body: some View {
-        VStack(spacing: 4) {
-            ExclusiveScrubSlider(
-                value: $scrubSeconds,
-                range: 0...max(controller.durationSeconds, 0.01),
-                onEditingChanged: { editing in
-                    isScrubbing = editing
-                    controller.setScrubbing(editing)
-                },
-                onValueChanged: { controller.seek(to: $0) }
-            )
-            .frame(height: 36)
+        VStack(spacing: LoupeTransportRow.rowSpacing) {
+            HStack(spacing: 10) {
+                PlaybackSoundButton(state: soundState,
+                                    accessibilityIdentifier: PlaybackSoundControlIdentifier.loupeVideo,
+                                    onToggle: onToggleSound)
+                ExclusiveScrubSlider(
+                    value: $scrubSeconds,
+                    range: 0...max(controller.durationSeconds, 0.01),
+                    onEditingChanged: { editing in
+                        isScrubbing = editing
+                        controller.setScrubbing(editing)
+                    },
+                    onValueChanged: { controller.seek(to: $0) }
+                )
+                .frame(height: LoupeTransportRow.sliderHeight)
+            }
 
             HStack {
                 Text(String(format: "%.1fs", scrubSeconds))
@@ -3861,7 +3903,7 @@ private struct EmbeddedVideoPlaybackControls: View {
             .foregroundStyle(.white.opacity(0.8))
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, LoupeTransportRow.verticalPadding)
         .background(.black.opacity(0.5), in: Capsule())
         .accessibilityIdentifier("loupe.video.scrub")
         .onChange(of: controller.currentSeconds) { _, seconds in

@@ -243,7 +243,19 @@ struct LivePhotoApertureView: UIViewRepresentable {
         view.contentMode = videoGravityFill ? .scaleAspectFill : .scaleAspectFit
         view.clipsToBounds = true
         view.backgroundColor = .clear
-        view.isMuted = false
+        // MUTED — and this is a CHANGE from the hardcoded `false` that stood here until AN4 Part 2.
+        //
+        // This one `PHLivePhotoView` serves BOTH the film strip's long-press peek and the loupe's long-press
+        // aperture loop, and Carl scoped that press-and-hold motion preview OUT of the three-state sound
+        // control (AN4 decision 1) — so it gets no glyph here. But an unconditional `isMuted = false` was only
+        // harmless while no clip myClick recorded had an audio track: the moment AN4 Part 1 lands, a long-press
+        // would blast a mic-on Live's sound in two places with no way to silence it.
+        //
+        // Defaulting to muted is therefore the strictly NON-REGRESSIVE choice: no existing clip has audio, so
+        // this plays exactly as silently as it does today, and it does not ship a new noise source ahead of the
+        // control that would govern it. THE CONTROL IS STILL OWED for this surface — a user-controllable sound
+        // toggle on the long-press loop is out of scope for this workline, not resolved by it.
+        view.isMuted = true
         view.isUserInteractionEnabled = false
         view.playbackGestureRecognizer.isEnabled = false
         view.delegate = context.coordinator
