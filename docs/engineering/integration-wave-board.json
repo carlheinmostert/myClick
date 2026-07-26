@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-25",
+    "updatedAt": "2026-07-26",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -2375,6 +2375,11 @@
               "text": "Filmstrip (not loupe): centre a plain Video — it autoplays when the plate comes into focus. Scroll past — playback pauses. Tap the centred video plate to pause; tap again to play. Live long-press play-once still works (no regression). [AN35]",
               "status": "Pass",
               "notes": "build 2108 Video autofocus play/pause + tap (#931)"
+            },
+            {
+              "id": "AN-T10",
+              "text": "Update phone A in TestFlight to the new dev build and open it — it launches and reads version 0.2 with the build number shown on the viewfinder.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2740,7 +2745,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "138b6e00",
+      "tip": "0778f6e7",
       "deviceBuild": null
     }
   ],
