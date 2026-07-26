@@ -1870,7 +1870,7 @@ struct LightTableInspectEditor: View {
             }
     }
 
-    /// One-finger drag: at fit = loupe-slide / cut-keep; zoomed = pan. Masked to `.subviews` while `brushArmed`
+    /// One-finger drag: at fit = loupe-slide (a vertical drag is inert since C7); zoomed = pan. Masked to `.subviews` while `brushArmed`
     /// so the brush overlay owns the drag (build 1568 F6).
     private func loupeDragGesture(screen: CGSize, region: CGRect) -> some Gesture {
         let aperture = apertureSize(in: region.size)
