@@ -1,4 +1,5 @@
 import Foundation
+import NotificationCryptoKit
 
 // MARK: - Streaming relay — typed Swift models
 //

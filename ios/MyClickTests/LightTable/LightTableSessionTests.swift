@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import Combine
 @testable import MyClick
 import RecognitionKit
 
@@ -188,6 +189,46 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertEqual(session.visibleFrames.count, 0)
         XCTAssertEqual(try s.loadAll().count, 0)               // crypto-shredded
         XCTAssertThrowsError(try s.decryptOriginal(id))        // unrecoverable
+    }
+
+    /// A FAILING `store.shred` must not leave the session half-mutated. Before the fix `confirmShred` released
+    /// the `pendingShred` arm BEFORE the store write, so a throw left the frame counted again by `visibleFrames`
+    /// / `negativeFrames` while `frames` still held it and NOTHING published — the discarded photo silently
+    /// reappeared on the strip on some later, unrelated render tick, with no explanation. Now the model unwinds
+    /// to ONE consistent state and publishes on the spot so the surface can explain the return. Fail-CLOSED:
+    /// the surviving original stays sealed in the pocket under the Light Table; nothing reaches Apple Photos.
+    ///
+    /// FAULT INJECTION: `EncryptedPocketStore` is `final` and the session holds it concretely, so there is no
+    /// protocol seam to double. The failure is injected at the filesystem instead — the pocket directory is made
+    /// read-only, so the sidecar can still be READ (`journal.loadOne` finds the record) but not UNLINKED, and
+    /// `journal.remove` throws. That is a real survivable-original failure of exactly the shape the shred path
+    /// must survive (IO / file-protection-while-locked), not a synthetic error handed to a stub.
+    func test_confirmShred_whenStoreThrows_leavesConsistentStateAndPublishes() throws {
+        let s = try store()
+        let id = try s.putUndecided(original: img(), render: img(), faces: [])
+        let session = LightTableSession(store: s); try session.load()
+        session.requestShred(id)
+        XCTAssertEqual(session.visibleFrames.count, 0)          // armed: off the strip, nothing destroyed yet
+
+        var published = 0
+        let sub = session.objectWillChange.sink { _ in published += 1 }
+        defer { sub.cancel() }
+
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+
+        XCTAssertThrowsError(try session.confirmShred(id))       // fails LOUD — never swallowed
+
+        // The original survived, so the frame is still PRESENT...
+        XCTAssertEqual(session.frames.map(\.id), [id])
+        // ...and `pendingShred` AGREES with it: the photo is back on the strip and still MANAGED, not a hidden
+        // ghost and not a frame the strip has forgotten. This pair is what the old code contradicted.
+        XCTAssertEqual(session.visibleFrames.map(\.id), [id])
+        XCTAssertEqual(session.negativeFrames.map(\.id), [id])
+        XCTAssertEqual(session.onTableCount, 1)
+        XCTAssertGreaterThan(published, 0, "a failed shred must publish so the surface shows the return NOW, "
+                             + "not on a later incidental tick")
     }
 
     private final class SpySaver: PhotoSaving {

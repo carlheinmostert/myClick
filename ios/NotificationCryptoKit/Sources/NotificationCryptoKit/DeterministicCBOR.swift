@@ -3,9 +3,13 @@ import Foundation
 /// Minimal deterministic CBOR (RFC 8949 §4.2) for Stream wire records.
 /// Supports definite-length maps with unsigned integer keys, arrays, bstr, bool, and unsigned ints.
 /// Map keys are always emitted in ascending integer order. No floats, tags, or indefinite lengths.
-enum DeterministicCBOR {
+///
+/// Lives in `NotificationCryptoKit` (not the app target) because the Notification Service Extension can
+/// only link this package, and every `stream-envelope-v1` record it must parse is deterministic CBOR
+/// (ADR-0054 §1.1). Pure Foundation — no media framework reaches it.
+public enum DeterministicCBOR {
 
-    enum Value: Equatable {
+    public enum Value: Equatable {
         case uint(UInt64)
         case bool(Bool)
         case bstr(Data)
@@ -13,7 +17,7 @@ enum DeterministicCBOR {
         case map([UInt64: Value])
     }
 
-    enum Error: Swift.Error, Equatable {
+    public enum Error: Swift.Error, Equatable {
         case unsupported
         case truncated
         case duplicateMapKey
@@ -21,13 +25,13 @@ enum DeterministicCBOR {
         case overflow
     }
 
-    static func encode(_ value: Value) throws -> Data {
+    public static func encode(_ value: Value) throws -> Data {
         var out = Data()
         try append(value, into: &out)
         return out
     }
 
-    static func decode(_ data: Data) throws -> Value {
+    public static func decode(_ data: Data) throws -> Value {
         var offset = 0
         let value = try read(data, offset: &offset)
         guard offset == data.count else { throw Error.truncated }

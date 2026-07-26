@@ -100,7 +100,8 @@ implemented:
     evidence:
       code:
       - ios/MyClick/StreamingUI/Crypto/StreamLiveWire.swift
-      - ios/MyClick/StreamingUI/Crypto/StreamEnvelopeCrypto.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamEnvelopeCryptoVideo.swift
+      - ios/NotificationCryptoKit/Sources/NotificationCryptoKit/StreamEnvelopeCrypto.swift
       tests:
       - ios/MyClickTests/Stream/StreamEnvelopeCryptoTests.swift
   - id: grid-autoplay
