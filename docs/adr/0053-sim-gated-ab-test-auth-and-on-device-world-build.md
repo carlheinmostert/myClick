@@ -1,5 +1,12 @@
 # ADR 0053 — Sim-gated A-B test-auth path and on-device world build
 
+Note on title: this ADR's title and filename say "sim-gated," which described the
+decision as originally accepted. That gate was removed on 2026-07-26 — see
+[Amendment](#amendment-2026-07-26) — and the rig is now DEBUG-gated, not
+simulator-gated. The title/filename are kept stable for reference continuity
+(the ADR number and slug are cited elsewhere); the wording inside this document
+reflects the current, amended decision.
+
 ## Table of Contents
 
 1. [Status](#status)
@@ -8,12 +15,22 @@
 4. [Required behaviour](#required-behaviour)
 5. [Security posture](#security-posture)
 6. [Out of scope](#out-of-scope)
-7. [Provenance](#provenance)
+7. [Amendment (2026-07-26)](#amendment-2026-07-26)
+8. [Provenance](#provenance)
 
 ## Status
 
-Accepted, 2026-07-24. Records decisions Tasks B1–B8 already built and shipped on
-`feat/a-b-automated-testing`; this ADR is the standing record, not a proposal.
+Accepted, 2026-07-24; amended 2026-07-26 (see
+[Amendment](#amendment-2026-07-26)). Records decisions Tasks B1–B8 already
+built and shipped on `feat/a-b-automated-testing`; this ADR is the standing
+record, not a proposal. The original acceptance gated the rig's sign-in path to
+DEBUG **and** simulator; the amendment removed the simulator condition so the
+rig also runs on DEBUG device builds. Everywhere below that still describes the
+simulator-only gate is describing the as-accepted, now-superseded state — the
+Decision, Required behaviour, and Security posture sections have been rewritten
+to state the current, amended rule; the Context section is left as originally
+written because the reasoning it records (why the rig doesn't reuse the
+`Rig`/`Repro`/`Probe` suffix pattern) is unaffected by the amendment.
 
 Note on numbering: the originating task brief expected `0052` to be the next free
 ADR number (main topped at `0051` when the brief was written). By the time this
@@ -62,28 +79,33 @@ infrastructure.
 
 ## Decision
 
-**1. Non-interactive sign-in is a token-hash exchange, double-gated to DEBUG
-simulator builds only.** The rig authenticates by exchanging a service-role-minted
-magic-link hashed token via GoTrue's `verifyOTP(tokenHash:type:.email)`, wrapped
-in `AuthService.signInWithTokenHash(_:)` (`ios/MyClick/Backend/AuthService.swift`).
+**1. Non-interactive sign-in is a token-hash exchange, gated to DEBUG builds
+(simulator or device).** The rig authenticates by exchanging a
+service-role-minted magic-link hashed token via GoTrue's
+`verifyOTP(tokenHash:type:.email)`, wrapped in
+`AuthService.signInWithTokenHash(_:)` (`ios/MyClick/Backend/AuthService.swift`).
 This is the same `verifyOTP(tokenHash:type:)` primitive `PasskeyService`'s
 passkey sign-in already uses at its step 5 — not a bespoke, unaudited auth path.
 The only caller is `ABTestEntry.signInIfPresent`, and the only call site for that
-is `MyClickApp.swift`'s launch sequence, wrapped in both a compile-time
-`#if DEBUG` block and a runtime `DeviceEnvironment.isSimulator` check:
+is `MyClickApp.swift`'s launch sequence, wrapped in a compile-time `#if DEBUG`
+block:
 
 ```swift
 #if DEBUG
-if DeviceEnvironment.isSimulator, let abConfig = ABTestConfig.fromLaunchArguments() {
-    await ABTestEntry.signInIfPresent(abConfig, session: session)
+if let abConfig = ABTestConfig.fromLaunchArguments() {
+    await ABTestEntry.signInIfPresent(abConfig)
 }
 #endif
 ```
 
-Never a device, never a Release build: the compile condition removes the code
-path from a shipped binary entirely, and the runtime check independently stops
-it dead even inside a Debug build that somehow ran on hardware. The service-role
-key that mints the token hash (`scripts/ab-rig/mint-session.mjs`,
+**As originally accepted (2026-07-24), this block also carried a runtime
+`DeviceEnvironment.isSimulator` guard**, i.e. `if DeviceEnvironment.isSimulator,
+let abConfig = ABTestConfig.fromLaunchArguments()`. That guard was removed on
+2026-07-26 (see [Amendment](#amendment-2026-07-26)); it never shipped in a
+Release build either way, because the entire block sits inside `#if DEBUG`.
+Never a Release build: the compile condition removes the code path from a
+shipped binary entirely, regardless of the runtime guard's presence. The
+service-role key that mints the token hash (`scripts/ab-rig/mint-session.mjs`,
 `auth.admin.generateLink({type:'magiclink'})`) lives only in the Group C helper
 script's environment at run time and is never committed to git.
 
@@ -151,16 +173,25 @@ shipped in the compiled app.
 ## Required behaviour
 
 - `AuthService.signInWithTokenHash` is reachable in the launch path only via
-  `ABTestEntry.signInIfPresent`, itself only called inside `#if DEBUG` **and**
-  `DeviceEnvironment.isSimulator`. Neither gate alone is sufficient; both must
-  hold.
+  `ABTestEntry.signInIfPresent`, itself only called inside `#if DEBUG` — this
+  is now the sole gate (amended 2026-07-26; originally `#if DEBUG` **and**
+  `DeviceEnvironment.isSimulator`, both required). The same `#if DEBUG` wrap
+  applies to the post-provision call site (`ABTestEntry.runPostProvision`) and
+  to every source file under `ios/MyClick/Debug/ABRig/`. None of it compiles
+  into a Release/App Store binary; that remains the property that is
+  independently verified, not assumed.
 - No `ABTestConfig`-recognised launch flag ends in `Rig`, `Repro`, or `Probe`.
   Any future flag added to this vocabulary must preserve that property, or
   `MyClickApp.debugRigActive` will suppress the sign-in gate and the rig stops
   proving what it exists to prove.
-- The world build (`ABWorldBuilder`) always runs on device, against the real
-  RPCs and real on-device crypto. It is never replaced with server-seeded rows
-  or fixture data standing in for a live enrolment or a live group-key wrap.
+- A rig launch still requires BOTH `-ABTestAccount` and a `-ABTestTokenHash`
+  minted by the service-role helper against an `is_test_rig`-flagged account
+  (Decision §4), so an ordinary DEBUG launch — device or simulator — without
+  these flags is unaffected by this ADR.
+- The world build (`ABWorldBuilder`) always runs on device (real hardware or
+  simulator), against the real RPCs and real on-device crypto. It is never
+  replaced with server-seeded rows or fixture data standing in for a live
+  enrolment or a live group-key wrap.
 - The shared Click `ABWorldBuilder` creates is always category `.peer`. A family
   Click must never be substituted, because family Clicks cannot stream or share
   cross-account.
@@ -174,18 +205,33 @@ shipped in the compiled app.
 
 ## Security posture
 
-- **Two independent client-side gates, not one.** `#if DEBUG` removes the
-  code path from the compiled artefact; `DeviceEnvironment.isSimulator` is a
-  runtime check that would still stop execution if a Debug build somehow ran on
-  hardware. This mirrors the existing rationale for `DeviceEnvironment.isSimulator`
-  itself (a compile-only guard is invisible and untestable on the branch that
-  matters) rather than inventing a new argument for this feature.
+- **The compile-time `#if DEBUG` wrap is the client-side boundary that
+  matters, and it is unchanged by the amendment.** It applies to both
+  `MyClickApp.swift` call sites (the sign-in call and the post-provision call)
+  and to every source file under `ios/MyClick/Debug/ABRig/`
+  (`ABTestConfig`, `ABTestEntry`, `ABWorldBuilder`, `ABRigStaging`,
+  `ABFixtureImporter`) plus `AuthService.signInWithTokenHash`. None of it
+  compiles into a Release/App Store binary — verified by a Release-configuration
+  build. As originally accepted, this section also credited a second,
+  independent runtime gate, `DeviceEnvironment.isSimulator`; that runtime gate
+  was removed 2026-07-26 (see [Amendment](#amendment-2026-07-26)) because it
+  was blocking the rig from the device verification it exists to do, not
+  because the `#if DEBUG` boundary it sat alongside was found insufficient.
+- **Residual risk, stated plainly:** a DEBUG build on a developer's own device
+  can now auto-sign-in to a flagged test account given a freshly minted token
+  hash, where before the amendment a DEBUG build on a device could not (the
+  simulator check stopped it). This is accepted risk, not an oversight — see
+  the Amendment section for why, and the next bullet for the boundary that
+  contains it.
 - **A structural, server-side boundary as defence in depth beyond the client
   gate.** Even in the hypothetical where the token-hash sign-in path executed
-  against a real deployment, `reset_test_account_world`'s hard gate on
-  `account.is_test_rig` makes the destructive reset itself structurally
+  against a real deployment on a real device, `reset_test_account_world`'s hard
+  gate on `account.is_test_rig` makes the destructive reset itself structurally
   incapable of touching a real account — the boundary does not rely on the rig
-  never being misused, it relies on the database refusing.
+  never being misused, it relies on the database refusing. This RPC's own
+  authorization is unaffected by the amendment: it is still `service_role`-only
+  and still requires the service-role key, which lives only in a developer's
+  local env file and is never committed to git.
 - **No new, unaudited authentication primitive.** `verifyOTP(tokenHash:type:)`
   is the same primitive the passkey sign-in flow already exercises in
   production; this decision reuses it rather than adding a second code path
@@ -215,11 +261,71 @@ shipped in the compiled app.
   self-serve reset. The canonical function's own header comment marks this as
   explicitly deferred, not decided here.
 - Production or TestFlight distribution of any part of this path. It exists
-  only for a Debug configuration launched on a Simulator; it never reaches a
-  device build or a shipped binary.
+  only for a Debug configuration — simulator or a developer's own device, as
+  amended 2026-07-26 — and never reaches a Release/App Store build or a
+  shipped binary.
 - Choosing or tuning the specific test fixtures, canonical test identities, or
   bench thresholds used by a given rig run — those are run-time inputs to
   `ABRigStaging`, not decisions this ADR fixes.
+
+## Amendment (2026-07-26)
+
+**Decision changed:** the `DeviceEnvironment.isSimulator` runtime condition was
+removed from both `MyClickApp.swift` call sites — the sign-in call
+(`ABTestEntry.signInIfPresent`) and the post-provision call
+(`ABTestEntry.runPostProvision`). The rig now runs on any DEBUG build,
+simulator or real device. Carl approved this change.
+
+**Why.** The rig exists to make device verification cheap and repeatable. A
+simulator cannot settle the two questions that most need a device:
+
+- **Recognition MATCH scores.** The simulator has no Neural Engine, so
+  Vision's face-landmarks pass fails and face-embedding extraction falls back
+  to the unaligned square-margin crop, which depresses match scores relative
+  to a real device. A rig run entirely on simulators could not validate
+  real-world recognition thresholds.
+- **Hardware-attested Secure-Enclave keys.** On the simulator, Secure-Enclave
+  operations run through `DeviceEnvironment`'s software fallback, not real
+  hardware attestation.
+
+Gating the rig to the simulator locked it out of the exact verification it was
+built to provide. Removing the simulator condition lets the same rig — same
+flags, same orchestrator, same server-side boundary — run against a real
+iPhone.
+
+**Why this is still safe (defence in depth, unchanged in kind).** The boundary
+that actually protects a shipped app was never the simulator check — it is the
+`#if DEBUG` wrap, which is present on both call sites in `MyClickApp.swift` and
+on every source file under `ios/MyClick/Debug/ABRig/` (`ABTestConfig`,
+`ABTestEntry`, `ABWorldBuilder`, `ABRigStaging`, `ABFixtureImporter`), plus
+`AuthService.signInWithTokenHash`. None of it compiles into a Release/App
+Store binary — verified by a Release-configuration build. Defence in depth is
+otherwise unchanged by this amendment:
+
+- A rig launch still requires BOTH `-ABTestAccount` and a `-ABTestTokenHash`
+  minted by a service-role helper for an account the server has flagged
+  `is_test_rig`.
+- `reset_test_account_world` still refuses any account where `is_test_rig` is
+  not exactly `true`, including a non-existent account id.
+- The rig's launch-arg vocabulary still avoids the `Rig`/`Repro`/`Probe`
+  suffixes (Decision §2), so the real sign-in gate is exercised rather than
+  suppressed on a device exactly as it is on a simulator.
+
+**Residual risk accepted.** A DEBUG build on a developer's own device can now
+auto-sign-in to a flagged TEST account given a freshly minted token hash. It
+cannot touch a real user's account: `reset_test_account_world` refuses any
+account not flagged `is_test_rig`, and the token hash must be minted with the
+service-role key, which lives only in a developer's local env file and is
+never committed to git. This risk was not present before the amendment (a
+DEBUG build on a device was stopped by the simulator check regardless of the
+launch flags); it is accepted because the alternative — a rig permanently
+unable to prove device-only behaviour — defeats the rig's purpose.
+
+**What did not change.** The Context section above, the suffix-avoidance
+rationale (Decision §2), the on-device world-build rationale (Decision §3), the
+server-side test-account safety mechanism (Decision §4), and the Out-of-scope
+section are all unaffected by this amendment and are left as originally
+written.
 
 ## Provenance
 
