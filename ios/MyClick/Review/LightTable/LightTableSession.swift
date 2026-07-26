@@ -927,10 +927,42 @@ final class LightTableSession: ObservableObject {
     }
 
     /// The window elapsed: make the crypto-shred permanent.
+    ///
+    /// ALL-OR-NOTHING (no silent fallbacks). The store write happens FIRST; the model is only unwound once the
+    /// original is really gone. A throw used to leave the session half-mutated — `pendingShred` had already
+    /// released the id (so `visibleFrames` / `negativeFrames` counted the frame again) while `frames` still held
+    /// it and NOTHING published, so the "discarded" photo silently reappeared on the strip on some later,
+    /// unrelated render tick with no explanation. Now a failure leaves ONE consistent state and says so.
+    ///
+    /// ON FAILURE the original SURVIVED, so the frame stays on the table under management: the arm is released
+    /// (the photo comes back to the strip — same unwind as `cancelShred`), `objectWillChange` is published
+    /// EXPLICITLY so the surface reflects reality on this tick rather than an incidental later one (`pendingShred`
+    /// is not `@Published`, which is why `requestShred` / `cancelShred` send by hand), and the error is rethrown
+    /// so the caller can tell the user. This is fail-CLOSED, not a leak: the original survives inside the
+    /// encrypted pocket, still governed by the Light Table — nothing escapes to Apple Photos.
+    ///
+    /// `StoreError.itemNotFound` is SUCCESS, not a failure. The sidecar holds the wrapped content key, so an
+    /// already-missing sidecar means the crypto-shred is already effective (ADR-0008) — the blobs cannot be
+    /// opened whether or not their bytes are still on disk. Reporting that as an error would strand a frame on
+    /// the table whose original can never be decrypted again, which is strictly worse than dropping it. The
+    /// store's own `journal.remove` / `blobs.delete` are existence-guarded and idempotent, so a re-shred of an
+    /// already-shredded id never throws for that reason alone.
     func confirmShred(_ id: UUID) throws {
+        do {
+            try store.shred(id)
+        } catch StoreError.itemNotFound {
+            // Already crypto-shredded (no wrapped content key on disk) — fall through and unwind the model.
+        } catch {
+            // The original is still recoverable (IO, decrypt, file protection while locked, a failed journal
+            // remove). Un-arm so the model is consistent, publish so the strip shows the photo's return NOW,
+            // and hand the error up — the discard-path call sites surface it as the fail-loud banner.
+            pendingShred.remove(id)
+            objectWillChange.send()
+            clampIndex()
+            throw error
+        }
         pendingShred.remove(id)
-        try store.shred(id)
-        frames.removeAll { $0.id == id }
+        frames.removeAll { $0.id == id }   // @Published — publishes the removal
         editHistory.drop(photoID: id)
         clampIndex()
     }

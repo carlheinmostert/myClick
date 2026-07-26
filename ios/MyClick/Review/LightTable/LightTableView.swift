@@ -3294,7 +3294,7 @@ var body: some View {
         undoTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(undoWindowSeconds))
             guard !Task.isCancelled, pendingUndo == id else { return }
-            try? session.confirmShred(id)
+            commitShredFailLoud(id)       // a failed erase brings the photo back AND says so
             pendingUndo = nil
         }
         // No haptic here — the loupe's swipe already fired the "shred-laser" cue as it crossed the threshold (AH10).
@@ -3399,6 +3399,21 @@ var body: some View {
         }
     }
 
+    /// Finalize ONE armed shred, surfacing a failure instead of swallowing it. Every discard path on this
+    /// surface goes through here (loupe cut, strip cut, the pending-shred fence) so the fail-loud copy lives in
+    /// one place. `session.confirmShred` is all-or-nothing: on a throw the original SURVIVED and the photo is
+    /// already back on the strip, so the banner's job is simply to explain the reappearance — it is a
+    /// fail-CLOSED outcome (the original stays sealed in the pocket, under the Light Table), never a leak.
+    /// The bulk path reports its own aggregate message rather than calling this once per id.
+    private func commitShredFailLoud(_ id: UUID) {
+        do {
+            try session.confirmShred(id)
+        } catch {
+            session.lastError = "Couldn't erase that photo, so it's back on the table. Nothing was lost — try discarding it again."
+            print("[LightTable] shred failed for \(id): \(error)")
+        }
+    }
+
     /// Commit a deferred (undo-window) shred now — called before a new shred, switch-off, develop, or the
     /// app backgrounding — so the crypto-shred actually persists instead of being lost when the 4s window
     /// never fires (a quick app-kill, or a second shred overwriting the single undo slot).
@@ -3410,7 +3425,7 @@ var body: some View {
         guard let id = pendingUndo else { return }
         pendingUndo = nil
         undoRingTrim = 0     // the disc is gone with the pending shred; reset the ring so the next arming starts full
-        try? session.confirmShred(id)
+        commitShredFailLoud(id)
     }
 
     /// THE SHRED TABLE TOOL (pill finalizer). Table-wide version of the per-photo swipe-up cut: bulk crypto-shred
@@ -3437,14 +3452,35 @@ var body: some View {
         }
     }
 
-    /// The bulk window elapsed (or a fence flushed it): make every armed shred permanent. A throw on any one id
-    /// is tolerated (the next reload reconciles), matching the per-photo confirm.
+    /// The bulk window elapsed (or a fence flushed it): make every armed shred permanent. Each id is committed
+    /// independently — one failure does NOT abandon the rest of the batch — but a failure is NOT tolerated
+    /// silently. `session.confirmShred` is all-or-nothing per id: the ids that threw kept their originals and
+    /// are already back on the strip, so we count them and raise ONE aggregate banner rather than a banner per
+    /// id (a 40-photo SHRED TABLE must never fire 40 messages). Fail-CLOSED, not a leak — the survivors stay
+    /// sealed in the pocket under the Light Table.
+    ///
+    /// Do NOT lean on "the next reload reconciles": `loadFromPocketAsync()` runs on the Light Table OPEN path
+    /// only, so an unreported failure would sit there for the WHOLE session — the photo silently back on the
+    /// strip until the table is closed and reopened. Telling the user now is the reconciliation.
     private func commitPendingBulkShred() {
         bulkUndoTask?.cancel()
         guard !pendingBulkShred.isEmpty else { return }
         let ids = pendingBulkShred
         pendingBulkShred = []
-        for id in ids { try? session.confirmShred(id) }
+        var failed = 0
+        for id in ids {
+            do {
+                try session.confirmShred(id)
+            } catch {
+                failed += 1
+                print("[LightTable] bulk shred failed for \(id): \(error)")
+            }
+        }
+        if failed > 0 {
+            session.lastError = failed == 1
+                ? "Couldn't erase one of those photos, so it's back on the table. Nothing was lost — try discarding it again."
+                : "Couldn't erase \(failed) of those photos, so they're back on the table. Nothing was lost — try discarding them again."
+        }
     }
 
     /// Undo a bulk shred within the window: every armed negative returns to the strip (`cancelShred`), nothing
@@ -4187,15 +4223,19 @@ var body: some View {
             // once delivery confirms). The shred MUST fail loud, NOT be swallowed: a publish that "succeeds"
             // delivery but leaves the sealed original on disk (disk full, protection class change, file gone)
             // must not read as a clean success — the user believes the photo left, so a shred error is surfaced
-            // here rather than dropped with `try?`. Delivery already resolved, so the frame's UI outcome stands
-            // (Carl: "a published item must leave the LT"), but the error is both logged AND surfaced as the
-            // shared fail-loud banner (`session.lastError`, same chrome as every other load-bearing failure on
-            // this surface). We do NOT crash and do NOT restore the frame — the photo was delivered; the operator
-            // is told the local erase did not complete so it can be reconciled on the next load.
+            // here rather than dropped with `try?`. We do NOT crash: delivery is done and cannot be taken back.
+            //
+            // The frame's fate on a shred throw is `confirmShred`'s all-or-nothing rule, not a decision made
+            // here: the original SURVIVED, so the photo STAYS on the table (back on the strip) where the user can
+            // retry the erase. That is the honest outcome — an original still sealed in the pocket belongs on the
+            // surface that governs it. It is also what has always actually happened; the comment here used to
+            // claim the frame was not restored, which was never true (the old `confirmShred` released the
+            // pending-shred arm before the store write, so a throw put the photo back silently, with no banner).
+            // "A published item must leave the LT" (Carl) governs the SUCCESS path, which is unchanged.
             do {
                 try session.confirmShred(frameID)
             } catch {
-                session.lastError = "Published — but the original on this phone couldn't be erased. It'll be cleared on the next reload."
+                session.lastError = "Published — but the original on this phone couldn't be erased, so the photo is still on the table. It's safe here; try discarding it again."
                 print("[LightTable] publish shred failed for \(frameID): \(error)")
             }
         } else {
@@ -4558,9 +4598,12 @@ var body: some View {
         undoTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(undoWindowSeconds))
             guard !Task.isCancelled, pendingUndo == id else { return }
-            // The window elapsed: make the crypto-shred permanent. A throw here would mean the shred didn't
-            // land — reloading the strip on the next interaction reconciles it.
-            try? session.confirmShred(id)
+            // The window elapsed: make the crypto-shred permanent. A throw means the erase did NOT land and the
+            // original survived, so `confirmShred` puts the photo back on the strip — fail-closed, not a leak.
+            // That return must be EXPLAINED, not left to a later reload: `loadFromPocketAsync()` only runs when
+            // the Light Table is opened, so an unreported failure would look like a photo that undeleted itself
+            // for the rest of the session. `commitShredFailLoud` raises the banner.
+            commitShredFailLoud(id)
             pendingUndo = nil
             undoRingTrim = 0
         }
