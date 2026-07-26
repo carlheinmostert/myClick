@@ -25,7 +25,7 @@
 - **Depth-of-field** (spec §4.1, §8) — the fake-DoF option (person-instance segmentation + lens bokeh). A separate later plan.
 - **The removal tool** (spec §4.2) — LaMa inpainting erase-a-stranger tool mode. A separate later plan (bench work is on `feature/remove_people`).
 - **Per-Click house styles** (spec §5 layer 3) — a Click carrying its own default style. A separate later plan. **Consequence for THIS plan:** because per-Click styles do not exist yet, a destination lens in Phase 2 renders in the photo's **app-default / per-photo effective style** (the same style the local copy uses), not a distinct per-Click style. The lens's genuine Phase 2 value is making the **consent re-blur visible, styled to match**. When per-Click styles land, the resolver's `style:` argument is simply fed the Click's house style instead of the effective style — no resolver redesign.
-- **Per-photo-per-Click tweaks** (spec §5 layer 5) — editing a single destination's copy through a pinned lens. A separate later plan.
+- **Per-photo-per-Click tweaks** (spec §5 layer 5) — editing a single destination's copy through an active lens. A separate later plan.
 - **Mode B house-style preview** (spec §5 layer 3, §6) — the batch-grid preview in the Click's style. A separate later plan.
 
 ## Repo / branch discipline

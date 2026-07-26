@@ -832,7 +832,7 @@
         {
           "file": "docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md",
           "title": "Spec — Obscure styles & destination lenses",
-          "desc": "Design from the 2026-07-07 workshop: Gaussian retired from the picker (censorship-smudge feedback); Styles (touch only stranger heads, cascade: factory/app/per-Click/per-photo — mosaic, watercolor, paint dots, sticker; soft-focus on probation) vs Options (deliberate per-photo Light Table moments: fake depth-of-field via person-instance segmentation, LaMa removal); the Light Table destination-lens mechanic (press-to-peek, hold-drag-up to pin) that makes every outgoing per-Click render — including the consent re-blur — visible before send; per-style anonymity-gate floors."
+          "desc": "Design from the 2026-07-07 workshop: Gaussian retired from the picker (censorship-smudge feedback); Styles (touch only stranger heads, cascade: factory/app/per-Click/per-photo — mosaic, watercolor, paint dots, sticker; soft-focus on probation) vs Options (deliberate per-photo Light Table moments: fake depth-of-field via person-instance segmentation, LaMa removal); the Light Table destination-lens mechanic (two-zone chips: a compact live zone arms the destination for publish, tapping the chip body toggles it as the active view — radio, at most one at a time, viewing independent of arming, no hold or drag gestures) that makes every outgoing per-Click render — including the consent re-blur — visible before send; per-style anonymity-gate floors."
         },
         {
           "file": "docs/superpowers/specs/2026-07-09-mode-a-depth-guided-dof-design.md",

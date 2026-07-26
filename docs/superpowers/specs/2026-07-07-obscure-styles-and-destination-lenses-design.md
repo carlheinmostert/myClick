@@ -161,7 +161,7 @@ Styles cascade because they only touch strangers ([§2](#2-taxonomy-styles-vs-op
 2. **App default:** configurable in Settings via **visual swatches** — a live-rendered sample row showing each style applied to a sample face, never a blank form or a dropdown of words (per repo conventions).
 3. **Per-Click style:** a Click may carry a house style. It applies to (a) that Click's streamed copies and (b) Mode B batch exports under that Click's context. For Mode B, the batch grid previews entirely in the Click's style before export — the preview inherently shows exactly what leaves, WYSIWYG by construction.
 4. **Per-photo override:** the Light Table style picker, dropped from the Action Toolbar pill's Styles button ([§5](#5-the-style-picker-cascading-multi-level-select-toolbar)). Re-renders strangers live, pre-develop. Because originals are held (encrypted) until develop, style switching is **lossless up to the leak boundary** — flip styles freely, nothing is baked. After develop it is locked: develop remains the irreversible gate, unchanged.
-5. **Per-photo-per-Click tweak:** the finest grain, edited through a pinned destination lens ([§7](#7-destination-lenses)).
+5. **Per-photo-per-Click tweak:** the finest grain, edited through an active destination lens ([§7](#7-destination-lenses)).
 
 Style-scoped settings ride the same cascade: the Sticker glyph ([§3.3](#33-sticker)) is remembered at every level — an app-default glyph, a per-Click glyph (the Click's mascot is the intended case), and a per-photo / per-view choice among the picker's Sticker-category variant chips ([§5.3](#53-round-chips-no-text-live-previews)).
 
