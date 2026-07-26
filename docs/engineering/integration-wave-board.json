@@ -2855,6 +2855,11 @@
               "id": "B-T1",
               "text": "On a dev TestFlight build, have the other phone publish a photo to a Click you are in. When the banner arrives without a picture, it now ends with a short reason in square brackets (for example [decrypt failed] or [HTTP 403]). PASS = the bracket is there and names something. FAIL = the banner looks exactly as it did before.",
               "status": "Pending"
+            },
+            {
+              "id": "B-T2",
+              "text": "Lock phone A. From phone B, publish a photo to a Click phone A is in. Phone A's banner should show the Click name, the photo count, AND a small picture - the same blurred version you see in the app, faces obscured exactly as approved. PASS = the picture is there. FAIL = text only, and read the reason in square brackets.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2939,7 +2944,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "53058527",
+      "tip": "e589f48f",
       "deviceBuild": null
     }
   ],
