@@ -3218,10 +3218,9 @@ var body: some View {
                                 // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
                                 initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
                                 onClose: { closeInspect() },
-                                // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
-                                // cut model the strip uses, then advancing the loupe (or closing when empty).
-                                onKeepCurrent: { keepCurrentFromLoupe() },
-                                onCutCurrent: { cutCurrentFromLoupe() },
+                                // C7 — no `onKeepCurrent` / `onCutCurrent` any more. The loupe's vertical
+                                // decision swipe is switched off (the founder's set-vs-photo rule), so the host
+                                // hands it NO shred/advance hooks: `closeInspect` is the only callback left.
                                 // §13 / INV-5 (build 896). The loupe NEVER shows the STREAMS / publish rack, at
                                 // ANY zoom: opening the loupe IS the level-1 zoom, an EDITING posture, not a place
                                 // you publish from — publishing stays the strip's flick only. But the loupe DOES
@@ -3261,45 +3260,18 @@ var body: some View {
         }
     }
 
-    /// §13 — the loupe swipe-DOWN, at fit. Build 897 (Carl confirmed): the loupe is now a PURE EDIT surface —
-    /// it shows NO streams rack (896), so a down-swipe-to-publish would be a blind, invisible gesture. The
-    /// down-swipe NO LONGER PUBLISHES. Publishing is exclusively the STRIP's flick onto the visible rack.
-    ///
-    /// Minimal non-surprising behaviour for the now-publish-free down-swipe: KEEP-AND-ADVANCE to the next
-    /// photo. The inspect editor's decision machinery already cross-dissolves the current photo out to the
-    /// next; this just advances the model so the loupe lands on that next frame (matching the visual). At the
-    /// last frame there is no next, so the loupe closes back to the strip — mirroring how the up-swipe cut
-    /// closes when the strip empties. The up-swipe cut + pan/zoom/slide are unchanged.
-    private func keepCurrentFromLoupe() {
-        guard !isCurrentRendering else { return }   // X62 fail-closed — never decide a still-rendering tile
-        let n = session.negativeFrames.count
-        let next = session.currentIndex + 1
-        if next < n {
-            session.currentIndex = next   // advance the loupe to the next photo (no publish)
-        } else {
-            closeInspect()                // last photo: nothing to advance to — return to the strip
-        }
-    }
-
-    /// Item I — the loupe swipe-UP cut: crypto-shred the current frame behind the SAME 4s undo window the strip's
-    /// per-photo cut uses (a second cut, or returning to the strip, surfaces the undo disc). Advances the loupe,
-    /// or closes it when the strip empties. On-device data-loss only — never a leak (the drying line is untouched).
-    private func cutCurrentFromLoupe() {
-        guard let f = current, !f.isRendering else { return }   // X62 fail-closed — never cut a still-rendering tile
-        commitPendingShred()              // finalize any prior single pending shred so the windows never overlap
-        let id = f.id
-        session.requestShred(id)          // leaves the strip; not yet destroyed
-        pendingUndo = id
-        undoTask?.cancel()
-        undoTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(undoWindowSeconds))
-            guard !Task.isCancelled, pendingUndo == id else { return }
-            try? session.confirmShred(id)
-            pendingUndo = nil
-        }
-        // No haptic here — the loupe's swipe already fired the "shred-laser" cue as it crossed the threshold (AH10).
-        if session.negativeFrames.isEmpty { closeInspect() }
-    }
+    // C7 (2026-07-26) — `keepCurrentFromLoupe()` and `cutCurrentFromLoupe()` are DELETED with the loupe's
+    // vertical decision swipe. Under the founder's standing rule the FILMSTRIP owns the SET of photos and the
+    // LOUPE owns the PHOTO, so neither the north shred nor the south advance belongs on the inspect surface:
+    //   - `cutCurrentFromLoupe` genuinely crypto-shredded the current frame behind the same 4s undo window the
+    //     strip's per-photo cut uses. Set-level — the strip keeps ALL of it: `updateHandTear` /
+    //     `completeHandTear` / `finishCut`, the `LaserCurtainCut` visual, its own sustained feed buzz
+    //     (`updateCutBuzz` / `stopCutBuzz` over `cutHaptics`), and the bulk shred path are untouched here.
+    //   - `keepCurrentFromLoupe` never published or stamped anything: it only advanced `session.currentIndex`
+    //     (or closed the loupe on the last photo). The loupe's horizontal slide already pages, so nothing was
+    //     lost by dropping it.
+    // To bin the photo you are inspecting, return to the strip and cut it there — the rule's intended
+    // consequence, not an oversight. Deliberately NOT compensated with a per-photo Shred on the loupe toolbar.
 
     private func openInspect(_ frame: LightTableFrame) {
         // X46 — a still-rendering tile can NEVER open the loupe (it has no reviewable render yet, only a

@@ -91,14 +91,12 @@ struct LightTableInspectEditor: View {
     /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
     var initialSelection: UUID? = nil
     var onClose: () -> Void
-    /// Item I — the loupe's vertical DECISION swipe at fit. A decisive swipe UP asks the host to SHRED the
-    /// current frame (4s undo window); a decisive swipe DOWN ADVANCES to the next photo (build 897: the loupe
-    /// neither publishes nor stamps — no model keep runs). The host advances the loupe (the live `frame`
-    /// recomputes) or closes it when none remain.
-    /// Zoom-out is double-tap only (the earlier swipe-down-to-zoom-out is retracted). Default no-ops so previews
-    /// / rigs that don't wire them stay harmless.
-    var onKeepCurrent: () -> Void = {}
-    var onCutCurrent: () -> Void = {}
+    // C7 (2026-07-26, the founder's set-vs-photo rule) — THE LOUPE HAS NO DECISION HOOKS. It used to take
+    // `onKeepCurrent` / `onCutCurrent` for a vertical swipe at fit (north shredded the frame, south only
+    // advanced the index — it never published). Both are GONE: the FILMSTRIP owns the SET of photos (shred,
+    // publish, order), the LOUPE owns the PHOTO (zoom, pan, page, edit). Binning the photo you are inspecting
+    // now means returning to the strip — that is the rule's intended consequence, not an oversight, so no
+    // compensating per-photo Shred was added to the loupe's toolbar either.
     /// The loupe's fixed BOTTOM CONTROL BAND slot ("one large photo" surface), fed the live loupe frame. The host
     /// passes the SAME `LightTableControlBand` it mounts under the strip's centred plate (Lens · Provenance ·
     /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar under a
@@ -386,18 +384,9 @@ struct LightTableInspectEditor: View {
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
     /// region follows the finger continuously with no per-tick compounding. nil == the drag is panning/sliding.
     @State private var activeHandle: MarkerHandleKind?
-    /// #276 — how far the cut/keep swipe has travelled (signed: up = cut, down = keep). Tracked ONLY to detect the
-    /// commit threshold and fire the crossing haptic; the photo does NOT move with it (the elaborate lift/strip
-    /// animation was reverted to a dead-simple cross-dissolve — see `commitDecision`). 0 at rest.
-    @State private var decisionDrag: CGFloat = 0
-    /// #276 — the dead-simple cut/keep transition. On commit the OUTGOING photo cross-dissolves out over the next
-    /// (which is rendered behind it), then the host swaps. `committingDecision` gates that behind-render + fade;
-    /// `decisionFadeOpacity` is the outgoing photo's opacity (1 → 0 across the fade). No lift, no strip, no black.
-    @State private var committingDecision = false
-    @State private var decisionFadeOpacity: CGFloat = 1
-    /// AH10 — whether the swipe has crossed the commit threshold (the off-screen laser/line). Latches so the
-    /// "crossing" haptic fires exactly once per crossing; clears when the finger drags back inside the threshold.
-    @State private var decisionCrossed = false
+    // C7 — the cut/keep decision STATE is gone with the gesture (`decisionDrag`, `decisionCrossed`,
+    // `committingDecision`, `decisionFadeOpacity`). The loupe no longer decides anything, so it no longer
+    // tracks a swipe's travel, latches a threshold crossing, or cross-dissolves to a successor frame.
     /// The continuous Core Haptics engine for the handle move/resize buzz (item 12). Lazy + fail-silent on a
     /// device without haptics AND on the simulator (every verb no-ops), so the editor never special-cases either.
     @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
@@ -409,11 +398,11 @@ struct LightTableInspectEditor: View {
     /// `beginHandleDrag` skips its own grab tap/buzz so the two don't double up; reset when the grab ends.
     @State private var handleGrabHapticFired = false
 
-    /// AH26 / #277 — the SUSTAINED feed buzz engine + its playing flag, for "feeling the off-screen laser shred
-    /// the photo" as you push the strip NORTH. Its own continuous Core Haptics player (separate from the handle
-    /// buzz, which never overlaps a decision swipe); fail-silent on the simulator.
-    @State private var feedHaptics: CutHapticsDriving = CutHapticsEngine()
-    @State private var feedBuzzing = false
+    // C7 — AH26 / #277's SUSTAINED "feeding into the off-screen laser" buzz engine (`feedHaptics` /
+    // `feedBuzzing`) is DELETED. It existed only to make the loupe's north shred-swipe felt; with that gesture
+    // switched off nothing drives it. The `CutHapticsEngine` TYPE stays — the strip's own cut still owns an
+    // instance (`LightTableView.cutHaptics`), and the loupe still owns `handleHaptics` for the marker
+    // move/resize grab buzz. Only this loupe-north instance went.
 
     // The SAME obscurer + reverse-detector the review tray uses.
     private let obscurer: ImageObscuring = SegmentationObscurer()
@@ -1133,16 +1122,12 @@ struct LightTableInspectEditor: View {
                     staticFrame(next, in: size).offset(x: step + slide)
                 }
             }
-            // #276 — DEAD-SIMPLE cut/keep. On commit the NEXT photo is rendered behind, full-screen, and the
-            // outgoing photo cross-dissolves out over it (`decisionFadeOpacity` 1 → 0). No lift, no strip, no
-            // black layer — the next just comes up cleanly. (The elaborate lift/strip/zoom animation was reverted.)
-            if committingDecision, let succ = decisionSuccessor() {
-                staticFrame(succ, in: size)
-            }
-            // The current negative. It does NOT move with the swipe; on commit it simply fades out over the next.
+            // C7 — the cut/keep cross-dissolve layer is GONE with the vertical decision gesture. There is no
+            // successor rendered behind the current frame and no fade-out: the ONLY way one photo replaces
+            // another in the loupe is the horizontal loupe-slide above, which brings its neighbour in bodily.
+            // The current negative. Nothing fades it; only the horizontal slide moves it.
             centreFrame(in: size)
                 .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
-                .opacity(Double(decisionFadeOpacity))
         }
         .frame(width: size.width, height: size.height)
         // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
@@ -1831,9 +1816,10 @@ struct LightTableInspectEditor: View {
     /// EXIT and the top-left zoom-out RESET-to-fit button — are GONE: both moved onto the floating tool bar's
     /// single drill-OUT handle (single-press = loupe-to-strip at fit / zoom-to-fit when zoomed; long-press = the
     /// camera). The bar is the consistent, always-present back control across every depth, so the loupe no longer
-    /// carries its own. The GESTURE paths are untouched (double-tap fit<->zoom + exit-at-fit, pinch-to-dismiss,
-    /// the decision swipe) — they remain the fast path alongside the bar's button. `chrome` is kept as an empty
-    /// view so the body's composition is unchanged; if a future loupe-local affordance is needed it slots here.
+    /// carries its own. The GESTURE paths are untouched (double-tap fit<->zoom + exit-at-fit, pinch-to-zoom, the
+    /// horizontal loupe-slide) — they remain the fast path alongside the bar's button. The vertical decision
+    /// swipe that used to sit alongside them is gone (C7). `chrome` is kept as an empty view so the body's
+    /// composition is unchanged; if a future loupe-local affordance is needed it slots here.
     @ViewBuilder
     private var chrome: some View {
         EmptyView()
@@ -1853,7 +1839,8 @@ struct LightTableInspectEditor: View {
     ///       * AT FIT -> the LOUPE-SLIDE: 1:1 horizontal travel to the prev/next negative, the neighbouring
     ///         FULL-SCREEN frame dragging in alongside; release past the threshold commits the page (and
     ///         updates `session.currentIndex` so the strip underneath stays synced), else snaps back;
-    ///         rubber-bands at the ends. A clearly-vertical drag at fit is ignored.
+    ///         rubber-bands at the ends. A clearly-VERTICAL drag at fit does NOTHING (C7) — it neither
+    ///         decides nor dismisses; it just parks the slide at 0 and lets go. See `LoupeFitDragPolicy`.
     ///       * ZOOMED -> a PAN of the photo, clamped to content so it can't be dragged off its own edges.
     /// Two-finger pinch — always mounted (build 1568 F6 keeps it alive while the brush owns one-finger drag).
     private func loupeMagnifyGesture(screen: CGSize, region: CGRect) -> some Gesture {
@@ -1927,36 +1914,18 @@ struct LightTableInspectEditor: View {
                                  height: committedPan.height + value.translation.height)
                     clampPan(aperture: aperture)
                 } else if !dismissing {
-                    // AT FIT -> HORIZONTAL is the loupe-slide; VERTICAL is the cut/keep decision swipe (item I).
+                    // AT FIT -> HORIZONTAL is the loupe-slide. VERTICAL is INERT (C7): the loupe owns the PHOTO,
+                    // the filmstrip owns the SET, so there is no north shred and no south advance any more.
                     // Build 1568 F6 diag: this path only runs when the drag mask is `.all` (brush disarmed).
                     BrushGestureDiag.log("fit-drag.paging brushArmed=false dx=\(Int(value.translation.width)) dy=\(Int(value.translation.height))")
-                    // One axis at a time: whichever dominates this tick owns the gesture and the other resets,
-                    // so the frame never slides and lifts at once.
-                    if abs(value.translation.height) > abs(value.translation.width) {
-                        // #276 (dead-simple) — TRACK the vertical swipe to detect the commit + fire the felt cues;
-                        // the photo itself does NOT move (no lift), so nothing can expose a black layer behind it.
-                        decisionDrag = value.translation.height
+                    // One axis at a time, decided by the SAME pure policy the release reads: whichever axis
+                    // dominates this tick owns the gesture. A vertical-dominant tick parks the slide at 0 so a
+                    // drag that starts sideways and turns north can never leave a half-slid frame behind.
+                    switch LoupeFitDragPolicy.outcome(translation: value.translation) {
+                    case .inert:
                         slide = 0
-                        let progress = min(abs(decisionDrag) / max(region.size.height * decisionCommitFraction, 1), 1)
-                        // #277 — feeding NORTH into the off-screen laser: a SUSTAINED buzz that rises as you push
-                        // deeper, so you FEEL the laser even though nothing visibly shreds. Keep (south) has none.
-                        if decisionDrag < 0 { driveFeedBuzz(progress: Double(progress)) } else { stopFeedBuzz() }
-                        // AH10 — the one-shot "crossing the laser/line" cue ONCE as the swipe passes the commit
-                        // point. Re-arms if the finger drags back inside.
-                        let crossPoint = region.size.height * decisionCommitFraction
-                        if abs(decisionDrag) >= crossPoint {
-                            if !decisionCrossed {
-                                decisionCrossed = true
-                                if decisionDrag < 0 { Haptics.cutTear() } else { Haptics.keepLanded() }
-                            }
-                        } else {
-                            decisionCrossed = false
-                        }
-                    } else {
+                    case .page:
                         slide = rubberBanded(value.translation.width)
-                        decisionDrag = 0
-                        decisionCrossed = false
-                        stopFeedBuzz()                 // a horizontal slide is never a cut — no feed buzz
                     }
                 }
             }
@@ -1972,23 +1941,17 @@ struct LightTableInspectEditor: View {
                     endHandleDrag()
                     return
                 }
-                // Build 1572 D4z: brush owns the drag — do not commit pan/slide/decision from this gesture.
+                // Build 1572 D4z: brush owns the drag — do not commit pan/slide from this gesture.
                 if brushArmed { return }
                 if zoom > fitZoom + 0.001 {
                     committedPan = pan
                 } else if !dismissing {
-                    // VERTICAL release at fit -> the cut/keep decision (item I): up past the threshold cuts, down
-                    // past it keeps; short of it the frame springs back. Decided on the FINAL translation's
-                    // dominant axis so a diagonal commits the way it ended.
-                    if abs(value.translation.height) > abs(value.translation.width) {
-                        let commitV = region.size.height * decisionCommitFraction
-                        if value.translation.height <= -commitV {
-                            commitDecision(.cut, region: region.size)   // fly the negative up + complete the heal
-                        } else if value.translation.height >= commitV {
-                            commitDecision(.keep, region: region.size)
-                        } else {
-                            snapDecisionBack()                          // springs the negative + heal back to centre
-                        }
+                    // C7 — A VERTICAL RELEASE AT FIT DECIDES NOTHING. No shred, no publish, no advance, no
+                    // dismiss: the loupe owns the photo, not the set. The dominance test is kept (and is now the
+                    // load-bearing guard) so a near-vertical flick can never fall through into the horizontal
+                    // page commit below; it settles any residual slide and lets go.
+                    if LoupeFitDragPolicy.outcome(translation: value.translation) == .inert {
+                        snapSlideBack()
                         return
                     }
                     let commit = region.size.width * slideCommitFraction
@@ -2153,87 +2116,24 @@ struct LightTableInspectEditor: View {
         return rect.insetBy(dx: -(growW + handleHitSlop), dy: -(growH + handleHitSlop)).contains(point)
     }
 
-    // MARK: the vertical cut/keep decision swipe (item I — consistent with the strip)
-
-    /// How far (as a fraction of the frame region's height) the vertical swipe must travel before it commits a
-    /// cut or keep. ~22% — a deliberate flick, clear of an accidental nudge while inspecting.
-    private let decisionCommitFraction: CGFloat = 0.22
-
-    private enum Decision { case keep, cut }
-
-    // MARK: AH26 — the loupe decision MIRRORS the Light Table strip's cut/keep/heal, zoomed in
-
-    /// The cross-dissolve span — the outgoing photo fades out over the next on commit. Short and plain: the cut/
-    /// keep is FELT via the haptics; the visual is just a clean hand-off (no lift, no strip, nothing clever).
-    private let decisionFadeDuration: Double = 0.28
-    /// The strip's settle curve (`LightTableView`'s `.timingCurve(0.22, 0.61, 0.36, 1)`), reused so the fade reads
-    /// in keeping with the table.
-    private func decisionCurve(_ duration: Double) -> Animation { .timingCurve(0.22, 0.61, 0.36, 1, duration: duration) }
-
-    /// The frame that becomes current after this one leaves: the NEXT frame normally, or the PREVIOUS for the last
-    /// negative (the index clamps down). Rendered full-screen BEHIND the outgoing photo during the commit fade so
-    /// the cross-dissolve lands cleanly on it. nil for a lone frame (the host closes the loupe once it is decided).
-    private func decisionSuccessor() -> LightTableFrame? {
-        let f = session.negativeFrames
-        let i = session.currentIndex
-        if i + 1 < f.count { return f[i + 1] }
-        if i > 0 { return f[i - 1] }
-        return nil
-    }
-
-    /// Fire the decision (#276 — dead-simple). A cut shreds the current frame; a keep hangs it on the line. Either
-    /// way the VISUAL is the same clean cross-dissolve to the next photo — differentiated only by the felt cue
-    /// (`Haptics.cutTear` vs `keepLanded`). No lift, no strip, no black layer; the elaborate animation was reverted.
-    private func commitDecision(_ kind: Decision, region: CGSize) {
-        finishDecision(cut: kind == .cut)
-    }
-
-    /// Render the next photo behind, fade the current out over it, then ask the host to cut/keep and reset — an
-    /// invisible swap under the faded-out photo. The felt cue fires once (guarded against the threshold double).
-    private func finishDecision(cut: Bool) {
-        stopFeedBuzz()
-        if !decisionCrossed { if cut { Haptics.cutTear() } else { Haptics.keepLanded() } }
-        let dur = reduceMotion ? 0.15 : decisionFadeDuration
-        committingDecision = true             // mount the next photo behind the outgoing one
-        withAnimation(decisionCurve(dur)) { decisionFadeOpacity = 0 }   // the current fades out, the next shows through
-        DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
-            var swap = Transaction()
-            swap.disablesAnimations = true
-            withTransaction(swap) {
-                if cut { onCutCurrent() } else { onKeepCurrent() }   // host advances; the next is now the centre frame
-                committingDecision = false
-                decisionFadeOpacity = 1
-                decisionDrag = 0
-                decisionCrossed = false
-            }
-        }
-    }
-
-    /// Released short of the threshold — nothing decided. Reset (the photo never moved); silence the feed buzz.
-    private func snapDecisionBack() {
-        decisionCrossed = false
-        stopFeedBuzz()
-        decisionDrag = 0
-    }
-
-    /// AH26 / #277 — the SUSTAINED "feeding into the off-screen laser" buzz. Driven from the up-drag so the photo
-    /// being shredded off-screen is FELT (not just a single tap); intensity rises as the strip feeds deeper north.
-    /// Its own continuous Core Haptics player (`feedHaptics`), fail-silent on the simulator. Stopped instantly on
-    /// release / commit / short let-go / flip-to-keep.
-    private func driveFeedBuzz(progress: Double) {
-        let intensity = Float(0.4 + 0.6 * min(max(progress, 0), 1))
-        if feedBuzzing {
-            feedHaptics.update(intensity: intensity, sharpness: 0.7)
-        } else {
-            feedBuzzing = true
-            feedHaptics.start(intensity: intensity, sharpness: 0.7)
-        }
-    }
-    private func stopFeedBuzz() {
-        guard feedBuzzing else { return }
-        feedBuzzing = false
-        feedHaptics.stop()
-    }
+    // MARK: the vertical drag at fit — DELIBERATELY INERT (C7)
+    //
+    // THE WHOLE cut/keep DECISION MACHINERY IS GONE. It was: a 22% commit threshold, a `Decision` enum, a
+    // cross-dissolve to `decisionSuccessor()`, `commitDecision` / `finishDecision` / `snapDecisionBack`, and
+    // AH26/#277's sustained north feed-buzz (`driveFeedBuzz` / `stopFeedBuzz` over a dedicated
+    // `CutHapticsEngine`). Under the founder's standing rule (2026-07-26) the FILMSTRIP owns the SET of photos
+    // and the LOUPE owns the PHOTO, so neither swipe survives:
+    //   - NORTH really did shred (`LightTableView.cutCurrentFromLoupe`, 4s undo window) — a set-level action.
+    //   - SOUTH was never a publish. It only did `session.currentIndex += 1` (or closed on the last photo), and
+    //     the horizontal loupe-slide already pages better than it did.
+    // Nothing replaced them: a vertical drag at fit performs NO action at all. Pull-down-to-dismiss was
+    // considered and rejected — it would be a fourth way out of the loupe alongside the double-tap at fit, the
+    // floating bar's drill-out handle, and the host's own close.
+    //
+    // The strip's cut/keep is untouched — it has its own threshold, its own `LaserCurtainCut` animation, and
+    // its own sustained feed buzz (`LightTableView.updateCutBuzz` over `cutHaptics`, driven by the pure
+    // `CutHaptics.action` policy). None of that was shared with this file, so nothing here was load-bearing
+    // for the strip.
 
     // MARK: marker-drag routing (item 14 — the container drag drives the handles continuously)
 
@@ -2645,8 +2545,9 @@ struct LightTableInspectEditor: View {
 
     // MARK: - the bottom chrome stack (transport + Lens/Provenance band on ONE photo-relative anchor)
 
-    /// Does the Lens/Provenance band show right now? Only at fit: a band rack mounted under a pixel-peeked photo
-    /// would crowd the pan, and at full zoom the loupe suppresses the publish flick anyway.
+    /// Does the Lens/Provenance band show right now? Only at fit — a band rack mounted under a pixel-peeked photo
+    /// would crowd the pan. (This used to add "and at full zoom the loupe suppresses the publish flick anyway";
+    /// C7 retired the loupe's vertical swipe at EVERY zoom, so the pan-crowding reason is the whole reason now.)
     private var showsBottomBand: Bool { zoom <= fitZoom + 0.001 }
 
     /// Is a play/scrub transport row mounted above the band right now — the UNION of the two transport gates in
@@ -3437,7 +3338,8 @@ struct LightTableInspectEditor: View {
         liveAperture.tearDown()
         liveScrubSurface.tearDown()
         handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
-        feedHaptics.prepare()     // AH26/#277 — warm the sustained feed-buzz engine so the up-feed shred is felt with no spin-up
+        // C7 — the second `feedHaptics.prepare()` that warmed AH26/#277's north feed-buzz went with the shred
+        // swipe. `handleHaptics` (the marker move/resize grab buzz) is the loupe's only haptic engine now.
         display = nil
         displayBlurKey = []
         original = nil
@@ -3537,10 +3439,11 @@ struct LightTableInspectEditor: View {
     // MARK: persist on close / page
 
     /// Persist the face-fix if anything changed, then dismiss.
+    ///
+    /// C7 — the three decision teardowns that used to lead this (silence the feed buzz, clear
+    /// `committingDecision`, restore `decisionFadeOpacity`) are gone with the vertical decision swipe: there is
+    /// no half-faded decision or hanging buzz the loupe can now leave behind.
     private func close() {
-        stopFeedBuzz()                 // never leave the feed buzz running past the loupe
-        committingDecision = false     // never leave a half-faded decision behind
-        decisionFadeOpacity = 1
         persistIfChanged(for: frame)
         onClose()
     }

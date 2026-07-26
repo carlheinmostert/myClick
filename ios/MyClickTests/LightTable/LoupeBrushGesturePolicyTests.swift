@@ -1,7 +1,8 @@
 import XCTest
 @testable import MyClick
 
-/// Pure loupe brush-vs-paging policy + named-confirm copy (build 1568 F6 / F3).
+/// Pure loupe drag policies + named-confirm copy: brush-vs-paging (build 1568 F6 / F3) and the C7
+/// vertical-drag-is-inert contract (2026-07-26 — the filmstrip owns the set, the loupe owns the photo).
 final class LoupeBrushGesturePolicyTests: XCTestCase {
 
     func testBrushArmed_removalBrushOnEditablePhoto() {
@@ -33,6 +34,42 @@ final class LoupeBrushGesturePolicyTests: XCTestCase {
         XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
             editable: false, dofBrushMode: false, dofOnThisPhoto: false,
             removeMode: true, removeBrushMode: true))
+    }
+
+    // MARK: - C7 — the loupe's vertical decision swipe is switched OFF
+
+    func testVerticalDragAtFit_isInert_northAndSouth() {
+        // NORTH used to crypto-shred the inspected frame (4s undo window) and SOUTH used to advance the index.
+        // Under the founder's set-vs-photo rule (2026-07-26) the filmstrip owns the SET and the loupe owns the
+        // PHOTO, so BOTH directions now perform nothing at all — at any magnitude, well past the old 22%
+        // commit threshold.
+        for dy in [-40.0, -200.0, -900.0, 40.0, 200.0, 900.0] {
+            XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 0, height: dy)), .inert,
+                           "a vertical drag of \(dy)pt at fit must decide nothing")
+        }
+    }
+
+    func testNearVerticalDrag_doesNotTripThePageCommit() {
+        // The dominance test is the guard that keeps a sloppy near-vertical flick out of the horizontal page
+        // commit: while |dy| leads, the drag stays inert no matter how much sideways drift it carries.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 30, height: -200)), .inert)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: -30, height: 200)), .inert)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 119, height: -120)), .inert)
+    }
+
+    func testHorizontalDragAtFit_stillPages() {
+        // The way OUT and the way ON must survive: the horizontal loupe-slide is untouched by C7.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: -140, height: 0)), .page)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 140, height: 0)), .page)
+        // Sideways-dominant with vertical drift still pages.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: -140, height: 40)), .page)
+    }
+
+    func testDiagonalTieAndZero_pageRatherThanInert() {
+        // A perfect 45-degree tie (and the degenerate zero drag) keep the historic `abs(dy) > abs(dx)` bias
+        // toward paging — the release then measures it against `slideCommitFraction` and usually springs back.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 100, height: 100)), .page)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: .zero), .page)
     }
 
     func testRemovalConfirmCopy_namesRecognisedPerson() {
