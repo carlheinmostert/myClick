@@ -33,6 +33,8 @@ The Light Table STREAMS panel (Mode A) and the Mode B import publish picker shar
 - **Zero coverage** on an armed band: **red advisory, publish allowed** — not blocked.
 - **Unpinned** stream rows in the picker **sort by coverage descending** for the photo on the table. **Pinned** rows keep fixed position ([ADR-0028](0028-light-table-publish-consolidated-streaming-line.md) pin/arm orthogonality unchanged).
 
+**Amended 2026-07-26 — there is no pin ([ADR-0028 §8](0028-light-table-publish-consolidated-streaming-line.md#8-amendment-2026-07-26--the-manual-pin-is-gone-live-is-the-sole-promotion-signal)).** The pinned/unpinned distinction in the bullet above is **superseded** — the manual pin affordance was never shipped and no longer exists. The coverage-descending sort itself stands and now governs **every un-armed Click**, with no exemption available. Order is **derived**: armed (Live) destinations first, then un-armed Clicks by coverage descending, then My Photos when un-armed. **Live is the sole promotion signal.**
+
 ### 2.3 Provenance stays audit-only
 
 The frozen `contributingClickIDs` in the develop-time stamp ([ADR-0014](0014-unified-photo-provenance.md)) and the on-device **provenance report** ([ADR-0032 §2.6](0032-eager-offline-first-click-store.md) item 2) are **unchanged**. They record which Clicks supplied recognition context **at develop time**, including left/dissolved Clicks via tombstones. They do **not** constrain the publish picker after Carl's 2026-07-02 rule.
@@ -55,5 +57,5 @@ The My Clicks Hub shows the **Matrix-rain animation** behind rows where **`strea
 - **[ADR-0016](0016-streaming-relay-distribution-and-light-table-publish.md)** — relay + instant publish; §2.3 contributing-Click gate **superseded for the picker** by §2.1 here
 - **[ADR-0014](0014-unified-photo-provenance.md)** — frozen stamp unchanged; audit surface unchanged
 - **[ADR-0032](0032-eager-offline-first-click-store.md)** — §2.6 item 2 (provenance report) unchanged; item 1 amended
-- **[ADR-0028](0028-light-table-publish-consolidated-streaming-line.md)** — pin/arm, consolidated streaming line, no bulk publish
+- **[ADR-0028](0028-light-table-publish-consolidated-streaming-line.md)** — the destination chip (originally pin/arm; **pin retired 2026-07-26** — LENS/LIVE with a derived order, per [§8](0028-light-table-publish-consolidated-streaming-line.md#8-amendment-2026-07-26--the-manual-pin-is-gone-live-is-the-sole-promotion-signal)), consolidated streaming line, no bulk publish
 - **[ADR-0026](0026-mode-b-import-foreground-attended-cancellable-batch.md)** — Mode B publish picker follows the same rule

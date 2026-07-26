@@ -45,7 +45,9 @@ The Streams UI (33% of the screen) is a header plus two equal halves. The intern
 | Streams animation | 50% of the space below the header | ~14% |
 | Click polls | 50% of the space below the header | ~14% |
 
-The status text ("STREAMS  toggle to arm  pin to hold  flick photo down to publish") is pinned to the top of the pad. Below it, the remaining space is split 50/50 between the streams animation (the matrix-waterfall, always present even when idle) and the click polls (the pinned Click destination toggles).
+The status text ("STREAMS  Live Clicks rise · flick photo down to publish") is anchored to the top of the pad. Below it, the remaining space is split 50/50 between the streams animation (the matrix-waterfall, always present even when idle) and the click polls (the Click destination chips).
+
+> **Corrected 2026-07-26.** This line previously quoted a caption reading "toggle to arm · pin to hold · flick photo down to publish". There is no pin affordance and no pin state on the publish surface — the manual pin was retired, Live (arm) is the sole promotion signal, and chip order is derived rather than held. See [ADR-0028 §8](adr/0028-light-table-publish-consolidated-streaming-line.md#8-amendment-2026-07-26--the-manual-pin-is-gone-live-is-the-sole-promotion-signal). Other uses of "pinned" in this spec are geometry (an element anchored to an edge), not the retired control.
 
 ## Behavioural rules
 
