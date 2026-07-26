@@ -392,10 +392,12 @@ final class VideoRenderWorker: @unchecked Sendable {
         if let audioTrack {
             let inp = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
             inp.expectsMediaDataInRealTime = false
-            if writer.canAdd(inp) {
-                writer.add(inp)
-                audioWriterIn = inp
-            }
+            // FAIL LOUD, like the video input two lines up. A refusal used to lose the original's sound with no log
+            // and no throw, so a mic-on clip would come back from the render silently mute — and §8.18 promises the
+            // render inherits the original's audio UNCHANGED. If it cannot, that is an error, not a downgrade.
+            guard writer.canAdd(inp) else { throw VideoRenderError.writerFailed("cannot add audio input") }
+            writer.add(inp)
+            audioWriterIn = inp
         }
 
         guard writer.startWriting() else {
@@ -473,7 +475,13 @@ final class VideoRenderWorker: @unchecked Sendable {
                     }
                     Thread.sleep(forTimeInterval: 0.002)
                 }
-                _ = audioWriterIn.append(sample)
+                // The VIDEO path throws on this identical condition; discarding the result here let a rejected
+                // sample silently TRUNCATE the render's sound — the clip came back with its audio stopping
+                // part-way and nothing said so.
+                guard audioWriterIn.append(sample) else {
+                    throw VideoRenderError.writerFailed(
+                        "audio writer rejected a sample: \(writer.error.map { String(describing: $0) } ?? "unknown")")
+                }
             }
             audioWriterIn.markAsFinished()
             audioReaderOut = out

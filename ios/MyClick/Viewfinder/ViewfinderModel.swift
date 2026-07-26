@@ -45,7 +45,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// (one shared `ViewfinderModel` for the app) so every card screen, however deeply pushed, reads one
     /// source without threading a `CGImage` through every init.
     let liveFrameStore = LiveFrameStore()
-    @Published var lastError: String?
+    @Published var lastError: String? {
+        // EVERY writer of `lastError` except one is reporting a capture that did NOT happen, so the alert title
+        // resets to "Capture failed" here on every write and no existing call site has to know this exists. The
+        // one exception — the microphone warning about a clip that DID save — sets `lastErrorTitle` on the line
+        // AFTER setting `lastError`, so this reset runs first and is then deliberately overwritten.
+        didSet { lastErrorTitle = Self.captureFailedTitle }
+    }
+    /// The TITLE for the `lastError` alert. It exists because "Capture failed" is the wrong words for exactly one
+    /// message: the workline-AN4 microphone warning, which is about a clip that saved perfectly and merely came out
+    /// without the sound the photographer asked for. Titling that "Capture failed" would tell someone they lost a
+    /// video they still have. Every other error keeps the default; see the `didSet` above.
+    @Published var lastErrorTitle: String = ViewfinderModel.captureFailedTitle
+    /// The default alert title — a capture that did not happen.
+    static let captureFailedTitle = "Capture failed"
+    /// The alert title for every microphone message (workline AN4): a refused mic attach, a denied permission, and
+    /// the warning about a clip that saved without its sound all read correctly under it, and none of them is a
+    /// failed capture.
+    static let microphoneTitle = "Microphone"
+    /// Called on the MAIN thread when the microphone toggle must be returned to MUTED against the user's last tap —
+    /// today, a denied microphone permission (workline AN4 decision 5). `AppSettings.micEnabled` is owned by
+    /// `ViewfinderView`, not this model, so the model cannot flip it itself; the view sets this closure and pushes
+    /// the setting back to false. Recording carries on silently, which is the whole point of reverting rather than
+    /// blocking: a permission the user can grant later must not cost them the clip they are taking now.
+    var onMicrophoneReverted: (() -> Void)?
     /// WHERE THE CAMERA IS IN ITS LIFECYCLE, so the viewfinder can draw an INLINE message ("camera access
     /// is off" / "the camera isn't available") in place of the fail-closed spinner, instead of a modal
     /// alert (#299 follow-up). This REPLACES the old `cameraAccessDenied` Bool, which was a permanent
@@ -718,6 +741,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
+        // MICROPHONE FAILURES, loud (workline AN4). The camera's mic attach is async, so it cannot report through
+        // `setMicrophoneEnabled`'s return value, and a mic-on clip that sealed without sound is only known after the
+        // fact, from the recorder. Both arrive here as ready-to-show sentences. They take the MICROPHONE title, not
+        // "Capture failed": the loudest of them is about a video that saved perfectly and is sitting in the pocket
+        // right now, and telling someone they lost a clip they still have is its own kind of wrong.
+        // Delivered on the main thread by CameraSession.
+        camera.onMicrophoneGraphFailed = { [weak self] message in
+            guard let self else { return }
+            self.lastError = message
+            self.lastErrorTitle = Self.microphoneTitle
+        }
         // Format Better/Best availability (no silent downgrade). Delivered on main by CameraSession.
         camera.onVideoQualityAvailabilityChanged = { [weak self] better, best in
             DispatchQueue.main.async {
@@ -1566,8 +1600,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         isRecordingVideo = true
         recordingStartedAt = CaptureModeRouting.showsRecordingElapsedTimer(
             modeRawValue: captureMode.rawValue) ? Date() : nil
+        // THE CUE GOES QUIET WHEN THE MIC IS LIVE (workline AN4, Carl's decision). The begin/end cues are played
+        // through the SPEAKER, so with a microphone on the phone they land in the first fraction of a second of
+        // every clip — the app's own beep, recorded into the photographer's footage. Video already has the elapsed
+        // timer HUD and the haptic to say "you are recording", so the sound is the one cue we can afford to lose.
         recordingUsesAudioCues = CaptureModeRouting.playsRecordingCues(
-            modeRawValue: captureMode.rawValue)
+            modeRawValue: captureMode.rawValue) && !camera.microphoneEnabled
         if recordingUsesAudioCues { Self.playRecordingCue(starting: true) }
         videoRenderWorker?.setRecording(true)   // never render while the camera is recording
         camera.startVideoRecording(to: url)
@@ -1592,8 +1630,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         syncCaptureFormatToSession()
     }
 
-    /// Video-only begin/end cues are UI feedback and are never mixed into the sealed movie.
-    /// Live keeps Photo-like one-tap feedback and therefore does not emit Video start/stop sounds.
+    /// Video-only begin/end cues are UI feedback, played through the speaker.
+    ///
+    /// They ARE mixable into the sealed movie, now that a clip can carry sound — which is why `recordVideo` stops
+    /// asking for them whenever the mic is on. (This comment used to assert they "are never mixed into the sealed
+    /// movie"; that was true only while no clip had an audio track, and workline AN4 made it false.) Live keeps
+    /// Photo-like one-tap feedback and therefore does not emit Video start/stop sounds at all.
     private static func playRecordingCue(starting: Bool) {
         AudioServicesPlaySystemSound(SystemSoundID(starting ? 1113 : 1114))
     }
@@ -1751,15 +1793,88 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return dir.appendingPathComponent("capture-\(UUID().uuidString).mov")
     }
 
-    /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing
-    /// audio session so other audio keeps playing; ON claims a record-capable session. Surfaces a
-    /// failure with no silent fallback (the toggle stays where the user left it; the alert explains).
-    /// Call on the main thread (ViewfinderView drives it from onAppear / the toggle).
-    func applyMicrophone(enabled: Bool) {
+    /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing audio session so
+    /// other audio keeps playing; ON claims a record-capable session and attaches the mic to the capture graph, so
+    /// the next video or Live Photo records sound (workline AN4). Surfaces every failure with no silent fallback.
+    /// Call on the main thread (ViewfinderView drives it from onAppear and from the toggle).
+    ///
+    /// `userInitiated` is what makes the permission handling honest, and the two call sites differ on it:
+    ///   * `true` — the photographer TAPPED the mic toggle. An undetermined permission is prompted for, because
+    ///     they just asked for the microphone and the prompt is the answer to their tap.
+    ///   * `false` — the camera simply OPENED and is honouring the persisted setting. An undetermined permission is
+    ///     treated as not-granted and the toggle reverts to muted WITHOUT prompting. An existing install carrying a
+    ///     persisted mic-on must never get an unasked-for microphone prompt just for opening the camera.
+    ///
+    /// A DENIED permission returns the toggle to muted, says so in one plain sentence, and lets recording carry on
+    /// silently (decision 5). Blocking the recording would punish the photographer for a permission they can grant
+    /// later, and cost them the clip they are taking now.
+    func applyMicrophone(enabled: Bool, userInitiated: Bool) {
+        // Mic OFF needs no permission at all — it is the polite default and the release of the hardware.
+        guard enabled else {
+            pushMicrophoneState(false)
+            return
+        }
+        // Camera-less hosts (XCTest / SimRig) have no permission dialog and no capture graph; keep the plain path so
+        // the audio-session category still lands and nothing sits waiting on a prompt that can never appear.
+        if CameraSession.isHostedTest || SimRig.active {
+            pushMicrophoneState(true)
+            return
+        }
+        // Mirrors `start()`'s video-permission switch exactly — all four arms, the same shapes, the same `onMain`
+        // hop for every UI write — so the two permissions this surface asks for behave the same way.
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            pushMicrophoneState(true)
+        case .notDetermined:
+            guard userInitiated else {
+                // A camera open must not prompt (see `userInitiated` above). Revert to muted, quietly: nothing has
+                // gone wrong and there is nothing to tell the user — they have simply never been asked yet, and the
+                // next tap on the toggle is what asks.
+                revertMicrophoneToMuted(message: nil)
+                return
+            }
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                guard let self else { return }
+                self.onMain {
+                    if granted {
+                        self.pushMicrophoneState(true)
+                    } else {
+                        self.revertMicrophoneToMuted(message: Self.microphoneDeniedMessage)
+                    }
+                }
+            }
+        case .denied, .restricted:
+            onMain { self.revertMicrophoneToMuted(message: Self.microphoneDeniedMessage) }
+        @unknown default:
+            onMain { self.revertMicrophoneToMuted(message: Self.microphoneDeniedMessage) }
+        }
+    }
+
+    /// One plain sentence for a microphone the user has refused, or that policy forbids. Founder voice: says what is
+    /// true, says where the fix is, does not scold.
+    static let microphoneDeniedMessage =
+        "myClick doesn't have permission to use the microphone, so the mic is back to muted — you can grant access in Settings."
+
+    /// Hand the desired mic state to the camera and surface a failed audio-session change loudly. The CAPTURE-GRAPH
+    /// half of the change is asynchronous and reports separately, through `camera.onMicrophoneGraphFailed`.
+    private func pushMicrophoneState(_ enabled: Bool) {
         if !camera.setMicrophoneEnabled(enabled) {
             lastError = enabled
-                ? "Couldn't switch the microphone on."
-                : "Couldn't update the microphone setting."
+                ? "myClick couldn't switch the microphone on."
+                : "myClick couldn't update the microphone setting."
+            lastErrorTitle = Self.microphoneTitle
+        }
+    }
+
+    /// Return the toggle to muted and, when there is something to tell the user, tell them once. `onMicrophoneReverted`
+    /// is what pushes `AppSettings.micEnabled` back to false — the setting is owned by the view, not this model.
+    /// Main thread.
+    private func revertMicrophoneToMuted(message: String?) {
+        pushMicrophoneState(false)
+        onMicrophoneReverted?()
+        if let message {
+            lastError = message
+            lastErrorTitle = Self.microphoneTitle
         }
     }
 

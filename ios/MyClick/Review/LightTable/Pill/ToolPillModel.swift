@@ -503,12 +503,19 @@ struct ToggleSpec: Equatable {
 
     /// The microphone / mute toggle. ON = the mic is claiming audio; OFF = muted (other audio keeps playing).
     /// Shared by the viewfinder card, the Light Table card (item 5), and the status HUD on both surfaces.
+    ///
+    /// `onMeaning` IS THE HONESTY SENTENCE (PROTOCOL §8.18, workline AN4). It used to read "Microphone live", which
+    /// cost nothing while no clip could carry sound. Now that one can, a bystander's voice or a child's name spoken
+    /// aloud survives into a published clip, straight past a face obscure that worked perfectly — so the moment the
+    /// photographer switches the mic on is the moment the product has to say plainly that it obscures faces and does
+    /// not remove sound. This transient hint is that moment; §8.18 requires the copy to say it rather than let the
+    /// clip imply it is fully anonymised.
     static let mic = ToggleSpec(
         id: "mic",
         name: "Microphone",
         onGlyph: "mic.fill",
         offGlyph: "mic.slash.fill",
-        onMeaning: "Microphone live",
+        onMeaning: "Recording sound — myClick obscures faces, not voices",
         offMeaning: "Muted — other audio keeps playing")
 
     /// The Light Table "Manual obscure" toggle (default OFF). ON makes a tap-on-photo drop a manual mask.

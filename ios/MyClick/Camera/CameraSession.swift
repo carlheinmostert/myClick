@@ -99,6 +99,25 @@ final class CameraSession: NSObject {
     let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    /// The MIC sample stream for video-with-sound (workline AN4). Added to the session graph ONCE in `configure()`
+    /// and left there for the session's life; the mic *input* is what actually claims the microphone hardware, and
+    /// that is attached only while `microphoneEnabled` is true (see `syncAudioCaptureGraph`). So a muted camera
+    /// holds no mic input and other apps' audio keeps playing — the polite default the product promises, which is
+    /// a posture about the GRAPH, not just about the audio-session category.
+    ///
+    /// Shares the sample-buffer `queue` with `videoOutput`, deliberately: `append` and `appendAudio` then land on
+    /// the ONE serial queue the recorder's writer state is confined to, so the two tracks need no locking between
+    /// them and the recorder's threading contract is unchanged.
+    private let audioOutput = AVCaptureAudioDataOutput()
+    /// The live mic input, present ONLY while the mic toggle is on. Nil when muted (the default). Attached and
+    /// detached by `syncAudioCaptureGraph()` on the camera `queue` — never inline from `setMicrophoneEnabled`,
+    /// which runs on main.
+    private var audioInput: AVCaptureDeviceInput?
+    /// One-shot latch for the "what did AVFoundation actually recommend for this mic?" log line. The recommended
+    /// settings dictionary is resolved per recording; logging it EVERY clip would flood the console, and logging
+    /// it never leaves us unable to confirm on device that it is non-nil at the moment a recording starts.
+    /// Camera-`queue`-confined (only `startVideoRecording`'s queue block touches it).
+    private var didLogRecommendedAudioSettings = false
     /// The VIDEO recorder for the video/Live-Photo spine (Stage B — the TEMP recording trigger). It writes an
     /// `AVAssetWriter` fed by the EXISTING `videoOutput` sample-buffer stream (the same `CMSampleBuffer`s already
     /// delivered to the capture delegate for preview + recognition). This REPLACES `AVCaptureMovieFileOutput`,
@@ -242,6 +261,20 @@ final class CameraSession: NSObject {
     /// Notified (on the MAIN thread) whenever `isSwitching` flips, so the owning model can mirror it
     /// into a `@Published` for the flip button's `.disabled(...)`. Set by the owner.
     var onSwitchingChanged: ((Bool) -> Void)?
+
+    /// Notified (on the MAIN thread) with ONE plain-English sentence whenever the microphone was asked for and did
+    /// not deliver, so the owner can surface it with no silent fallback. Mirrors `onSwitchingChanged`'s shape.
+    ///
+    /// WHY THIS EXISTS AT ALL: `setMicrophoneEnabled`'s `Bool` return used to cover the whole operation, because the
+    /// whole operation was one synchronous `setCategory`. It no longer does — the capture-graph attach is hopped onto
+    /// the camera `queue` (it must be; see `syncAudioCaptureGraph`), so it finishes after the return value has already
+    /// been handed back. This callback carries what the return value can no longer reach.
+    ///
+    /// It carries BOTH microphone failure shapes, because to the photographer they are one fact ("the mic was on and
+    /// it didn't work"): a graph attach that was refused, and a clip that sealed WITHOUT the sound the user asked for
+    /// (workline AN4 — Carl's decision is keep the footage and say so, so this is a warning about a clip that DID
+    /// save, not a lost capture). The message is already user-ready copy; the owner shows it verbatim.
+    var onMicrophoneGraphFailed: ((String) -> Void)?
 
     /// Variant G zoom: notified on the MAIN thread whenever the attached video device (and thus optical
     /// stops / zoom range) changes — cold start, flip, recovery. `deviceFactor` is the hardware's live
@@ -456,6 +489,25 @@ final class CameraSession: NSObject {
         videoOutput.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
+        // THE MIC SAMPLE STREAM (workline AN4). Same sample-buffer `queue` as `videoOutput`, so the recorder's two
+        // tracks are appended from one serial queue (see `audioOutput`). The output alone claims NO microphone —
+        // with no audio INPUT attached it has no connection — so adding it here does not break the mute default.
+        audioOutput.setSampleBufferDelegate(self, queue: queue)
+        // DELIBERATELY NOT the silently-conditional `if canAddOutput { addOutput }` the two adds above use. Two
+        // reasons. First, this is a NEW output on a session with a scar history: whether an
+        // `AVCaptureAudioDataOutput` can coexist with BOTH the photo output and the video data output on this
+        // `.photo`-preset single-camera session is an OPEN EMPIRICAL QUESTION, and one the simulator cannot answer
+        // (it never builds a real session at all — `configure` returns early above). Item 55's invisible wedge is
+        // the standing reminder that this session's topology only tells the truth on device, so the result is
+        // LOGGED either way and the device build is how we find out. Second, a refusal here means every mic-on
+        // clip would come out silent, which is a failure, not a shrug — so it is an error, not a dropped `if`.
+        let canAddAudioOutput = session.canAddOutput(audioOutput)
+        log.info("camera: audio data output canAddOutput=\(canAddAudioOutput, privacy: .public) (preset=\(self.session.sessionPreset.rawValue, privacy: .public))")
+        if canAddAudioOutput {
+            session.addOutput(audioOutput)
+        } else {
+            log.error("camera: session REFUSED the audio data output — video cannot record sound on this session")
+        }
         // No separate movie output (video/Live-Photo spine, Stage B): `AVCaptureMovieFileOutput` cannot coexist
         // with `videoOutput` (an `AVCaptureVideoDataOutput`) on a single-camera session, so recording is done by
         // `recorder` (an `AVAssetWriter`) fed from the SAME `videoOutput` sample-buffer stream — see `captureOutput`.
@@ -469,6 +521,11 @@ final class CameraSession: NSObject {
         publishZoomHardware()
         // Format: probe Better/Best on the cold-start camera (no silent downgrade in the sheet).
         publishVideoQualityAvailability()
+        // Honour a mic-on toggle that arrived BEFORE the session graph existed. `ViewfinderView.onAppear` applies
+        // the persisted mic setting, and that can land ahead of this `configure()` — at which point
+        // `syncAudioCaptureGraph` bailed on `isConfigured == false` and the attach was simply lost. Hopped onto the
+        // camera queue like every other graph mutation; a no-op in the (normal) muted case.
+        queue.async { self.syncAudioCaptureGraph() }
     }
 
     /// A LIVE-session runtime fault (#553): AVFoundation posted `AVCaptureSessionRuntimeError` for a hardware
@@ -492,12 +549,86 @@ final class CameraSession: NSObject {
 
     /// Switch the microphone on/off. MUTED (the default) keeps a polite, mixing audio session so
     /// music / YouTube / podcasts keep playing while the camera is open; ON claims a record-capable
-    /// session (needed once video-with-sound capture exists). Returns whether the session was applied
-    /// so the caller can surface a failure with NO silent fallback. Call on the main thread.
+    /// session AND attaches the mic to the capture graph, so the next video or Live Photo records an
+    /// audio track (workline AN4). Returns whether the audio SESSION was applied so the caller can surface
+    /// a failure with NO silent fallback; the graph attach reports separately (see below). Call on the main thread.
+    ///
+    /// PERMISSION is the CALLER's job (`ViewfinderModel.applyMicrophone`), not this method's: only the caller knows
+    /// whether the flip was user-initiated (a toggle tap, which may prompt) or incidental (a camera open honouring a
+    /// persisted setting, which must never prompt).
     @discardableResult
     func setMicrophoneEnabled(_ enabled: Bool) -> Bool {
         microphoneEnabled = enabled
-        return applyAudioSession()
+        // ORDER IS LOAD-BEARING, in this order. The audio SESSION must already be record-capable and ACTIVE before
+        // the mic input joins the capture graph: attach onto a still-`.ambient` session and the input connects
+        // happily and then never delivers a single buffer — a silent clip with the mic UI lit, which is the exact
+        // failure mode this workline exists to avoid. So category first (synchronously, here on main), graph second.
+        let ok = applyAudioSession()
+        // The graph mutation CANNOT run inline here. This method is on the MAIN thread, and every other
+        // session-graph mutation in this file — `configure()`'s input retry, `swap(to:)`, `recoverInputIfNeeded()`,
+        // `applyCaptureFormat` — runs on the camera sample-buffer `queue`. That single-queue serialisation is what
+        // keeps a reconfigure from racing a recording start, so the mic attach joins it rather than opting out.
+        // Because the attach is therefore ASYNC, the `Bool` above no longer covers it: a graph failure arrives on
+        // `onMicrophoneGraphFailed` instead.
+        queue.async { self.syncAudioCaptureGraph() }
+        return ok
+    }
+
+    /// Attach or detach the mic INPUT so the capture graph matches `microphoneEnabled`. The audio *output* stays in
+    /// the graph from `configure()` onward; the INPUT is the thing that claims the microphone hardware, so the input
+    /// is what goes away when the toggle is muted. Nothing else makes the polite default true at the hardware level.
+    ///
+    /// MUST run on the camera sample-buffer `queue`. It owns its own `beginConfiguration`/`commitConfiguration`
+    /// pair, and that queue is where every other graph mutation in this file runs — serialising here is the whole
+    /// reason a reconfigure cannot land mid-clip.
+    ///
+    /// MID-RECORDING IS INERT, deliberately (workline AN4 decision 6): a toggle flipped while a clip is rolling
+    /// changes nothing until the NEXT clip. `beginConfiguration` on a running session mid-write is precisely the
+    /// wedge `applyCaptureFormat` refuses for the same stated reason ("never beginConfiguration mid-clip"), and
+    /// splicing an audio track into or out of a half-written movie is not a behaviour worth having.
+    private func syncAudioCaptureGraph() {
+        guard isConfigured, !SimRig.active, !CameraSession.isHostedTest else { return }
+        guard !recorder.isRecording else {
+            log.info("camera: mic toggle deferred — recording lock (it takes effect on the next clip)")
+            return
+        }
+        guard microphoneEnabled else {
+            detachAudioInput()
+            return
+        }
+        guard audioInput == nil else { return }
+        guard let device = AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: device) else {
+            announceMicrophoneFailure("myClick couldn't reach the microphone. Videos will record without sound.")
+            return
+        }
+        session.beginConfiguration()
+        let added = session.canAddInput(input)
+        if added {
+            session.addInput(input)
+            audioInput = input
+        }
+        session.commitConfiguration()
+        if !added {
+            announceMicrophoneFailure("myClick couldn't switch the microphone on. Videos will record without sound.")
+        }
+    }
+
+    /// Drop the mic input from the graph whatever the toggle says. Camera `queue` only (it configures the session).
+    /// Safe with nothing attached.
+    private func detachAudioInput() {
+        guard let input = audioInput else { return }
+        session.beginConfiguration()
+        session.removeInput(input)
+        audioInput = nil
+        session.commitConfiguration()
+    }
+
+    /// Log a microphone failure and hand its already-user-ready sentence to the owner on the MAIN thread. One
+    /// funnel so the log line and the on-screen line can never describe different failures.
+    private func announceMicrophoneFailure(_ message: String) {
+        log.error("camera: microphone failure — \(message, privacy: .public)")
+        DispatchQueue.main.async { [weak self] in self?.onMicrophoneGraphFailed?(message) }
     }
 
     /// Apply the audio-session category for the current `microphoneEnabled` state. Returns false (no
@@ -507,11 +638,15 @@ final class CameraSession: NSObject {
         let audio = AVAudioSession.sharedInstance()
         do {
             if microphoneEnabled {
-                // Mic ON: a record-capable session. We still pass .mixWithOthers so we are as polite
-                // as a recording session can be, but capturing the mic interrupts other audio by
-                // nature. (Requires NSMicrophoneUsageDescription, declared in project.yml.)
+                // Mic ON: a record-capable session that INTERRUPTS other audio, like Apple Camera (workline AN4,
+                // Carl's decision). `.mixWithOthers` is deliberately absent from this branch: with it, switching
+                // the mic on while music played left the music audible through the speaker AND recorded it into
+                // the clip — the photographer's "record the sound in the room" got them the room plus their own
+                // playlist. Politeness lives in the MUTED branch below, which is the default and the promise; a
+                // recording session is the one moment where taking the channel is the correct behaviour.
+                // (Requires NSMicrophoneUsageDescription, declared in project.yml.)
                 try audio.setCategory(.playAndRecord, mode: .videoRecording,
-                                      options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth])
+                                      options: [.defaultToSpeaker, .allowBluetooth])
                 try audio.setActive(true)
             } else {
                 // MUTED (default): an ambient (mixing, non-interrupting) session that claims no
@@ -1317,7 +1452,15 @@ final class CameraSession: NSObject {
         queue.async { if !self.session.isRunning { self.session.startRunning() } }
     }
     func stop()  {
-        queue.async { if self.session.isRunning { self.session.stopRunning() } }
+        queue.async {
+            if self.session.isRunning { self.session.stopRunning() }
+            // Hand the microphone back WITH the camera (workline AN4). `microphoneEnabled` is a persisted user
+            // setting and deliberately survives the close, but holding a live mic INPUT on a stopped session would
+            // leave the app claiming the hardware with nothing to record it into — the impolite posture the mute
+            // default exists to avoid, just with the camera shut. `configure()`/`setMicrophoneEnabled` re-attach it
+            // on the next open (both hop onto this same queue).
+            self.detachAudioInput()
+        }
         flushPendingCaptures()
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
         // Remove the runtime-error observer (#553) symmetrically with configure()'s registration, so a
@@ -1475,7 +1618,13 @@ final class CameraSession: NSObject {
     /// fires. On device it records into `url` (an `NSFileProtectionComplete` temp the owner provides) via an
     /// `AVAssetWriter` fed from the live `videoOutput` sample-buffer stream (see `captureOutput`);
     /// `cameraSession(_:didFinishRecordingTo:error:)` fires when writing completes. Fails loud (a log + no callback)
-    /// if there is no active video connection or the writer cannot be created. Runs on the sample-buffer `queue` so
+    /// if there is no active video connection or the writer cannot be created.
+    ///
+    /// AUDIO (workline AN4): when the mic toggle is on, the clip also gets a microphone track, encoded to the
+    /// settings AVFoundation recommends for the attached hardware and fed from `audioOutput` through
+    /// `VideoSampleRecorder.appendAudio`. Muted (the default) records video only, so a muted clip has no audio
+    /// track at all rather than a silent one — that is what lets other apps' audio keep playing. Runs on the
+    /// sample-buffer `queue` so
     /// the recorder's writer state is only ever touched from the one queue that also appends the buffers, and the
     /// orientation read (`captureUprightOrientation()`) is race-free with a concurrent flip (which also runs there).
     func startVideoRecording(to url: URL) {
@@ -1486,6 +1635,43 @@ final class CameraSession: NSObject {
                 self.log.error("camera: startVideoRecording with no active video connection — ignoring (session not video-capable)")
                 return
             }
+            // Close the race between a mic toggle and the shutter. `setMicrophoneEnabled` hops the graph attach onto
+            // THIS queue, so a flip from a moment ago may still be queued in front of us; running the sync here
+            // means `audioInput` describes the live hardware graph rather than a stale nil a few milliseconds old.
+            self.syncAudioCaptureGraph()
+            // AUDIO SETTINGS COME FROM AVFOUNDATION, NEVER FROM US (workline AN4). The stranded prototype
+            // hand-derived 44.1 kHz against a built-in mic delivering 48 kHz and sealed a silent track;
+            // `recommendedAudioSettingsForAssetWriter` already matches whatever hardware is attached, and follows a
+            // Bluetooth swap without us modelling one. It needs a LIVE audio connection, which is exactly why this
+            // call sits HERE — on the camera queue, after the graph sync — and not at `configure()` time.
+            var audioSettings: [String: Any]?
+            if self.microphoneEnabled {
+                guard self.audioInput != nil else {
+                    // Fail LOUD both ways: a log for us, and a plain sentence for the photographer. A mic-on clip
+                    // must never be silently mute, and a recording that never started must never look like one
+                    // that did.
+                    self.log.error("camera: mic is ON but no audio input is attached — not recording")
+                    self.announceMicrophoneFailure(
+                        "myClick couldn't start recording with the microphone on. Nothing was recorded — switch the mic off to record without sound.")
+                    return
+                }
+                guard let recommended = self.audioOutput
+                    .recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any] else {
+                    // Same fail-loud shape as the "no active video connection" guard above: log, tell the user, and
+                    // record NOTHING rather than guess an encoder configuration the hardware never agreed to.
+                    self.log.error("camera: no recommended audio settings for the attached microphone — not recording")
+                    self.announceMicrophoneFailure(
+                        "myClick couldn't work out how to record from this microphone. Nothing was recorded — switch the mic off to record without sound.")
+                    return
+                }
+                // Log the resolved dictionary ONCE (see `didLogRecommendedAudioSettings`) so a device build can
+                // confirm it is non-nil, and what it actually resolved to, at the moment a mic-on clip starts.
+                if !self.didLogRecommendedAudioSettings {
+                    self.didLogRecommendedAudioSettings = true
+                    self.log.info("camera: recommended audio settings = \(String(describing: recommended), privacy: .public)")
+                }
+                audioSettings = recommended
+            }
             // Freeze Format at recording start — mid-clip Format changes are ignored (recording lock).
             self.formatLock.lock(); let fmt = self.formatConfig; self.formatLock.unlock()
             let upright = self.captureUprightOrientation()
@@ -1493,7 +1679,8 @@ final class CameraSession: NSObject {
                 aspect: fmt.aspect, quality: fmt.recordingVideoQuality)
             // Bake upright + aspect crop into pixels (identity transform) so still + movie share
             // CaptureAspectCrop math. Legacy path used `recordingTransform` without crop.
-            if !self.recorder.start(to: url, uprightOrientation: upright, format: recordingFormat) {
+            if !self.recorder.start(to: url, uprightOrientation: upright, format: recordingFormat,
+                                    audioSettings: audioSettings) {
                 // Fail LOUD (project rule: no silent fallbacks). The recorder logs the specific reason; we do not
                 // fire the finished callback, so the owner never seals a non-existent clip.
                 self.log.error("camera: video recorder failed to start writing to \(url.lastPathComponent, privacy: .public) — not recording")
@@ -1505,12 +1692,20 @@ final class CameraSession: NSObject {
     /// SIM-SAFE / idempotent: a no-op if nothing is recording. Runs on the sample-buffer `queue` to mirror the start
     /// path. `finish` finalises the `AVAssetWriter` and fires the completion (on AVFoundation's writer queue) with
     /// the url + any writer error, which we forward through the existing delegate contract.
+    ///
+    /// AUDIO WARNING, NOT AUDIO ERROR (workline AN4 — Carl's decision, which differs from the spec text that said
+    /// drop the clip): a mic-on recording that came out with no sound, or materially less sound than video, still
+    /// SEALS. The clip is footage the photographer believes they took, and it is worth more than the missing audio.
+    /// So the recorder hands back a plain-English warning alongside the url, we announce it loudly, and the delegate
+    /// is called with the clip exactly as if nothing were wrong — because as far as the footage goes, nothing is.
+    /// That still satisfies "no silent fallbacks": the fallback is announced, not silent.
     func stopVideoRecording() {
         if SimRig.active || CameraSession.isHostedTest { return }
         queue.async {
             guard self.recorder.isRecording else { return }
-            self.recorder.finish { [weak self] url, error in
+            self.recorder.finish { [weak self] url, error, audioWarning in
                 guard let self else { return }
+                if let audioWarning { self.announceMicrophoneFailure(audioWarning) }
                 self.delegate?.cameraSession(self, didFinishRecordingTo: url, error: error)
             }
         }
@@ -1857,9 +2052,21 @@ final class CameraSession: NSObject {
     }
 }
 
-extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate {
+extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    /// ONE selector, TWO outputs. `AVCaptureAudioDataOutputSampleBufferDelegate` declares the same
+    /// `captureOutput(_:didOutput:from:)` as the video delegate, so the two streams arrive here together and are
+    /// told apart by identity on `output` — not by inspecting the buffer's media type, which would be a guess about
+    /// which output sent it. Both fire on the shared sample-buffer `queue` (that is how `audioOutput` is
+    /// configured), so audio and video reach the recorder's writer serially, from one queue, as its contract needs.
     func captureOutput(_ o: AVCaptureOutput, didOutput buffer: CMSampleBuffer,
                        from c: AVCaptureConnection) {
+        // MIC SAMPLES (workline AN4): straight to the recorder's audio track and nothing else. No preview work, no
+        // detection, no throttle — the audio track's cadence is the mic's, and the ~18fps preview gate below has
+        // nothing to say about it. A no-op unless a mic-on recording is active (guarded inside `appendAudio`).
+        if o === audioOutput {
+            recorder.appendAudio(buffer)
+            return
+        }
         // VIDEO SPINE (Stage B): feed the recorder the FULL-RATE sample buffers, BEFORE the ~18fps preview
         // throttle, so a recording is smooth rather than capped to the preview cadence. A no-op unless a recording
         // is active (guarded inside `append`). This runs on the sample-buffer `queue`, the same queue
@@ -1953,14 +2160,19 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 /// still + movie share `CaptureAspectCrop` math. Distribution (§11.2.1) remains a publish-time concern — capture
 /// follows Format quality, not `StreamDistributionCap`.
 ///
-/// VIDEO-ONLY: this slice records the video track only — no audio.
-/// TODO: record audio track (spine follow-up).
+/// AUDIO (workline AN4): a clip records a microphone track when — and only when — `start` is handed non-nil
+/// `audioSettings`, which `CameraSession` supplies from `recommendedAudioSettingsForAssetWriter` while the mic
+/// toggle is on. Muted stays truly video-only: no audio track at all, not a silent one. The audio input must be
+/// added inside `start` rather than lazily like the video input, because `AVAssetWriter` refuses any input added
+/// after `startWriting()` and `startWriting()` is deferred to the first video buffer. The obscure render remuxes
+/// whatever audio track it finds, unchanged (PROTOCOL §8.18 — faces are obscured, sound is not).
 ///
-/// THREADING CONTRACT: every method here is called on the camera sample-buffer `queue` (the queue the
-/// `AVCaptureVideoDataOutputSampleBufferDelegate` fires on). `CameraSession` routes `start`/`finish` and `append`
-/// all onto that one serial queue, so the writer + input are only ever touched from a single queue and need no
-/// internal locking — EXCEPT the public `isRecording`, which the owner may read from another thread and which is
-/// therefore lock-guarded. `finish`'s completion fires on the writer's own queue.
+/// THREADING CONTRACT: every method here is called on the camera sample-buffer `queue` — the ONE queue both the
+/// `AVCaptureVideoDataOutputSampleBufferDelegate` and the `AVCaptureAudioDataOutputSampleBufferDelegate` fire on,
+/// because `CameraSession` hands `audioOutput` that same queue. `CameraSession` routes `start`/`finish` and both
+/// `append` and `appendAudio` onto it, so the writer and BOTH its inputs are only ever touched from a single queue
+/// and need no internal locking — EXCEPT the public `isRecording`, which the owner may read from another thread and
+/// which is therefore lock-guarded. `finish`'s completion fires on the writer's own queue.
 private final class VideoSampleRecorder {
     private let log = Logger(subsystem: "camera.myclick", category: "recorder")
 
@@ -1972,14 +2184,36 @@ private final class VideoSampleRecorder {
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    /// The microphone track's writer input, present only for a mic-on recording. Created in `start` (it cannot be
+    /// created later — see the class note) and nil for a muted, video-only clip.
+    private var audioWriterInput: AVAssetWriterInput?
     private var outputURL: URL?
     private var uprightOrientation: CGImagePropertyOrientation = .right
     private var format = VideoRecordingFormat.make(aspect: .sixteenByNine, quality: .good)
     private var outputWidth = 0
     private var outputHeight = 0
-    /// Whether the writer session has been started (at the first buffer's PTS). The input is lazily configured from
-    /// the first sample buffer, so the session start is deferred to that first `append`.
+    /// Whether the writer session has been started (at the first VIDEO buffer's PTS). The video input is lazily
+    /// configured from the first sample buffer, so the session start is deferred to that first `append` — and mic
+    /// buffers that arrive before it are dropped (see `appendAudio`).
     private var sessionStarted = false
+
+    // MARK: audio shortfall accounting (there is no drop callback to lean on)
+
+    /// Total duration of the mic buffers actually APPENDED, and the span of the video that actually made it into the
+    /// file. `finish` compares the two.
+    ///
+    /// This bookkeeping exists because `AVCaptureAudioDataOutput` has NO drop callback of any kind — unlike
+    /// `AVCaptureVideoDataOutput`, which at least offers `didDrop`. A starved audio delegate therefore loses mic
+    /// samples with no signal whatsoever, and the result is a clip whose sound stops half-way, or never starts,
+    /// and nothing anywhere says so. Accumulating what we appended and comparing it at the end is the only way
+    /// to turn that from a silent quality defect into a loud one.
+    private var appendedAudioDuration: CMTime = .zero
+    private var firstVideoPTS: CMTime?
+    private var lastVideoPTS: CMTime?
+    /// Mic buffers dropped because the audio input was not ready. Counted rather than logged per buffer — the mic
+    /// delivers roughly 48 buffers a second, so a per-buffer log line would flood the console exactly when it is
+    /// least useful. Reported once, at `finish`.
+    private var droppedAudioBuffers = 0
 
     /// Guards the public `isRecording` flag only (the owner reads it off-queue). All other state is queue-confined.
     private let stateLock = NSLock()
@@ -1990,14 +2224,35 @@ private final class VideoSampleRecorder {
     /// Begin a recording to `url`. Frames will be upright-baked + aspect-cropped per `format`. Returns `false`
     /// (and stays not-recording) if a writer is already live or the writer cannot be created — the caller then
     /// fails LOUD (no silent fallback). Call on the sample-buffer queue.
+    ///
+    /// `audioSettings` nil = video-only (the muted default). Non-nil = record a microphone track with exactly those
+    /// settings; the caller resolves them from the live hardware, never this method. The audio input is created and
+    /// added HERE, up front, unlike the video input which is configured lazily on the first buffer: an
+    /// `AVAssetWriter` refuses any input added after `startWriting()`, and `startWriting()` does not happen until
+    /// that first video buffer arrives. A `canAdd` refusal returns `false`, which routes to the caller's loud path
+    /// and records nothing — rather than quietly producing the mute clip the mic UI promised had sound.
     func start(to url: URL, uprightOrientation: CGImagePropertyOrientation,
-               format: VideoRecordingFormat) -> Bool {
+               format: VideoRecordingFormat, audioSettings: [String: Any]?) -> Bool {
         guard writer == nil else {
             log.error("recorder: start called while already recording — ignoring")
             return false
         }
         do {
             let w = try AVAssetWriter(outputURL: url, fileType: .mov)
+            var audioInp: AVAssetWriterInput?
+            if let audioSettings {
+                // NO `sourceFormatHint`. The prototype passed one alongside hand-derived settings; a hint that
+                // contradicts the output settings is its own trap, and the recommended settings already describe
+                // the hardware, so the hint has nothing to add and something to break.
+                let a = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+                a.expectsMediaDataInRealTime = true
+                guard w.canAdd(a) else {
+                    log.error("recorder: writer refused the audio input — not recording")
+                    return false
+                }
+                w.add(a)
+                audioInp = a
+            }
             writer = w
             outputURL = url
             self.uprightOrientation = uprightOrientation
@@ -2005,6 +2260,11 @@ private final class VideoSampleRecorder {
             sessionStarted = false
             input = nil
             adaptor = nil
+            audioWriterInput = audioInp
+            appendedAudioDuration = .zero
+            firstVideoPTS = nil
+            lastVideoPTS = nil
+            droppedAudioBuffers = 0
             outputWidth = 0
             outputHeight = 0
             setRecording(true)
@@ -2066,6 +2326,7 @@ private final class VideoSampleRecorder {
             }
             writer.startSession(atSourceTime: pts)
             sessionStarted = true
+            firstVideoPTS = pts
         }
 
         guard let input, input.isReadyForMoreMediaData, let adaptor else { return }
@@ -2076,6 +2337,33 @@ private final class VideoSampleRecorder {
         }
         if !adaptor.append(outPB, withPresentationTime: pts) {
             log.error("recorder: adaptor.append failed — \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+        } else {
+            // Track the LAST SUCCESSFULLY APPENDED frame, not merely the last frame seen, so the video span the
+            // audio shortfall is measured against is the span that is actually in the file.
+            lastVideoPTS = pts
+        }
+    }
+
+    /// Append a microphone sample buffer to the audio track. Call on the sample-buffer queue. A no-op for a muted
+    /// (video-only) recording.
+    ///
+    /// EVERY BUFFER BEFORE THE SESSION STARTS IS DROPPED, deliberately. `startSession(atSourceTime:)` is anchored on
+    /// the first VIDEO buffer's presentation timestamp (that is also where the real frame dimensions come from), and
+    /// appending audio before the session exists is illegal. Mic buffers land at roughly one per 21ms, so this
+    /// discards one or two of them and sound starts up to about 40ms late — inaudible, and far cheaper than
+    /// reworking the proven video path to anchor the session on whichever medium happens to arrive first.
+    func appendAudio(_ sampleBuffer: CMSampleBuffer) {
+        guard isRecording, sessionStarted, let audioWriterInput else { return }
+        guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        guard audioWriterInput.isReadyForMoreMediaData else {
+            droppedAudioBuffers += 1
+            return
+        }
+        if audioWriterInput.append(sampleBuffer) {
+            appendedAudioDuration = CMTimeAdd(appendedAudioDuration,
+                                              CMSampleBufferGetDuration(sampleBuffer))
+        } else {
+            log.error("recorder: audio append failed — \(self.writer?.error?.localizedDescription ?? "unknown", privacy: .public)")
         }
     }
 
@@ -2103,11 +2391,16 @@ private final class VideoSampleRecorder {
         return pb
     }
 
-    /// Finalise the recording and deliver the url + any writer error to `completion` (fired on the writer's own
-    /// queue). Marks the input finished and calls `finishWriting`. If the writer never started (no buffers ever
-    /// arrived), reports a loud error with the url rather than pretending a clip exists. Call on the sample-buffer
-    /// queue; idempotent-safe because the caller guards on `isRecording`.
-    func finish(completion: @escaping (URL, Error?) -> Void) {
+    /// Finalise the recording and deliver the url, any writer error, and any AUDIO WARNING to `completion` (fired on
+    /// the writer's own queue). Marks the inputs finished and calls `finishWriting`. If the writer never started (no
+    /// buffers ever arrived), reports a loud error with the url rather than pretending a clip exists. Call on the
+    /// sample-buffer queue; idempotent-safe because the caller guards on `isRecording`.
+    ///
+    /// The third completion parameter is an already-user-ready sentence, non-nil only when the mic was on and the
+    /// audio did NOT come out right. It is a WARNING, never an error: the clip still finishes and seals (workline
+    /// AN4 — Carl's decision, which differs from the spec text that said drop the clip), because footage the
+    /// photographer believes they took outweighs the missing sound. Announced, not silent.
+    func finish(completion: @escaping (URL, Error?, String?) -> Void) {
         setRecording(false)
         guard let writer, let url = outputURL else { return }
 
@@ -2118,16 +2411,53 @@ private final class VideoSampleRecorder {
                 userInfo: [NSLocalizedDescriptionKey: "Recording captured no video frames."])
             log.error("recorder: finish with no started session — reporting error")
             reset()
-            completion(url, err)
+            completion(url, err, nil)
             return
         }
 
+        // Resolve the warning BEFORE reset() clears the counters, and before `finishWriting` runs asynchronously.
+        let audioWarning = audioShortfallWarning()
+
         input?.markAsFinished()
+        // The audio input MUST be marked finished too. An `AVAssetWriter` waits for every input it holds, so an
+        // unfinished one makes `finishWriting` hang forever with no error and no completion — a trap that could not
+        // appear until a clip had a second track, which is what this workline gives it.
+        audioWriterInput?.markAsFinished()
         writer.finishWriting { [weak self] in
             let err = writer.error
             self?.reset()
-            completion(url, err)
+            completion(url, err, audioWarning)
         }
+    }
+
+    /// The plain-English warning for a mic-on recording whose audio did not come out, or nil when there is nothing
+    /// to say. Also emits the diagnostic log line with the real numbers behind the verdict.
+    ///
+    /// "Materially short" is deliberately generous — half the video's span. The point is not to police a few dropped
+    /// buffers (audio starts up to ~40ms late by design, see `appendAudio`) but to catch the two failures that
+    /// actually mislead the photographer: no sound at all, and sound that stops part-way through. Call on the
+    /// sample-buffer queue while the counters are still live.
+    private func audioShortfallWarning() -> String? {
+        guard audioWriterInput != nil else { return nil }   // muted clip — nothing was promised
+        let videoSpan: Double
+        if let first = firstVideoPTS, let last = lastVideoPTS {
+            videoSpan = max(0, CMTimeGetSeconds(CMTimeSubtract(last, first)))
+        } else {
+            videoSpan = 0
+        }
+        let audioSpan = max(0, CMTimeGetSeconds(appendedAudioDuration))
+        if audioSpan <= 0 {
+            log.error("recorder: mic was ON but ZERO audio was appended (video span \(videoSpan, format: .fixed(precision: 2))s, \(self.droppedAudioBuffers, privacy: .public) mic buffers dropped) — sealing the clip WITHOUT sound")
+            return "The microphone was on, but no sound was recorded. The video was saved without audio."
+        }
+        if videoSpan > 0.5 && audioSpan < videoSpan * 0.5 {
+            log.error("recorder: mic-on clip is short of audio — \(audioSpan, format: .fixed(precision: 2))s of sound against \(videoSpan, format: .fixed(precision: 2))s of video (\(self.droppedAudioBuffers, privacy: .public) mic buffers dropped)")
+            return "The microphone was on, but most of the sound didn't record. The video was saved with only part of its audio."
+        }
+        if droppedAudioBuffers > 0 {
+            log.info("recorder: mic-on clip appended \(audioSpan, format: .fixed(precision: 2))s of audio against \(videoSpan, format: .fixed(precision: 2))s of video, \(self.droppedAudioBuffers, privacy: .public) buffers dropped")
+        }
+        return nil
     }
 
     /// Drop all writer references so a subsequent recording starts clean. Call after a finish completes / aborts.
@@ -2135,8 +2465,13 @@ private final class VideoSampleRecorder {
         writer = nil
         input = nil
         adaptor = nil
+        audioWriterInput = nil
         outputURL = nil
         sessionStarted = false
+        appendedAudioDuration = .zero
+        firstVideoPTS = nil
+        lastVideoPTS = nil
+        droppedAudioBuffers = 0
         outputWidth = 0
         outputHeight = 0
     }

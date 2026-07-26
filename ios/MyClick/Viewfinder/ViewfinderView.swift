@@ -1594,9 +1594,17 @@ struct ViewfinderView: View {
             // Freshness §8 moment 1: load the server-blind owed-approval counts on appear so the My Clicks
             // button's summed badge is current the moment the camera shows. Fail-soft (keeps last-known).
             Task { await actionableCounts.load() }
+            // Let the model push the mic toggle back to muted when it has to — a denied microphone permission
+            // (workline AN4 decision 5). `settings.micEnabled` is owned HERE, so the model can only ask.
+            model.onMicrophoneReverted = { settings.micEnabled = false }
             // Apply the persisted mic state so the polite (muted) audio session is in force from the
             // first frame — this is what keeps other audio playing when the camera opens.
-            model.applyMicrophone(enabled: settings.micEnabled)
+            //
+            // `userInitiated: false`: opening the camera must NEVER pop a microphone prompt. An existing install
+            // whose persisted setting says mic-on has not been asked for the microphone yet, and a prompt nobody
+            // tapped for is not something a camera open gets to do — the toggle just reverts to muted, silently,
+            // and the next tap on it is what asks.
+            model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false)
             // Seed the live-detection burst-suspend lever into the model from the persisted setting
             // (wave-suspend-detect). `start()` already re-sources it from UserDefaults, but pushing the
             // live `@Published` value here keeps the model in step if the toggle was flipped while the
@@ -1669,8 +1677,10 @@ struct ViewfinderView: View {
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
         // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies
         // the persisted state on open; this covers a flip while the camera is live).
+        // `userInitiated: true`: this fires from a TAP on the mic toggle, so an undetermined microphone permission
+        // is prompted for here and only here (workline AN4).
         .onChange(of: settings.micEnabled) { _, enabled in
-            model.applyMicrophone(enabled: enabled)
+            model.applyMicrophone(enabled: enabled, userInitiated: true)
         }
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
@@ -1698,8 +1708,14 @@ struct ViewfinderView: View {
         // `LivePreviewLayer`). What routed here was the OPPOSITE shape — a persistent condition, not an
         // event — so an alert could only ever be dismissed, after which nothing was left on screen. The
         // `.noInput` branch of `cameraSession(_:didFailInputWith:)` no longer writes `lastError` at all.
+        //
+        // THE TITLE IS NO LONGER A CONSTANT (workline AN4). Almost every message here is about a capture that did
+        // not happen, and "Capture failed" is the right words for those — it stays the default and the model resets
+        // to it on every write. The microphone messages are the exception: the loudest of them describes a clip that
+        // saved perfectly and merely came out without sound, and titling that "Capture failed" would tell the
+        // photographer they lost a video that is sitting in the pocket. See `ViewfinderModel.lastErrorTitle`.
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
-        .alert("Capture failed", isPresented: $showError) {
+        .alert(model.lastErrorTitle, isPresented: $showError) {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")

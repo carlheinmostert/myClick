@@ -10,8 +10,9 @@ import Foundation
 /// P-frame's reference frames are inside the kept range. Fail-LOUD — a malformed / unreadable movie throws;
 /// there is no silent "publish the whole thing" fallback.
 ///
-/// Runs synchronously to match the off-main seal path that calls it. The recorder writes video-only movies, so
-/// audio is normally absent; when present it is copied against the SAME window so A/V stays aligned.
+/// Runs synchronously to match the off-main seal path that calls it. Audio is absent from a MUTED capture (that is
+/// the mute default, not an accident) and present on a mic-on one since workline AN4; when present it is copied
+/// against the SAME window so A and V stay aligned.
 enum StreamVideoTrimmer {
 
     enum TrimError: Error, CustomStringConvertible {
@@ -66,12 +67,14 @@ enum StreamVideoTrimmer {
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil,
                                            sourceFormatHint: syncFormatDescription(audioTrack))
             input.expectsMediaDataInRealTime = false
-            if reader.canAdd(out), writer.canAdd(input) {
-                reader.add(out)
-                writer.add(input)
-                audioOut = out
-                audioIn = input
-            }
+            // FAIL LOUD. This used to drop the audio silently on a refusal — the trimmed clip published with no
+            // sound and nothing said. Invisible while the recorder only wrote video-only movies; a real loss now
+            // that a mic-on clip reaches here with a track worth keeping.
+            guard reader.canAdd(out), writer.canAdd(input) else { throw TrimError.setupFailed }
+            reader.add(out)
+            writer.add(input)
+            audioOut = out
+            audioIn = input
         }
 
         guard reader.startReading() else {
@@ -92,20 +95,28 @@ enum StreamVideoTrimmer {
                 writer.startSession(atSourceTime: pts)
             }
             if CMTimeCompare(CMTimeSubtract(pts, base!), capDuration) >= 0 { break }
-            while !videoIn.isReadyForMoreMediaData { usleep(2000) }
-            if !videoIn.append(sample) { break }
+            try awaitReady(videoIn, writer: writer, label: "video")
+            // A rejected sample used to `break`, which SILENTLY TRUNCATED the published clip to wherever the writer
+            // gave up — a short video that looked like a deliberate trim. Fail loud instead.
+            guard videoIn.append(sample) else {
+                throw TrimError.exportFailed(
+                    "video writer rejected a sample: \(writer.error?.localizedDescription ?? "unknown")")
+            }
         }
         videoIn.markAsFinished()
 
         guard let base else { throw TrimError.noVideoTrack }
 
-        // Audio prefix against the same window (skipped for the usual video-only render movie).
+        // Audio prefix against the same window (skipped for a video-only render movie).
         if let audioOut, let audioIn {
             while let sample = audioOut.copyNextSampleBuffer() {
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                 if CMTimeCompare(CMTimeSubtract(pts, base), capDuration) >= 0 { break }
-                while !audioIn.isReadyForMoreMediaData { usleep(2000) }
-                if !audioIn.append(sample) { break }
+                try awaitReady(audioIn, writer: writer, label: "audio")
+                guard audioIn.append(sample) else {
+                    throw TrimError.exportFailed(
+                        "audio writer rejected a sample: \(writer.error?.localizedDescription ?? "unknown")")
+                }
             }
             audioIn.markAsFinished()
         }
@@ -119,6 +130,30 @@ enum StreamVideoTrimmer {
                                          ?? "writer status \(writer.status.rawValue)")
         }
         return try Data(contentsOf: outURL)
+    }
+
+    /// Wait for `input` to accept more data, BOUNDED, and throw rather than spin if it never will.
+    ///
+    /// An unbounded `while !isReadyForMoreMediaData` spin has no escape from a wedged or failed `AVAssetWriter`: a
+    /// failed writer leaves that flag false forever and throws nothing by itself, so the loop never ends and the
+    /// publish hangs with no error to show. Both spins here were only dormant because the recorder wrote video-only
+    /// movies and the audio leg never ran; workline AN4 makes a mic-on clip a two-input writer, which is exactly the
+    /// shape that wedged the stranded prototype on device. Same guard as `VideoRenderWorker`'s X63 escape, sharing
+    /// its one timeout constant rather than inventing a second number for the same phenomenon.
+    private static func awaitReady(_ input: AVAssetWriterInput, writer: AVAssetWriter,
+                                   label: String) throws {
+        let waitStart = CFAbsoluteTimeGetCurrent()
+        while !input.isReadyForMoreMediaData {
+            if writer.status == .failed {
+                throw TrimError.exportFailed(
+                    "\(label) writer failed while awaiting readiness: \(writer.error?.localizedDescription ?? "unknown")")
+            }
+            if CFAbsoluteTimeGetCurrent() - waitStart > VideoRenderWorker.writerReadyStallTimeout {
+                throw TrimError.exportFailed(
+                    "\(label) writer stalled: not ready for more media for \(Int(VideoRenderWorker.writerReadyStallTimeout))s (status=\(writer.status.rawValue))")
+            }
+            usleep(2000)
+        }
     }
 
     // MARK: - Sync AVFoundation loaders (off-main seal/publish path)

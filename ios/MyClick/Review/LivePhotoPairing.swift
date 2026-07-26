@@ -92,10 +92,14 @@ enum LivePhotoPairing {
         if let audioTrack = audioTracks.first {
             let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
             out.alwaysCopiesSampleData = false
-            if reader.canAdd(out) {
-                reader.add(out)
-                audioOut = out
+            // FAIL LOUD. This used to drop the sound silently on a refusal: the Live Photo paired up fine and its
+            // audio was simply gone, with nothing logged and nothing thrown. That was invisible while no clip had
+            // sound; once a mic-on Live Photo exists it is a loss of what the photographer recorded.
+            guard reader.canAdd(out) else {
+                throw PairingError.movieRemuxFailed("cannot add audio reader output")
             }
+            reader.add(out)
+            audioOut = out
         }
 
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
@@ -114,10 +118,13 @@ enum LivePhotoPairing {
         if audioOut != nil {
             let inp = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
             inp.expectsMediaDataInRealTime = false
-            if writer.canAdd(inp) {
-                writer.add(inp)
-                audioIn = inp
+            // FAIL LOUD, for the same reason as the reader output above: the video input's refusal throws two
+            // guards up, and losing the audio track deserves the same treatment now that a clip can have one.
+            guard writer.canAdd(inp) else {
+                throw PairingError.movieRemuxFailed("cannot add audio writer input")
             }
+            writer.add(inp)
+            audioIn = inp
         }
 
         // Timed metadata track: still-image-time at the key-photo PTS (Apple Live Photo pairing).
@@ -159,9 +166,9 @@ enum LivePhotoPairing {
         _ = metaAdaptor.append(stillItem)
         metaIn.markAsFinished()
 
-        try copySamples(from: videoOut, to: videoIn)
+        try copySamples(from: videoOut, to: videoIn, writer: writer)
         if let audioOut, let audioIn {
-            try copySamples(from: audioOut, to: audioIn)
+            try copySamples(from: audioOut, to: audioIn, writer: writer)
         } else {
             audioIn?.markAsFinished()
         }
@@ -194,10 +201,33 @@ enum LivePhotoPairing {
 
     // MARK: - AVFoundation sync helpers (worker / develop path is sync)
 
+    /// Copy every sample from `output` into `input`, waiting for the writer between samples — with a BOUND on that
+    /// wait.
+    ///
+    /// THE BOUND IS THE LOAD-BEARING PART. An unbounded `while !isReadyForMoreMediaData` spin has no escape from a
+    /// wedged or failed `AVAssetWriter`: a failed writer leaves that flag false forever and throws nothing by
+    /// itself, so the loop simply never ends. And this runs on the DEVELOP-to-Photos path (`LightTableSession`,
+    /// `EncryptedPocketStore`, and `StreamViewModel` all reach here), where a wedge hangs a develop with no message
+    /// and no way out. The spin was only ever dormant because no clip had a second track; workline AN4 makes every
+    /// mic-on Live Photo a two-input writer, which is exactly the shape that wedged the stranded prototype on
+    /// device. Same guard as `VideoRenderWorker`'s X63 escape, sharing its one timeout constant rather than
+    /// inventing a second number for the same phenomenon.
     private static func copySamples(from output: AVAssetReaderTrackOutput,
-                                    to input: AVAssetWriterInput) throws {
+                                    to input: AVAssetWriterInput,
+                                    writer: AVAssetWriter) throws {
         while let sample = output.copyNextSampleBuffer() {
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+            let waitStart = CFAbsoluteTimeGetCurrent()
+            while !input.isReadyForMoreMediaData {
+                if writer.status == .failed {
+                    throw PairingError.movieRemuxFailed(
+                        writer.error.map(String.init(describing:)) ?? "writer failed while awaiting readiness")
+                }
+                if CFAbsoluteTimeGetCurrent() - waitStart > VideoRenderWorker.writerReadyStallTimeout {
+                    throw PairingError.movieRemuxFailed(
+                        "writer stalled: not ready for more media for \(Int(VideoRenderWorker.writerReadyStallTimeout))s (status=\(writer.status.rawValue))")
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
             if !input.append(sample) {
                 throw PairingError.movieRemuxFailed("writer input rejected a sample")
             }
