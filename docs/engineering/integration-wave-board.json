@@ -2548,7 +2548,7 @@
               "branch": "fix/live-key-still-resting-display",
               "role": "spawn",
               "mergeTarget": "integ/light-table-wave-july",
-              "status": "open",
+              "status": "merged",
               "stackId": "AN33"
             },
             {
@@ -2890,7 +2890,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c1ce81e9",
+      "tip": "21fd9fc4",
       "deviceBuild": null
     }
   ],
