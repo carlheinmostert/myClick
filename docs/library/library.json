@@ -978,6 +978,11 @@
           "file": "docs/engineering/2026-07-18-waveboard-spawned-branch-plan.md",
           "title": "Wave board spawned-branch management — implementation plan",
           "desc": "The task-by-task TDD plan for the spawned-branch spec. Ten tasks: reconcile the DUPLICATED wb-session-* skills (they exist both in the repo and in ~/.claude, and three of six had drifted with the user copies ahead), stand up the repo's first Python test suite (stdlib unittest — pytest is not installed), then build the model as PURE functions with git facts injected, because the helper's existing code mixes git I/O into every function and so has never been testable. Covers row_members (lazy materialisation, so nothing rewrites the 39 live rows), find_row matching any member, branch-add/branch-set, live merge state where git wins over a stale stored status, the fail-closed close gate, drift detection, and reconcile's merge-base discriminator. Carries the two landmines that shape everything: waveboard.py must stay a single stdlib-only file because every skill runs it via process substitution and cannot import a sibling, and main IS production for the tool, so any commit landing there must leave it working for every live session. Written 2026-07-18."
+        },
+        {
+          "file": "docs/design/video-audio-capture-and-playback-spec.md",
+          "title": "Video audio - capture the track, and control it on playback",
+          "desc": "AN4. Why video has no sound (the capture session has no microphone), what is already built (render passthrough, PROTOCOL 8.18, the Stream hasAudio bit), and the three-state playback sound control for Stream, the Light Table loupe and the Film Strip."
         }
       ]
     },
