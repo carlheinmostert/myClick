@@ -2409,7 +2409,8 @@
             {
               "id": "AN-T16",
               "text": "What's New on phone A shows a REAL released 0.2 entry headed 'Shoot, review, share' — not only the grey PENDING preview card.",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2217"
             }
           ],
           "stack": {
@@ -2775,7 +2776,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a4527947",
+      "tip": "e3fcdcea",
       "deviceBuild": null
     }
   ],
