@@ -2379,7 +2379,8 @@
             {
               "id": "AN-T10",
               "text": "Update phone A in TestFlight to the new dev build and open it — it launches and reads version 0.2 with the build number shown on the viewfinder.",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2217"
             }
           ],
           "stack": {
@@ -2745,7 +2746,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0778f6e7",
+      "tip": "9f11e088",
       "deviceBuild": null
     }
   ],
