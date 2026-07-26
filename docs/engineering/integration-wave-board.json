@@ -2798,6 +2798,11 @@
               "id": "A-T4",
               "text": "Mic ON, record a Live Photo. Develop it and press-and-hold it in Photos: the little clip has sound. [A1]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T5",
+              "text": "Mic ON with music playing in another app: the music STOPS when you start recording, and your clip has the room, not the music. [A1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2839,7 +2844,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "75150211",
+      "tip": "e41e0395",
       "deviceBuild": null
     }
   ],
