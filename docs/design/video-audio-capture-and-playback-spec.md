@@ -5,7 +5,10 @@ audio track at all**, and none of its three playback surfaces has an honest soun
 Shipping the first without the second gives you clips that play sound you cannot silence.
 
 Written 2026-07-26 against `integ/post-2217-wave` at `a6835a63` / build 2217 / version 0.2.
-Design decisions in section 7 were taken by Carl in session on 2026-07-26.
+Design decisions in section 7 were taken by Carl in session on 2026-07-26 — decisions 1 to 6
+before the confidence-gate analysis, 7 to 11 after it surfaced four more product calls.
+Sections 2, 4, 5 and 10 were corrected by that analysis; where it contradicted the first draft,
+the correction is marked in place rather than quietly overwritten.
 
 ## Table of contents
 
@@ -64,6 +67,13 @@ same trim window so A and V stay aligned. The round trip is covered by
 `StreamEnvelopeCryptoTests` and `StreamVideoWireTests`. **No UI reads `hasAudio` anywhere** — it
 is dangling plumbing built for exactly the control this spec adds.
 
+Corrected after the gate analysis: the bit is *written*, but it is not readable as things stand.
+`decodeVideoComponentMovie` pattern-matches CBOR key 8 purely as a type check and returns movie
+bytes only, discarding the value. Part 2 therefore needs a **decode change**, not just a read —
+this spec's earlier claim that Stream's third state came for free was wrong. Note also that the
+write side uses `try?`, so an asset-load failure stamps `hasAudio: false` on a clip that does
+have sound; the receiver must treat the bit as a hint, not a guarantee.
+
 **The mic toggle and its permission string already exist.** `AppSettings.micEnabled` is
 persisted and toggled from the Format sheet for video and Live only;
 `CameraSession.setMicrophoneEnabled` and `applyAudioSession` switch the audio-session category
@@ -120,10 +130,11 @@ both modes at once.
    from `recommendedAudioSettingsForAssetWriter`. The writer session currently starts at the
    first *video* buffer's presentation timestamp; audio buffers that arrive before it must be
    dropped by an explicit guard rather than by accident.
-3. **Fail loud on silence.** A mic-on recording that seals a silent file is the failure mode to
-   design against. The seal asserts the audio track exists and carries samples; if it does not,
-   the clip errors rather than quietly publishing a mute video the photographer believes has
-   sound.
+3. **Fail loud on silence — but keep the clip.** A mic-on recording that seals a silent file
+   *without saying so* is the failure mode to design against; the silence itself is not. The
+   recorder asserts the audio track exists and carries samples, and when it does not, the clip is
+   still sealed and a plain sentence says the sound did not record (decision 7). The loud part is
+   the warning, not the destruction of footage.
 4. **Ask for the microphone explicitly.** There is no `requestAccess(for: .audio)` anywhere in
    the app today — the permission prompt is an implicit side effect of activating a
    record-capable audio session. That works but leaves no way to handle a **denial** loudly. On
@@ -141,8 +152,9 @@ Three surfaces, three different starting points.
 the transport, opens muted, and keeps sound and transport as two controls on purpose (folding
 them into one glyph always loses a transition, and re-muting a looping clip without pausing it
 is a real transition). What it lacks is the unavailable state, so today it offers to unmute
-clips that contain no audio. Its source of truth is free: read `hasAudio` off the video manifest
-(section 2) — no asset probing on the receiver.
+clips that contain no audio. Its source of truth is `hasAudio` on the video manifest (section 2) —
+no asset probing on the receiver, but the decoder currently throws the value away, so exposing it
+is part of Part 2's work rather than a free read.
 
 **Light Table loupe and Film Strip — no sound control at all.**
 `EmbeddedRenderMovieController` never touches `isMuted`, so it takes `AVPlayer`'s default, which
@@ -215,6 +227,37 @@ Carl, in session, 2026-07-26:
    permission they can grant later.
 6. **Toggling the mic mid-recording is inert**, taking effect on the next clip.
 
+Taken after the confidence-gate analysis surfaced four more product calls, same session:
+
+7. **A mic-on recording that captured no sound keeps the clip and warns loudly.** The writer
+   finishes, the clip is sealed, and a plain sentence says the sound did not record. It does
+   **not** cancel the writer and destroy the footage, which is what section 4 originally
+   specified and what the prototype did. This still satisfies no-silent-fallbacks, because the
+   failure is announced rather than swallowed; and it does not conflict with §8.18, which governs
+   pass-through and the honesty limit, not clip disposal. Losing a moment the photographer cannot
+   retake is the worse failure.
+8. **Mic-on interrupts other apps' audio, like Apple Camera.** `.mixWithOthers` is dropped from
+   the `.playAndRecord` branch only. Leaving it on meant music stayed audible through the speaker
+   *and* was recorded into the clip. The polite muted `.ambient` default — the posture the product
+   actually promises — is untouched.
+9. **The record start/stop cue is suppressed when the mic is on.** `playRecordingCue` fires a
+   system sound through the speaker at the instant recording starts, so with a live mic it lands
+   in the first fraction of every Video clip. Video already has the elapsed-timer HUD and haptics
+   as feedback. The comment asserting these cues "are never mixed into the sealed movie" was free
+   until now and is corrected with this change.
+10. **The two unbounded writer spins are bounded in this workline.** `LivePhotoPairing.copySamples`
+    and `StreamVideoTrimmer` both spin on `isReadyForMoreMediaData` with no timeout and no
+    `writer.status` check. They are dormant only because no clip has ever carried a second track;
+    Part 1 makes them two-input writers, which is the exact shape that wedged the prototype on
+    device. `LivePhotoPairing` sits on the develop-to-Photos path, so a wedge there hangs a
+    develop with no escape. This workline creates the hazard, so per the house rule it owns the
+    fix, copying `VideoRenderWorker`'s existing bounded-stall pattern.
+11. **The microphone is requested only on an explicit toggle, never at camera open.**
+    `applyMicrophone` has two call sites and one is `onAppear` with the persisted setting, so an
+    install that already had the mic on would otherwise get an unasked microphone prompt just for
+    opening the camera. On open, `.notDetermined` is treated as not-granted and reverts to muted.
+    This is a bug-avoidance, not a product choice.
+
 ## 8. Honesty and copy
 
 `PROTOCOL.md` §8.18 states that audio is passed through unchanged and that "a bystander's voice, a
@@ -259,12 +302,51 @@ on device.
 
 The prototype touched four files and they are still the likely core, plus the playback surfaces:
 
-- `ios/MyClick/Camera/CameraSession.swift` — audio input and output, the recorder's audio track,
-  the audio-session owner.
-- `ios/MyClick/Camera/VideoRenderWorker.swift` — expected to need **no change**; verify.
-- `ios/MyClick/Viewfinder/ViewfinderModel.swift` — mic toggle path, explicit permission request.
-- `ios/MyClick/Review/LightTable/EmbeddedRenderMovieSurface.swift` — audio-track probe and the
-  three-state control for loupe and Film Strip.
-- `ios/MyClick/StreamingUI/Stream/StreamView.swift` — the third state, reading `hasAudio`.
-- `ios/MyClickTests/Video/VideoRenderWorkerTests.swift` and a new test for the three-state
-  control's pure state machine.
+Widened after the gate analysis — the original list missed the permission-revert wire, the copy
+home, and both writer-spin hazards.
+
+**Part 1:**
+
+- `ios/MyClick/Camera/CameraSession.swift` — audio input and output, `syncAudioCaptureGraph()` on
+  the camera queue, the recorder's audio track and empty-audio warning, the resolved recommended
+  audio settings, and the mic-on audio-session change. Its `THREADING CONTRACT` doc and the
+  `VIDEO-ONLY … TODO: record audio track` comment both become false and are rewritten.
+- `ios/MyClick/Viewfinder/ViewfinderModel.swift` — `applyMicrophone(enabled:userInitiated:)`, the
+  audio-permission switch, the revert-to-muted callback, and the suppressed record cue. Its doc
+  comment currently states the opposite of decision 5.
+- `ios/MyClick/Viewfinder/ViewfinderView.swift` — pass `userInitiated` from both call sites and
+  consume the revert so `AppSettings.micEnabled` returns to false on denial.
+- `ios/MyClick/Review/LightTable/Pill/ToolPillModel.swift` — the honesty sentence lives in
+  `ToggleSpec.mic.onMeaning`, which today reads "Microphone live". No new UI.
+- `ios/MyClick/Review/LivePhotoPairing.swift` and
+  `ios/MyClick/StreamingUI/Crypto/StreamVideoTrimmer.swift` — bound the writer spins, and make
+  their silent audio drops and truncations loud (decision 10).
+- `ios/MyClick/Camera/VideoRenderWorker.swift` — **no structural change**, but two fail-loud holes
+  in its existing audio leg close here: a `canAdd` refusal loses the audio with no log and no
+  throw, and a rejected audio append is discarded while the video path throws on the identical
+  condition.
+- `ios/MyClickTests/Video/VideoRenderWorkerTests.swift` — an `includeAudio:` option on the shared
+  synthetic-clip helper, proving an audio-bearing clip survives `renderOne` and a muted one does
+  not gain a track. `VideoSampleRecorder` is `private` inside `CameraSession.swift`, so the
+  empty-audio path is device-only-verified; do not widen its visibility for a test.
+- `ios/project.yml` and `PROTOCOL.md` — **nothing**. The usage string and §8.18 are already right.
+
+**Part 2:**
+
+- `ios/MyClick/Review/LightTable/EmbeddedRenderMovieSurface.swift` — audio-track probe folded into
+  the existing async duration load, and the three-state control for loupe and Film Strip.
+- `ios/MyClick/StreamingUI/Stream/StreamView.swift` — the third state.
+- `ios/MyClick/StreamingUI/Crypto/StreamVideoWire.swift` — expose the decoded `hasAudio` (see
+  section 2's correction).
+- A new test for the three-state control's pure state machine — two inputs, no device needed.
+
+**Consequences to expect rather than discover on a phone.** An audio track lengthens
+`AVAsset.duration`, which is the maximum across tracks, and AAC encoders flush a trailing frame —
+so a clip that measured 10.00s yesterday can now exceed the 10-second distribution cap. It gates
+gracefully as an over-duration rejection rather than crashing, but it is a new rejection at the
+boundary. The Live aggregate byte budget in `EncryptedPocketStore` gates still-plus-movie against
+one envelope ceiling and is documented fail-closed with no downgrade-to-fit; AAC adds only about
+80 to 160KB, but a pair already near the edge now fails where it passed. And the mic toggle is
+reachable from the Light Table pill while the only `onChange` that applies it lives in
+`ViewfinderView` — harmless while the toggle merely swaps an audio-session category, but once it
+attaches and detaches a hardware input the two can drift out of step.
