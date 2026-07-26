@@ -2444,7 +2444,7 @@
               "branch": "fix/band-scrub-keyphoto-autocommit",
               "role": "spawn",
               "mergeTarget": "fix/photos-permission-string",
-              "status": "open",
+              "status": "merged",
               "stackId": "AN12"
             },
             {
@@ -2889,7 +2889,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ad9a4339",
+      "tip": "bca7d22f",
       "deviceBuild": null
     }
   ],
