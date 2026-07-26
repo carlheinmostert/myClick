@@ -499,6 +499,11 @@ targets:
       - target: MyClick
       - package: RecognitionKit
         product: RecognitionKit
+      # The Stream wire tests name types that live in NotificationCryptoKit since the ADR-0054 §2.3 split
+      # (StreamEnvelopeCrypto's still/transport/manifest core, StreamStillWire's decode half,
+      # DeterministicCBOR), so the test bundle links the product and the test files import it directly.
+      - package: NotificationCryptoKit
+        product: NotificationCryptoKit
       # Backend tests touch Supabase-typed surfaces (e.g. Backend.client returns a
       # SupabaseClient), so the test target must also link the Supabase product.
       - package: Supabase
