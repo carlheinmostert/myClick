@@ -1,11 +1,13 @@
 # Light Table STREAMS panel — fit to content
 
 > The STREAMS panel stops being a fixed slab of glass and starts sizing itself to what it actually has to say. Its default set becomes the **live Clicks plus this photo's candidates**, sized to fit; the full roster moves behind a second stop reached by one handle on the panel's top edge. The freed glass becomes room — the filmstrip does not grow into it, and the reason it must not is recorded here for the first time. Founder-approved; every decision below is settled, not open. This spec sits under [ADR-0028](../adr/0028-light-table-publish-consolidated-streaming-line.md) (the publish model) and inside the band math of the [Light Table layout spec](../light-table-layout-spec.md).
+>
+> **Amended 2026-07-26 — the code-sites table pointed at dead code. `LightTableBands.streamsTop` and `.streamsHeight` are declared but never read at runtime; the panel's real height is computed inside `PublishBandRackMount` from the strip's *rendered* bottom, and there is a second construction site the table omitted. [Section 2](#2-the-problem--one-height-and-the-whole-roster) and the `LightTableBands` row of [section 13](#13-code-sites-a-future-implementer-will-touch) are superseded as implementation instructions and are preserved below as history — see [section 16](#16-amendment-2026-07-26--the-panels-ceiling-comes-from-the-rendered-strip-bottom-not-from-lighttablebands). Every design decision in this spec stands unchanged. A fourth [open question](#14-open-questions) was added the same day: the lane block is a term in the frozen height, so lanes can squeeze armed chips to zero — that one needs the founder.**
 
 ## Table of contents
 
 1. [What this settles](#what-this-settles)
-2. [The problem — one height, and the whole roster](#the-problem--one-height-and-the-whole-roster)
+2. [The problem — one height, and the whole roster](#the-problem--one-height-and-the-whole-roster) *(the `streamsTop` attribution is superseded — see §16)*
 3. [The freed glass stays empty — the filmstrip sliver is the affordance](#the-freed-glass-stays-empty--the-filmstrip-sliver-is-the-affordance)
 4. [The default set — live Clicks plus this photo's candidates](#the-default-set--live-clicks-plus-this-photos-candidates)
 5. [Two stops, not three](#two-stops-not-three)
@@ -16,9 +18,10 @@
 10. [The nothing-live empty state](#the-nothing-live-empty-state)
 11. [Feel values get a variant flipper](#feel-values-get-a-variant-flipper)
 12. [What does not change](#what-does-not-change)
-13. [Code sites a future implementer will touch](#code-sites-a-future-implementer-will-touch)
+13. [Code sites a future implementer will touch](#code-sites-a-future-implementer-will-touch) *(the `LightTableBands` row is superseded — see §16)*
 14. [Open questions](#open-questions)
 15. [Provenance](#provenance)
+16. [Amendment 2026-07-26 — the panel's ceiling comes from the rendered strip bottom, not from `LightTableBands`](#16-amendment-2026-07-26--the-panels-ceiling-comes-from-the-rendered-strip-bottom-not-from-lighttablebands)
 
 ---
 
@@ -39,6 +42,8 @@ Two things are wrong, and they compound.
 **The panel lists everything.** `validBands(for:)` returns every streaming-enabled destination Click (minus the family Click) plus My Photos, ordered live-first then by coverage. A photographer in a school Click with a long roster of destinations gets a large panel, permanently, most of whose rows are irrelevant to the photo in front of them.
 
 Together those mean the surface's largest non-photo element is sized by the account's roster rather than by the decision in front of the user.
+
+**Amended 2026-07-26 — the anchor is real, the symbol named for it is not (see [§16](#16-amendment-2026-07-26--the-panels-ceiling-comes-from-the-rendered-strip-bottom-not-from-lighttablebands)).** The observation above is correct in substance: the panel does have one height, that height is the filmstrip's bottom plus the 2 percent `gapBelow` filled down to the true glass bottom, and it is not a cap. Only the **attribution** is wrong. `LightTableBands.streamsTop` is dead code — it is declared and never read — so it is not the anchor the panel is placed against. The anchor is computed live in `PublishBandRackMount` from the strip's *rendered* bottom. Nothing about the problem this spec solves changes; the sentence is preserved as written because the diagnosis stands.
 
 ## The freed glass stays empty — the filmstrip sliver is the affordance
 
@@ -221,7 +226,7 @@ Repo-relative paths, with the symbols that carry the change.
 
 | Site | What it holds today | What this spec asks of it |
 |---|---|---|
-| `ios/MyClick/Review/LightTable/LightTableView.swift` — `LightTableBands` | `streamsTop` (filmstrip bottom + `gapBelow`) and `streamsHeight` (the rest of the glass) | `streamsHeight` becomes the **expanded-stop** height and the small stop's ceiling, rather than the only height |
+| `ios/MyClick/Review/LightTable/LightTableView.swift` — `LightTableBands` | `streamsTop` (filmstrip bottom + `gapBelow`) and `streamsHeight` (the rest of the glass) | `streamsHeight` becomes the **expanded-stop** height and the small stop's ceiling, rather than the only height *(**superseded 2026-07-26** — both properties are dead code and changing them does nothing; the ceiling lives in `PublishBandRackMount`. See [§16](#16-amendment-2026-07-26--the-panels-ceiling-comes-from-the-rendered-strip-bottom-not-from-lighttablebands).)* |
 | `ios/MyClick/Review/LightTable/LightTableView.swift` — `PublishBandRackMount` | Measures the overlay's global top and fills from `streamsTopLocal` down to the true glass bottom (`refH`) | Must anchor the panel at the **glass bottom** and derive its height, so the **top** edge is the one that moves |
 | `ios/MyClick/Review/LightTable/Publish/PublishBandRack.swift` — `PublishBandRack` | `bandHeight` is an input; `headerShare` is a fraction of it; the resize-freeze note lives in the type header | Host for the handle and the one composed height model; header moves to a fixed point height |
 | `ios/MyClick/Review/LightTable/Publish/PublishBandRack.swift` — `UnifiedStreamsPanel` | Composes `lanesBlockHeight` with `StreamSelection` and animates on `lanesBlockHeight` | The single place where the lane term and the chip term compose into one height |
@@ -232,13 +237,16 @@ Repo-relative paths, with the symbols that carry the change.
 | `ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift` — `validBands(for:)`, `coverage(of:in:)`, `isZeroClick(_:)` | The roster, the per-photo face count, and the no-destinations state | `validBands` stays the expanded set; a derived default set is filtered from it; `isZeroClick` gains a sibling for the nothing-live case |
 | `ios/MyClick/Review/LightTable/Publish/ArmedClicksStore.swift` | Durable armed intent in `UserDefaults` | Unchanged — it is the reason expansion does not need to persist |
 
+**Amended 2026-07-26 — one row is superseded and one site is missing (see [§16](#16-amendment-2026-07-26--the-panels-ceiling-comes-from-the-rendered-strip-bottom-not-from-lighttablebands)).** The `LightTableBands` row above is preserved as history but must not be followed: `streamsTop` and `streamsHeight` are never read at runtime, so an implementer who changes them changes nothing. §16 carries the replacement row and adds the **second `PublishBandRack` construction site** — `TeleportSimRig.swift` — that this table omits. Every other row stands.
+
 ## Open questions
 
-Three, and they are genuinely unresolved. Nothing in the normative sections above depends on them.
+Four, and they are genuinely unresolved. Nothing in the normative sections above depends on them. *(The fourth was added 2026-07-26 alongside [§16](#16-amendment-2026-07-26--the-panels-ceiling-comes-from-the-rendered-strip-bottom-not-from-lighttablebands); the first three are as originally recorded.)*
 
 - **The handle's collapsed label when the hidden count is zero.** With a large armed set and no un-armed Clicks left, the small stop and the expanded stop hold the same content. Whether the handle then reads `0 more`, hides its count, or is inert is not settled.
 - **Whether the handle survives a resize freeze.** The panel cannot resize during a publish drag or while lanes are active. Whether the handle is visibly disabled during the freeze, or simply queues its stop change until the freeze lifts, is a feel question that should be answered on device alongside the curve.
 - **Landscape.** The Light Table's band math is expressed as shares of screen height, and every number in the height model is a portrait number. Whether the ceiling still lands sensibly in landscape, where the whole panel is proportionally shorter, needs a device check before the ceiling is trusted there.
+- **Does the panel's top edge GROW to make room for lanes, or do lanes squeeze the chips?** *(Added 2026-07-26. Needs Carl — deliberately not resolved here.)* [The height model](#the-height-model) says the resize freeze is "a property of the composed height, not of either term", and that while frozen the height model "holds its last resolved value". But the same section also makes the **lane block a term in that sum**. Those two statements collide. Today `UnifiedStreamsPanel` hands `StreamSelection` a chip area of `max(0, availableHeight - lanesBlockHeight - 6)` — the lanes are subtracted from a fixed panel, not added to a growing one. If the panel is frozen at a small stop of roughly 150pt and three publish lanes animate in at roughly 132pt, the chip area collapses toward zero and **the ARMED chips vanish for the duration of the publish** — which violates this spec's own [hard constraint](#no-fully-collapsed-state--hard-constraint) that no state may hide an armed destination, during the exact operation that constraint exists to protect. This never bites today only because the panel is a fixed ~288pt and simply has the room. Fit-to-content is what exposes it. **The question for Carl:** should the panel's top edge **grow** to make room for the lanes — armed chips stay put and stay visible, the panel gets taller for the length of the publish — or should it **hold its height** and let the lanes squeeze the chips? **Recommendation on record: grow.** The armed-chip visibility constraint is a correctness rule and the freeze is a feel rule, so where they conflict the correctness rule should win; growing also keeps the chips physically still under the thumb during the one moment the photographer is acting on them.
 
 ## Provenance
 
@@ -247,3 +255,54 @@ Founder-approved design, recorded 2026-07-26. Every decision in the normative se
 The founder rationale in [The freed glass stays empty](#the-freed-glass-stays-empty--the-filmstrip-sliver-is-the-affordance) — that the filmstrip's 444pt is calibrated to keep a sliver of the previous and next photo visible, and that the sliver is the scroll affordance — has not previously been recorded in the code or in any document. It is the main reason this spec exists as a written artifact rather than as a commit message, and it binds all future Light Table layout work, not only this change.
 
 Related documents: [ADR-0028](../adr/0028-light-table-publish-consolidated-streaming-line.md) (the Light Table publish model, the per-photo flick as the review gate, and no bulk publish), the [Light Table layout spec](../light-table-layout-spec.md) (the five vertical bands and the 33 percent Streams share this panel lives in), the [Light Table and Stream overlay design](light-table-stream-overlay-spec.md) (the reserved-zone rule for everything drawn on the two photo surfaces), and [ADR-0016](../adr/0016-streaming-relay-distribution-and-light-table-publish.md) (the streaming relay and the publish verbs beneath all of it).
+
+## 16. Amendment 2026-07-26 — the panel's ceiling comes from the rendered strip bottom, not from `LightTableBands`
+
+*A factual correction to the [code-sites table](#code-sites-a-future-implementer-will-touch) and to the attribution in [the problem statement](#the-problem--one-height-and-the-whole-roster). **No design decision changes.** The two stops, the default set, the one height model, the no-fully-collapsed constraint, the ceiling rule, the no-floor rule, the resize freeze, and everything in [What does not change](#what-does-not-change) all stand exactly as written. What changes is which symbol an implementer is told to touch — the original instruction pointed at code that nothing reads. The superseded row is preserved in place as history.*
+
+### 16.1 `LightTableBands.streamsTop` and `.streamsHeight` are dead code
+
+Both properties are declared on the `LightTableBands` struct in `ios/MyClick/Review/LightTable/LightTableView.swift`, and **neither is read anywhere at runtime**. No whole-band `LightTableBands` value is ever materialised for the STREAMS panel.
+
+The only constructor of a `LightTableBands`, `bands(for:)`, has exactly **one** caller — `stripLift(for:)` — and that caller reads exactly one property, `stripCentreY`, to work out how far the filmstrip is lifted above screen centre. Everything else on the struct, `streamsTop` and `streamsHeight` included, is unreferenced. The two static shares the panel genuinely depends on, `gapBelowShare` (b1, 2 percent) and `gapAboveShare` (B1, 7 percent), are read **directly off the type** in `LightTableView.body` and never through an instance.
+
+`LightTableView.body` says so itself, in the comment that computes `refH`:
+
+> the Streams rack derives its band from the strip's rendered bottom + `refH` directly (see `PublishBandRackMount`), so no whole-band `LightTableBands` value is materialised here
+
+So the original instruction — *"`streamsHeight` becomes the expanded-stop height and the small stop's ceiling"* — asks for a change to a property nothing reads. An implementer who follows it produces a diff that compiles, reads sensibly in review, and has **no effect whatsoever on the rendered panel**. That is why this correction is recorded rather than left to be discovered at the keyboard.
+
+### 16.2 Where the real height is computed
+
+The panel's height is computed live, in `PublishBandRackMount` (same file), from the strip's **rendered** bottom:
+
+```
+rackHeight = max(0, refH - (boxMinY + streamsTopLocal))
+```
+
+- **`refH`** — the reference full-glass height, preferring the device-true `deviceScreenSize.height` over the locally measured `geo.size.height`. This is the true glass bottom in global screen-y.
+- **`boxMinY`** — this overlay's own **measured** global top, read from a `GeometryReader` probe (`probe.frame(in: .global).minY`). It is measured rather than derived precisely because the simulator and the device disagree about safe-area insets.
+- **`streamsTopLocal`** — the rack top in box-local y, computed in `body` as the strip's **rendered** bottom plus `refH * LightTableBands.gapBelowShare` (the b1 gap). It is threaded into the mount as a parameter.
+
+So the panel's top edge tracks where the filmstrip *actually drew*, and its height is whatever reaches from there to the true glass bottom. Nothing stores it; nothing caps it; there is no band constant in the path.
+
+**This is where the ceiling comes from.** `rackHeight` as computed above **is** the expanded-stop height and **is** the small stop's ceiling. The rule in [The ceiling](#the-ceiling) is unchanged — the small stop still clamps to today's panel height and scrolls internally on overflow — only its source is now named correctly.
+
+### 16.3 The replacement code-site rows
+
+These rows replace the superseded `LightTableBands` row in [§13](#code-sites-a-future-implementer-will-touch).
+
+| Site | What it holds today | What this spec asks of it |
+|---|---|---|
+| `ios/MyClick/Review/LightTable/LightTableView.swift` — `PublishBandRackMount` | Computes `rackHeight = max(0, refH - (boxMinY + streamsTopLocal))` from the measured overlay top and the true glass bottom, then passes it to `PublishBandRack` as `bandHeight` | **This is the ceiling.** Keep this expression as the expanded-stop height and pass it as the clamp for the small stop; the panel's own composed height becomes the value actually rendered, `min(composed, rackHeight)`. Keep the panel anchored at the glass bottom so the **top** edge is the one that moves |
+| `ios/MyClick/Review/LightTable/LightTableView.swift` — `LightTableBands` | `streamsTop` and `streamsHeight`, both **declared and never read**; `bands(for:)` is called only by `stripLift(for:)`, which reads only `stripCentreY`; `gapAboveShare` / `gapBelowShare` are read as statics straight off the type | **Nothing.** Do not route the new height through these properties — changing them has no runtime effect. They are dead weight on the struct, and a separate cleanup may delete them; that cleanup is not part of this spec |
+| `ios/MyClick/Review/LightTable/TeleportSimRig.swift` (~line 115) | The **second** `PublishBandRack` construction site: passes a hard-coded `bandHeight: geo.size.height * 0.33` | Feed the rig the same composed height the real mount feeds, or it stops exercising the thing under test. Its adjacent comment — that 33 percent makes the rack "split into header + two halves exactly as it does in the real Light Table" — is **itself stale**: the rack is header + lane block + note block + chip block per [The height model](#the-height-model), and there are no "two halves". Fix the comment with the code |
+
+### 16.4 There are two `PublishBandRack` construction sites, not one
+
+`PublishBandRack` is constructed in **two** places, and [§13](#code-sites-a-future-implementer-will-touch) named only the first:
+
+1. **`PublishBandRackMount`** in `LightTableView.swift` — the real Light Table, height measured as above.
+2. **`TeleportSimRig`** in `ios/MyClick/Review/LightTable/TeleportSimRig.swift` (~line 115) — the teleport rig, height hard-coded to `geo.size.height * 0.33`.
+
+A change that makes the panel's height content-derived has to touch both, or the rig silently keeps rendering the old fixed-slab behaviour and stops being evidence about the shipped surface. The rig's 33 percent is a stand-in for today's band share; once the height is composed, that number no longer stands for anything.
