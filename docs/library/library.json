@@ -190,6 +190,11 @@
           "desc": "Workline X52 (loupe half). The overlay spec settled where every overlay lives on the Light Table's centred PLATE and on the Stream cell, and built the plate's reserved-zone control band (shipped as X58, build 1688) — but held the LOUPE (the magnified single-photo inspect/edit surface, LightTableInspectEditor) out of scope. The loupe was left on the old model: labels drawn ON the photo, scrubbers pinned to the BOTTOM EDGE — the exact ad-hoc placement the band retired everywhere else, still living on the one surface where an honest, uncluttered canvas matters most. This doc records Carl's decision (2026-07-13) to finish the job: the loupe mounts the SAME control-band component as the plate — one coherent reserved-zone overlay system spanning strip + loupe, not two. Defines the shared overlay contract (every overlay one reserved zone; media type decides presence, never position; zones reserved even when empty); what relocates off the photo into the band in the loupe (Lens + Provenance as band-left tap-to-popups, the merged status chip band-right, video/Live scrubber + play/pause into the band's grow-on-top playback row, Live key-photo scrub reusing the same expanding row); face markers stay the only on-image overlay; the FloatingToolPill still floats free. The Stream cell (a viewing surface) is untouched; no data or protocol change. Includes the loupe reserved-zone layout, an overlay-to-zone table, and open feel dials."
         },
         {
+          "file": "docs/design/light-table-streams-panel-fit-to-content-spec.md",
+          "title": "Light Table STREAMS panel — fit to content",
+          "desc": "The STREAMS panel sizes itself to the live Clicks plus this photo's candidates, with the full roster behind one handle on its top edge — and the founder rationale for why the filmstrip must not grow into the freed glass."
+        },
+        {
           "file": "docs/design/bean-handle-placement.md",
           "title": "Bean handle placement: draggable, edge-locked, per-surface",
           "desc": "Design spec for repositioning the bean edge handles to 30% from the bottom, draggable and edge-locked, remembered per surface."
