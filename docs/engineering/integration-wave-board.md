@@ -70,6 +70,47 @@ targets them; you never hand-add them. A lane row shows **base → merge target*
 in place of the wave's "into integ" column, because a lane has no single
 integration tip.
 
+**Opening a wave.** A wave is **not** auto-created the way a lane is. A lane is one of exactly two
+known ids that anything may conjure on demand; a wave is a deliberate act with
+a real branch behind it, so it is opened explicitly with `wave-create`:
+
+```
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) \
+  wave-create --id post-2217-wave
+```
+
+The rules the command enforces:
+
+- **The `integ/*` branch must already exist on origin.** Push it first
+  (`git switch -c integ/<name> origin/staging`, then `git push -u origin
+  integ/<name>`). A wave whose branch is not on origin is a wave nothing can
+  merge into. If origin cannot be reached at all, the command refuses rather
+  than assuming — "could not check" is never treated as "it is there".
+  `--skip-branch-check` is the deliberate escape hatch.
+- **`staging` and `main` are reserved ids.** They name the standing lanes;
+  `wave-create` refuses them outright.
+- **The integration branch must start with `integ/`.** That prefix is what
+  makes it a wave branch rather than a lane or a feature branch.
+- **`--id` alone is enough.** The branch defaults to `integ/<id>`, the status
+  to `In progress`, and `stagingBase` to the merge-base of `origin/staging` and
+  the integration branch.
+- **The new wave carries no `kind` key.** Absence of `kind` is what makes an
+  entry a wave rather than a lane, and it is what keeps `prune` away from the
+  wave's rows — integration-wave rows are retired by the wave-close flow
+  (myclick-ci), never by `prune`.
+- **It is idempotent, and it never repoints.** Re-running with the same id and
+  branch is a no-op; an id that already names a lane, or a wave pointing at a
+  different branch, fails loud rather than being silently overwritten.
+
+New waves are inserted **above** the standing lanes, so `waves[]` (and the
+viewer, which renders it in order) keeps waves grouped on top. `wave-create`
+opens the wave and nothing else — registering the first workline into it stays
+a separate `register --target <wave-id>` call.
+
+`waveStatus` is **free text**, deliberately: it carries whatever phrase
+describes where the wave actually is ("In progress", "On device test",
+"Promoting"), and is not constrained to an enum.
+
 ## Rows: the workline record
 
 Every row — in a wave or a lane — carries these fields. The load-bearing
@@ -150,6 +191,7 @@ they all use this `git show origin/main:` idiom.
 | `read` | Print the canonical board JSON (from origin/main). |
 | `status --worktree P --branch B` | Print `{registered, workline, target, base, mergeTarget, rowStatus, baseMismatch}`. `baseMismatch` is true only when the row's `base` is provably **not** an ancestor of the branch — the guard's trip wire. |
 | `next-label --target ID` | Next free uppercase letter for that wave/lane. |
+| `wave-create --id ID [--integration-branch B] [--status S] [--staging-base SHA] [--skip-branch-check]` | **Idempotent.** Open a new integration wave so `register --target ID` can find it. Branch defaults to `integ/<ID>`, status to `In progress`, `stagingBase` to the merge-base of `origin/staging` and the integration branch. Refuses a branch that is not on origin (and an origin it could not reach), the reserved ids `staging`/`main`, a branch without the `integ/` prefix, and any attempt to repoint an existing wave. Inserts above the standing lanes. Prints `{id, integrationBranch, created}`. |
 | `register --branch --base --merge-target --target ID [--label L] --worktree P` | **Idempotent.** Updates the existing row if the branch is already registered (never duplicates); otherwise prunes, creates the standing lane if `--target` is `staging`/`main` and missing, assigns the next label, and appends the row. Prints the label and the `<label>-<branch>` handle. |
 | `update-row (--branch\|--label) [--status] [--pr] [--build] [--merge-target] [--handover] [--stack-count] [--stack-building] [--test "ID:STATUS:notes"] [--worktree]` | Mutate present fields on the matching row. |
 | `prune` | Drop **standing-lane** rows whose branch is merged into its `mergeTarget` (or gone from origin) or whose `worktree` path no longer exists. Integration-wave rows are untouched. |

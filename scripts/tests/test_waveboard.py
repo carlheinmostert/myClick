@@ -1970,5 +1970,202 @@ class PruneLaneRowsTest(unittest.TestCase):
         self.assertEqual(len(wave["rows"]), 1)
 
 
+class CreateIntegrationWaveTest(unittest.TestCase):
+    """`create_integration_wave` is the sanctioned way to open a wave --
+    before it existed, `register --target <new-id>` died with "integration
+    waves must already exist" and the board's only wave had been
+    hand-authored, which the protocol forbids.
+
+    Tested as a pure function over a plain dict, matching every other class
+    in this file: `cmd_wave_create` is thin glue over this plus
+    `apply_write`, and nothing here touches git, the network, or the real
+    board.
+    """
+
+    @staticmethod
+    def _board_with_lanes():
+        # Mirrors the live board's shape: an integration wave carrying NO
+        # "kind" key, then the two standing lanes at the bottom.
+        return {
+            "meta": {"updatedAt": "2026-01-01"},
+            "waves": [
+                {
+                    "id": "light-table-wave-july",
+                    "integrationBranch": "integ/light-table-wave-july",
+                    "waveStatus": "On device test",
+                    "rows": [{"label": "A", "featureBranch": "feat/a"}],
+                },
+                {
+                    "id": "staging", "kind": "lane", "integrationBranch": "staging",
+                    "waveStatus": "Standing lane", "rows": [],
+                },
+                {
+                    "id": "main", "kind": "lane", "integrationBranch": "main",
+                    "waveStatus": "Standing lane", "rows": [],
+                },
+            ],
+        }
+
+    def test_a_fresh_wave_carries_the_expected_fields_and_no_kind_key(self):
+        # The absence of "kind" is the ONLY thing distinguishing an
+        # integration wave from a standing lane -- is_lane reads exactly
+        # that, and _prune_lane_rows skips every wave for which it is
+        # false. Writing "kind": "lane" here by mistake would make every
+        # feature row in the new wave silently auto-prunable the moment its
+        # head merged. Pinned explicitly rather than left implied by a
+        # whole-dict comparison, so the failure names the cause.
+        board = self._board_with_lanes()
+        wave = wb.create_integration_wave(
+            board,
+            wave_id="post-2217-wave",
+            integration_branch="integ/post-2217-wave",
+            wave_status="In progress",
+            staging_base="a6835a63",
+        )
+        self.assertNotIn("kind", wave)
+        self.assertFalse(wb.is_lane(wave))
+        self.assertEqual(
+            wave,
+            {
+                "id": "post-2217-wave",
+                "integrationBranch": "integ/post-2217-wave",
+                "waveStatus": "In progress",
+                "stagingBase": "a6835a63",
+                "rows": [],
+            },
+        )
+        # tip and deviceBuild are stamped by build-wave-board.py from live
+        # git on every regeneration; hand-writing them here would bake in a
+        # sha that is stale the moment the integ branch moves.
+        self.assertNotIn("tip", wave)
+        self.assertNotIn("deviceBuild", wave)
+
+    def test_the_new_wave_is_inserted_before_the_first_lane(self):
+        # A plain append would file the wave BELOW staging/main, and the
+        # viewer renders waves[] in order.
+        board = self._board_with_lanes()
+        wb.create_integration_wave(
+            board,
+            wave_id="post-2217-wave",
+            integration_branch="integ/post-2217-wave",
+        )
+        self.assertEqual(
+            [w["id"] for w in board["waves"]],
+            ["light-table-wave-july", "post-2217-wave", "staging", "main"],
+        )
+        self.assertIsNotNone(wb.find_wave_by_id(board, "post-2217-wave"))
+
+    def test_a_board_with_no_lanes_at_all_appends(self):
+        board = {"meta": {}, "waves": []}
+        wb.create_integration_wave(
+            board, wave_id="first-wave", integration_branch="integ/first-wave"
+        )
+        self.assertEqual([w["id"] for w in board["waves"]], ["first-wave"])
+
+    def test_the_fresh_wave_is_immediately_registrable(self):
+        # The two things cmd_register asks of a target: find_wave_by_id
+        # resolves it (so register's "no wave or lane with id" die branch is
+        # unreachable), and next_label_for_wave hands out A for the first row.
+        board = self._board_with_lanes()
+        wave = wb.create_integration_wave(
+            board,
+            wave_id="post-2217-wave",
+            integration_branch="integ/post-2217-wave",
+        )
+        self.assertIsNotNone(wb.find_wave_by_id(board, "post-2217-wave"))
+        self.assertEqual(wb.next_label_for_wave(wave), "A")
+
+    def test_calling_twice_with_identical_arguments_is_a_no_op(self):
+        # apply_write's retry loop re-applies the mutation from scratch
+        # against a freshly fetched board on every attempt, so a second
+        # identical apply must neither duplicate the wave nor raise.
+        board = self._board_with_lanes()
+        kwargs = {
+            "wave_id": "post-2217-wave",
+            "integration_branch": "integ/post-2217-wave",
+            "wave_status": "In progress",
+            "staging_base": "a6835a63",
+        }
+        first = wb.create_integration_wave(board, **kwargs)
+        snapshot = copy.deepcopy(board)
+        second = wb.create_integration_wave(board, **kwargs)
+        self.assertIs(first, second)
+        self.assertEqual(board, snapshot)
+        self.assertEqual(
+            [w["id"] for w in board["waves"]].count("post-2217-wave"), 1
+        )
+
+    def test_an_existing_id_that_is_a_lane_fails_loud(self):
+        board = self._board_with_lanes()
+        with self.assertRaises(wb.WaveboardError):
+            wb.create_integration_wave(
+                board, wave_id="staging", integration_branch="integ/staging"
+            )
+
+    def test_an_existing_wave_with_a_different_branch_fails_loud(self):
+        # Silently repointing a live wave would strand every row already
+        # registered against the old branch -- the same class of quiet
+        # overwrite _apply_register_update exists to prevent.
+        board = self._board_with_lanes()
+        with self.assertRaises(wb.WaveboardError):
+            wb.create_integration_wave(
+                board,
+                wave_id="light-table-wave-july",
+                integration_branch="integ/something-else",
+            )
+        self.assertEqual(
+            board["waves"][0]["integrationBranch"], "integ/light-table-wave-july"
+        )
+
+    def test_the_reserved_lane_ids_are_refused(self):
+        # Refused on the id alone, before any lane of that name exists:
+        # ensure_standing_lane owns "staging"/"main" outright.
+        for reserved in ("staging", "main"):
+            with self.subTest(reserved=reserved):
+                board = {"meta": {}, "waves": []}
+                with self.assertRaises(wb.WaveboardError):
+                    wb.create_integration_wave(
+                        board,
+                        wave_id=reserved,
+                        integration_branch=f"integ/{reserved}",
+                    )
+                self.assertEqual(board["waves"], [])
+
+    def test_an_integration_branch_without_the_integ_prefix_is_refused(self):
+        board = {"meta": {}, "waves": []}
+        for branch in ("staging", "feat/thing", "integration/wave"):
+            with self.subTest(branch=branch):
+                with self.assertRaises(wb.WaveboardError):
+                    wb.create_integration_wave(
+                        board, wave_id="some-wave", integration_branch=branch
+                    )
+        self.assertEqual(board["waves"], [])
+
+    def test_prune_leaves_the_new_waves_rows_alone(self):
+        # The whole point of writing no "kind" key: a row in the new wave
+        # that would plainly qualify for dropping in a LANE (merged head,
+        # worktree gone) must survive untouched, because integration-wave
+        # rows belong to the wave-close flow, not to prune. Mirrors
+        # PruneLaneRowsTest.test_integration_wave_rows_are_never_touched,
+        # but against a wave this function actually built.
+        board = self._board_with_lanes()
+        wave = wb.create_integration_wave(
+            board,
+            wave_id="post-2217-wave",
+            integration_branch="integ/post-2217-wave",
+        )
+        wave["rows"].append({
+            "label": "A", "featureBranch": "feat/a",
+            "worktree": "/definitely/not/a/real/path/never-created",
+            "branches": [{"branch": "feat/a", "role": "head",
+                          "mergeTarget": "integ/post-2217-wave", "status": "open"}],
+        })
+        snapshot = copy.deepcopy(wave)
+        with _patched_git({"feat/a": "merged"}):
+            changed = wb._prune_lane_rows(board, Path("/unused"))
+        self.assertFalse(changed)
+        self.assertEqual(wave, snapshot)
+
+
 if __name__ == "__main__":
     unittest.main()

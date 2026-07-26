@@ -81,6 +81,18 @@ If Carl types a name that does not exist, offer to **create it off `staging`**
 (`git fetch origin staging` then `git switch -c integ/<name> origin/staging`,
 push it) — only after he confirms.
 
+Under that **same confirmation** (not a second prompt), once the branch is
+pushed, open the wave on the board — otherwise step 5 registers against a wave
+id that does not exist and dies:
+
+```bash
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) wave-create --id <name>
+```
+
+`<name>` is the wave id without the `integ/` prefix; the branch defaults to
+`integ/<name>`. It is idempotent, so re-running it on an already-open wave is
+safe. It fails loud if the branch was never pushed.
+
 Never assume the base. If anything is ambiguous, ask.
 
 ## 2. Name the work

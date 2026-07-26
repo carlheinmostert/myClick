@@ -1066,6 +1066,95 @@ def ensure_standing_lane(board: dict, lane_id: str) -> dict:
     return lane
 
 
+def create_integration_wave(
+    board: dict,
+    *,
+    wave_id: str,
+    integration_branch: str,
+    wave_status: str = "In progress",
+    staging_base: str | None = None,
+) -> dict:
+    """Open a new INTEGRATION WAVE on the board. Idempotent on (id, branch).
+
+    The counterpart to `ensure_standing_lane`, and deliberately not the same
+    function: a lane is one of exactly two known ids that anything may
+    conjure on demand, whereas a wave is a deliberate act with a real
+    `integ/*` branch already pushed behind it. Before this existed the board
+    had no sanctioned way to open a wave at all — `cmd_register` died with
+    "integration waves must already exist" and the only wave on the board had
+    been hand-authored, which the protocol forbids.
+
+    Three things are load-bearing here.
+
+    **The new wave carries NO `kind` key.** Absence of `kind` is the ONLY
+    thing that makes an entry an integration wave rather than a lane;
+    `is_lane` reads exactly that, and `_prune_lane_rows` skips every wave for
+    which it is false. Writing `"kind": "lane"` on a wave by mistake would
+    silently make every feature row in it auto-prunable the moment its head
+    merged — the wave-close flow, not prune, owns integration-wave rows.
+
+    **Insertion goes BEFORE the first lane**, not at the end. `staging` and
+    `main` are standing entries that live at the bottom of the board; a plain
+    append would file each new wave underneath them and the viewer renders
+    `waves[]` in order.
+
+    **A conflicting id fails loud.** Re-running with identical arguments is a
+    no-op (so `apply_write`'s retry loop can re-apply this from a fresh fetch
+    on every attempt), but an id that already names a LANE, or names a wave
+    pointing at a DIFFERENT `integrationBranch`, is not silently repointed —
+    that is the same class of quiet overwrite `_apply_register_update` exists
+    to prevent.
+
+    `tip` and `deviceBuild` are deliberately not written: `build-wave-board.py`
+    stamps them from live git on every regeneration.
+    """
+    if wave_id in ("staging", "main"):
+        die(
+            f"'{wave_id}' is a reserved standing-lane id, not an integration "
+            f"wave. Lanes are created on demand by register; pick a wave id "
+            f"that is not 'staging' or 'main'."
+        )
+    if not integration_branch.startswith("integ/"):
+        die(
+            f"integration branch must start with 'integ/', got "
+            f"'{integration_branch}'. An integration wave is defined by its "
+            f"integ/* branch; a wave pointing anywhere else is a lane."
+        )
+
+    existing = find_wave_by_id(board, wave_id)
+    if existing is not None:
+        if is_lane(existing):
+            die(
+                f"'{wave_id}' already exists on the board as a standing LANE "
+                f"(integrationBranch '{existing.get('integrationBranch')}'). "
+                f"Refusing to convert a lane into an integration wave."
+            )
+        if existing.get("integrationBranch") != integration_branch:
+            die(
+                f"wave '{wave_id}' already exists and points at "
+                f"'{existing.get('integrationBranch')}', not "
+                f"'{integration_branch}'. Refusing to silently repoint a live "
+                f"wave — its rows were registered against the existing branch."
+            )
+        return existing
+
+    wave = {
+        "id": wave_id,
+        "integrationBranch": integration_branch,
+        "waveStatus": wave_status,
+        "stagingBase": staging_base,
+        "rows": [],
+    }
+    waves = board.setdefault("waves", [])
+    insert_at = len(waves)
+    for index, entry in enumerate(waves):
+        if is_lane(entry):
+            insert_at = index
+            break
+    waves.insert(insert_at, wave)
+    return wave
+
+
 def touch_meta(board: dict) -> None:
     board.setdefault("meta", {})["updatedAt"] = datetime.now().strftime("%Y-%m-%d")
 
@@ -2084,7 +2173,9 @@ def cmd_register(args) -> int:
             else:
                 die(
                     f"no wave or lane with id '{target}'. Integration waves must "
-                    f"already exist; only 'staging'/'main' lanes are auto-created."
+                    f"already exist; only 'staging'/'main' lanes are auto-created. "
+                    f"To open the wave first (its integ/* branch must already be "
+                    f"pushed): waveboard.py wave-create --id {target}"
                 )
 
         base = args.base or wave.get("integrationBranch")
@@ -2122,6 +2213,98 @@ def cmd_register(args) -> int:
         label = row.get("label") if row else "?"
     handle = f"{label}-{branch}"
     print(json.dumps({"label": label, "handle": handle}, ensure_ascii=False))
+    return 0
+
+
+def cmd_wave_create(args) -> int:
+    """Open an integration wave so `register --target <id>` can find it.
+
+    The branch check is a real precondition, not a courtesy: a wave whose
+    `integ/*` branch is not on origin is a wave nothing can merge into, and
+    every row registered against it would carry a base that does not resolve.
+    `branch_confirmed_absent_on_remote` is tri-state on purpose — see its
+    docstring — so an UNREACHABLE origin is refused just as loudly as a
+    genuinely missing branch. Treating "could not check" as "present" would
+    be exactly the fail-open conflation that function exists to prevent.
+    """
+    root = repo_root()
+    wave_id = args.id
+    integration_branch = args.integration_branch or f"integ/{wave_id}"
+
+    if not args.skip_branch_check:
+        absent = branch_confirmed_absent_on_remote(integration_branch, root=root)
+        if absent is True:
+            die(
+                f"branch '{integration_branch}' is not on origin. Create and "
+                f"push it before opening the wave:\n"
+                f"  git fetch origin staging\n"
+                f"  git switch -c {integration_branch} origin/staging\n"
+                f"  git push -u origin {integration_branch}\n"
+                f"(or pass --skip-branch-check to open the wave anyway)."
+            )
+        if absent is None:
+            die(
+                f"could not reach origin to confirm '{integration_branch}' "
+                f"exists (network, DNS, or auth). Not treating an unreachable "
+                f"remote as proof the branch is there — retry when origin is "
+                f"reachable, or pass --skip-branch-check."
+            )
+
+    staging_base = args.staging_base
+    if staging_base is None:
+        # Best-effort refresh so the merge-base is against the real tips.
+        git_ok(["fetch", "origin", "staging", integration_branch], cwd=root)
+        merge_base = subprocess.run(
+            ["git", "merge-base", "origin/staging", f"origin/{integration_branch}"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if merge_base.returncode != 0:
+            die(
+                f"could not compute the staging base for "
+                f"'{integration_branch}' (git merge-base origin/staging "
+                f"origin/{integration_branch} failed): "
+                f"{merge_base.stderr.strip() or merge_base.stdout.strip()}. "
+                f"Pass --staging-base <sha> explicitly."
+            )
+        staging_base = git(
+            ["rev-parse", "--short=8", merge_base.stdout.strip()], cwd=root
+        ).strip()
+
+    def mutate(board: dict) -> dict:
+        # Recomputed on every apply_write attempt, not carried across them:
+        # the retry loop re-applies this from a freshly fetched board, so a
+        # concurrent push that opened the same wave must flip this to False.
+        mutate.created = find_wave_by_id(board, wave_id) is None  # type: ignore[attr-defined]
+        create_integration_wave(
+            board,
+            wave_id=wave_id,
+            integration_branch=integration_branch,
+            wave_status=args.status,
+            staging_base=staging_base,
+        )
+        touch_meta(board)
+        return board
+
+    mutate.created = False  # type: ignore[attr-defined]
+    apply_write(
+        root,
+        mutate,
+        f"docs(wave-board): open wave {wave_id}",
+        dry_run=args.dry_run,
+    )
+    print(
+        json.dumps(
+            {
+                "id": wave_id,
+                "integrationBranch": integration_branch,
+                "created": bool(getattr(mutate, "created", False)),
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
@@ -2662,6 +2845,33 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("next-label", help="next free workline letter for a wave/lane")
     sp.add_argument("--target", required=True)
     sp.set_defaults(func=cmd_next_label)
+
+    sp = sub.add_parser(
+        "wave-create", help="open an integration wave (its integ/* branch must be pushed)"
+    )
+    sp.add_argument("--id", required=True, help="wave id, e.g. post-2217-wave")
+    sp.add_argument(
+        "--integration-branch",
+        dest="integration_branch",
+        default=None,
+        help="the integ/* branch (default: integ/<id>)",
+    )
+    sp.add_argument(
+        "--status", default="In progress", help="waveStatus free text (default: In progress)"
+    )
+    sp.add_argument(
+        "--staging-base",
+        dest="staging_base",
+        default=None,
+        help="default: merge-base(origin/staging, origin/<integration branch>) short sha",
+    )
+    sp.add_argument(
+        "--skip-branch-check",
+        dest="skip_branch_check",
+        action="store_true",
+        help="open the wave without proving its branch is on origin",
+    )
+    sp.set_defaults(func=cmd_wave_create)
 
     sp = sub.add_parser("register", help="idempotently register a branch as a workline")
     sp.add_argument("--branch", required=True)
