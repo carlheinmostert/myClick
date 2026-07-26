@@ -2397,7 +2397,8 @@
             {
               "id": "AN-T14",
               "text": "Open a Live Photo in the LOUPE, scrub to a different frame and tap Make Key Photo — on release the plate RESTS on the chosen frame (not the shutter frame), and backing out to the filmstrip that plate shows the chosen frame too. [AN33]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2217"
             }
           ],
           "stack": {
@@ -2763,7 +2764,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "505f82d8",
+      "tip": "9cb3ffc1",
       "deviceBuild": null
     }
   ],
