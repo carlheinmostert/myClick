@@ -2854,6 +2854,11 @@
               "id": "A-T14",
               "text": "Mic ON, record a clip and publish it to a Click. PASS: it uploads and plays back with sound, not truncated. [A12]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T15",
+              "text": "Switch the mic ON then OFF in Video mode. PASS: the glyph goes muted and NO modal appears. [A10]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3016,7 +3021,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5258027c",
+      "tip": "43e086a2",
       "deviceBuild": null
     }
   ],
