@@ -81,6 +81,10 @@ struct MultiLevelSelectBar<Value: Equatable, Chip: View>: View {
                 .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
                 .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
                 .fixedSize()
+                // C24 — the toast floats BELOW the rows, outside the pill's container and its clip, so it is
+                // drawn straight onto the picture and owns the taps that land on it (it is inert, which must
+                // mean inert everywhere, not "inert in SwiftUI and an editing tap in the loupe").
+                .claimsChromeTouches("toolbar.cascade.toast")
                 .alignmentGuide(.bottom) { d in d[.top] - 8 }  // sit 8pt BELOW the panel's bottom edge
                 .transition(.opacity)
                 .allowsHitTesting(false)
@@ -99,6 +103,11 @@ struct MultiLevelSelectBar<Value: Equatable, Chip: View>: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        // C24 — a cascade row draws no plate of its own (it inherits the pill container's fill + clip), so inside
+        // the pill it already sits under the container's claim. It claims per row anyway so the rule travels with
+        // the component: a host that mounts these rows anywhere else must not have to remember that the Light
+        // Table loupe runs a window-level tap observer no SwiftUI shape can outrank.
+        .claimsChromeTouches("toolbar.cascade.row.\(row.level)")
         .accessibilityIdentifier("multiLevelSelect.row.\(row.level)")
     }
 

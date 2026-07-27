@@ -148,6 +148,15 @@ private struct FloatingToolsGlassChromeBridge<S: InsettableShape>: ViewModifier 
 
 /// App-level glass modifier used by the expanded toolbar, collapsed Tools capsule, collapse chevron, and ring
 /// beans. Fill is clipped first; exactly one outer shadow is then applied to the clipped result.
+///
+/// C24 — IT ALSO CLAIMS THE SURFACE'S TOUCHES (`claimsChromeTouches`), and that is deliberately not optional.
+/// The Light Table loupe's tap observer is a WINDOW-level recogniser that never hit-tests, so a floating-tools
+/// surface drawn over the picture gets its own tap AND lets the same tap reach the photo underneath unless it
+/// registers a claim (see `ChromeTouchClaim`). Registering used to be a separate thing to remember, and four
+/// leaks shipped in one day because of it. Folding it in here makes it structural: this modifier is how a
+/// surface GETS the floating-tools material, so you cannot paint the material without owning the taps that land
+/// on it. Applied outside the clip, so the claim is the surface's full laid-out box — the shape's corner
+/// cut-outs are a couple of points of glass, not picture worth passing a tap through.
 private struct FloatingToolsGlassModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let surface: FloatingToolsGlassSurface
@@ -196,6 +205,7 @@ private struct FloatingToolsGlassModifier<S: InsettableShape>: ViewModifier {
                 radius: appearance.shadowRadius,
                 y: appearance.shadowY
             )
+            .claimsChromeTouches("floatingToolsGlass.\(surface.rawValue)")
     }
 }
 

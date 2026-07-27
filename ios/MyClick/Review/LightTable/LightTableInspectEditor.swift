@@ -1608,6 +1608,9 @@ struct LightTableInspectEditor: View {
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(.black.opacity(0.62), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+        // C24 — a real `Slider` on a drawn capsule, floating over the picture. Dragging it is safe (the loupe's
+        // observer only recognises a stationary tap), but a TAP on it also reached the photo. Claimed.
+        .claimsChromeTouches("loupe.brushSize")
     }
 
     /// THE REMOVE-PERSON OVERLAY (design spec section 4.2, brush-to-trace). Laid out in TRUE-glass (`screen`)
@@ -1650,6 +1653,9 @@ struct LightTableInspectEditor: View {
                     .padding(.horizontal, 16).padding(.vertical, 9)
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                    // C24 — inert to SwiftUI, and now inert to the loupe's window observer too. Claimed before
+                    // `.position` so the rect is the capsule, not the screen-wide positioning frame.
+                    .claimsChromeTouches("loupe.remove.hint")
                     .position(x: screen.width / 2, y: topY)
                     .transition(.opacity)
                     .allowsHitTesting(false)
@@ -1690,6 +1696,10 @@ struct LightTableInspectEditor: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // C24 — the escape hatch beside the arm-confirm ring. Its label is drawn on the picture, so
+                    // cancelling a removal must not also place a mask under the word "Cancel". (The ring itself
+                    // claims inside `ActionTile`.)
+                    .claimsChromeTouches("loupe.remove.cancel")
                     .accessibilityIdentifier("remove.cancel")
                 }
                 .position(x: ringCentre.midX, y: ringCentre.midY)
@@ -1714,6 +1724,9 @@ struct LightTableInspectEditor: View {
                 .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(.white.opacity(0.16), lineWidth: 1))
+                // C24 — a drawn slab dead centre of the picture while the erase runs. A tap on it must do
+                // nothing at all, not place a mask behind the word "Removing…".
+                .claimsChromeTouches("loupe.remove.spinner")
                 .position(x: screen.width / 2, y: screen.height / 2)
                 .transition(.opacity)
                 .accessibilityIdentifier("remove.spinner")
@@ -1731,6 +1744,10 @@ struct LightTableInspectEditor: View {
                     .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(.white.opacity(0.2), lineWidth: 1))
+                    // C24 — tapping the refusal banner DISMISSES it, and that is all it may do. Claimed on the
+                    // slab (before the outer padding + `.position`), so the 28pt gutters either side of it stay
+                    // the picture's.
+                    .claimsChromeTouches("loupe.remove.refusal")
                     .padding(.horizontal, 28)
                     .position(x: screen.width / 2, y: topY)
                     .transition(.opacity)
@@ -2121,6 +2138,13 @@ struct LightTableInspectEditor: View {
     /// `local` is in the catcher overlay's own space, which fills the true-glass container, so it is loupe-space
     /// points — exactly what the SwiftUI side used. Handle K31 CONTROL taps first (delete / move-resize handles),
     /// then route the tap through `handlePhotoTap` (place / select / identity). Fully logged.
+    ///
+    /// C24 — WHAT NO LONGER REACHES HERE. Every DRAWN chrome surface that plants a `ChromeTouchClaim` (the whole
+    /// floating toolbar and its cascade / card / scrim / hints, and the loupe's own play-scrub transport rows,
+    /// removal chrome and key-photo prompt) is refused at `LoupeTapCatcher`'s admission gate, so this function is
+    /// never called for those taps at all. The bespoke swallow branches below are the surfaces that predate the
+    /// claim and keep their own rects for a stated reason (the key-photo prompt needs an OUTSIDE-tap verdict the
+    /// claim cannot express; the control band is drawn twice at once — see `LightTableBandHitGate`).
     private func handleCatcherTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
         LoupeTapDiag.log("single-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel))")
         // THE LIVE KEY-PHOTO PROMPT'S OUTSIDE-TAP DISMISSAL, decided FIRST and by the same authority every other
@@ -3953,7 +3977,11 @@ private struct MarkerShape: View {
 }
 
 /// In-loupe seek bar for the embedded obscured movie. Exclusive touch keeps it out of the photo-pan lane.
-private struct EmbeddedVideoPlaybackControls: View {
+///
+/// INTERNAL, not private, so `ChromeTouchClaimTests` can mount the real row and prove its capsule claims its own
+/// taps (C24 known leak #2). Its Live sibling `LivePhotoKeyPhotoScrub` is already internal for the same class of
+/// reason — a row that overlays the picture has to be testable as a mounted view, not only as arithmetic.
+struct EmbeddedVideoPlaybackControls: View {
     @ObservedObject var controller: EmbeddedRenderMovieController
     @State private var scrubSeconds: Double = 0
     @State private var isScrubbing = false
@@ -3982,6 +4010,17 @@ private struct EmbeddedVideoPlaybackControls: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.black.opacity(0.5), in: Capsule())
+        // C24, KNOWN LEAK #2 — THE TRANSPORT ROW NOW OVERLAYS THE PICTURE. It used to sit in a reserved strip
+        // strictly BELOW the photo, where a tap could not reach the picture at all; since the screen-bottom stack
+        // it is an overlay on the region floor, measured at 65pt of overlap on a 9:16 seed. It had no swallow of
+        // any kind, so with manual-obscure armed a tap on the scrubber or play/pause ALSO dropped a blur mask —
+        // and could equally deselect, select a marker, or open the identity menu. The claim rides the CAPSULE, so
+        // the 22pt of transparent padding the seat adds either side still belongs to the photo (the corollary).
+        //
+        // NOT covered by the media-type blur gate. That gate refuses manual masks on Live Photos and video, which
+        // narrows this to stills whose picture reaches the floor — it never closed it, and the non-mask outcomes
+        // were never in its scope. Tap ownership is the fix; the gate is a different rule.
+        .claimsChromeTouches("loupe.transport.video")
         .accessibilityIdentifier("loupe.video.scrub")
         .onChange(of: controller.currentSeconds) { _, seconds in
             if !isScrubbing { scrubSeconds = seconds }

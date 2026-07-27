@@ -68,6 +68,10 @@ struct ToolCard: View {
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
+                // C24 — the card's scrim is DRAWN over the whole picture, so a tap on it dismisses the card and
+                // NOTHING else. Without the claim the loupe's window-level tap observer took the same touch and
+                // placed a manual mask / opened an identity menu on the photo behind the wash.
+                .claimsChromeTouches("toolcard.scrim")
                 .transition(.opacity)
 
             card
@@ -141,6 +145,11 @@ struct ToolCard: View {
                 )
         )
         .ignoresSafeArea(edges: .bottom)
+        // C24 — the card slab itself. Applied after the material AND after `ignoresSafeArea` so the claim covers
+        // exactly the plate that paints, including the bottom safe-area strip it extends into. Everything inside
+        // it (tiles, divider, grab handle) is covered by this one claim; the tiles keep their own as well, which
+        // is harmless overlap and keeps `ActionTile` correct wherever else it is mounted.
+        .claimsChromeTouches("toolcard.card")
         // AH17 — the transient hint floats ABOVE the card top, so it explains what a toggle does at the moment
         // you flip it without ever reflowing the tiles. Auto-dismisses after a couple of seconds.
         .overlay(alignment: .top) {
@@ -154,6 +163,9 @@ struct ToolCard: View {
                     .padding(.horizontal, 14).padding(.vertical, 7)
                     .background(.black.opacity(0.92), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                    // C24 — the flip-time hint floats OUTSIDE the card slab (offset above its top edge), so the
+                    // card's own claim does not reach it and it needs its own.
+                    .claimsChromeTouches("toolcard.hint")
                     .offset(y: -44)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .id(t.id)

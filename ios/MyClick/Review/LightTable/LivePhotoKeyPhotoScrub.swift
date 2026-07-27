@@ -84,6 +84,12 @@ struct LivePhotoKeyPhotoScrub: View {
         .padding(.horizontal, 12)
         .padding(.vertical, LoupeTransportRow.verticalPadding)
         .background(.black.opacity(0.5), in: Capsule())
+        // C24, KNOWN LEAK #2 — the Live half of the transport row. Same story as the video capsule
+        // (`EmbeddedVideoPlaybackControls`): since the screen-bottom stack this capsule OVERLAYS the picture
+        // instead of sitting in a reserved strip below it, and it carried no swallow — so a tap on the scrub bar
+        // or its play button also reached the photo through the loupe's window-level tap observer. Claimed on the
+        // capsule itself so the seat's 22pt of transparent side padding still belongs to the picture.
+        .claimsChromeTouches("loupe.transport.live")
         .accessibilityIdentifier("loupe.live-key-photo-scrub")
         .onAppear {
             scrub = currentTimeSeconds ?? controller.currentSeconds
@@ -152,6 +158,11 @@ struct LoupeKeyPhotoPromptView: View {
         // banner), so this reads as one family rather than a new surface.
         .background(.black.opacity(0.72), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+        // C24 — the prompt joins the general mechanism. Its bespoke gate still runs FIRST and still owns the
+        // OUTSIDE tap (`LoupeKeyPhotoPrompt.route` -> `.dismiss`, which the claim cannot express); what the claim
+        // adds is the inside case stated once, in the same terms as every other drawn surface, so the prompt is
+        // covered by the composition census rather than only by its own hand-written rect.
+        .claimsChromeTouches("loupe.keyPhotoPrompt")
         .frame(width: LoupeKeyPhotoPrompt.size.width, height: LoupeKeyPhotoPrompt.size.height)
         .accessibilityIdentifier("loupe.live-key-photo-prompt")
     }

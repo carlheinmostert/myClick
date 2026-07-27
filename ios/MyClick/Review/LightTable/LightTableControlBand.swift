@@ -284,6 +284,18 @@ extension View {
 }
 
 /// THE SWALLOW DECISION, pure — which loupe taps belong to the band's chrome rather than to the photo.
+///
+/// WHY THE BAND STILL HAS ITS OWN GATE AFTER C24. C24 introduced ONE general mechanism for exactly this problem
+/// (`ChromeTouchClaim`: a drawn surface plants a live claim, and `LoupeTapCatcher` refuses any touch inside one),
+/// and every floating-toolbar surface plus the loupe's own transport rows now use it. The band does NOT, for one
+/// specific reason: it is the only chrome with TWO SIMULTANEOUS COPIES on screen. The filmstrip draws a band on
+/// the centred plate and the loupe draws its own; the claim registry is window-scoped, not surface-scoped, so the
+/// STRIP's copy would register claims at the strip's screen position and swallow loupe taps there. Surface-scoping
+/// the claim would mean passing a flag down into the shared band — i.e. going back to the thing someone has to
+/// remember, which is what C24 removed. Reported rects, plumbed by the loupe alone, stay the honest answer here.
+///
+/// The two mechanisms are the same rule stated twice, and the band's version is the device-proven one; if the band
+/// ever stops being drawn on both surfaces at once, it should move to `claimsChromeTouches` and this can go.
 enum LightTableBandHitGate {
     /// The coordinate space the band's targets report into. The loupe names its band SEAT with this, and the
     /// seat is a screen-sized box positioned exactly where `LoupeTapCatcher`'s tracked view sits, so a reported

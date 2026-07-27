@@ -72,18 +72,36 @@ import SwiftUI
 /// bounds (glass fill, L1/L2 padding, grip arcs) — not only individual chip `Button`s. Without this,
 /// SwiftUI hit-tests only the explicit chip discs; transparent glass/padding passes taps through to
 /// Light Table face markers underneath ("Who is this?" on a toolbar tap).
+///
+/// C24 — SWALLOWING IS NOW TWO THINGS, because there are two graphs to swallow in. SwiftUI's hit-test graph is
+/// handled by the `contentShape` + near-invisible fill below. The Light Table loupe's tap observer is NOT in that
+/// graph: it is a WINDOW-level recogniser that never hit-tests (`LoupeTapCatcher`), so it saw every toolbar tap
+/// as a photo tap no matter what shape the chrome declared. The second half is a `ChromeTouchClaim`, planted by
+/// the same modifier — which is what makes it structural rather than remembered.
 enum FloatingToolbarHitChrome {
     /// Regression anchor — every mounted chrome cluster applies `View.floatingToolbarSwallowsTouches()`.
+    ///
+    /// HONEST LIMIT: this constant proves nothing on its own, and its test asserting `true` is why the anchor did
+    /// not hold. The real gate is `ChromeTouchClaimTests`, which mounts each surface in a `UIHostingController`
+    /// and asserts a live claim covers what it paints.
     static let appliesFullBoundsContentShape = true
+
+    /// The claim label every cluster registers under, so a swallowed tap is identifiable in `loupe-tap-diag.txt`.
+    static let claimLabel = "toolbar.chrome.cluster"
 }
 
-private extension View {
+extension View {
     /// Swallow touches across the full laid-out chrome bounds — see `FloatingToolbarHitChrome`.
     /// Nearly-invisible fill + `contentShape` so glass/padding between chips is a real hit target
-    /// (bare `contentShape` alone can still miss under translucent materials on device).
+    /// (bare `contentShape` alone can still miss under translucent materials on device), PLUS a window-level
+    /// `ChromeTouchClaim` so the loupe's window observer refuses the same touch.
+    ///
+    /// Internal (was private) because the claim makes this the one statement of "this is floating-toolbar
+    /// chrome", and surfaces outside this file need to make it.
     func floatingToolbarSwallowsTouches() -> some View {
         contentShape(Rectangle())
             .background(Color.white.opacity(0.001))
+            .claimsChromeTouches(FloatingToolbarHitChrome.claimLabel)
     }
 }
 
@@ -549,6 +567,11 @@ struct FloatingToolPill: View {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { collapseChromeBranch() }
+                    // C24 — the scrim is DRAWN (a 28% wash over the whole picture), so every tap on it is the
+                    // toolbar's: it retracts the branch and must not ALSO place a manual mask / select a marker /
+                    // open the identity menu underneath. The claim is applied AFTER `ignoresSafeArea` so it
+                    // covers the expanded box the wash actually paints, edge to edge.
+                    .claimsChromeTouches("toolbar.chrome.scrim")
                     .accessibilityIdentifier("toolbar.chrome.scrim")
                     .accessibilityLabel("Dismiss tools")
             }
@@ -608,6 +631,12 @@ struct FloatingToolPill: View {
                     .padding(.horizontal, 14).padding(.vertical, 7)
                     .background(.black.opacity(0.92), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                    // C24 — a 92%-black capsule floating over the picture. It is INERT to SwiftUI
+                    // (`allowsHitTesting(false)`, below) because a tap on it should do nothing, but "nothing"
+                    // has to mean nothing: without the claim the loupe's window observer took the same tap and
+                    // placed a mask on the photo behind the hint. Claimed on the capsule, before `.position`, so
+                    // the rect is the drawn plate and not the positioning frame around it.
+                    .claimsChromeTouches("toolbar.chrome.hint")
                     .position(x: restingCentre.x, y: restingCentre.y - barSize.height / 2 - 28)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .id(hint.id)
@@ -722,6 +751,10 @@ struct FloatingToolPill: View {
                 .highPriorityGesture(toolsCapsuleGesture)
         }
         .fixedSize()
+        // C24 — the collapsed affordance was the ONE chrome cluster with no cluster-level swallow: the capsule
+        // itself is covered by its glass, but the grip band beside it (a stroked silhouette plus a 12pt hit slop,
+        // ~14pt of drawn chrome) was not, so a tap on the collapsed pill's handle also reached the photo.
+        .floatingToolbarSwallowsTouches()
     }
 
     /// The collapsed pill's silhouette — a bare capsule, so the trace is the cap-hug and nothing else.
@@ -1447,6 +1480,9 @@ struct FloatingToolPill: View {
                     .padding(.horizontal, 14).padding(.vertical, 7)
                     .background(.black.opacity(0.92), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                    // C24 — same rule as the chrome path's copy above: drawn chrome owns its taps even when it
+                    // is inert to SwiftUI, or the loupe's window observer edits the photo underneath it.
+                    .claimsChromeTouches("toolbar.bar.hint")
                     .position(x: restingCentre.x, y: restingCentre.y - barHeight / 2 - 28)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .id(hint.id)

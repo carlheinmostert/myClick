@@ -23,10 +23,17 @@ import UIKit
 /// which drives pan/pinch/drag exactly as before (pinch restored). To still SEE taps, we add ONE
 /// `UITapGestureRecognizer` to the view's WINDOW when it mounts. A window-level recognizer observes all touches
 /// in the window regardless of which view is hit; its delegate (a) recognizes SIMULTANEOUSLY with every other
-/// recognizer (so it never fights SwiftUI's gestures) and (b) only BEGINS when the touch is inside our tracked
-/// view's bounds (so a tap elsewhere — the pill, the strip — is ignored). Because it never sets
-/// `cancelsTouchesInView` and recognizes simultaneously, it is a pure passive observer: SwiftUI's drag/magnify
-/// still recognize on the same touches, and a stationary tap fires our handler while a pan/pinch fires theirs.
+/// recognizer (so it never fights SwiftUI's gestures) and (b) only BEGINS when `LoupeTapAdmission` says the touch
+/// is the loupe's. Because it never sets `cancelsTouchesInView` and recognizes simultaneously, it is a pure
+/// passive observer: SwiftUI's drag/magnify still recognize on the same touches, and a stationary tap fires our
+/// handler while a pan/pinch fires theirs.
+///
+/// THE PRICE OF NEVER HIT-TESTING, and how C24 pays it. Because this recogniser observes the WINDOW, no SwiftUI
+/// `contentShape`, `allowsHitTesting`, zIndex or overlay order can outrank it — a button drawn ON TOP of the
+/// loupe gets its tap and the loupe gets the SAME tap. That is how tapping "Apply focus" also fired the face
+/// marker underneath it. Chrome therefore has to say "this pixel is mine", and it does so by PLANTING A CLAIM as
+/// part of painting itself (`ChromeTouchClaim`); `gestureRecognizerShouldBegin` reads the live claims and refuses.
+/// Nothing downstream of the gate participates.
 ///
 /// SINGLE vs DOUBLE. Both recognizers live on the window; the single `require(toFail:)`s the double so a
 /// double-tap never leaks a single. This require-to-fail is safe HERE (unlike the fourth fix) because neither
@@ -164,16 +171,33 @@ struct LoupeTapCatcher: UIViewRepresentable {
 
         // MARK: UIGestureRecognizerDelegate
 
-        /// Only begin when the touch lands inside our tracked view's bounds — a tap on the pill / strip / chrome
-        /// elsewhere in the window is ignored. This is what scopes the window-level observer to the loupe photo.
-        /// X29 — also refuse while any sheet/alert is presented over the window (Import Photos, Hub, etc.):
-        /// a window-level recognizer is not silenced by SwiftUI `.allowsHitTesting` on the strip.
+        /// THE LOUPE'S SINGLE ADMISSION GATE. Every recogniser on this coordinator — single tap, double tap and
+        /// the Live long-press — passes through here, so a refusal is total: no handler downstream needs to know
+        /// the surface exists.
+        ///
+        /// Three reasons to refuse, decided by the pure `LoupeTapAdmission`:
+        ///   - X29 a sheet / dialog / alert is presented over the window (Import Photos, Hub, "Who is this?"): a
+        ///     window-level recogniser is not silenced by SwiftUI `.allowsHitTesting` on the strip.
+        ///   - C24 the touch landed on a DRAWN chrome surface that claimed it (`ChromeTouchClaimRegistry`). This
+        ///     is the structural half of "if it is drawn, the tap belongs to it": the toolbar, its cascade, its
+        ///     scrim, the loupe's own transport row and prompts all plant a claim as part of painting themselves,
+        ///     and this gate reads them live. Without it a SwiftUI button ON TOP of the loupe still let the same
+        ///     touch through to the photo, because this recogniser observes the window and never hit-tests —
+        ///     device-proven ("Apply focus" fired the face marker underneath it).
+        ///   - The touch landed outside the tracked view (off-glass). Checked LAST: the tracked view fills the
+        ///     whole glass, so it is the weakest of the three tests, not the strongest.
         func gestureRecognizerShouldBegin(_ gr: UIGestureRecognizer) -> Bool {
             guard let v = trackedView, let window = v.window else { return false }
-            if LightTableOverlayHitGate.windowHasPresentedModal(window) { return false }
             if gr === longPress, !livePressEnabled { return false }
-            let p = gr.location(in: v)
-            return v.bounds.contains(p)
+            let verdict = LoupeTapAdmission.verdict(
+                point: gr.location(in: v),
+                bounds: v.bounds,
+                modalPresented: LightTableOverlayHitGate.windowHasPresentedModal(window),
+                chromeClaim: ChromeTouchClaimRegistry.claim(at: gr.location(in: nil), in: window))
+            if case .refuseChrome(let label) = verdict {
+                LoupeTapDiag.log("chrome-claim refuse label=\(label) loc=\(LoupeTapDiag.p(gr.location(in: v)))")
+            }
+            return verdict == .observe
         }
 
         /// Recognize SIMULTANEOUSLY with every other recognizer (crucially SwiftUI's pan/pinch/drag), so the

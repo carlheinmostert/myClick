@@ -275,6 +275,12 @@ struct PillArmedCueCapsule: View {
             .padding(.horizontal, 14).padding(.vertical, 7)
             .background(.black.opacity(0.9), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+            // C24 — INERT IS NOT THE SAME AS ABSENT. `allowsHitTesting(false)` keeps the confirming tap with the
+            // armed tile (a capsule that swallowed it in SwiftUI would strand the user mid-gate), but the Light
+            // Table loupe's tap observer is a WINDOW-level recogniser that ignores `allowsHitTesting` entirely —
+            // so without a claim, a tap on this 90%-black capsule ALSO placed a mask on the photo behind it.
+            // The claim refuses that tap at the loupe's gate without giving it to this view.
+            .claimsChromeTouches("toolbar.chrome.armedCue")
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

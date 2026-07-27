@@ -51,6 +51,12 @@ struct ActionTile: View {
         }
         .frame(width: 78)
         .opacity(enabled ? 1 : 0.5)
+        // C24 — the tile claims its own touches, because it is mounted in TWO places and only one of them sits
+        // inside a claimed slab: the tool card (covered by `toolcard.card` anyway) and the loupe's remove-person
+        // ARM-CONFIRM RING, which floats free over the picture. There, arming or confirming a person-removal also
+        // sent the same tap to the photo — the loupe's tap observer is a window-level recogniser that no SwiftUI
+        // shape outranks. Claiming on the tile keeps it correct wherever it is mounted next.
+        .claimsChromeTouches("actionTile.\(tool.id)")
         .accessibilityIdentifier("toolcard.action.\(tool.id)")
         .accessibilityLabel(accessibilityLabel)
         // The armed HINT floats ABOVE the tile so it never reflows the card. It names the action + the stakes
@@ -65,6 +71,9 @@ struct ActionTile: View {
                     .frame(width: 150)
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .background(.black.opacity(0.85), in: Capsule())
+                    // C24 — the armed hint is offset ABOVE the tile, outside the tile's own claim, so it claims
+                    // separately. Same rule as every other floating capsule: drawn means owned.
+                    .claimsChromeTouches("actionTile.cue.\(tool.id)")
                     .offset(y: -54)
                     .transition(.opacity)
             }
