@@ -580,12 +580,53 @@ final class LightTableSession: ObservableObject {
     /// no caption). Cleared when the frame flips to `.undecided`.
     @Published private(set) var renderFrameCounts: [UUID: (current: Int, total: Int)] = [:]
 
+    /// A13 — the RENDER FAILED, keyed by frame id, holding the worker's raw reason.
+    ///
+    /// A frame in here is still `.rendering` in the pocket, and that is correct rather than a shortcut: its
+    /// UNOBSCURED original is intact and sealed, nothing was written to Photos, and a retry is a re-run of the
+    /// same work. What failed is the attempt, not the capture. This map is the difference between that and the
+    /// symptom Carl hand-tested — a tile stuck on `.rendering` forever, its bar frozen at whatever fraction the
+    /// worker reached, with no message and nothing to press.
+    ///
+    /// The stored string is the WORKER's description (`VideoRenderError`), not user copy: the tile writes the
+    /// founder-voice sentence and carries this reason in its accessibility label and the log, so a device tester
+    /// can say which failure they saw without the tile shouting AVFoundation at a parent.
+    @Published private(set) var renderFailures: [UUID: String] = [:]
+
+    /// A13 — late-bound re-render request, wired by `ViewfinderModel` to `VideoRenderWorker.enqueue`. The session
+    /// has no worker of its own (it is constructed before one exists and is used headless in tests), so Retry
+    /// asks through this rather than reaching for a dependency it cannot have. Nil in tests: `retryRender` then
+    /// clears the failure and does nothing else, which is the honest headless behaviour.
+    var requestReRender: ((UUID) -> Void)?
+
+    /// Record that the background render FAILED for a still-rendering frame (A13). Clears the progress bar and
+    /// its frame caption — a frozen bar next to an error reads as "still working", which is the lie the tile was
+    /// telling. Ignores frames that are gone or already flipped, so a late worker callback cannot resurrect one.
+    func markRenderFailed(id: UUID, reason: String) {
+        guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
+        renderProgress[id] = nil
+        renderFrameCounts[id] = nil
+        renderFailures[id] = reason
+    }
+
+    /// Retry a failed render (A13). Carl's decision: the USER presses this — never an automatic re-run, which
+    /// would loop silently against whatever made it fail the first time. Clears the failure so the tile returns
+    /// to an honest empty bar, then asks the worker for another attempt.
+    func retryRender(id: UUID) {
+        guard renderFailures[id] != nil else { return }
+        renderFailures[id] = nil
+        requestReRender?(id)
+    }
+
     /// Record a real render-progress tick for a still-rendering frame (X46). Ignores ticks for frames that are
     /// no longer rendering (flipped or shredded) so a late worker callback can't resurrect a stale bar. The
     /// frame counts are stored only when the worker could estimate a total (`totalFrames > 0`); otherwise the
     /// tile keeps the bar with no frame caption.
     func updateRenderProgress(id: UUID, fraction: Double, currentFrame: Int = 0, totalFrames: Int = 0) {
         guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
+        // A real tick means a retry is under way — drop any previous failure so the tile stops offering Retry
+        // while work is actually happening.
+        if renderFailures[id] != nil { renderFailures[id] = nil }
         renderProgress[id] = min(1, max(0, fraction))
         if totalFrames > 0 {
             renderFrameCounts[id] = (current: min(max(currentFrame, 0), totalFrames), total: totalFrames)
@@ -632,6 +673,7 @@ final class LightTableSession: ObservableObject {
         if let timeline { frames[i].videoTracks = timeline }
         renderProgress[id] = nil   // X46 — the in-place render bar is done; drop its progress entry
         renderFrameCounts[id] = nil   // X46 — and its frame-count caption
+        renderFailures[id] = nil   // A13 — a retry that succeeded clears the error state with it
         clampIndex()
     }
 

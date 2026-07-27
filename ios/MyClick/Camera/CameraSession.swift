@@ -550,8 +550,12 @@ final class CameraSession: NSObject {
     /// Switch the microphone on/off. MUTED (the default) keeps a polite, mixing audio session so
     /// music / YouTube / podcasts keep playing while the camera is open; ON claims a record-capable
     /// session AND attaches the mic to the capture graph, so the next video or Live Photo records an
-    /// audio track (workline AN4). Returns whether the audio SESSION was applied so the caller can surface
-    /// a failure with NO silent fallback; the graph attach reports separately (see below). Call on the main thread.
+    /// audio track (workline AN4). Call on the main thread.
+    ///
+    /// RETURN VALUE: the ON direction's audio-session result, which is synchronous and therefore reportable.
+    /// The OFF direction always returns true — its category change now happens AFTER the graph detach, on the
+    /// camera queue, so it has not been attempted yet when this returns. An OFF refusal arrives on
+    /// `onMicrophoneGraphFailed`, the same funnel the attach uses. No silent fallback either way.
     ///
     /// PERMISSION is the CALLER's job (`ViewfinderModel.applyMicrophone`), not this method's: only the caller knows
     /// whether the flip was user-initiated (a toggle tap, which may prompt) or incidental (a camera open honouring a
@@ -559,20 +563,51 @@ final class CameraSession: NSObject {
     @discardableResult
     func setMicrophoneEnabled(_ enabled: Bool) -> Bool {
         microphoneEnabled = enabled
-        // ORDER IS LOAD-BEARING, in this order. The audio SESSION must already be record-capable and ACTIVE before
-        // the mic input joins the capture graph: attach onto a still-`.ambient` session and the input connects
-        // happily and then never delivers a single buffer — a silent clip with the mic UI lit, which is the exact
-        // failure mode this workline exists to avoid. So category first (synchronously, here on main), graph second.
+        // ORDER IS LOAD-BEARING, AND IT IS THE OPPOSITE ORDER IN EACH DIRECTION (A10). The category change and the
+        // graph mutation each have to come second in one direction and first in the other, for the same underlying
+        // reason: iOS will not let the session posture and the attached inputs disagree, in either arrangement.
+        //
+        //   ON  — SESSION FIRST, GRAPH SECOND. The audio session must already be record-capable and ACTIVE before
+        //         the mic input joins the capture graph: attach onto a still-`.ambient` session and the input
+        //         connects happily and then never delivers a single buffer — a silent clip with the mic UI lit,
+        //         which is the exact failure mode this workline exists to avoid.
+        //
+        //   OFF — GRAPH FIRST, SESSION SECOND. The mirror image, and the bug this comment used to hide: it argued
+        //         the ON case and applied that order to BOTH, with no direction check. Downgrading the category to
+        //         `.ambient` while a mic input is STILL attached to a RUNNING capture session is a change iOS
+        //         refuses, and `try session.setCategory(...)` in `AppAudioSession.apply` is the only statement that
+        //         can throw for the OFF plan (the deactivate is already `try?`). That refusal came straight back
+        //         here as `false` and popped "myClick couldn't update the microphone setting" on every single mute,
+        //         while the mute itself worked perfectly. Detach the input first and the downgrade is accepted.
+        //
+        // The graph mutation CANNOT run inline on main either way. Every other session-graph mutation in this file —
+        // `configure()`'s input retry, `swap(to:)`, `recoverInputIfNeeded()`, `applyCaptureFormat` — runs on the
+        // camera sample-buffer `queue`, and that single-queue serialisation is what keeps a reconfigure from racing
+        // a recording start. So the OFF direction's category change has to hop BACK to main after the detach:
+        // `applyAudioSession` is `MainActor.assumeIsolated` over a `@MainActor` type, and running it on the camera
+        // queue would TRAP at runtime, not warn.
+        guard enabled else {
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.detachAudioInput()
+                DispatchQueue.main.async {
+                    guard !self.applyAudioSession() else { return }
+                    self.announceMicrophoneFailure(Self.microphoneHandBackFailedMessage)
+                }
+            }
+            return true
+        }
         let ok = applyAudioSession()
-        // The graph mutation CANNOT run inline here. This method is on the MAIN thread, and every other
-        // session-graph mutation in this file — `configure()`'s input retry, `swap(to:)`, `recoverInputIfNeeded()`,
-        // `applyCaptureFormat` — runs on the camera sample-buffer `queue`. That single-queue serialisation is what
-        // keeps a reconfigure from racing a recording start, so the mic attach joins it rather than opting out.
-        // Because the attach is therefore ASYNC, the `Bool` above no longer covers it: a graph failure arrives on
-        // `onMicrophoneGraphFailed` instead.
         queue.async { self.syncAudioCaptureGraph() }
         return ok
     }
+
+    /// The one sentence for "we could not give the audio channel back". Shared by the mute path and `stop()`,
+    /// because to the photographer they are the same fact: the mic is off, or the camera is closed, and their
+    /// music is still not playing. Founder voice — says what is true and what it means, does not scold, and does
+    /// not pretend the clip or the setting was harmed, because neither was.
+    static let microphoneHandBackFailedMessage =
+        "myClick couldn't hand the sound back to your other apps. Music may stay paused until you close the camera."
 
     /// Attach or detach the mic INPUT so the capture graph matches `microphoneEnabled`. The audio *output* stays in
     /// the graph from `configure()` onward; the INPUT is the thing that claims the microphone hardware, so the input
@@ -1449,20 +1484,32 @@ final class CameraSession: NSObject {
         // dead until something else happened to reset the category. Dropping the demand resolves the union back
         // to the polite `.ambient` default and hands the channel back, so anything we interrupted resumes.
         //
-        // On MAIN, deliberately outside the `queue.async` below: `AppAudioSession` is `@MainActor`, and `stop()`
-        // is called from the view lifecycle (`onDisappear`) on the main thread — the same contract
-        // `setMicrophoneEnabled` states. The graph detach stays on the camera queue where every other graph
-        // mutation runs. `microphoneEnabled` itself is a persisted user setting and deliberately survives the
-        // close; `configure()` re-raises the demand on the next open.
-        MainActor.assumeIsolated { AppAudioSession.shared.drop(.microphone, owner: self) }
-        queue.async {
+        // ORDER, AND IT IS THE MUTE DIRECTION'S ORDER (A10): GRAPH FIRST, SESSION SECOND. Part 2 dropped the demand
+        // here on MAIN, deliberately ahead of the `queue.async` — which is the same defect `setMicrophoneEnabled`
+        // had. It asks iOS to downgrade the category to `.ambient` while the mic input is STILL attached to a
+        // RUNNING capture session, which iOS refuses; and because the `@discardableResult` was discarded there was
+        // not even a log line saying so. The Part 2 fix for "closing the camera leaves the user's music dead" may
+        // therefore never have worked on device at all. Stop the session, detach the input, THEN hop back to main
+        // and drop the demand — `AppAudioSession` is `@MainActor`, so running it on the camera queue would TRAP.
+        //
+        // `microphoneEnabled` itself is a persisted user setting and deliberately survives the close;
+        // `configure()` re-raises the demand on the next open.
+        queue.async { [weak self] in
+            guard let self else { return }
             if self.session.isRunning { self.session.stopRunning() }
-            // Hand the microphone back WITH the camera (workline AN4). `microphoneEnabled` is a persisted user
-            // setting and deliberately survives the close, but holding a live mic INPUT on a stopped session would
-            // leave the app claiming the hardware with nothing to record it into — the impolite posture the mute
-            // default exists to avoid, just with the camera shut. `configure()`/`setMicrophoneEnabled` re-attach it
-            // on the next open (both hop onto this same queue).
+            // Hand the microphone back WITH the camera (workline AN4). Holding a live mic INPUT on a stopped
+            // session would leave the app claiming the hardware with nothing to record it into — the impolite
+            // posture the mute default exists to avoid, just with the camera shut.
             self.detachAudioInput()
+            DispatchQueue.main.async {
+                // Dropping the demand resolves the union back to the polite `.ambient` default and hands the
+                // channel back, so anything we interrupted resumes. LOUD on refusal: a user whose music stays
+                // dead after closing the camera is owed the sentence, not a swallowed Bool.
+                let handedBack = MainActor.assumeIsolated {
+                    AppAudioSession.shared.drop(.microphone, owner: self)
+                }
+                if !handedBack { self.announceMicrophoneFailure(Self.microphoneHandBackFailedMessage) }
+            }
         }
         flushPendingCaptures()
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)

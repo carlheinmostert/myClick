@@ -507,9 +507,16 @@ struct ToggleSpec: Equatable {
     /// `onMeaning` IS THE HONESTY SENTENCE (PROTOCOL §8.18, workline AN4). It used to read "Microphone live", which
     /// cost nothing while no clip could carry sound. Now that one can, a bystander's voice or a child's name spoken
     /// aloud survives into a published clip, straight past a face obscure that worked perfectly — so the moment the
-    /// photographer switches the mic on is the moment the product has to say plainly that it obscures faces and does
-    /// not remove sound. This transient hint is that moment; §8.18 requires the copy to say it rather than let the
-    /// clip imply it is fully anonymised.
+    /// photographer reaches for the microphone is the moment the product has to say plainly that it obscures faces
+    /// and does not remove sound. §8.18 requires the copy to say it rather than let the clip imply the result is
+    /// fully anonymised.
+    ///
+    /// WHERE IT ACTUALLY RENDERS (A11): the Format sheet's Audio section reads THIS string into a full-width inline
+    /// note beside the mic chip (`PillL2Row.formatCloudsBody`), visible the whole time the section is open, in both
+    /// toggle states. It is deliberately NOT left to the transient-hint mechanism the other specs use: `onMeaning`
+    /// has exactly one production-reachable renderer, `PillTool.stateMeaning`, and `PillTool` is the retired model
+    /// that neither production mount uses — so for the whole of the chrome era this sentence rendered NOWHERE. It
+    /// stays defined here, once, so the note and any future renderer can never drift apart.
     static let mic = ToggleSpec(
         id: "mic",
         name: "Microphone",

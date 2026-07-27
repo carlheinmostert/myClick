@@ -480,6 +480,44 @@ struct PillL2Row: View {
                                 }
                             }
                         }
+                        // A11 — THE §8.18 HONESTY SENTENCE, rendered where the photographer can actually read it.
+                        //
+                        // It is supposed to appear the moment someone reaches for the microphone, and it appeared
+                        // NOWHERE. `ToggleSpec.onMeaning` — where the sentence is written — has exactly one
+                        // production-reachable renderer, `PillTool.stateMeaning`, and `PillTool` is the RETIRED
+                        // model: both production mounts pass `tools: []` and supply `chrome:` instead. The chrome
+                        // path feeds its own hint capsule `node.statusLine()`, which for an `.onOff` node returns
+                        // "On"/"Off", and those two strings are explicitly discarded. So tapping the mic produced a
+                        // haptic and zero words, by two independent mechanisms.
+                        //
+                        // Carl's decision: put it HERE, inline in the Audio section, beside the chip it is about.
+                        // Full-width, wrapping, always visible while the section is open — no tap, no 2-second
+                        // capsule, no discoverability puzzle. A legal-posture sentence about a bystander's voice
+                        // surviving a face obscure does not belong behind a transient pop-up, and rebuilding
+                        // `stateMeaning` on `PillNode` is a pill-architecture project, not this fix.
+                        //
+                        // The copy is READ FROM `ToggleSpec.mic.onMeaning` rather than duplicated, so the sentence
+                        // still lives in exactly one place. It is shown in BOTH toggle states on purpose: someone
+                        // deciding whether to switch sound on is precisely who needs to know what sound means.
+                        if section.children.contains(where: { $0.kind == .toggle && $0.id.hasSuffix(".mic") }) {
+                            Text(ToggleSpec.mic.onMeaning)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(.white.opacity(0.07))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(.white.opacity(0.16), lineWidth: 1)
+                                )
+                                .accessibilityIdentifier("toolbar.format.audioHonestyNote")
+                        }
                     }
                 }
             }

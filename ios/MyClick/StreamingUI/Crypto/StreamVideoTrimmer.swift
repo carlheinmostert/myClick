@@ -60,6 +60,11 @@ enum StreamVideoTrimmer {
         reader.add(videoOut)
         writer.add(videoIn)
 
+        // ONE READER PER TRACK (A12), not one reader carrying both outputs. When one output of a shared reader goes
+        // undrained the reader can stall inside `copyNextSampleBuffer()` itself, which sits outside every bounded
+        // spin in this file. Two single-output readers make reader-side cross-starvation impossible by
+        // construction. Both are passthrough (`outputSettings: nil`) — still no re-encode.
+        var audioReader: AVAssetReader?
         var audioOut: AVAssetReaderTrackOutput?
         var audioIn: AVAssetWriterInput?
         if let audioTrack {
@@ -70,15 +75,25 @@ enum StreamVideoTrimmer {
             // FAIL LOUD. This used to drop the audio silently on a refusal — the trimmed clip published with no
             // sound and nothing said. Invisible while the recorder only wrote video-only movies; a real loss now
             // that a mic-on clip reaches here with a track worth keeping.
-            guard reader.canAdd(out), writer.canAdd(input) else { throw TrimError.setupFailed }
-            reader.add(out)
+            guard let r = try? AVAssetReader(asset: asset) else { throw TrimError.setupFailed }
+            guard r.canAdd(out), writer.canAdd(input) else { throw TrimError.setupFailed }
+            r.add(out)
             writer.add(input)
+            audioReader = r
             audioOut = out
             audioIn = input
+        }
+        // A mid-stream throw used to leave the reader alive and reading. Cancel both on EVERY exit.
+        defer {
+            reader.cancelReading()
+            audioReader?.cancelReading()
         }
 
         guard reader.startReading() else {
             throw TrimError.exportFailed(reader.error?.localizedDescription ?? "reader did not start")
+        }
+        if let audioReader, !audioReader.startReading() {
+            throw TrimError.exportFailed(audioReader.error?.localizedDescription ?? "audio reader did not start")
         }
         guard writer.startWriting() else {
             throw TrimError.exportFailed(writer.error?.localizedDescription ?? "writer did not start")
@@ -86,8 +101,62 @@ enum StreamVideoTrimmer {
 
         let capDuration = CMTime(seconds: cap.maxDurationSeconds, preferredTimescale: 600)
 
-        // Video prefix. The FIRST sample's PTS anchors the session and the trim window.
+        // INTERLEAVED BY PRESENTATION TIME, IN ONE PASS (A12). This used to drain the whole video prefix, call
+        // `markAsFinished()`, and only then drain audio. `AVAssetWriter` muxes by presentation time and will not
+        // let one input run far ahead of a sibling that has been neither fed nor finished, so on a two-track clip
+        // the video input's `isReadyForMoreMediaData` went false and stayed false — released only by audio the code
+        // would not reach until the video drain ended, which is a publish that hangs until the bounded spin throws.
+        // Now each input's progress releases the other, and neither ever spins on the other: the pump returns the
+        // moment the audio input is not ready and lets video advance.
+        //
+        // BOTH TRACKS HONOUR THE SAME WINDOW, anchored on the FIRST VIDEO sample's PTS, so A and V stay aligned —
+        // the trimmed clip's sound must end where its picture does.
+        var pendingAudio: CMSampleBuffer?
+        /// THE guarantee that `markAsFinished()` runs at most once on the audio input (twice is a crash): three
+        /// things can end the audio leg now — the window closing, the reader running dry, and the post-loop flush.
+        var audioFinished = false
         var base: CMTime?
+
+        func finishAudioInput() {
+            guard !audioFinished, let audioIn else { return }
+            audioIn.markAsFinished()
+            audioFinished = true
+        }
+
+        /// Place every audio sample due at or before `limit` that is still inside the trim window. RETURNS rather
+        /// than spins when the audio input is not ready.
+        ///
+        /// The ready-wait passes `.positiveInfinity` on purpose: feeding audio only as far as the CURRENT video
+        /// PTS cannot release a video input that is already stuck AT that PTS — the writer wants the lagging input
+        /// to reach past it, so a ceilinged pump appends nothing and both sides sit still. Unlimited is
+        /// self-limiting (the audio input goes non-ready once it is a window ahead) and the TRIM WINDOW is still a
+        /// hard stop regardless of `limit`, so no sample past the cap can slip through this way.
+        func pumpAudio(upTo limit: CMTime) throws {
+            guard !audioFinished, let audioOut, let audioIn, let base else { return }
+            while true {
+                if pendingAudio == nil {
+                    pendingAudio = audioOut.copyNextSampleBuffer()
+                    guard pendingAudio != nil else { finishAudioInput(); return }
+                }
+                guard let sample = pendingAudio else { return }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                // Past the window: the audio leg is DONE, not merely paused — same boundary rule as video.
+                if CMTimeCompare(CMTimeSubtract(pts, base), capDuration) >= 0 {
+                    pendingAudio = nil
+                    finishAudioInput()
+                    return
+                }
+                guard CMTimeCompare(pts, limit) <= 0 else { return }
+                guard audioIn.isReadyForMoreMediaData else { return }
+                guard audioIn.append(sample) else {
+                    throw TrimError.exportFailed(
+                        "audio writer rejected a sample: \(writer.error?.localizedDescription ?? "unknown")")
+                }
+                pendingAudio = nil
+            }
+        }
+
+        // Video prefix. The FIRST sample's PTS anchors the session and the trim window.
         while let sample = videoOut.copyNextSampleBuffer() {
             let pts = CMSampleBufferGetPresentationTimeStamp(sample)
             if base == nil {
@@ -95,7 +164,8 @@ enum StreamVideoTrimmer {
                 writer.startSession(atSourceTime: pts)
             }
             if CMTimeCompare(CMTimeSubtract(pts, base!), capDuration) >= 0 { break }
-            try awaitReady(videoIn, writer: writer, label: "video")
+            try pumpAudio(upTo: pts)
+            try awaitReady(videoIn, writer: writer, label: "video") { try pumpAudio(upTo: .positiveInfinity) }
             // A rejected sample used to `break`, which SILENTLY TRUNCATED the published clip to wherever the writer
             // gave up — a short video that looked like a deliberate trim. Fail loud instead.
             guard videoIn.append(sample) else {
@@ -107,9 +177,11 @@ enum StreamVideoTrimmer {
 
         guard let base else { throw TrimError.noVideoTrack }
 
-        // Audio prefix against the same window (skipped for a video-only render movie).
-        if let audioOut, let audioIn {
-            while let sample = audioOut.copyNextSampleBuffer() {
+        // Video ended first (the ordinary case — the cap cuts the picture): flush the rest of the audio window.
+        if !audioFinished, let audioOut, let audioIn {
+            while true {
+                if pendingAudio == nil { pendingAudio = audioOut.copyNextSampleBuffer() }
+                guard let sample = pendingAudio else { break }
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                 if CMTimeCompare(CMTimeSubtract(pts, base), capDuration) >= 0 { break }
                 try awaitReady(audioIn, writer: writer, label: "audio")
@@ -117,14 +189,15 @@ enum StreamVideoTrimmer {
                     throw TrimError.exportFailed(
                         "audio writer rejected a sample: \(writer.error?.localizedDescription ?? "unknown")")
                 }
+                pendingAudio = nil
             }
-            audioIn.markAsFinished()
         }
+        // BOTH inputs finished before `finishWriting` — by the flag, never by which branch happened to run.
+        finishAudioInput()
 
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
-        reader.cancelReading()
         guard writer.status == .completed else {
             throw TrimError.exportFailed(writer.error?.localizedDescription
                                          ?? "writer status \(writer.status.rawValue)")
@@ -140,8 +213,14 @@ enum StreamVideoTrimmer {
     /// movies and the audio leg never ran; workline AN4 makes a mic-on clip a two-input writer, which is exactly the
     /// shape that wedged the stranded prototype on device. Same guard as `VideoRenderWorker`'s X63 escape, sharing
     /// its one timeout constant rather than inventing a second number for the same phenomenon.
+    ///
+    /// `whileWaiting` is the OTHER half, and on the video leg it is load-bearing rather than an optimisation: when
+    /// the video input goes non-ready on a two-track writer, feeding the AUDIO input is the only thing that
+    /// releases it, so a spin that does not drain can only ever time out. The audio flush passes nil — by then the
+    /// video input is finished and there is nothing left to interleave with.
     private static func awaitReady(_ input: AVAssetWriterInput, writer: AVAssetWriter,
-                                   label: String) throws {
+                                   label: String,
+                                   whileWaiting: (() throws -> Void)? = nil) throws {
         let waitStart = CFAbsoluteTimeGetCurrent()
         while !input.isReadyForMoreMediaData {
             if writer.status == .failed {
@@ -152,6 +231,7 @@ enum StreamVideoTrimmer {
                 throw TrimError.exportFailed(
                     "\(label) writer stalled: not ready for more media for \(Int(VideoRenderWorker.writerReadyStallTimeout))s (status=\(writer.status.rawValue))")
             }
+            try whileWaiting?()
             usleep(2000)
         }
     }

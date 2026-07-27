@@ -39,14 +39,38 @@ final class VideoRenderWorker: @unchecked Sendable {
         case readerFailed(String)
         case writerFailed(String)
         case noFramesProduced
+        /// Pass 2 could not obtain a destination pixel buffer for a frame. Its own case rather than a
+        /// `writerFailed`, because the writer is fine and the pool is not — and because the two `guard`s that
+        /// raise it used to `return`, DROPPING the frame with no log and no throw. A render that silently
+        /// skipped frames still sealed and still developed; it just came out shorter than what was shot.
+        case pixelBufferUnavailable(String)
         var description: String {
             switch self {
             case .noVideoTrack:        return "no video track in the sealed movie"
             case .readerFailed(let s): return "AVAssetReader failed: \(s)"
             case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
             case .noFramesProduced:    return "the movie produced no frames"
+            case .pixelBufferUnavailable(let s): return "no render pixel buffer: \(s)"
             }
         }
+    }
+
+    /// The X63 per-render measurement, carried as ONE object so it can be written out from a `defer` — which is
+    /// the whole point of it existing as a type. It used to be a handful of `var _diag…` locals appended AFTER
+    /// `finishWriting` succeeded, so a render that FAILED left no line at all: the one case anybody actually
+    /// needed the file for was the one case it did not describe. `error` carries the thrown description, so the
+    /// next device run documents its own failure into a file that can be pulled off the phone.
+    final class RenderDiag {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        var estimatedFrames = 0
+        var hasPass1 = false
+        var loadWall = 0.0
+        var p1Wall = 0.0, p1Recognize = 0.0, p1Frames = 0
+        var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
+        var audioSamples = 0
+        var finishWall = 0.0
+        /// Non-nil when the render threw. Written to the diag line so a failure is self-evidencing.
+        var error: String?
     }
 
     private let store: EncryptedPocketStore
@@ -317,11 +341,32 @@ final class VideoRenderWorker: @unchecked Sendable {
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
                             onProgress: ((Double, Int, Int) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
-        // TEMP diagnostic (X63) — per-pass timing accumulators; remove with appendVideoRenderDiag after measuring.
-        let _diagT0 = CFAbsoluteTimeGetCurrent()
-        var _diagP1Recognize = 0.0, _diagP1Frames = 0, _diagP1Wall = 0.0
-        var _diagP2Obscure = 0.0, _diagP2Write = 0.0, _diagP2Frames = 0, _diagP2Wall = 0.0
-        var _diagFinishWall = 0.0
+        // MEASURE ON BOTH PATHS. The diagnostic line is written from a `defer`, so a render that THROWS leaves a
+        // line describing the failure instead of leaving nothing — the file exists to explain the bad renders,
+        // and until this it only ever recorded the good ones.
+        let diag = RenderDiag()
+        defer { appendVideoRenderDiag(diag) }
+        do {
+            return try renderMovieMeasured(at: inURL, to: outURL,
+                                           engine: engine, obscurer: obscurer, roster: roster,
+                                           style: style, timelineOverride: timelineOverride,
+                                           shutterStill: shutterStill, onProgress: onProgress, diag: diag)
+        } catch {
+            diag.error = String(describing: error)
+            throw error
+        }
+    }
+
+    /// The render itself. Split out from `renderMovie` only so the diagnostic `defer` above can wrap it and see
+    /// the thrown error; everything about the two passes lives here.
+    private static func renderMovieMeasured(at inURL: URL, to outURL: URL,
+                                            engine: RecognitionEngine, obscurer: ImageObscuring,
+                                            roster: [EnrolledPerson],
+                                            style: ObscureStyle,
+                                            timelineOverride: VideoTrackTimeline?,
+                                            shutterStill: CGImage?,
+                                            onProgress: ((Double, Int, Int) -> Void)?,
+                                            diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)
@@ -333,6 +378,8 @@ final class VideoRenderWorker: @unchecked Sendable {
         // nothing rather than fabricate a fraction (X46: do not silently fake it).
         let estimatedFrames = (try? loadEstimatedFrameCount(asset: asset, track: track)) ?? 0
         let hasPass1 = (timelineOverride == nil)
+        diag.estimatedFrames = estimatedFrames
+        diag.hasPass1 = hasPass1
         if onProgress != nil, estimatedFrames <= 0 {
             log.error("video render progress unavailable: could not estimate the clip's frame count")
         }
@@ -348,7 +395,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
 
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
-        let _diagAfterLoad = CFAbsoluteTimeGetCurrent()   // TEMP diagnostic (X63): async-load boundary
+        diag.loadWall = CFAbsoluteTimeGetCurrent() - diag.t0   // X63: async-load boundary
         let timeline: VideoTrackTimeline
         if let timelineOverride {
             timeline = timelineOverride
@@ -358,11 +405,11 @@ final class VideoRenderWorker: @unchecked Sendable {
             try streamFrames(asset: asset, track: track) { frame, _ in
                 let _r0 = CFAbsoluteTimeGetCurrent()
                 analyser.ingest(frame: frame.image, roster: roster)
-                _diagP1Recognize += CFAbsoluteTimeGetCurrent() - _r0
-                _diagP1Frames += 1
+                diag.p1Recognize += CFAbsoluteTimeGetCurrent() - _r0
+                diag.p1Frames += 1
                 emitProgress(pass: 1, frameIndex: frame.frameIndex)
             }
-            _diagP1Wall = CFAbsoluteTimeGetCurrent() - _p1s
+            diag.p1Wall = CFAbsoluteTimeGetCurrent() - _p1s
             timeline = analyser.finalize()
         }
 
@@ -387,7 +434,6 @@ final class VideoRenderWorker: @unchecked Sendable {
 
         // Audio pass-through (PROTOCOL §8.18): copy the source audio track unchanged when present.
         let audioTrack = try? loadFirstAudioTrack(asset)
-        var audioReaderOut: AVAssetReaderTrackOutput?
         var audioWriterIn: AVAssetWriterInput?
         if let audioTrack {
             let inp = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
@@ -405,16 +451,115 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         writer.startSession(atSourceTime: .zero)
 
+        // THE AUDIO READER IS OPENED HERE — BEFORE the Pass-2 video loop, not after it (A12).
+        //
+        // THE SCAR: Pass 2 used to add the audio input, write EVERY video frame, `markAsFinished()` the video
+        // input, and only THEN open a reader and drain the audio. `AVAssetWriter` muxes by presentation time and
+        // will not let one input run far ahead of a sibling that has been neither fed nor finished, so partway
+        // through a mic-on clip the video input's `isReadyForMoreMediaData` went false and STAYED false: the only
+        // thing that could have released it was audio the loop would not reach until the loop ended. The X63
+        // bounded spin then threw ten seconds later, every time, and no mic-on clip ever left `.rendering`.
+        // Before workline AN4 no clip carried sound, the second input was never created, and this could not fire.
+        //
+        // THE FIX IS INTERLEAVING, in ONE pass: the video loop drains audio up to the current video PTS before
+        // each frame AND inside the ready-wait, so each input's progress feeds the other's. Neither side ever
+        // SPINS on the other — the audio pump returns the moment the audio input is not ready and lets video
+        // advance, and the video spin makes progress on audio while it waits. That is what makes the deadlock
+        // structurally impossible rather than merely unlikely.
+        //
+        // TWO READERS, deliberately — one video, one audio, each with a SINGLE output. One reader with two
+        // outputs (what `LivePhotoPairing` does) can stall inside `copyNextSampleBuffer()` itself when a sibling
+        // output goes undrained, and that call sits OUTSIDE any bounded spin. Two single-output readers make
+        // reader-side cross-starvation impossible by construction, and leave the shared `streamFrames` helper —
+        // which Pass 1 uses and which must never touch audio — untouched. The second reader was never the bug.
+        var audioOut: AVAssetReaderTrackOutput?
+        var audioReader: AVAssetReader?
+        if let audioTrack, audioWriterIn != nil {
+            let reader = try AVAssetReader(asset: asset)
+            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)   // passthrough, no re-encode
+            out.alwaysCopiesSampleData = false
+            guard reader.canAdd(out) else { throw VideoRenderError.readerFailed("cannot add audio output") }
+            reader.add(out)
+            guard reader.startReading() else {
+                throw VideoRenderError.readerFailed(reader.error.map { String(describing: $0) } ?? "audio startReading failed")
+            }
+            audioOut = out
+            audioReader = reader
+        }
+        // A mid-stream throw used to leave this reader alive and reading. Cancel it on EVERY exit.
+        defer { audioReader?.cancelReading() }
+
+        // ONE-SAMPLE LOOKAHEAD. `copyNextSampleBuffer()` cannot peek — reading a sample consumes it — and the
+        // pump has to compare a sample's PTS against the video's before deciding to write it. So the sample the
+        // pump is holding but has not placed yet lives here between iterations.
+        var pendingAudio: CMSampleBuffer?
+        /// The ONE flag that guarantees `markAsFinished()` is called at most once on the audio input. There are
+        /// now TWO places that can finish it — the pump, when the reader runs dry mid-clip (the normal case, since
+        /// audio and video end together and audio usually exhausts a hair first), and the post-loop flush, when
+        /// the video ended first — and calling `markAsFinished()` twice on one input is a crash, not an error.
+        /// Control flow is not allowed to be the guarantee here; this bool is.
+        var audioFinished = false
+
+        /// Finish the audio input exactly once.
+        func finishAudioInput() {
+            guard !audioFinished, let audioWriterIn else { return }
+            audioWriterIn.markAsFinished()
+            audioFinished = true
+        }
+
+        /// Drain audio up to `limit`, then return.
+        ///
+        /// RETURNS RATHER THAN SPINS when the audio input is not ready — that is the load-bearing half. Video
+        /// advances, and the next frame (or the next turn of the ready-wait) tries again. If this waited for
+        /// audio while the video loop waits for video, the two waits would be the deadlock again wearing a
+        /// different hat.
+        ///
+        /// THE LIMIT IS `.positiveInfinity` FROM THE READY-WAIT, and that is deliberate rather than lazy. Feeding
+        /// audio only as far as the CURRENT video PTS is not enough to release a video input that has already gone
+        /// non-ready: the writer wants the lagging input to reach PAST the point video is stuck at, so a pump
+        /// ceilinged at that exact point appends nothing and both sides sit still — the original deadlock, one
+        /// frame narrower. Unlimited is safe because it is self-limiting: the audio input goes non-ready once it is
+        /// a window ahead of video, and the pump returns there. The invariant that matters is "always feed whichever
+        /// input will take data", and no PTS ceiling can be part of it.
+        func pumpAudio(upTo limit: CMTime) throws {
+            guard !audioFinished, let audioOut, let audioWriterIn else { return }
+            while true {
+                if pendingAudio == nil {
+                    pendingAudio = audioOut.copyNextSampleBuffer()
+                    guard pendingAudio != nil else {
+                        // AUDIO EXHAUSTED — the normal ending. Finish the input immediately so the writer stops
+                        // holding video back for a sibling that has nothing left to say, and the video loop runs
+                        // free from here on (the pump becomes a no-op via `audioFinished`).
+                        finishAudioInput()
+                        return
+                    }
+                }
+                guard let sample = pendingAudio else { return }
+                guard CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), limit) <= 0 else { return }
+                guard audioWriterIn.isReadyForMoreMediaData else { return }
+                guard audioWriterIn.append(sample) else {
+                    throw VideoRenderError.writerFailed(
+                        "audio writer rejected a sample: \(writer.error.map { String(describing: $0) } ?? "unknown")")
+                }
+                diag.audioSamples += 1
+                pendingAudio = nil
+            }
+        }
+
         // `style` is now supplied by the caller (default: the live dial) so the token persisted alongside the
         // render matches the fill actually rendered here (UI2S-3).
         var wroteAny = false
         let _p2s = CFAbsoluteTimeGetCurrent()
         try streamFrames(asset: asset, track: track) { frame, pts in
+            // Interleave point 1 (A12): place every audio sample due at or before this frame BEFORE asking the
+            // writer for the frame, so the writer never sees video get ahead of an unfed sibling input.
+            try pumpAudio(upTo: pts)
+
             let _o0 = CFAbsoluteTimeGetCurrent()
             let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
             let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
                 ?? frame.image
-            _diagP2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
+            diag.p2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
             let _w0 = CFAbsoluteTimeGetCurrent()
             // X63 fail-loud escape — a stalled/failed AVAssetWriter leaves isReadyForMoreMediaData
@@ -432,34 +577,54 @@ final class VideoRenderWorker: @unchecked Sendable {
                     throw VideoRenderError.writerFailed(
                         "video writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s (status=\(writer.status.rawValue))\(underlying)")
                 }
+                // Interleave point 2 (A12), and the load-bearing one. When the video input goes non-ready on a
+                // two-track writer, feeding the AUDIO input is the only thing that releases it. A spin that does
+                // not drain here can only ever time out — which is precisely what every mic-on clip did. NO PTS
+                // ceiling here (see `pumpAudio`): video is stuck AT `pts`, so a pump that stops at `pts` appends
+                // nothing and the wait cannot end.
+                try pumpAudio(upTo: .positiveInfinity)
                 Thread.sleep(forTimeInterval: 0.002)
             }
-            guard let pool = adaptor.pixelBufferPool else { return }
+            // FAIL LOUD, both of these. They used to `return`, which DROPPED the frame: no log, no throw, a
+            // shorter render than what was shot, and a "successful" develop of it. A pool the adaptor cannot
+            // vend, or a buffer it will not create, is a failed render — not a frame we quietly skip.
+            guard let pool = adaptor.pixelBufferPool else {
+                throw VideoRenderError.pixelBufferUnavailable(
+                    "the pixel-buffer adaptor has no pool at frame \(frame.frameIndex) (writer status=\(writer.status.rawValue))")
+            }
             var outPB: CVPixelBuffer?
-            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPB) == kCVReturnSuccess,
-                  let outBuffer = outPB else { return }
+            let poolStatus = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPB)
+            guard poolStatus == kCVReturnSuccess, let outBuffer = outPB else {
+                throw VideoRenderError.pixelBufferUnavailable(
+                    "CVPixelBufferPoolCreatePixelBuffer returned \(poolStatus) at frame \(frame.frameIndex)")
+            }
             sharedObscurerContext.render(CIImage(cgImage: obscured), to: outBuffer)
-            adaptor.append(outBuffer, withPresentationTime: pts)
+            // CHECK THE APPEND. Its result was DISCARDED and `wroteAny` was set regardless, so a render in which
+            // EVERY append was rejected still passed the `noFramesProduced` guard below, sealed an EMPTY movie as
+            // the obscured render, and developed it to Photos reporting success. The audio leg has always thrown
+            // on exactly this condition; the video leg only claimed to.
+            guard adaptor.append(outBuffer, withPresentationTime: pts) else {
+                throw VideoRenderError.writerFailed(
+                    "video writer rejected frame \(frame.frameIndex): \(writer.error.map { String(describing: $0) } ?? "unknown")")
+            }
             wroteAny = true
             sharedObscurerContext.clearCaches()
-            _diagP2Write += CFAbsoluteTimeGetCurrent() - _w0   // TEMP diagnostic (X63): CI render + writer append + clearCaches
-            _diagP2Frames += 1
+            diag.p2Write += CFAbsoluteTimeGetCurrent() - _w0   // TEMP diagnostic (X63): CI render + writer append + clearCaches
+            diag.p2Frames += 1
             emitProgress(pass: 2, frameIndex: frame.frameIndex)
         }
-        _diagP2Wall = CFAbsoluteTimeGetCurrent() - _p2s
+        diag.p2Wall = CFAbsoluteTimeGetCurrent() - _p2s
         writerInput.markAsFinished()
 
-        // Copy audio samples after video (separate reader — Pass 2 video already consumed its reader).
-        if let audioTrack, let audioWriterIn {
-            let audioReader = try AVAssetReader(asset: asset)
-            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
-            out.alwaysCopiesSampleData = false
-            guard audioReader.canAdd(out) else { throw VideoRenderError.readerFailed("cannot add audio output") }
-            audioReader.add(out)
-            guard audioReader.startReading() else {
-                throw VideoRenderError.readerFailed(audioReader.error.map { String(describing: $0) } ?? "audio startReading failed")
-            }
-            while let sample = out.copyNextSampleBuffer() {
+        // VIDEO EXHAUSTED FIRST — flush whatever audio is left, reusing the reader and the lookahead already in
+        // hand. With the video input finished the writer has no sibling to hold the audio back for, so the bounded
+        // spin here is a safety net rather than the interleaving mechanism; it stays because a genuinely wedged
+        // writer must still fail loud rather than hang. In the ordinary case the pump already ran the reader dry
+        // mid-clip and finished the input, and `audioFinished` makes this whole block a no-op.
+        if !audioFinished, let audioOut, let audioWriterIn {
+            while true {
+                if pendingAudio == nil { pendingAudio = audioOut.copyNextSampleBuffer() }
+                guard let sample = pendingAudio else { break }
                 // X63 fail-loud escape (audio twin of the video spin above): same bounded wait so a
                 // wedged writer during audio pass-through fails loud instead of spinning forever.
                 let _audioReadyWaitStart = CFAbsoluteTimeGetCurrent()
@@ -475,31 +640,28 @@ final class VideoRenderWorker: @unchecked Sendable {
                     }
                     Thread.sleep(forTimeInterval: 0.002)
                 }
-                // The VIDEO path throws on this identical condition; discarding the result here let a rejected
-                // sample silently TRUNCATE the render's sound — the clip came back with its audio stopping
-                // part-way and nothing said so.
+                // Discarding this result let a rejected sample silently TRUNCATE the render's sound — the clip
+                // came back with its audio stopping part-way and nothing said so.
                 guard audioWriterIn.append(sample) else {
                     throw VideoRenderError.writerFailed(
                         "audio writer rejected a sample: \(writer.error.map { String(describing: $0) } ?? "unknown")")
                 }
+                diag.audioSamples += 1
+                pendingAudio = nil
             }
-            audioWriterIn.markAsFinished()
-            audioReaderOut = out
         }
-        _ = audioReaderOut
+        // BOTH inputs finished before `finishWriting` — guaranteed by the flag, never by which branch happened to
+        // run. `markAsFinished()` twice on one input is a crash, and there are now two places that can finish it.
+        finishAudioInput()
+        if let audioReader, audioReader.status == .failed {
+            throw VideoRenderError.readerFailed(
+                audioReader.error.map { String(describing: $0) } ?? "audio reader failed mid-stream")
+        }
 
         let _fs = CFAbsoluteTimeGetCurrent()
         try finishWriting(writer)
-        _diagFinishWall = CFAbsoluteTimeGetCurrent() - _fs
+        diag.finishWall = CFAbsoluteTimeGetCurrent() - _fs
         guard wroteAny else { throw VideoRenderError.noFramesProduced }
-
-        // TEMP diagnostic (X63): one line per render to <AppSupport>/videorender-diag.txt (pull via devicectl copy).
-        Self.appendVideoRenderDiag(
-            estimatedFrames: estimatedFrames, hasPass1: hasPass1,
-            loadWall: _diagAfterLoad - _diagT0,
-            p1Wall: _diagP1Wall, p1Recognize: _diagP1Recognize, p1Frames: _diagP1Frames,
-            p2Wall: _diagP2Wall, p2Obscure: _diagP2Obscure, p2Write: _diagP2Write, p2Frames: _diagP2Frames,
-            finishWall: _diagFinishWall, totalWall: CFAbsoluteTimeGetCurrent() - _diagT0)
 
         // Live Photo default key: full-res obscured shutter still when sealed; else movie-res upright poster.
         //
@@ -715,22 +877,25 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
     }
 
-    // TEMP diagnostic (X63) — REMOVE after measuring. Appends one line per video render to
+    // TEMP diagnostic (X63) — REMOVE after measuring. Appends one line per video render ATTEMPT to
     // <ApplicationSupport>/videorender-diag.txt so per-pass timings can be pulled off-device (no root):
     //   xcrun devicectl device copy from --device <id> --domain-type appDataContainer \
     //     --domain-identifier camera.myclick.ios.dev \
     //     --source "Library/Application Support/videorender-diag.txt" --destination <local>
-    private static func appendVideoRenderDiag(estimatedFrames: Int, hasPass1: Bool,
-                                              loadWall: Double,
-                                              p1Wall: Double, p1Recognize: Double, p1Frames: Int,
-                                              p2Wall: Double, p2Obscure: Double, p2Write: Double, p2Frames: Int,
-                                              finishWall: Double, totalWall: Double) {
+    //
+    // ATTEMPT, not success. This used to be called after `finishWriting` returned, so a render that FAILED wrote
+    // no line — and `os_log` is effectively invisible on a device, so a failure left no evidence of any kind. It
+    // now runs from a `defer` in `renderMovie` and carries `diag.error`, so the next device run documents its own
+    // failure into a file that can be copied off the phone. Ungated (no `#if DEBUG`) for exactly that reason.
+    private static func appendVideoRenderDiag(_ diag: RenderDiag) {
         func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
         func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
-        let line = "estFrames=\(estimatedFrames) hasPass1=\(hasPass1) total=\(ms(totalWall))ms load=\(ms(loadWall))ms "
-            + "P1[wall=\(ms(p1Wall)) recog=\(ms(p1Recognize)) frames=\(p1Frames) recogPerFrame=\(per(p1Recognize, p1Frames))ms] "
-            + "P2[wall=\(ms(p2Wall)) obscure=\(ms(p2Obscure)) write=\(ms(p2Write)) frames=\(p2Frames) obscurePerFrame=\(per(p2Obscure, p2Frames))ms] "
-            + "finish=\(ms(finishWall))ms\n"
+        let totalWall = CFAbsoluteTimeGetCurrent() - diag.t0
+        let outcome = diag.error.map { " OUTCOME=FAILED error=\($0)" } ?? " OUTCOME=ok"
+        let line = "estFrames=\(diag.estimatedFrames) hasPass1=\(diag.hasPass1) total=\(ms(totalWall))ms load=\(ms(diag.loadWall))ms "
+            + "P1[wall=\(ms(diag.p1Wall)) recog=\(ms(diag.p1Recognize)) frames=\(diag.p1Frames) recogPerFrame=\(per(diag.p1Recognize, diag.p1Frames))ms] "
+            + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
+            + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms\(outcome)\n"
         log.error("videorender-diag: \(line, privacy: .public)")
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

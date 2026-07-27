@@ -2687,14 +2687,22 @@ var body: some View {
     }
 
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
-    /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the ONLY affordance while a
-    /// video / Live Photo finishes obscuring: no spinner, no retry, no refresh, no separate badge. It is driven
-    /// by REAL frame-counted progress from `VideoRenderWorker` (`session.renderProgress`), so it tracks actual
-    /// work — never a faked timer. Absent-until-first-tick shows an empty bar (honestly "nothing done yet"),
-    /// never a fabricated fraction. `EmptyView` for a finished frame so `frameView`'s chain never churns.
+    /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the affordance while a
+    /// video / Live Photo finishes obscuring: no spinner, no refresh, no separate badge. It is driven by REAL
+    /// frame-counted progress from `VideoRenderWorker` (`session.renderProgress`), so it tracks actual work —
+    /// never a faked timer. Absent-until-first-tick shows an empty bar (honestly "nothing done yet"), never a
+    /// fabricated fraction. `EmptyView` for a finished frame so `frameView`'s chain never churns.
+    ///
+    /// A13 — and when the render FAILS, the bar gives way to a message and a Retry. The bar used to be the only
+    /// state this tile could ever be in, because nothing bound `VideoRenderWorker.setOnRenderFailed`: a failed
+    /// render left the tile here forever with its bar frozen partway, which reads as "still working" and is the
+    /// one thing it definitely is not. Carl's decision: show the error and let the USER decide to try again —
+    /// never an automatic re-run against whatever broke it the first time.
     @ViewBuilder
     private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
-        if frame.isRendering {
+        if frame.isRendering, let reason = session.renderFailures[frame.id] {
+            renderFailedOverlay(for: frame, reason: reason)
+        } else if frame.isRendering {
             let progress = session.renderProgress[frame.id] ?? 0
             let clamped = min(max(progress, 0), 1)
             let counts = session.renderFrameCounts[frame.id]
@@ -2734,6 +2742,56 @@ var body: some View {
             .accessibilityIdentifier("lighttable.tile.renderProgress")
             .accessibilityLabel(a11yLabel)
         }
+    }
+
+    /// A13 — the FAILED render tile: what went wrong, in plain English, and one thing to press.
+    ///
+    /// The copy is deliberately about what is and is not true rather than about AVFoundation. The clip was NOT
+    /// lost — its unobscured original is still sealed in the pocket, which is why a retry is a real offer — and
+    /// nothing reached Photos, which is the sentence a photographer actually needs. The worker's own reason
+    /// (`VideoRenderError`) rides in the accessibility label so a device tester can name the failure without the
+    /// tile shouting it at a parent.
+    ///
+    /// This is the one place in the render overlay that takes taps; the progress state stays `allowsHitTesting(false)`.
+    @ViewBuilder
+    private func renderFailedOverlay(for frame: LightTableFrame, reason: String) -> some View {
+        ZStack {
+            Color.black.opacity(0.55)
+            VStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text("Couldn't finish this video")
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                Text("Nothing was saved to Photos. Your clip is still here.")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                Button {
+                    Haptics.tap()
+                    session.retryRender(id: frame.id)
+                } label: {
+                    Text("Retry")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lighttable.tile.renderRetry")
+            }
+            .frame(maxWidth: plateSize.width * 0.86)
+            .padding(.horizontal, 6)
+        }
+        .accessibilityIdentifier("lighttable.tile.renderFailed")
+        .accessibilityLabel("Couldn't finish this video. Nothing was saved to Photos. Reason: \(reason)")
     }
 
     @ViewBuilder

@@ -140,6 +140,37 @@ final class StreamDistributionCapTests: XCTestCase {
         XCTAssertLessThan(caps.presentedFrames, 165)
     }
 
+    /// A12 — THE PUBLISH TRIM CARRIES THE SAME DEADLOCK SHAPE, and a mic-on clip is the first thing to reach it.
+    ///
+    /// The trimmer used to drain the whole video prefix, `markAsFinished()` it, and only then drain audio — both
+    /// outputs hanging off ONE reader. `AVAssetWriter` muxes by presentation time and will not let one input run
+    /// far ahead of an unfed sibling, so on a two-track clip the video input's `isReadyForMoreMediaData` went false
+    /// and stayed false, and the publish sat there until the bounded spin threw. Both legs were dormant only
+    /// because the recorder wrote video-only movies; workline AN4 makes a mic-on clip a two-input writer.
+    ///
+    /// Also pins the thing the interleave must NOT break: both tracks honour the SAME window, anchored on the first
+    /// video sample, so a trimmed clip's sound ends where its picture does rather than running past it.
+    func test_trim_twoTrackOverCapClip_interleaves_andTrimsBothTracksToTheSameWindow() throws {
+        // 11 s at 15 fps with a real AAC track — over the 10 s cap, and long enough to engage back-pressure.
+        let overCap = try VideoRenderWorkerTests.makeSyntheticClip(frames: 165, includeAudio: true)
+        XCTAssertTrue(try VideoRenderWorkerTests.movieHasAudioTrack(overCap),
+                      "test precondition: the fixture must carry an audio track")
+
+        let trimmed = try StreamVideoTrimmer.trimToDistributionCap(movie: overCap, cap: .free)
+
+        let caps = try StreamVideoWire.measureAndValidate(movie: trimmed)
+        let seconds = Double(caps.durationTicks) / Double(caps.timescale)
+        XCTAssertLessThanOrEqual(seconds, StreamDistributionCap.free.maxDurationSeconds + 0.001)
+        XCTAssertTrue(try VideoRenderWorkerTests.movieHasAudioTrack(trimmed),
+                      "a mic-on clip must keep its sound through the publish trim")
+        // The audio window matches the video window — not the untrimmed 11 s, and not silence.
+        let audioSeconds = try VideoRenderWorkerTests.movieAudioDurationSeconds(trimmed)
+        XCTAssertLessThanOrEqual(audioSeconds, StreamDistributionCap.free.maxDurationSeconds + 0.25,
+                                 "the audio must be trimmed to the same window as the picture, not published whole")
+        XCTAssertGreaterThan(audioSeconds, StreamDistributionCap.free.maxDurationSeconds - 1.0,
+                             "and it must run the length of the trimmed picture, not stop where a stall did")
+    }
+
     func test_trim_withinCapClip_staysCompliant() throws {
         // 8 s at 15 fps = 120 frames — already within cap. Trimming leaves a still-valid clip.
         let withinCap = try Self.makeSyntheticClip(frames: 120)

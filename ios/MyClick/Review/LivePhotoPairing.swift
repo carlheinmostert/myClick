@@ -80,6 +80,11 @@ enum LivePhotoPairing {
         guard let videoTrack = videoTracks.first else { throw PairingError.missingVideoTrack }
         let audioTracks = (try? syncLoadTracks(asset, mediaType: .audio)) ?? []
 
+        // ONE READER PER TRACK (A12). This used to be a single reader carrying BOTH outputs, drained one after the
+        // other — and that shape has a failure mode the bounded writer spin cannot reach: when one output of a
+        // shared reader goes undrained, the reader can stall inside `copyNextSampleBuffer()` ITSELF, which sits
+        // outside every timeout this file has. Two single-output readers make reader-side cross-starvation
+        // impossible by construction. The samples are still copied verbatim — no re-encode, no analysis.
         let reader = try AVAssetReader(asset: asset)
         let videoOut = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
         videoOut.alwaysCopiesSampleData = false
@@ -88,18 +93,26 @@ enum LivePhotoPairing {
         }
         reader.add(videoOut)
 
+        var audioReader: AVAssetReader?
         var audioOut: AVAssetReaderTrackOutput?
         if let audioTrack = audioTracks.first {
+            let r = try AVAssetReader(asset: asset)
             let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
             out.alwaysCopiesSampleData = false
             // FAIL LOUD. This used to drop the sound silently on a refusal: the Live Photo paired up fine and its
             // audio was simply gone, with nothing logged and nothing thrown. That was invisible while no clip had
             // sound; once a mic-on Live Photo exists it is a loss of what the photographer recorded.
-            guard reader.canAdd(out) else {
+            guard r.canAdd(out) else {
                 throw PairingError.movieRemuxFailed("cannot add audio reader output")
             }
-            reader.add(out)
+            r.add(out)
+            audioReader = r
             audioOut = out
+        }
+        // A mid-stream throw used to leave the reader alive and reading. Cancel both on EVERY exit.
+        defer {
+            reader.cancelReading()
+            audioReader?.cancelReading()
         }
 
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
@@ -157,6 +170,12 @@ enum LivePhotoPairing {
         guard reader.startReading() else {
             throw PairingError.movieRemuxFailed(reader.error.map(String.init(describing:)) ?? "startReading failed")
         }
+        if let audioReader {
+            guard audioReader.startReading() else {
+                throw PairingError.movieRemuxFailed(
+                    audioReader.error.map(String.init(describing:)) ?? "audio startReading failed")
+            }
+        }
         writer.startSession(atSourceTime: .zero)
 
         // Still-image-time sample at the key-photo presentation time (payload -1 / 0xFF).
@@ -166,16 +185,16 @@ enum LivePhotoPairing {
         _ = metaAdaptor.append(stillItem)
         metaIn.markAsFinished()
 
-        try copySamples(from: videoOut, to: videoIn, writer: writer)
-        if let audioOut, let audioIn {
-            try copySamples(from: audioOut, to: audioIn, writer: writer)
-        } else {
-            audioIn?.markAsFinished()
-        }
+        try copyInterleaved(videoFrom: videoOut, to: videoIn,
+                            audioFrom: audioOut, to: audioIn, writer: writer)
 
         try finishWriting(writer)
         if reader.status == .failed {
             throw PairingError.movieRemuxFailed(reader.error.map(String.init(describing:)) ?? "reader failed")
+        }
+        if let audioReader, audioReader.status == .failed {
+            throw PairingError.movieRemuxFailed(
+                audioReader.error.map(String.init(describing:)) ?? "audio reader failed")
         }
     }
 
@@ -201,38 +220,111 @@ enum LivePhotoPairing {
 
     // MARK: - AVFoundation sync helpers (worker / develop path is sync)
 
-    /// Copy every sample from `output` into `input`, waiting for the writer between samples — with a BOUND on that
-    /// wait.
+    /// Copy the video track and (when present) the audio track into the writer, INTERLEAVED BY PRESENTATION TIME
+    /// in one pass, waiting for the writer between samples — with a BOUND on that wait.
     ///
-    /// THE BOUND IS THE LOAD-BEARING PART. An unbounded `while !isReadyForMoreMediaData` spin has no escape from a
-    /// wedged or failed `AVAssetWriter`: a failed writer leaves that flag false forever and throws nothing by
-    /// itself, so the loop simply never ends. And this runs on the DEVELOP-to-Photos path (`LightTableSession`,
+    /// THE INTERLEAVING IS WHY THIS IS ONE FUNCTION (A12). It used to be two sequential drains: every video sample,
+    /// `markAsFinished()`, then every audio sample. `AVAssetWriter` muxes by presentation time and will not let one
+    /// input run far ahead of a sibling that has been neither fed nor finished, so on a two-track movie the video
+    /// input's `isReadyForMoreMediaData` went false and stayed false — released only by audio the code would not
+    /// reach until the video drain ended. Feeding audio up to the current video PTS before each frame, AND inside
+    /// the ready-wait, makes each input's progress the thing that releases the other. Neither side ever SPINS on
+    /// the other: the audio pump returns the instant the audio input is not ready and lets video advance.
+    ///
+    /// THE BOUND IS THE OTHER LOAD-BEARING PART. An unbounded `while !isReadyForMoreMediaData` spin has no escape
+    /// from a wedged or failed `AVAssetWriter`: a failed writer leaves that flag false forever and throws nothing
+    /// by itself, so the loop simply never ends. And this runs on the DEVELOP-to-Photos path (`LightTableSession`,
     /// `EncryptedPocketStore`, and `StreamViewModel` all reach here), where a wedge hangs a develop with no message
-    /// and no way out. The spin was only ever dormant because no clip had a second track; workline AN4 makes every
-    /// mic-on Live Photo a two-input writer, which is exactly the shape that wedged the stranded prototype on
-    /// device. Same guard as `VideoRenderWorker`'s X63 escape, sharing its one timeout constant rather than
+    /// and no way out. Same guard as `VideoRenderWorker`'s X63 escape, sharing its one timeout constant rather than
     /// inventing a second number for the same phenomenon.
-    private static func copySamples(from output: AVAssetReaderTrackOutput,
-                                    to input: AVAssetWriterInput,
-                                    writer: AVAssetWriter) throws {
-        while let sample = output.copyNextSampleBuffer() {
+    private static func copyInterleaved(videoFrom videoOut: AVAssetReaderTrackOutput,
+                                        to videoIn: AVAssetWriterInput,
+                                        audioFrom audioOut: AVAssetReaderTrackOutput?,
+                                        to audioIn: AVAssetWriterInput?,
+                                        writer: AVAssetWriter) throws {
+        /// The one-sample lookahead: `copyNextSampleBuffer()` cannot peek, and the pump must compare a sample's
+        /// PTS against the video's before placing it.
+        var pendingAudio: CMSampleBuffer?
+        /// THE guarantee that `markAsFinished()` is called at most once on the audio input — twice is a crash, and
+        /// two places can finish it (the pump when the audio runs dry, the flush when the video ended first).
+        var audioFinished = false
+
+        func finishAudioInput() {
+            guard !audioFinished, let audioIn else { return }
+            audioIn.markAsFinished()
+            audioFinished = true
+        }
+
+        // `label` names WHICH input wedged. Without it a stall message is the same sentence for two very different
+        // faults — a video input the audio pump failed to release, and an audio input the writer will not take
+        // after the video is finished — and on a device that message is all anyone gets.
+        func awaitReady(_ input: AVAssetWriterInput, label: String, drainingAudio drainAudio: Bool) throws {
             let waitStart = CFAbsoluteTimeGetCurrent()
             while !input.isReadyForMoreMediaData {
                 if writer.status == .failed {
                     throw PairingError.movieRemuxFailed(
-                        writer.error.map(String.init(describing:)) ?? "writer failed while awaiting readiness")
+                        writer.error.map(String.init(describing:)) ?? "\(label) writer failed while awaiting readiness")
                 }
                 if CFAbsoluteTimeGetCurrent() - waitStart > VideoRenderWorker.writerReadyStallTimeout {
                     throw PairingError.movieRemuxFailed(
-                        "writer stalled: not ready for more media for \(Int(VideoRenderWorker.writerReadyStallTimeout))s (status=\(writer.status.rawValue))")
+                        "\(label) writer stalled: not ready for more media for \(Int(VideoRenderWorker.writerReadyStallTimeout))s (status=\(writer.status.rawValue))")
                 }
+                // The load-bearing drain: when the video input goes non-ready on a two-track writer, feeding the
+                // audio input is the only thing that releases it. A spin that does not drain can only time out.
+                if drainAudio { try pumpAudio(upTo: .positiveInfinity) }
                 Thread.sleep(forTimeInterval: 0.002)
             }
-            if !input.append(sample) {
-                throw PairingError.movieRemuxFailed("writer input rejected a sample")
+        }
+
+        /// Place every audio sample due at or before `limit`. RETURNS rather than spins when the audio input is
+        /// not ready, so video can advance and try again.
+        ///
+        /// The ready-wait passes `.positiveInfinity` on purpose: feeding audio only as far as the CURRENT video
+        /// PTS cannot release a video input that is already stuck AT that PTS — the writer wants the lagging
+        /// input to reach past it, so a ceilinged pump appends nothing and both sides sit still. Unlimited is
+        /// self-limiting, because the audio input goes non-ready once it is a window ahead of video.
+        func pumpAudio(upTo limit: CMTime) throws {
+            guard !audioFinished, let audioOut, let audioIn else { return }
+            while true {
+                if pendingAudio == nil {
+                    pendingAudio = audioOut.copyNextSampleBuffer()
+                    guard pendingAudio != nil else { finishAudioInput(); return }
+                }
+                guard let sample = pendingAudio else { return }
+                guard CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), limit) <= 0 else { return }
+                guard audioIn.isReadyForMoreMediaData else { return }
+                guard audioIn.append(sample) else {
+                    throw PairingError.movieRemuxFailed("audio writer input rejected a sample")
+                }
+                pendingAudio = nil
             }
         }
-        input.markAsFinished()
+
+        while let sample = videoOut.copyNextSampleBuffer() {
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            try pumpAudio(upTo: pts)
+            try awaitReady(videoIn, label: "video", drainingAudio: true)
+            if !videoIn.append(sample) {
+                throw PairingError.movieRemuxFailed("video writer input rejected a sample")
+            }
+        }
+        videoIn.markAsFinished()
+
+        // Video exhausted first: flush whatever audio is left. With the video input finished the writer has no
+        // sibling to hold audio back for, so the bounded spin here is a safety net, not the interleave mechanism.
+        if !audioFinished, let audioOut, let audioIn {
+            while true {
+                if pendingAudio == nil { pendingAudio = audioOut.copyNextSampleBuffer() }
+                guard let sample = pendingAudio else { break }
+                try awaitReady(audioIn, label: "audio", drainingAudio: false)
+                guard audioIn.append(sample) else {
+                    throw PairingError.movieRemuxFailed("audio writer input rejected a sample")
+                }
+                pendingAudio = nil
+            }
+        }
+        // BOTH inputs finished before `finishWriting` — by the flag, never by which branch happened to run.
+        finishAudioInput()
     }
 
     private static func finishWriting(_ writer: AVAssetWriter) throws {

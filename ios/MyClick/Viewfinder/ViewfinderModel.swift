@@ -721,6 +721,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                    faces: rendered.faces, timeline: rendered.timeline)
             }
         }
+        // A13 — THE FAILURE HOOK, and until now the only one of the three that was never bound. `VideoRenderWorker`
+        // has had `setOnRenderFailed` since the X63 stall guard landed, but nothing in the app called it, so
+        // `_onRenderFailed` was permanently nil: a render that threw wrote one `os_log` line (invisible on device)
+        // and vanished. The tile stayed `.rendering` forever, its progress bar frozen at its last value, with no
+        // message and nothing to press — and the launch drain re-enqueued the same stuck frame on every cold start
+        // to fail identically, burning a full Pass-1 recognition sweep each time. Every mic-on clip did this.
+        videoRenderWorker?.setOnRenderFailed { [weak self] id, reason in
+            Task { @MainActor in
+                self?.lightTable?.markRenderFailed(id: id, reason: reason)
+            }
+        }
+        // A13 — and the way back out: Retry on the failed tile asks the worker for another attempt. Carl's
+        // decision is that the USER presses it; nothing here re-runs a failed render on its own.
+        lightTable?.requestReRender = { [weak self] id in
+            self?.videoRenderWorker?.enqueue(id)
+        }
         // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
         // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
         // the main actor to touch the @Published session state.
@@ -1858,12 +1874,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Hand the desired mic state to the camera and surface a failed audio-session change loudly. The CAPTURE-GRAPH
     /// half of the change is asynchronous and reports separately, through `camera.onMicrophoneGraphFailed`.
     private func pushMicrophoneState(_ enabled: Bool) {
-        if !camera.setMicrophoneEnabled(enabled) {
-            lastError = enabled
-                ? "myClick couldn't switch the microphone on."
-                : "myClick couldn't update the microphone setting."
-            lastErrorTitle = Self.microphoneTitle
-        }
+        let ok = camera.setMicrophoneEnabled(enabled)
+        // ON is the only direction whose audio-session change is synchronous, so it is the only direction this
+        // return value can speak for (A10). Muting now changes the category AFTER the graph detach, on the camera
+        // queue, and reports a refusal through `camera.onMicrophoneGraphFailed` — the same funnel the attach uses.
+        //
+        // The OFF arm of this used to read "myClick couldn't update the microphone setting.", and that sentence
+        // fired on EVERY mute: the old order downgraded the category to `.ambient` while the mic input was still
+        // attached to a running capture session, iOS refused, and the refusal came back here as `false` — while the
+        // mute itself had worked perfectly. It is gone rather than reworded, because the condition it described
+        // can no longer occur on this path.
+        guard enabled, !ok else { return }
+        lastError = "myClick couldn't switch the microphone on."
+        lastErrorTitle = Self.microphoneTitle
     }
 
     /// Return the toggle to muted and, when there is something to tell the user, tell them once. `onMicrophoneReverted`

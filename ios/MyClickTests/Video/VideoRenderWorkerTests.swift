@@ -87,20 +87,109 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// vanished in the render would be a clip the photographer believes has sound and does not.
     ///
     /// Also pins the privacy invariant alongside it: the sealed ORIGINAL is unchanged by rendering, audio included.
+    ///
+    /// THE CLIP LENGTH IS THE TEST (A12). This used to render a 6-frame, 0.4-second fixture — SHORTER than
+    /// `AVAssetWriter`'s interleave window, so writer back-pressure never engaged and the test was structurally
+    /// incapable of catching the deadlock it sat next to. On device every mic-on clip hit it: Pass 2 wrote every
+    /// video frame, marked the video input finished, and only then opened a reader for audio; the writer would not
+    /// let the video input run that far ahead of a sibling that had been neither fed nor finished, so
+    /// `isReadyForMoreMediaData` went false and stayed false and the X63 bound threw ten seconds later, every time.
+    /// `MIN_INTERLEAVE_SECONDS` is generously past any plausible window — the point is to be unambiguously longer
+    /// than it, not to sit near it.
     func test_renderWorker_carriesAudioTrackThroughToTheObscuredRender() throws {
         let store = try makeStore()
-        let clip = try Self.makeSyntheticClip(frames: 6, includeAudio: true)
+        let clip = try Self.makeSyntheticClip(frames: Self.interleavingFrameCount, includeAudio: true)
         XCTAssertTrue(try Self.movieHasAudioTrack(clip), "test precondition: the fixture must carry an audio track")
+        let sourceAudioSeconds = try Self.movieAudioDurationSeconds(clip)
+        XCTAssertGreaterThanOrEqual(sourceAudioSeconds, Self.minInterleaveSeconds,
+                                    "test precondition: the fixture must be long enough to engage writer back-pressure")
 
         let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
                                             mode: "c", clickRefs: nil)
-        _ = try VideoRenderWorker(store: store).renderOne(id: id)
+        // PASS 2 IS THE WHOLE SUBJECT HERE, so Pass 1 and the segmentation obscurer are taken out of the way: a
+        // 6-second clip through Vision face detection AND person segmentation is minutes of simulator time per
+        // frame-pair, and neither has anything to do with the writer plumbing this test exists for. An empty
+        // `timelineOverride` skips Pass 1 exactly as the re-render-after-correction path does, and the recording
+        // obscurer passes frames through. Every line of the audio interleave still runs, unmodified.
+        let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer())
+        _ = try worker.renderOne(id: id, timelineOverride: VideoTrackTimeline(tracks: []))
 
-        XCTAssertTrue(try Self.movieHasAudioTrack(try store.decryptRenderVideo(id)),
+        let render = try store.decryptRenderVideo(id)
+        XCTAssertTrue(try Self.movieHasAudioTrack(render),
                       "the obscured render must remux the original's audio unchanged (PROTOCOL §8.18)")
+        // UNCHANGED means the whole track, not its first second: a truncated remux is exactly what a sequential
+        // drain produces when the writer stalls partway.
+        XCTAssertEqual(try Self.movieAudioDurationSeconds(render), sourceAudioSeconds, accuracy: 0.25,
+                       "the render's audio must run the length of the original's, not stop partway")
         XCTAssertEqual(try store.decryptOriginalVideo(id), clip,
                        "rendering must leave the sealed original — audio and all — byte-identical")
     }
+
+    /// A render must come back with EVERY frame it read. A dropped or rejected video frame used to be silent:
+    /// the two pixel-buffer guards `return`ed, and `adaptor.append`'s result was discarded while `wroteAny` was set
+    /// regardless — so a render in which every append was rejected still passed the `noFramesProduced` guard,
+    /// sealed an EMPTY movie as the obscured render, and developed it to Photos reporting success. This is the
+    /// behavioural half of that fix: the sealed render's frame count must equal the source's.
+    func test_renderWorker_sealsEveryFrameItRead_neverASilentlyShortenedRender() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 30)
+        // Measured, not assumed: the count is whatever the H.264 track actually presents on this host, and the
+        // invariant is a COMPARISON — the render must present as many frames as the source did. Pinning a literal
+        // would be asserting something about the encoder rather than about the render.
+        let sourceFrames = try Self.movieVideoSampleCount(clip)
+        XCTAssertGreaterThan(sourceFrames, 0, "test precondition: the fixture must present frames at all")
+
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128))
+        // Pass 1 + segmentation skipped for cost, as above — the frame accounting this asserts is entirely Pass 2's.
+        let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer())
+        _ = try worker.renderOne(id: id, timelineOverride: VideoTrackTimeline(tracks: []))
+
+        XCTAssertEqual(try Self.movieVideoSampleCount(try store.decryptRenderVideo(id)), sourceFrames,
+                       "the obscured render must carry every frame the source did — a shorter movie is a silent loss")
+    }
+
+    /// A13 — A FAILED RENDER MUST BE LOUD, AND MUST SEAL NOTHING.
+    ///
+    /// `VideoRenderWorker.setOnRenderFailed` existed for the whole life of the X63 stall guard and NOTHING in the
+    /// app ever called it, so `_onRenderFailed` was permanently nil: `kick()`'s catch wrote one `os_log` line
+    /// (invisible on a device) and called nil. The tile stayed `.rendering` forever with its progress bar frozen,
+    /// there was no Retry, and the launch drain re-enqueued the same stuck frame on every cold start to fail
+    /// identically. This pins both halves of the contract the fix restores: the callback fires with the frame's id,
+    /// and the pocket item is untouched — still `.rendering`, still holding its intact original, with no render
+    /// movie and no poster sealed. Nothing half-written, nothing developed.
+    func test_renderWorker_failedRender_firesOnRenderFailed_andSealsNothing() throws {
+        let store = try makeStore()
+        // Not a movie. `AVURLAsset` finds no video track, so Pass 1 throws before anything can be written.
+        let notAMovie = Data((0..<4096).map { _ in UInt8.random(in: 0...255) })
+        let id = try store.putRenderingVideo(originalMovie: notAMovie, placeholderThumbnail: solid(16, 128))
+
+        let worker = VideoRenderWorker(store: store)
+        // DispatchSemaphore is Sendable, so it can be captured in the @Sendable callback without a data-race warning.
+        let failed = DispatchSemaphore(value: 0)
+        let reasonBox = FailureReasonBox()
+        worker.setOnRenderFailed { failedID, reason in
+            guard failedID == id else { return }
+            reasonBox.set(reason)
+            failed.signal()
+        }
+        worker.enqueue(id)
+        XCTAssertEqual(failed.wait(timeout: .now() + 60), .success,
+                       "a failed render must report through onRenderFailed, not vanish into a log line")
+        XCTAssertFalse(reasonBox.value.isEmpty, "the failure must carry a reason the tile can show")
+
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertEqual(item.state, .rendering, "a failed render must leave the item retryable, not flipped")
+        XCTAssertThrowsError(try store.decryptRenderVideo(id),
+                             "a failed render must seal no render movie — an empty one would develop to Photos")
+        XCTAssertThrowsError(try store.decryptRender(id), "and no poster")
+        XCTAssertEqual(try store.decryptOriginalVideo(id), notAMovie,
+                       "the sealed original is untouched, which is what makes a retry a real offer")
+    }
+
+    /// Long enough that `AVAssetWriter` genuinely applies back-pressure between the two inputs. 15 fps, so
+    /// 90 frames is 6 seconds.
+    static let interleavingFrameCount = 90
+    static let minInterleaveSeconds = 5.0
 
     /// The other direction, and it matters just as much: a MUTED capture records no audio track at all (that is what
     /// lets other apps' audio keep playing), and the render must not invent one. A silent-but-present track would
@@ -521,6 +610,15 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// recording: what the render worker's Pass-2 leg is asserted on is whether it REMUXES an audio track it finds,
     /// which is a question about track plumbing, not about what the samples sound like. Everything here runs
     /// headless on the simulator.
+    ///
+    /// THE TWO TRACKS ARE INTERLEAVED BY PRESENTATION TIME, exactly as the render worker writes them (A12). This
+    /// used to append every video frame first and only then feed the audio, which is the ordering the worker had
+    /// and the ordering that DEADLOCKS: `AVAssetWriter` will not let one input run far ahead of an unfed sibling.
+    /// The fixture got away with it only because it was 0.4 s long — shorter than the writer's interleave window,
+    /// so back-pressure never engaged. So the test did the right thing and asserted the wrong one: it could not
+    /// have caught the bug it was standing next to, and lengthening the clip without fixing the ordering would
+    /// simply hang the fixture instead. The generator now mirrors the worker: drain audio up to each video frame's
+    /// PTS, and drain again inside the ready-wait.
     static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96),
                                   includeAudio: Bool = false) throws -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("synthetic-\(UUID().uuidString).mov")
@@ -558,8 +656,17 @@ final class VideoRenderWorkerTests: XCTestCase {
         writer.startSession(atSourceTime: .zero)
 
         let fps: Int32 = 15
+        // The audio generator, fed in step with the video below rather than in a block after it.
+        let feeder: SilentAudioFeeder? = try audioInput.map {
+            try SilentAudioFeeder(input: $0, duration: CMTime(value: CMTimeValue(frames), timescale: fps))
+        }
         for i in 0..<frames {
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
+            let pts = CMTime(value: CMTimeValue(i), timescale: fps)
+            try feeder?.feed(upTo: pts)
+            while !input.isReadyForMoreMediaData {
+                try feeder?.feed(upTo: pts)   // the only thing that releases a two-input writer
+                Thread.sleep(forTimeInterval: 0.005)
+            }
             guard let pool = adaptor.pixelBufferPool else { throw NSError(domain: "synthetic", code: 1) }
             var pb: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb) == kCVReturnSuccess, let buffer = pb else {
@@ -578,14 +685,16 @@ final class VideoRenderWorkerTests: XCTestCase {
                 ctx.fill(CGRect(x: 44, y: 28, width: 40, height: 40))
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
+            guard adaptor.append(buffer, withPresentationTime: pts) else {
+                throw NSError(domain: "synthetic", code: 4,
+                              userInfo: [NSLocalizedDescriptionKey:
+                                            "the fixture writer rejected video frame \(i): \(String(describing: writer.error))"])
+            }
         }
-        if let audioInput {
-            // Feed the audio BEFORE marking the video input finished, mirroring the render worker's own ordering.
-            try appendSilentAAC(to: audioInput, duration: CMTime(value: CMTimeValue(frames), timescale: fps))
-            audioInput.markAsFinished()
-        }
+        // Video first, then the remaining audio, then finish the audio input — the worker's exact ordering.
         input.markAsFinished()
+        try feeder?.flush()
+        feeder?.finish()
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
@@ -616,13 +725,80 @@ final class VideoRenderWorkerTests: XCTestCase {
         return !tracks.isEmpty
     }
 
-    /// Feed `input` enough silent PCM to cover `duration`; the writer's AAC settings encode it. Written as real
-    /// `CMSampleBuffer`s rather than a canned file so the fixture's audio track is produced by the same machinery a
-    /// capture produces one with.
-    private static func appendSilentAAC(to input: AVAssetWriterInput, duration: CMTime) throws {
-        let sampleRate = 44_100
+    /// Count the VIDEO samples a movie actually presents. The render must not come back shorter than what it read:
+    /// a silently dropped or rejected frame is a clip that lost time with nothing said, which is precisely what a
+    /// discarded `adaptor.append` result allowed.
+    static func movieVideoSampleCount(_ movie: Data) throws -> Int {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("count-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try movie.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let sem = DispatchSemaphore(value: 0)
+        var tracks: [AVAssetTrack] = []
+        Task.detached {
+            tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+            sem.signal()
+        }
+        sem.wait()
+        guard let track = tracks.first else { return 0 }
+        let reader = try AVAssetReader(asset: asset)
+        let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        out.alwaysCopiesSampleData = false
+        guard reader.canAdd(out) else { return 0 }
+        reader.add(out)
+        guard reader.startReading() else { return 0 }
+        var count = 0
+        while let sample = out.copyNextSampleBuffer() {
+            count += 1
+            CMSampleBufferInvalidate(sample)
+        }
+        return count
+    }
+
+    /// The DURATION of a movie's audio track, in seconds; 0 when it has none. The AN4 passthrough test turns on
+    /// this as well as track presence — a track that survives the remux but stops a second in is still a clip
+    /// whose sound went missing.
+    static func movieAudioDurationSeconds(_ movie: Data) throws -> Double {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("adur-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try movie.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let sem = DispatchSemaphore(value: 0)
+        var seconds = 0.0
+        Task.detached {
+            if let track = try? await asset.loadTracks(withMediaType: .audio).first,
+               let duration = try? await track.load(.timeRange).duration {
+                seconds = CMTimeGetSeconds(duration)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        return seconds.isFinite ? seconds : 0
+    }
+}
+
+/// Generates silent PCM for the fixture's AAC input, INCREMENTALLY — `feed(upTo:)` places only what is due by a
+/// given presentation time and returns rather than spinning, so the fixture's video loop can interleave the two
+/// tracks exactly as `VideoRenderWorker`'s Pass 2 does. Written as real `CMSampleBuffer`s rather than a canned
+/// file so the fixture's audio track is produced by the same machinery a capture produces one with.
+///
+/// It replaced a `appendSilentAAC(to:duration:)` that fed the WHOLE track in one blocking pass after the video
+/// was written. That shape cannot generate a clip long enough to exercise writer back-pressure — it deadlocks on
+/// itself first — which is why the audio fixture was 0.4 s and why the audio test could not fail on the bug.
+private final class SilentAudioFeeder {
+    private let input: AVAssetWriterInput
+    private let format: CMAudioFormatDescription
+    private let sampleRate = 44_100
+    private let framesPerBuffer = 1024
+    private var pts = CMTime.zero
+    private var remaining: Int
+    private var finished = false
+    private var silence: [Int16]
+
+    init(input: AVAssetWriterInput, duration: CMTime) throws {
+        self.input = input
         var asbd = AudioStreamBasicDescription(
-            mSampleRate: Float64(sampleRate),
+            mSampleRate: Float64(44_100),
             mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
             mBytesPerPacket: 2,
@@ -639,44 +815,70 @@ final class VideoRenderWorkerTests: XCTestCase {
             throw NSError(domain: "synthetic", code: 5,
                           userInfo: [NSLocalizedDescriptionKey: "could not create the PCM format description"])
         }
+        self.format = format
+        self.remaining = max(1024, Int((duration.seconds * 44_100.0).rounded(.up)))
+        self.silence = [Int16](repeating: 0, count: 1024)
+    }
 
-        let framesPerBuffer = 1024
-        var remaining = max(framesPerBuffer, Int((duration.seconds * Double(sampleRate)).rounded(.up)))
-        var pts = CMTime.zero
-        var silence = [Int16](repeating: 0, count: framesPerBuffer)
+    /// Place every buffer due at or before `limit`, while the input will take them. Returns — never spins — so the
+    /// video side can advance and release the writer.
+    func feed(upTo limit: CMTime) throws {
+        guard !finished else { return }
+        while remaining > 0 {
+            guard CMTimeCompare(pts, limit) <= 0 else { return }
+            guard input.isReadyForMoreMediaData else { return }
+            try appendOne()
+        }
+    }
+
+    /// Place everything that is left. Called only after the VIDEO input is finished, so the writer has no sibling
+    /// left to hold this back and the spin is a formality.
+    func flush() throws {
+        guard !finished else { return }
         while remaining > 0 {
             while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
-            let n = min(framesPerBuffer, remaining)
-            let dataSize = n * MemoryLayout<Int16>.size
-            var blockBuffer: CMBlockBuffer?
-            guard CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: dataSize,
-                blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
-                dataLength: dataSize, flags: 0, blockBufferOut: &blockBuffer) == noErr,
-                  let blockBuffer else { throw NSError(domain: "synthetic", code: 6) }
-            try silence.withUnsafeMutableBytes { raw in
-                let st = CMBlockBufferReplaceDataBytes(
-                    with: raw.baseAddress!, blockBuffer: blockBuffer,
-                    offsetIntoDestination: 0, dataLength: dataSize)
-                if st != noErr { throw NSError(domain: "synthetic", code: 7) }
-            }
-            var sample: CMSampleBuffer?
-            var timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
-                presentationTimeStamp: pts,
-                decodeTimeStamp: .invalid)
-            guard CMSampleBufferCreate(
-                allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
-                makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
-                sampleCount: n, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                sampleSizeEntryCount: 0, sampleSizeArray: nil,
-                sampleBufferOut: &sample) == noErr, let sample else {
-                throw NSError(domain: "synthetic", code: 8)
-            }
-            guard input.append(sample) else { throw NSError(domain: "synthetic", code: 9) }
-            pts = CMTimeAdd(pts, CMTime(value: CMTimeValue(n), timescale: CMTimeScale(sampleRate)))
-            remaining -= n
+            try appendOne()
         }
+    }
+
+    /// Finish the input exactly once (twice is a crash).
+    func finish() {
+        guard !finished else { return }
+        input.markAsFinished()
+        finished = true
+    }
+
+    private func appendOne() throws {
+        let n = min(framesPerBuffer, remaining)
+        let dataSize = n * MemoryLayout<Int16>.size
+        var blockBuffer: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: dataSize,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+            dataLength: dataSize, flags: 0, blockBufferOut: &blockBuffer) == noErr,
+              let blockBuffer else { throw NSError(domain: "synthetic", code: 6) }
+        try silence.withUnsafeMutableBytes { raw in
+            let st = CMBlockBufferReplaceDataBytes(
+                with: raw.baseAddress!, blockBuffer: blockBuffer,
+                offsetIntoDestination: 0, dataLength: dataSize)
+            if st != noErr { throw NSError(domain: "synthetic", code: 7) }
+        }
+        var sample: CMSampleBuffer?
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid)
+        guard CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
+            sampleCount: n, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil,
+            sampleBufferOut: &sample) == noErr, let sample else {
+            throw NSError(domain: "synthetic", code: 8)
+        }
+        guard input.append(sample) else { throw NSError(domain: "synthetic", code: 9) }
+        pts = CMTimeAdd(pts, CMTime(value: CMTimeValue(n), timescale: CMTimeScale(sampleRate)))
+        remaining -= n
     }
 }
 
@@ -693,6 +895,14 @@ private final class RecordingObscurer: ImageObscuring {
         calls.append(Call(size: CGSize(width: image.width, height: image.height), boxes: boxes))
         return image
     }
+}
+
+/// A lock-guarded box so the `@Sendable` failure callback can hand its reason back to the test body.
+private final class FailureReasonBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = ""
+    var value: String { lock.lock(); defer { lock.unlock() }; return stored }
+    func set(_ reason: String) { lock.lock(); stored = reason; lock.unlock() }
 }
 
 private final class SpyVideoSaver: VideoSaving {
