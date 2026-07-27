@@ -2910,7 +2910,7 @@
               "id": "C-T5",
               "text": "In the full-screen view, swipe SIDEWAYS. It still moves you to the next and previous photo. Try a few swipes at a slight angle - close to vertical but not quite - and confirm none of them jump you to another photo. [C7]",
               "status": "Pending",
-              "notes": "build 2225"
+              "notes": "build 2227"
             },
             {
               "id": "C-T6",
@@ -2975,7 +2975,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cdc85f72",
+      "tip": "3125814d",
       "deviceBuild": null
     }
   ],
