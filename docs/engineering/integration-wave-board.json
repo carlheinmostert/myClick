@@ -2885,7 +2885,7 @@
             {
               "id": "C-T1",
               "text": "Open a plain VIDEO on the filmstrip. There is no play button and no scrubber under it. It still starts playing by itself when it is the centred photo, and tapping the centred video still pauses and resumes it. [C5]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2227"
             },
             {
@@ -2979,7 +2979,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1d6590c4",
+      "tip": "b067ee85",
       "deviceBuild": null
     }
   ],
