@@ -39,7 +39,7 @@ Substantially more of this is built than it first appears. The billing layer was
 | `subscription` | Provider-agnostic billing entitlement owned by one account. Carries `provider` (`apple_iap` / `web` / `invoice`), `external_ref`, `paid_seat_count`, `tier`, `renews_at`, `trial_ends_at`. Owner is immutable on conflict. | Gains an optional organisation owner. The `web` provider is the org path. |
 | `sync_subscription` | Idempotent reconcile keyed on `(provider, external_ref)`; mints missing paid seats and reclaims surplus **unassigned** seats, never one in use. | Reused as-is for org seat counts, with an org-scoped sibling for admin callers. |
 | `licence` | One assignable seat. `kind` (`free_personal` / `paid`), owned by the buyer, assigned to at most one assignee. | The seat. Gains a product axis (below). |
-| `assign_licence` / `accept_licence` / `revoke_licence` / `transfer_licence` | Owner-gated assign, assignee-gated accept, owner-gated revoke and re-assign. All idempotent. | The whole seat lifecycle. Almost no new code. |
+| `assign_licence` / `accept_licence` / `revoke_licence` / `transfer_licence` | Owner-gated assign, assignee-gated accept, owner-gated revoke and re-assign. All idempotent. | The whole seat lifecycle, and the signatures do not change. Three of the four gain one line: releasing the sponsorship riding on a seat when it is freed or re-pointed (§4.3). |
 | `stream_entitlement` | Per-account receive entitlement. `status` (`active` / `trial` / `lapsed` / `none`), `source` (`own_subscription` / `family_shared`), trial timestamps. | Gains a third source: organisation sponsorship. |
 | `_stream_entitlement_admits` | The predicate the delivery gate consults. Admits active, in-window trial, or the latent-trial arm. Denies lapsed and expired-trial. | Unchanged in shape; the new source resolves to `active`. |
 | `fetch_stream_blob_ciphertext` | The delivery gate. Per [ADR-0042](adr/0042-flow-pricing-photographer-metered.md) the Flow meter ticks here, once per recipient per photo, debited to the publisher. | Gains pool resolution: personal or organisational. |
@@ -89,10 +89,12 @@ One row per person in the organisation. Deliberately thinner than Click membersh
 |---|---|
 | `organisation_id`, `account_id` | The pair, unique |
 | `role` | `admin` (manages people, seats, billing) or `member` |
-| `state` | `invited` / `active` / `removed` |
-| `invited_at`, `accepted_at`, `removed_at` | Lifecycle stamps |
+| `state` | `active` / `removed` |
+| `joined_at`, `removed_at` | Lifecycle stamps |
 
 A member is not automatically a seat holder. Membership says you belong to the organisation; a seat says what you are licensed to do.
+
+There is no `invited` state, and that follows from the invitation being a bearer token (§5). A token names nobody, so there is no account to write an `invited` row for — the membership row is minted at accept time from the authenticated caller. The question "who have we invited and not heard back from" is answered by the outstanding rows in `organisation_invitation`, not by half-joined members. For the same reason there is one `joined_at` stamp rather than an `invited_at` / `accepted_at` pair: for a token join those are the same instant.
 
 ### 4.3 Seats
 
@@ -100,9 +102,15 @@ Seats reuse `licence` rather than introducing a parallel entity. The existing `k
 
 - `licence.product` — `photographer` (the R99 licence: shoot, publish, Streaming included, 200 GB of Flow contributed to the pool) or `streaming` (the R49 receive-only licence).
 
-`assign_licence`, `accept_licence`, `revoke_licence` and `transfer_licence` need no behavioural change. What they need is an ownership predicate that understands organisations: `is_licence_owner` currently compares against `auth.uid()`, and must also admit an organisation admin acting for a licence its organisation owns.
+All four seat functions need an ownership predicate that understands organisations: `is_licence_owner` currently compares against `auth.uid()`, and must also admit an organisation admin acting for a licence its organisation owns.
 
-Revoking a seat returns it to the organisation's unassigned pool, re-assignable the same day. This is already the behaviour of `revoke_licence`.
+**They also need a behavioural change, and this was originally missed.** An earlier draft of this section said `assign_licence`, `accept_licence`, `revoke_licence` and `transfer_licence` need none. That was true only while every seat was a capture seat. Once a seat can fund a *receive entitlement*, freeing or re-pointing one has to free the entitlement riding on it — and none of those functions touches `stream_entitlement`, there is no trigger on `licence`, and the delivery gate's predicate reads entitlement `status` alone. Left alone, revoking a sponsored seat and re-sponsoring from it lets **one billed seat back an unlimited number of live entitlements**, and transferring one leaves the *old* assignee entitled as well as the new one. `assign_licence` re-pointing an already-assigned seat is the same hole.
+
+So returning a seat to the pool is two facts, not one: the seat is unassigned, **and** the sponsorship riding on it is released. All four paths route through a single shared helper so there is one implementation of "the entitlement follows the seat" and no path can drift from the others.
+
+The product axis has a second consequence that has to be closed in the same breath. The capture-licence rule grants capture on any `paid` seat assigned to an account, with no product predicate, and the accept half of the photographer role is granted to every authenticated caller and gated only on Click membership. The moment a `streaming` seat exists, a sponsored parent admitted to any Click could self-grant capture — a receive-only R49 licence buying the R99 photographer role. The predicate gains a `product = 'photographer'` requirement on its paid arm. Removing that line re-opens a privilege escalation; it is not tidying.
+
+Once released, a revoked seat is re-assignable the same day.
 
 ### 4.4 The organisation Flow pool
 
@@ -123,7 +131,7 @@ Two properties matter and should be stated plainly, because both will surface as
 
 ### 4.5 Sponsored receive entitlement
 
-`stream_entitlement.source` gains a third value, `org_sponsored`, with a nullable `sponsoring_organisation_id`.
+`stream_entitlement.source` already carries `school_sponsored` — it was added in migration 0042, along with a `sponsoring_click_id` that was never used. No new enum value is needed. The only new column is a nullable `sponsoring_organisation_id`, because sponsorship is organisation-level rather than Click-level; `sponsoring_click_id` stays unused.
 
 This is the one place in slice 1 that loosens an existing security posture, and it deserves the scrutiny. Today `sync_stream_subscription` is **self-scoped** — the caller writes its own entitlement and nobody else's. Sponsorship requires an organisation admin to light up a *different* account's entitlement. The new RPC must therefore be gated on the caller being an admin of an organisation that owns an unassigned `streaming` seat, and it must write only the entitlement of the account that seat is assigned to. Nothing else about the entitlement table becomes writable by a third party.
 
@@ -133,7 +141,13 @@ Precedence, when more than one basis exists:
 2. Otherwise organisation sponsorship makes the entitlement `active`.
 3. Otherwise the existing trial and latent-trial arms apply unchanged.
 
-When sponsorship ends — the school removes the parent, or stops paying — the entitlement falls back down that list. If the parent has their own subscription they never notice. If they do not, they lapse after a grace window, with copy that says so honestly. Photos they have already downloaded are theirs regardless; that is the forward-only rule the product states everywhere else.
+When sponsorship ends — the school removes the parent, or stops paying — the entitlement falls back down that list. If the parent has their own subscription they never notice. If they do not, they lapse. Photos they have already downloaded are theirs regardless; that is the forward-only rule the product states everywhere else.
+
+**How the parent finds out: silently in the app, and by email.** Founder decision, 2026-07-27. There is no interactive prompt, no modal, nothing that turns a school's administrative act into an interruption the parent has to dismiss. But something is owed to them — an explanation of what happened and who did it — and it goes by email, because the person whose school-funded receive licence just ended is exactly the person who may not have the app open, or installed.
+
+Slice 1 has no email provider; none exists anywhere in the backend. So slice 1 does the honest half: when any path frees a sponsored seat, it **enqueues a durable owed-notice row** naming the account, the organisation, the seat and the actor. Slice 2's email delivery drains that queue. No SMTP call is invented in slice 1, and the requirement is not quietly dropped either. The outbox is a faithful copy of the two APNs outboxes already in the schema — the same lifecycle columns, states, indexes and re-arm-rather-than-duplicate semantics — with three deliberate differences: it is keyed on the *account* rather than a device (a device-keyed row would silently not exist for exactly the people who need this one), it carries a `channel` column constrained to `email` alone rather than pretending to support channels we cannot send, and it holds **no email address**. Resolving an address means reading `auth.users`, which is a posture decision with its own sign-off, and it belongs to the slice that actually sends.
+
+The notice is owed only when something actually lapsed. A parent who pays for themselves keeps their own entitlement untouched when the school withdraws its seat, and telling them their sponsorship ended would be a support ticket we manufactured.
 
 ### 4.6 Salesperson and commission
 
@@ -151,17 +165,29 @@ A salesperson may create an organisation and invite its first administrator. Tha
 
 ## 5. Flows
 
-**Opening an organisation.** A salesperson (or the operator) creates the organisation and invites the first administrator by email address. The invitation creates the organisation membership in `invited` state. Nothing else is provisioned until the administrator accepts.
+**An invitation is a link, and the invitee does not need an account.** Founder decision, 2026-07-27. This is the same flow a Click invite already uses, and it is mirrored from that machinery rather than invented a second time: an admin mints an invitation scoped to one organisation and one offered role, and gets back a token. Whoever holds the link follows it, installs the app or opens the portal, **registers if they have not already**, and then presents the token. The invitation row names nobody — no email column, no account id, no `accepted_by` — and the binding happens exactly once, at accept time, from the authenticated caller.
 
-**The administrator arrives.** They follow the invitation, sign in — passkey if they have one, emailed link if not, then offered a passkey — and their membership flips to `active`. They can now manage people, seats and billing.
+That replaces an earlier design in which an admin invited an existing account by id. It could not express the case that matters most: a school inviting four hundred parents, most of whom have never installed myClick. There is nothing to point an account id at.
+
+The mechanics carried over from the Click invite are the row id being the token, deny-all access through RPCs only, a silent preview and a loud accept that check the identical liveness rules, redemption counted only on a genuinely new join, and idempotent revoke. What is deliberately left behind is the Click's cryptographic scaffolding — sealed inviter names, identity-key wrap targets, the pending-name path, and the `Click <id-stub>` name placeholder. An organisation has no group key, and its name is plaintext business information, so the preview returns the **real** name. Two rough edges are fixed rather than inherited: an invitation defaults to single-use (the Click's equivalent field is enforced but never written), and minting and revoking carry the same admin gate, so nobody can create a link they cannot kill.
+
+**It is still a two-sided grant.** The admin's act is minting a scoped invitation; the invitee's act is presenting the token. Nobody is dropped into a role without doing something themselves. What changed is only that the propose half no longer has to name a person who may not exist yet.
+
+**Opening an organisation.** A salesperson (or the operator) creates the organisation and mints an invitation for the first administrator, then sends them the link. Nothing else is provisioned until they accept.
+
+**The administrator arrives.** They follow the link, sign in or register — passkey if they have one, emailed link if not, then offered a passkey — and present the token. Their membership is created `active`. They can now manage people, seats and billing.
+
+Because every RPC including the preview requires an authenticated caller, the token has to survive the sign-in detour. iOS already solves this for Click invites with a Keychain-backed pending-invite store; the portal needs the same durability in its own storage, or a meaningful share of invitees will lose the link between tapping it and finishing registration.
 
 **Buying seats.** The administrator chooses a photographer seat count and a streaming seat count. That reconciles the organisation's subscription through the existing idempotent path, which mints the seats. Surplus seats are reclaimed only if unassigned.
 
-**Inviting staff.** The administrator invites a person by email, and assigns them a photographer seat. The person accepts the seat. They are now licensed. They are **not yet** a photographer in any Click — they request that inside the app and a Click admin approves it.
+**Inviting staff.** The administrator mints a single-use invitation and sends the link. Once the person has joined, the administrator assigns them a photographer seat and they accept it. They are now licensed. They are **not yet** a photographer in any Click — they request that inside the app and a Click admin approves it. A photographer seat is also the *only* seat that confers capture: a streaming seat never does, anywhere.
 
-**Inviting parents.** The same invitation path, with a streaming seat. On acceptance their receive entitlement becomes active with source `org_sponsored`. Their child's enrolment and Click membership remain entirely in the app, on the parent's own phone, because Click admission distributes a group key from an admin device and the server cannot do it. This is the seam that must not feel like two separate onboardings — the invitation has to carry the parent through both halves or a meaningful share of them will drop out between the web and the app.
+**Inviting parents.** The same path, with a reusable cohort invitation rather than a single-use one, and a streaming seat. On sponsorship their receive entitlement becomes active with source `school_sponsored`. Their child's enrolment and Click membership remain entirely in the app, on the parent's own phone, because Click admission distributes a group key from an admin device and the server cannot do it. This is the seam that must not feel like two separate onboardings — the invitation has to carry the parent through both halves or a meaningful share of them will drop out between the web and the app.
 
-**Removing someone.** The administrator removes the membership. The seat returns to the pool. A photographer loses the licence but keeps whatever Click memberships they hold — those are governed by Click admins, not by the organisation, and removing them is a separate act with its own key rotation. A sponsored parent's entitlement falls back per the precedence list.
+**Removing someone.** The administrator removes the membership. The seat returns to the pool — meaning both that it is unassigned and that any sponsorship riding on it is released. A photographer loses the licence but keeps whatever Click memberships they hold; those are governed by Click admins, not by the organisation, and removing them is a separate act with its own key rotation. A sponsored parent's entitlement falls back per the precedence list, silently in-app, with an email owed to them.
+
+A removed account cannot walk back in on an old link: presenting an invitation minted *before* the removal is refused. A fresh invitation, minted after it, does reinstate them — the administrator's act of minting it is the reinstatement decision, and the two-sided discipline still holds.
 
 ## 6. The metering change
 
@@ -183,7 +209,8 @@ Two consequences. The portal should be served from the **apex origin** — a pat
 ## 8. What is deliberately not in slice 1
 
 - **Portal UI.** Slice 1 is exercised by tests.
-- **Outbound email.** Invitations exist as rows and tokens; delivering them needs an email provider that the backend does not have yet.
+- **Outbound email — the delivery only.** This is the line most easily misread, so it is worth being precise. Slice 1 ships **token invitations in full**: an admin mints one, gets a link back, and anybody holding that link can register and join. It also ships the **owed-notice queue** for a sponsorship lapse, with the row written at the moment the seat is freed. What slice 1 does not ship is the thing that carries either of them to a human inbox — there is no email provider in the backend at all. Until slice 2 adds one, an administrator copies the invitation link out of the portal and sends it themselves, and the notice queue accumulates rows that nothing drains.
+- **Resolving an email address.** The owed-notice row keys on an account, never an address. Reading `auth.users` to find the address is the deferred delivery function's job, and it is a posture decision with its own sign-off rather than an implementation detail.
 - **Live payments.** The subscription is reconciled with the `web` provider and no card is charged.
 - **Commission payouts.** Accruals are computed and recorded; paying them is manual and outside the system.
 - **Click-scoped entitlements.** Explicitly rejected in [decision 4](#3-decisions-taken-in-this-session).
@@ -207,11 +234,15 @@ Under the project rule that a feature ships its own brand and protocol updates r
 
 **The sponsorship write.** Letting one account light up another's entitlement is the first breach of a self-scoped posture. It needs the tightest review in slice 1.
 
+**The seat and the entitlement drifting apart.** Every path that frees or re-points a seat has to release the sponsorship riding on it, and the first draft of this design assumed the existing seat functions already did. They did not, and nothing structural would have caught it: there is no trigger on the seat table, the delivery gate reads entitlement status alone, and each individual function looked correct in isolation. A single shared helper is the mitigation, but the risk is that a *fifth* path gets added later and forgets to call it. Anything new that writes `licence.assignee_id` goes through the helper.
+
+**A bearer token is a live credential.** An organisation invitation is authorised by possession alone, so a leaked link is a way into the organisation until it expires or is revoked. The mitigations are the ones the Click invite already relies on — unguessable ids, an expiry, single-use by default, and an admin-gated kill switch — plus one specific to this write-up: the token is never placed in the audit log, which more eyes can read than the invitation itself.
+
 **Pool exhaustion by one person.** One enthusiastic photographer can pause publishing for an entire school. The warnings inherited from ADR-0042 are per-pool, not per-person, so a school with several photographers gets a single shared signal.
 
 ## 11. Implementation notes
 
-- **Next free migration ordinal is 0099.** If work fans out across parallel agents, ordinals must be allocated explicitly per agent rather than each taking "the next free one".
+- **Migration ordinals run 0104 to 0109.** 0099 is the next *unused* number on this branch and is not free: `feat/a-b-automated-testing` already claims 0099 to 0101, is based on and targets `staging` exactly as this work does, and is unmerged, so both branches would land colliding ordinals in one directory. The ordinal checker fails the build on a duplicate and allowlists only the historical 0065 pair. 0102 and 0103 are left as headroom for that branch. If work fans out across parallel agents, ordinals must be allocated explicitly per agent rather than each taking "the next free one" — that is precisely how the collision this avoids gets created.
 - **Functions are canonical files, not migrations** ([ADR-0050](adr/0050-canonical-function-files-one-file-per-function.md)). Tables, columns, types, indexes, policies and backfills go in a migration; every function is edited in place in `supabase/schema/functions/`. Rebuilding a function must start from its true latest definition, never from a stale one.
 - **All access through `SECURITY DEFINER` RPCs**, empty search path, schema-qualified, execute granted to `authenticated` only — and for the operator-only functions such as setting a discount or flagging a salesperson, granted to neither.
 - **Idempotent and state-stamped**, never exception-driven control flow. Two-sided grants stay propose-and-accept.

@@ -10,66 +10,149 @@
 
 ## Global Constraints
 
-- **Migration ordinals are allocated explicitly:** 0099, 0100, 0101, 0102, 0103. If tasks are fanned out to parallel agents, each agent uses only the ordinal named in its task — never "the next free one".
+- **Migration ordinals are allocated explicitly:** 0104, 0105, 0106, 0107, 0108, 0109 — unique and sequential, one per task that adds a migration (Task 1 → 0104, Task 2 → 0105, Task 3 → 0106, Task 4 → 0107, Task 5 → 0108, Task 6 → 0109). If tasks are fanned out to parallel agents, each agent uses only the ordinal named in its task — never "the next free one".
+- **Why the range starts at 0104 and not 0099.** The highest ordinal on this branch is `0098_optin_consent_marker_guard.sql`, so 0099 looks free and is not. `origin/feat/a-b-automated-testing` already claims **0099, 0100 and 0101**, is based on `staging` and targets `staging` exactly as this branch does, and is unmerged — so both branches would land colliding ordinals in the same directory. `scripts/check-migration-ordinals.py` fails the build on a duplicate ordinal and allowlists only `{0065_revoke_capture.sql, 0065_stream_notification_delivery.sql}`; nothing here qualifies for that exception. 0102 and 0103 are left as headroom for that branch. Before writing the first migration, re-check with `git ls-tree -r --name-only origin/feat/a-b-automated-testing -- supabase/migrations/ | tail` and `python3 scripts/check-migration-ordinals.py`; if another branch has since taken 0104-0109, renumber this whole plan upward as a block rather than interleaving.
 - **Functions are never changed by a migration.** Edit the canonical file in `supabase/schema/functions/` in place ([ADR-0050](adr/0050-canonical-function-files-one-file-per-function.md)). Rebuild from the true-latest definition, never a stale one.
-- **Every NEW function file must be registered in `supabase/config.toml` under `[db.seed] sql_paths`.** That list is explicit and ordered — it is not a glob. A function file that is not listed simply does not exist after `supabase db reset`, and its task's test will fail with "function does not exist" even though the file is correct. The list has two groups, in this order: all `language plpgsql` files first, then all `language sql` files, each group alphabetical. Add each new file to the right group.
-- **One deliberate exception to alphabetical order.** `is_organisation_admin.sql` is `language sql` and is called by `is_licence_owner.sql`, which is also `language sql`. SQL-language functions resolve their references at creation time, and alphabetically `is_licence_owner` sorts before `is_organisation_admin` — which would fail at apply time. `is_organisation_admin.sql` must therefore be listed **immediately before** `is_licence_owner.sql` in the SQL group, with a comment on the line saying why. This is the topological-sort case ADR-0050 §2.4 anticipated. `language plpgsql` functions resolve at runtime and are unaffected.
+- **Two different mechanisms apply the canonical function set, and they read different sources.** CI (`.github/workflows/supabase-sql-tests.yml`, the "Apply canonical schema/functions (ADR-0050)" step) applies them via `python3 scripts/sql_functions.py apply-order`, which emits all `language plpgsql` files first (alphabetically) and then **topologically sorts** the `language sql` files by scanning each body for `public.<name>(` references. The Supabase CLI's `[db.seed] sql_paths` list in `supabase/config.toml` is a separate, hand-maintained list. A function file that is missing from `config.toml` is invisible to the CLI seed path; a file missing from the repo is invisible to both.
+- **Keep `config.toml` byte-order-identical to `apply-order`.** It is today — all 147 entries, same set and same order. That identity is what makes the two paths equivalent, and it is the reason no hand-placed ordering exception is needed: `apply-order` derives the topological order itself, so `is_organisation_admin.sql` lands before `is_licence_owner.sql` (which calls it) with no manual intervention. Do **not** assume the groups are alphabetical — they are not, and already are not today (`is_admin` precedes `fetch_rotation_reseal_inputs`) precisely because the topological sort demands it. After adding any function file, add its line to `config.toml` and then run the sync check below; if it prints anything other than `IN SYNC`, move your lines to match `apply-order`'s output.
 - **Every table is deny-all:** `enable row level security`, no policies, `revoke all ... from anon, authenticated`.
-- **Every function** is `security definer`, `set search_path = ''`, fully schema-qualified, with `revoke execute ... from public, anon` and `grant execute ... to authenticated` — except operator-only functions, which are granted to nobody.
+- **Every function** is `security definer`, `set search_path = ''`, fully schema-qualified, with `revoke execute ... from public, anon` and `grant execute ... to authenticated` — except operator-only and internal functions, which are granted to nobody.
 - **Idempotent and state-stamped.** No exception-driven control flow. Re-calling an RPC with the same inputs is a safe no-op.
+- **Every `psql` invocation carries `-v ON_ERROR_STOP=1`.** Without it `psql` exits **0** on a failed `plpgsql` `assert`: the assert aborts the transaction, but the trailing `rollback` succeeds and becomes the exit status. A test suite driven by exit codes is therefore green while asserting nothing. This is not optional anywhere in this plan.
 - **No emojis** in code, comments, or commit messages.
 - **Branch:** `feat/org-portal`, based on `staging`, merging back to `staging`. Migrations are additive and idempotent.
 - **Spelling:** `organisation` in SQL identifiers, comments and docs, matching the existing `licence` / `recognise` forms.
-- **Test command** for every task, from the repo root:
-  ```
-  supabase db reset
-  psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/<file>.test.sql
-  ```
-  A passing test prints its own `NOTICE` lines and ends with `ROLLBACK`. A failing `assert` aborts with `ERROR: assertion failed`.
+
+### Verify commands
+
+`supabase db reset` **cannot work in this repo** and must not appear in any step. It was measured, not inferred: it dies at the duplicate `0065` ordinal (#757) with `duplicate key value violates unique constraint "schema_migrations_pkey"`, and even past that it re-seeds cluster globals and revokes the `supabase_auth_admin` membership that migration 0072 needs (measured: `pg_auth_members` 1 → 0), leaving a half-applied schema under a green exit. Use the two blocks below.
+
+**Cold rebuild — run once at the start of the slice, and any time you want a virgin database.**
+
+> **WARNING:** step 0 destroys the local stack's volume for whatever `project_id` `config.toml` names — in this repo that is `myclick`, i.e. Carl's actual local Supabase. Any data in it is gone. Warn before running it. It is unavoidable: a warm volume makes `supabase start` restore from backup, skip migrations and exit 0, which is worse than failing.
+
+```bash
+set -euo pipefail
+
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"        # brew libpq is keg-only; psql lives here
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+SUPER_URL="postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres"
+PARK=/tmp/mc-migrations-parked
+
+# 0. Guarantee a cold volume.
+supabase stop --no-backup
+
+# 1. Park the migration chain and disable [db.seed], then bring the stack up EMPTY.
+rm -rf "$PARK"; mkdir -p "$PARK"
+mv supabase/migrations/*.sql "$PARK"/
+cp supabase/config.toml /tmp/mc-config.toml.orig
+trap 'mv -f /tmp/mc-config.toml.orig supabase/config.toml 2>/dev/null || true; mv -f "$PARK"/*.sql supabase/migrations/ 2>/dev/null || true' EXIT
+python3 - <<'PY'
+import re, pathlib
+p = pathlib.Path("supabase/config.toml"); t = p.read_text()
+t = re.sub(r"(?ms)^(\[db\.seed\]\n)(.*?)^enabled = true$", r"\1\2enabled = false", t, count=1)
+p.write_text(t)
+PY
+supabase start -x studio,imgproxy,edge-runtime,logflare,vector,mailpit,realtime,postgres-meta
+mv -f /tmp/mc-config.toml.orig supabase/config.toml
+
+# 2. Refuse to build on anything but an empty database.
+leftover="$(psql "$DB_URL" -v ON_ERROR_STOP=1 -t -A -c "select count(*) from pg_tables where schemaname='public';")"
+if [ "$leftover" != "0" ]; then
+  echo "Expected an empty public schema, found $leftover tables. Refusing to continue."; exit 1
+fi
+
+# 3. The three bootstrap deviations the committed chain cannot replay without (#826).
+psql "$SUPER_URL" -v ON_ERROR_STOP=1 -c 'grant supabase_auth_admin to postgres;'
+psql "$DB_URL"   -v ON_ERROR_STOP=1 -c 'create schema if not exists private;'
+psql "$DB_URL"   -v ON_ERROR_STOP=1 -c 'create or replace function private.dispatch_stream_notifications_from_cron() returns bigint language sql as $stub$ select 0::bigint $stub$;'
+
+# 4. Apply the chain in filename order. Do NOT rename the two 0065 files.
+count=0
+for m in $(ls -1 "$PARK"/*.sql | sort); do
+  if ! psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$m" > /tmp/mc-migration.log 2>&1; then
+    echo "MIGRATION FAILED: $(basename "$m")"; cat /tmp/mc-migration.log; exit 1
+  fi
+  count=$((count + 1))
+done
+mv -f "$PARK"/*.sql supabase/migrations/
+trap - EXIT
+echo "Applied $count migrations from zero."
+
+# 5. Re-apply the ADR-0050 canonical function set, exactly as deploy and CI do.
+files=()
+while IFS= read -r line; do files+=("$line"); done < <(python3 scripts/sql_functions.py apply-order)
+if [ "${#files[@]}" -eq 0 ]; then echo "apply-order returned nothing. Refusing to continue."; exit 1; fi
+count=0
+for f in "${files[@]}"; do
+  if ! psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" > /tmp/mc-canonical.log 2>&1; then
+    echo "CANONICAL APPLY FAILED: $f"; cat /tmp/mc-canonical.log; exit 1
+  fi
+  count=$((count + 1))
+done
+echo "Applied $count canonical function files (ADR-0050 apply-order)."
+```
+
+**Config sync check — run after every `config.toml` edit.** Self-verifying; it cannot rot the way a hand-written ordering rationale can.
+
+```bash
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+
+**Fast inner loop — the per-task verify.** Every test file opens a transaction and ends in `rollback`, and every migration in this plan is idempotent, so one cold rebuild serves the whole slice and each task re-applies only what it changed. Each task below spells out its own copy with its own filenames.
+
+A passing test prints its own `NOTICE` lines and ends with `ROLLBACK`. A failing `assert` aborts with `ERROR: assertion failed`, and with `-v ON_ERROR_STOP=1` that becomes a non-zero exit.
 
 ## Corrections to the design document
 
-Three things were found while reading the code that the design document got wrong. They make slice 1 smaller, and the plan below is built on the corrected picture. The design doc and ADR-0055 need amending to match.
+Five things the design document got wrong or has since been overruled on. The plan below is built on the corrected picture; the design document has been amended to match, and ADR-0055 still needs the same amendments.
 
 1. **The sponsored-receive enum value already exists.** `stream_entitlement_source` already contains `school_sponsored`, and the table already carries a `sponsoring_click_id`. No new enum value is needed — only a new `sponsoring_organisation_id` column. The existing `sponsoring_click_id` stays unused.
 2. **The delivery gate does not change.** Migration 0076 already added the Flow meter, and it debits through `_flow_debit(account, bytes)` — a deliberately stable seam whose own comment says the pricing implementation can back it "without touching the hot path". The organisation pool is therefore implemented *inside* `_flow_debit`, and `fetch_stream_blob_ciphertext` is not edited at all. This removes the riskiest item named in the design.
 3. **`flow_usage_period` already exists** as a per-account, per-month byte rollup. The organisation pool is a sibling table, not a replacement.
+4. **The seat lifecycle DOES change.** Design §4.3 said `assign_licence`, `accept_licence`, `revoke_licence` and `transfer_licence` "need no behavioural change", and named `revoke_licence` as the seat-return path. Both are false once a seat can fund a receive entitlement: none of those four functions touches `stream_entitlement`, there is no trigger on `public.licence`, and `_stream_entitlement_admits` gates on `status` alone. So revoking a sponsored seat and re-sponsoring from it lets **one billed seat back an unlimited number of live entitlements**, and transferring it leaves the *old* assignee still entitled. Task 5 closes this by routing every unassign path through one shared helper.
+5. **Organisation invitations are token invitations, not account-id invitations.** Founder decision, 2026-07-27, recorded below.
 
-## One scope note the design document glosses over
+## Invitations in slice 1: what ships and what does not
 
-The design describes an `org_invitation` table keyed on an email address. This plan does **not** build it, and the difference matters when you read the tasks.
+**Slice 1 ships token invitations. Slice 2 adds only the email delivery.** An organisation invitee does **not** need an existing myClick account. The flow is the same one a Click invite already uses: the invitee receives a link, installs the app or opens the portal, registers if they have not already, and then presents the token. Binding happens at accept time from `auth.uid()` — the invitation row never names the invitee, carries no email address, and has no `accepted_by` column.
 
-Slice 1 invites an **existing account by id**. That is fully testable without an email provider, and it is the correct foundation. But a school inviting a parent who has never installed myClick cannot be expressed by it — there is no account to point at yet. Email-keyed invitations, the token, and the delivery are slice 2, and they will wrap this membership machinery rather than replace it: the token resolves to an email, the recipient signs in or creates an account, and the existing `invite_organisation_member` and `accept_organisation_invitation` pair does the rest.
+This replaces the earlier invite-by-account-id design, which could not express the case that matters most — a school inviting four hundred parents, most of whom have never installed myClick. There is nothing to point an account id at.
 
-Nothing in slice 1 needs redesigning to accommodate that. It is called out here so nobody reads Task 2 and concludes the invitation story is finished.
+The machinery is mirrored from the Click invite rather than invented a second time: `public.invite` (migration `0016_clicks_read_and_durable_invite.sql`) plus the `create_invite` / `peek_invite` / `join_click` / `revoke_invite` family. Task 2 carries over the row id being the token, deny-all RLS with zero policies, the identical liveness predicate duplicated between a silent peek and a loud accept, `xmax = 0` redemption counting, idempotent revoke, and `authenticated`-only grants with `anon` revoked everywhere. It deliberately does **not** carry over the Click-specific crypto scaffolding — no `inviter_name_ciphertext`, no `inviter_identity_pubkey`, no `set_pending_name`, no `'Click <id-stub>'` name placeholder, no group-key rotation mass-revoke — because an organisation has no group key and its name is plaintext by design. Task 2 says which of those it drops and why, so nobody reinstates a privacy workaround as if it were house style.
+
+What is genuinely slice 2 is the **delivery**: there is no email provider in the backend at all. Slice 1 mints the token and returns it; something has to carry the link to a human, and today that is a person copying it out of the portal.
 
 ---
 
 ### Task 1: Organisation and membership tables
 
 **Files:**
-- Create: `supabase/migrations/0099_organisation_foundation.sql`
+- Create: `supabase/migrations/0104_organisation_foundation.sql`
 - Create: `supabase/schema/functions/is_organisation_admin.sql`
 - Create: `supabase/schema/functions/create_organisation.sql`
-- Test: `supabase/tests/0099_organisation_foundation.test.sql`
+- Test: `supabase/tests/0104_organisation_foundation.test.sql`
 
 **Interfaces:**
 - Consumes: `public.account(id)` and `public.create_account(text)` from the existing schema.
 - Produces:
   - `public.organisation` table with columns `id, name, billing_email, discount_percent, salesperson_account_id, state, created_at, created_by`
-  - `public.organisation_membership` table with columns `organisation_id, account_id, role, state, invited_at, accepted_at, removed_at`
+  - `public.organisation_membership` table with columns `organisation_id, account_id, role, state, joined_at, removed_at`
   - `public.organisation_state` enum: `active | suspended | closed`
   - `public.organisation_role` enum: `admin | member`
-  - `public.organisation_member_state` enum: `invited | active | removed`
+  - `public.organisation_member_state` enum: `active | removed`
   - `public.is_organisation_admin(p_organisation_id uuid) returns boolean`
   - `public.create_organisation(p_name text, p_billing_email text) returns uuid`
 
+**There is no `invited` membership state, and that is a consequence of token invitations, not an oversight.** An invitation is a bearer capability that names nobody, so there is no account to write an `invited` row for — the membership row is minted at accept time, from `auth.uid()`. The portal's "who have we invited and not heard back from" view reads outstanding rows from `public.organisation_invitation` (Task 2), not from membership. The column is `joined_at` rather than `invited_at`/`accepted_at` for the same reason: for a token join those three instants are the same instant, and carrying all three would be inheriting a shape the data cannot fill.
+
 - [ ] **Step 1: Write the failing test**
 
-Create `supabase/tests/0099_organisation_foundation.test.sql`:
+Create `supabase/tests/0104_organisation_foundation.test.sql`:
 
 ```sql
--- 0099_organisation_foundation.test.sql
+-- 0104_organisation_foundation.test.sql
 --
 -- Contract under test:
 --   A. create_organisation mints the organisation AND the caller's admin membership.
@@ -132,7 +215,7 @@ begin
     end;
     assert v_raised, 'D: create_organisation did not raise without a principal';
 
-    raise notice '0099 organisation foundation: all assertions passed';
+    raise notice '0104 organisation foundation: all assertions passed';
 end $$;
 
 rollback;
@@ -140,18 +223,23 @@ rollback;
 
 - [ ] **Step 2: Run test to verify it fails**
 
+Run the cold rebuild from Global Constraints once (this is the start of the slice), then:
+
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0104_organisation_foundation.test.sql
 ```
-supabase db reset
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0099_organisation_foundation.test.sql
-```
-Expected: FAIL with `type "public.organisation_role" does not exist`.
+Expected: FAIL with `type "public.organisation_role" does not exist`, and a **non-zero exit**.
 
 - [ ] **Step 3: Write the migration**
 
-Create `supabase/migrations/0099_organisation_foundation.sql`:
+Create `supabase/migrations/0104_organisation_foundation.sql`:
 
 ```sql
--- 0099_organisation_foundation.sql
+-- 0104_organisation_foundation.sql
 --
 -- ADR-0055 — the Organisation is a commercial entity OUTSIDE the encryption
 -- boundary. It holds no group key, no ciphertext, no roster, no premises, and
@@ -183,7 +271,11 @@ begin
   if not exists (select 1 from pg_type t
                   where t.typname = 'organisation_member_state'
                     and t.typnamespace = 'public'::regnamespace) then
-    create type public.organisation_member_state as enum ('invited', 'active', 'removed');
+    -- No 'invited' value. An organisation invitation is a bearer token that names
+    -- nobody (migration 0105), so no membership row exists until the invitee
+    -- presents it; there is never an account to hold an 'invited' state. The
+    -- outstanding-invitation view reads public.organisation_invitation instead.
+    create type public.organisation_member_state as enum ('active', 'removed');
   end if;
 end $$;
 
@@ -208,9 +300,10 @@ create table if not exists public.organisation_membership (
     organisation_id uuid not null references public.organisation (id) on delete cascade,
     account_id      uuid not null references public.account (id) on delete cascade,
     role            public.organisation_role not null default 'member',
-    state           public.organisation_member_state not null default 'invited',
-    invited_at      timestamptz not null default now(),
-    accepted_at     timestamptz,
+    state           public.organisation_member_state not null default 'active',
+    -- The moment the account joined: for a token accept, minting and joining are
+    -- the same instant, so there is one stamp and not an invited/accepted pair.
+    joined_at       timestamptz not null default now(),
     removed_at      timestamptz,
     primary key (organisation_id, account_id)
 );
@@ -241,8 +334,8 @@ Create `supabase/schema/functions/is_organisation_admin.sql`:
 
 -- ---------------------------------------------------------------------------
 -- is_organisation_admin(organisation_id) — is the caller an ACTIVE admin of it?
--- Gates every organisation-scoped write. An 'invited' or 'removed' membership
--- never admits, whatever its role.
+-- Gates every organisation-scoped write. A 'removed' membership never admits,
+-- whatever its role, and a non-member has no row at all.
 -- ---------------------------------------------------------------------------
 create or replace function public.is_organisation_admin(p_organisation_id uuid)
 returns boolean
@@ -312,7 +405,7 @@ begin
     returning id into v_org;
 
     insert into public.organisation_membership
-        (organisation_id, account_id, role, state, accepted_at)
+        (organisation_id, account_id, role, state, joined_at)
     values
         (v_org, v_account, 'admin', 'active', now());
 
@@ -334,73 +427,119 @@ grant execute on function public.create_organisation(text, text)  to authenticat
 
 - [ ] **Step 6: Register both function files in `supabase/config.toml`**
 
-In the `[db.seed] sql_paths` list, add `create_organisation.sql` to the **plpgsql group** in alphabetical position (between `create_invite.sql` and `create_person.sql`):
+Add both lines to the `[db.seed] sql_paths` list:
 
 ```toml
   "./schema/functions/create_organisation.sql",
 ```
-
-Then add `is_organisation_admin.sql` to the **SQL group**, deliberately out of alphabetical order — immediately **before** `is_licence_owner.sql`, which calls it:
-
 ```toml
-  # is_organisation_admin must precede is_licence_owner: both are language sql,
-  # and a SQL function resolves its references at creation time.
   "./schema/functions/is_organisation_admin.sql",
-  "./schema/functions/is_licence_owner.sql",
 ```
+
+`create_organisation.sql` is `language plpgsql` and belongs in the first group; `is_organisation_admin.sql` is `language sql` and belongs in the second. Do not hand-reason about where inside each group — place them, then let the sync check decide:
+
+```bash
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+Expected: `IN SYNC`. If it prints a diff, move your two lines to the positions `apply-order` chose and re-run. `apply-order` topologically sorts the `language sql` files, so it places `is_organisation_admin.sql` ahead of `is_licence_owner.sql` (which will call it from Task 3) on its own — there is no ordering exception to hand-place and no comment to write.
 
 - [ ] **Step 7: Run the test to verify it passes**
 
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f supabase/migrations/0104_organisation_foundation.sql
+files=(); while IFS= read -r l; do files+=("$l"); done < <(python3 scripts/sql_functions.py apply-order)
+for f in "${files[@]}"; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null || { echo "CANONICAL APPLY FAILED: $f"; exit 1; }
+done
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0104_organisation_foundation.test.sql
 ```
-supabase db reset
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0099_organisation_foundation.test.sql
-```
-Expected: PASS, ending with `NOTICE: 0099 organisation foundation: all assertions passed`.
+Expected: PASS, ending with `NOTICE: 0104 organisation foundation: all assertions passed` and `ROLLBACK`, exit 0.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add supabase/config.toml supabase/migrations/0099_organisation_foundation.sql supabase/schema/functions/is_organisation_admin.sql supabase/schema/functions/create_organisation.sql supabase/tests/0099_organisation_foundation.test.sql
+git add supabase/config.toml supabase/migrations/0104_organisation_foundation.sql supabase/schema/functions/is_organisation_admin.sql supabase/schema/functions/create_organisation.sql supabase/tests/0104_organisation_foundation.test.sql
 git commit -m "feat(org): organisation and membership tables, admin predicate, create_organisation"
 ```
 
 ---
 
-### Task 2: Organisation membership RPCs
+### Task 2: Organisation invitations and membership RPCs
 
 **Files:**
-- Create: `supabase/schema/functions/invite_organisation_member.sql`
+- Create: `supabase/migrations/0105_organisation_invitation.sql`
+- Create: `supabase/schema/functions/create_organisation_invitation.sql`
+- Create: `supabase/schema/functions/peek_organisation_invitation.sql`
 - Create: `supabase/schema/functions/accept_organisation_invitation.sql`
+- Create: `supabase/schema/functions/revoke_organisation_invitation.sql`
+- Create: `supabase/schema/functions/list_organisation_invitations.sql`
 - Create: `supabase/schema/functions/set_organisation_role.sql`
 - Create: `supabase/schema/functions/remove_organisation_member.sql`
 - Create: `supabase/schema/functions/list_organisation_members.sql`
-- Test: `supabase/tests/0099b_organisation_membership.test.sql`
+- Test: `supabase/tests/0105_organisation_invitation.test.sql`
 
 **Interfaces:**
-- Consumes: `public.is_organisation_admin(uuid)`, `public.organisation_membership` from Task 1.
+- Consumes: `public.is_organisation_admin(uuid)`, `public.organisation`, `public.organisation_membership` from Task 1.
 - Produces:
-  - `public.invite_organisation_member(p_organisation_id uuid, p_account_id uuid, p_role public.organisation_role) returns void`
-  - `public.accept_organisation_invitation(p_organisation_id uuid) returns void`
+  - `public.organisation_invitation` table with columns `id, organisation_id, created_by, role, expiry, max_uses, used_count, revoked_at, created_at`
+  - `public.create_organisation_invitation(p_organisation_id uuid, p_role public.organisation_role, p_expiry timestamptz, p_max_uses integer) returns text`
+  - `public.peek_organisation_invitation(p_invitation_token text) returns table(organisation_id uuid, organisation_name text, offered_role public.organisation_role, member_count integer)`
+  - `public.accept_organisation_invitation(p_invitation_token text) returns uuid`
+  - `public.revoke_organisation_invitation(p_invitation_token text) returns void`
+  - `public.list_organisation_invitations(p_organisation_id uuid) returns table(invitation_id uuid, offered_role public.organisation_role, expiry timestamptz, max_uses integer, used_count integer, revoked_at timestamptz, created_at timestamptz, created_by uuid)`
   - `public.set_organisation_role(p_organisation_id uuid, p_account_id uuid, p_role public.organisation_role) returns void`
   - `public.remove_organisation_member(p_organisation_id uuid, p_account_id uuid) returns void`
-  - `public.list_organisation_members(p_organisation_id uuid) returns table(account_id uuid, role public.organisation_role, state public.organisation_member_state, invited_at timestamptz, accepted_at timestamptz)`
+  - `public.list_organisation_members(p_organisation_id uuid) returns table(account_id uuid, role public.organisation_role, state public.organisation_member_state, joined_at timestamptz, removed_at timestamptz)`
 
-Invitation is two-sided by construction: an admin invites, and only the invitee can accept. This mirrors the propose-and-accept discipline used everywhere a person is dropped into a role.
+**The row id IS the token.** There is no separate token column, no invitee column, no email column. Everything about the shape is lifted from `public.invite` in `0016_clicks_read_and_durable_invite.sql`.
+
+**Still two-sided.** The admin's act is minting an invitation scoped to one organisation and one offered role; the invitee's act is presenting the token. Nobody is dropped into a role without doing something themselves, which is the whole point of the propose-and-accept discipline. What changes is only that the propose half no longer has to name a person who may not exist yet.
+
+**What is carried over from the Click invite, deliberately:** id-as-token; deny-all RLS with zero policies; no invitee binding at mint; the identical liveness predicate duplicated between a silent peek and a loud accept; `xmax = 0` redemption counting; idempotent revoke; `authenticated`-only grants with `anon` revoked everywhere; and empty-result-not-exception for the preview.
+
+**What is deliberately NOT carried over, and why:**
+1. `inviter_name_ciphertext` and `inviter_identity_pubkey` — AES-GCM sealed under the *Click group key* and an ECIES wrap target respectively. An organisation has no group key. The column is already dead even for Clicks (the invite link never carries the group key, so no previewer can decrypt it).
+2. `set_pending_name` — pure key-distribution machinery, so the admitting admin can read a joiner's name before the group key is shared. No analogue.
+3. The `'Click <id-stub>'` name placeholder — that exists only because `click.name` became ciphertext (0023) and a non-member holds no group key (0024). An organisation name is plaintext and, for an invite preview, is the entire point. `peek_organisation_invitation` returns the **real** name. Shipping a portal that previews "Org 7QF2" would be copying a privacy workaround as if it were house style.
+4. The `&c=` / `&i=` link parameters in `InviteLinks.swift` — compensation for `peek_invite` being unable to name anything. Unnecessary once the peek returns a real name.
+5. `rotate_group_key`'s blanket invite revocation — fires because the invite ciphertext is bound to the old key version. No key, no rotation, nothing to mass-revoke.
+6. A `pending` membership state — in a Click that is crypto sequencing (admission is when the group key is distributed, PROTOCOL.md §6.2), not a governance preference. An organisation has no key to distribute, so accepting a token makes you `active` immediately.
+
+**Two rough edges in the Click flow that are fixed rather than inherited:**
+- `max_uses` is enforced by both `peek_invite` and `join_click` but is **never written** by `create_invite`, so it is dead code. Here it is written: `p_max_uses` defaults to **1**, so a link handed to one person is single-use; passing `null` makes it a reusable link, which is what a school wants for a parent cohort.
+- `create_invite` is `is_member`-gated while `revoke_invite` is `is_admin`-gated, so an ordinary member can mint an invite they cannot kill. Both organisation functions are `is_organisation_admin`-gated. Admission to a commercial entity is not a peer act.
+
+**One client-side consequence to hold onto, though it is not slice 1's code.** Every RPC here is `authenticated`-only, including the peek — `anon` gets nothing. So an invitee must sign in or register *before* the token can be presented at all, which means the token has to survive the sign-in detour. iOS already solves this with `ios/myClick/Clicks/PendingInviteStore.swift` (Keychain-backed, TTL'd, cleared on sign-out and on successful join). The web portal needs the same durability in its own storage. Not built here; recorded so it is not discovered late.
 
 - [ ] **Step 1: Write the failing test**
 
-Create `supabase/tests/0099b_organisation_membership.test.sql`:
+Create `supabase/tests/0105_organisation_invitation.test.sql`:
 
 ```sql
--- 0099b_organisation_membership.test.sql
+-- 0105_organisation_invitation.test.sql
 --
 -- Contract under test:
---   A. An admin invites; the row lands 'invited', not 'active'.
---   B. A THIRD PARTY cannot accept somebody else's invitation.
---   C. The invitee accepts; state -> 'active', accepted_at set.
---   D. A non-admin cannot invite.
---   E. Removal stamps 'removed' and strips the admin predicate.
---   F. list_organisation_members is admin-gated: a stranger gets zero rows.
+--   A. An admin mints an invitation. No membership row is created, and the
+--      returned token IS the row id.
+--   B. peek returns the REAL organisation name and the offered role, to a caller
+--      who is not a member of anything.
+--   C. An account that DID NOT EXIST when the invitation was minted can register
+--      and then accept. That is the whole point of the founder decision.
+--   D. Re-accepting is a safe no-op and does not double-count the redemption.
+--   E. A single-use invitation is spent: peek goes empty, a second account raises.
+--   F. Revoked, expired and malformed tokens: peek returns ZERO ROWS and never
+--      raises; accept raises loudly.
+--   G. A non-admin can neither mint nor revoke.
+--   H. Accepting does not silently change an existing member's role.
+--   I. Removal stamps 'removed' and strips the admin predicate. A removed account
+--      presenting a PRE-removal token stays removed; a FRESH invitation reinstates.
+--   J. Both admin reads are gated: a stranger gets zero rows, not an error.
+--   K. The last active admin cannot be demoted or removed.
 
 begin;
 
@@ -412,80 +551,215 @@ $$;
 
 do $$
 declare
-    v_admin  uuid := gen_random_uuid();
-    v_staff  uuid := gen_random_uuid();
-    v_other  uuid := gen_random_uuid();
-    v_org    uuid;
-    v_state  public.organisation_member_state;
-    v_acc    timestamptz;
-    v_n      int;
-    v_raised boolean;
+    v_admin   uuid := gen_random_uuid();
+    v_staff   uuid := gen_random_uuid();
+    v_late    uuid := gen_random_uuid();
+    v_other   uuid := gen_random_uuid();
+    v_org     uuid;
+    v_token   text;
+    v_token2  text;
+    v_token3  text;
+    v_dead    text;
+    v_back    uuid;
+    v_state   public.organisation_member_state;
+    v_role    public.organisation_role;
+    v_name    text;
+    v_joined  timestamptz;
+    v_used    integer;
+    v_n       int;
+    v_raised  boolean;
 begin
     insert into auth.users (id, email) values
-        (v_admin, 'm-admin@test.local'),
-        (v_staff, 'm-staff@test.local'),
-        (v_other, 'm-other@test.local');
-    perform pg_temp.become(v_admin); perform public.create_account('m-admin@test.local');
-    perform pg_temp.become(v_staff); perform public.create_account('m-staff@test.local');
-    perform pg_temp.become(v_other); perform public.create_account('m-other@test.local');
+        (v_admin, 'i-admin@test.local'),
+        (v_staff, 'i-staff@test.local'),
+        (v_other, 'i-other@test.local');
+    perform pg_temp.become(v_admin); perform public.create_account('i-admin@test.local');
+    perform pg_temp.become(v_staff); perform public.create_account('i-staff@test.local');
+    perform pg_temp.become(v_other); perform public.create_account('i-other@test.local');
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
 
-    -- A. Invite lands as 'invited'.
-    perform public.invite_organisation_member(v_org, v_staff, 'member');
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_staff;
-    assert v_state = 'invited', 'A: invited member is not in invited state';
+    -- A. Mint. No membership row appears; the token is the row id.
+    v_token := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    assert v_token is not null, 'A: create_organisation_invitation returned null';
+    select count(*) into v_n from public.organisation_membership m
+      where m.organisation_id = v_org;
+    assert v_n = 1, 'A: minting an invitation created a membership row (should be creator only)';
+    select count(*) into v_n from public.organisation_invitation i
+      where i.id = v_token::uuid and i.organisation_id = v_org and i.role = 'member';
+    assert v_n = 1, 'A: the returned token is not the invitation row id';
 
-    -- B. A third party cannot accept for them.
+    -- B. Peek, as a total stranger. The REAL name, not a placeholder.
     perform pg_temp.become(v_other);
-    v_raised := false;
-    begin
-        perform public.accept_organisation_invitation(v_org);
-    exception when others then v_raised := true;
-    end;
-    assert v_raised, 'B: a non-invitee accepted an invitation';
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_staff;
-    assert v_state = 'invited', 'B: third-party accept mutated the invitee row';
+    select p.organisation_name, p.offered_role, p.member_count
+      into v_name, v_role, v_n
+      from public.peek_organisation_invitation(v_token) p;
+    assert v_name = 'Greenfield School', 'B: peek did not return the real organisation name';
+    assert v_role = 'member', 'B: peek did not return the offered role';
+    assert v_n = 1, 'B: peek member_count wrong, got ' || v_n;
 
-    -- C. The invitee accepts.
-    perform pg_temp.become(v_staff);
-    perform public.accept_organisation_invitation(v_org);
-    select m.state, m.accepted_at into v_state, v_acc
+    -- C. An account that did not exist at mint time registers, then accepts.
+    --    auth.users row + create_account happen AFTER the invitation was minted.
+    insert into auth.users (id, email) values (v_late, 'i-late@test.local');
+    perform pg_temp.become(v_late); perform public.create_account('i-late@test.local');
+    v_back := public.accept_organisation_invitation(v_token);
+    assert v_back = v_org, 'C: accept did not return the organisation id';
+    select m.state, m.role, m.joined_at into v_state, v_role, v_joined
       from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_staff;
+     where m.organisation_id = v_org and m.account_id = v_late;
     assert v_state = 'active', 'C: accept did not activate the membership';
-    assert v_acc is not null, 'C: accepted_at not stamped';
+    assert v_role  = 'member', 'C: accept did not take the offered role';
+    assert v_joined is not null, 'C: joined_at not stamped';
+    select i.used_count into v_used from public.organisation_invitation i where i.id = v_token::uuid;
+    assert v_used = 1, 'C: redemption not counted, used_count = ' || v_used;
 
-    -- D. A non-admin cannot invite.
-    perform pg_temp.become(v_staff);
+    -- D. Re-accepting is idempotent and does not double-count.
+    v_back := public.accept_organisation_invitation(v_token);
+    assert v_back = v_org, 'D: idempotent re-accept did not return the organisation id';
+    select i.used_count into v_used from public.organisation_invitation i where i.id = v_token::uuid;
+    assert v_used = 1, 'D: re-accept double-counted the redemption, used_count = ' || v_used;
+
+    -- E. Single-use invitation is spent: peek empty, a second account raises.
+    perform pg_temp.become(v_other);
+    select count(*) into v_n from public.peek_organisation_invitation(v_token);
+    assert v_n = 0, 'E: peek still returns a spent single-use invitation';
     v_raised := false;
     begin
-        perform public.invite_organisation_member(v_org, v_other, 'member');
+        perform public.accept_organisation_invitation(v_token);
     exception when others then v_raised := true;
     end;
-    assert v_raised, 'D: a plain member invited somebody';
+    assert v_raised, 'E: a second account redeemed a single-use invitation';
 
-    -- E. Removal.
+    -- F. Revoked / expired / malformed. Peek stays silent; accept is loud.
     perform pg_temp.become(v_admin);
-    perform public.remove_organisation_member(v_org, v_staff);
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_staff;
-    assert v_state = 'removed', 'E: removal did not stamp removed';
-    perform pg_temp.become(v_staff);
-    assert not public.is_organisation_admin(v_org), 'E: removed member still admits';
+    v_dead := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
+    perform public.revoke_organisation_invitation(v_dead);
+    perform public.revoke_organisation_invitation(v_dead);   -- idempotent, must not raise
+    perform pg_temp.become(v_other);
+    select count(*) into v_n from public.peek_organisation_invitation(v_dead);
+    assert v_n = 0, 'F: peek returned a revoked invitation';
+    select count(*) into v_n from public.peek_organisation_invitation('not-a-uuid');
+    assert v_n = 0, 'F: a malformed token did not return an empty result';
+    select count(*) into v_n from public.peek_organisation_invitation(gen_random_uuid()::text);
+    assert v_n = 0, 'F: an unknown token did not return an empty result';
+    v_raised := false;
+    begin
+        perform public.accept_organisation_invitation('not-a-uuid');
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'F: accept swallowed a malformed token';
+    v_raised := false;
+    begin
+        perform public.accept_organisation_invitation(v_dead);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'F: accept honoured a revoked invitation';
 
-    -- F. Read is admin-gated.
+    -- Expired: mint with a past expiry, then check both halves.
+    perform pg_temp.become(v_admin);
+    v_dead := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() - interval '1 minute', null);
+    perform pg_temp.become(v_other);
+    select count(*) into v_n from public.peek_organisation_invitation(v_dead);
+    assert v_n = 0, 'F: peek returned an expired invitation';
+    v_raised := false;
+    begin
+        perform public.accept_organisation_invitation(v_dead);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'F: accept honoured an expired invitation';
+
+    -- G. A non-admin can neither mint nor revoke.
+    perform pg_temp.become(v_late);          -- an active plain member
+    v_raised := false;
+    begin
+        perform public.create_organisation_invitation(
+            v_org, 'admin'::public.organisation_role, now() + interval '1 day', 1);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'G: a plain member minted an invitation';
+    perform pg_temp.become(v_admin);
+    v_token2 := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
+    perform pg_temp.become(v_late);
+    v_raised := false;
+    begin
+        perform public.revoke_organisation_invitation(v_token2);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'G: a plain member revoked an invitation';
+
+    -- H. Accepting does not silently change an existing member's role. v_token2 is
+    --    a reusable 'member' invitation; the admin accepting it stays an admin.
+    perform pg_temp.become(v_admin);
+    perform public.accept_organisation_invitation(v_token2);
+    select m.role into v_role from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_admin;
+    assert v_role = 'admin', 'H: accepting a member invitation demoted an existing admin';
+
+    -- I. Removal, and reinstatement only by a POST-removal invitation.
+    perform public.remove_organisation_member(v_org, v_late);
+    select m.state into v_state from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_late;
+    assert v_state = 'removed', 'I: removal did not stamp removed';
+    perform pg_temp.become(v_late);
+    assert not public.is_organisation_admin(v_org), 'I: removed member still admits';
+    v_raised := false;
+    begin
+        perform public.accept_organisation_invitation(v_token2);   -- minted BEFORE the removal
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'I: a removed account self-rejoined on a pre-removal token';
+    select m.state into v_state from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_late;
+    assert v_state = 'removed', 'I: a refused rejoin still mutated the membership row';
+
+    perform pg_temp.become(v_admin);
+    v_token3 := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_late);
+    perform public.accept_organisation_invitation(v_token3);       -- minted AFTER the removal
+    select m.state, m.removed_at into v_state, v_joined
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_late;
+    assert v_state = 'active', 'I: a fresh invitation did not reinstate the removed account';
+    assert v_joined is null, 'I: reinstatement left removed_at stamped';
+
+    -- J. Both admin reads are gated, and return empty rather than raising.
     perform pg_temp.become(v_admin);
     select count(*) into v_n from public.list_organisation_members(v_org);
-    assert v_n = 2, 'F: admin should see both membership rows';
+    assert v_n = 2, 'J: admin should see both membership rows, got ' || v_n;
+    select count(*) into v_n from public.list_organisation_invitations(v_org);
+    assert v_n >= 1, 'J: admin sees no invitations';
     perform pg_temp.become(v_other);
     select count(*) into v_n from public.list_organisation_members(v_org);
-    assert v_n = 0, 'F: a stranger saw organisation members';
+    assert v_n = 0, 'J: a stranger saw organisation members';
+    select count(*) into v_n from public.list_organisation_invitations(v_org);
+    assert v_n = 0, 'J: a stranger saw organisation invitations';
 
-    raise notice '0099b organisation membership: all assertions passed';
+    -- K. The last active admin is protected on both paths.
+    perform pg_temp.become(v_admin);
+    v_raised := false;
+    begin
+        perform public.set_organisation_role(v_org, v_admin, 'member'::public.organisation_role);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'K: the last active admin was demoted';
+    v_raised := false;
+    begin
+        perform public.remove_organisation_member(v_org, v_admin);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'K: the last active admin was removed';
+
+    -- The tables stay deny-all.
+    assert not has_table_privilege('authenticated', 'public.organisation_invitation', 'SELECT'),
+        'K: authenticated can select organisation_invitation directly';
+
+    raise notice '0105 organisation invitation: all assertions passed';
 end $$;
 
 rollback;
@@ -493,73 +767,225 @@ rollback;
 
 - [ ] **Step 2: Run test to verify it fails**
 
-```
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0099b_organisation_membership.test.sql
-```
-Expected: FAIL with `function public.invite_organisation_member(uuid, uuid, organisation_role) does not exist`.
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 
-- [ ] **Step 3: Write invite_organisation_member**
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0105_organisation_invitation.test.sql
+```
+Expected: FAIL at case A with `function public.create_organisation_invitation(uuid, organisation_role, timestamp with time zone, integer) does not exist`, and a non-zero exit. The arguments are cast in the test precisely so the error names the signature rather than rendering unresolved literals as `unknown`.
 
-Create `supabase/schema/functions/invite_organisation_member.sql`:
+- [ ] **Step 3: Write the migration**
+
+Create `supabase/migrations/0105_organisation_invitation.sql`:
 
 ```sql
--- public.invite_organisation_member
+-- 0105_organisation_invitation.sql
+--
+-- ADR-0055 — the organisation invitation. Founder decision, 2026-07-27: an
+-- organisation invitee does NOT need an existing account. The invitee receives a
+-- link, registers if they have not already, and then presents the token; binding
+-- happens at accept time from auth.uid(). This replaces the earlier
+-- invite-by-account-id design, which could not express a school inviting four
+-- hundred parents who have never installed myClick.
+--
+-- Shape mirrored from public.invite (0016_clicks_read_and_durable_invite.sql):
+-- the row id IS the shareable bearer token, deny-all RLS with zero policies, and
+-- no invitee column of any kind. What is NOT mirrored is the Click's crypto
+-- scaffolding — no inviter_name_ciphertext (sealed under a group key that does
+-- not exist here, and already dead even for Clicks) and no pending-name path.
+--
+-- Table only; the functions live in supabase/schema/functions (ADR-0050).
+
+create table if not exists public.organisation_invitation (
+    -- The id IS the shareable invitation token: a random, unguessable uuid. The
+    -- holder presents it to peek_organisation_invitation /
+    -- accept_organisation_invitation; revoke_organisation_invitation kills it.
+    -- There is deliberately no separate token column, and no invitee column: no
+    -- email, no phone, no accepted_by, no used_at. Nothing at mint time
+    -- identifies who the invitation is for.
+    id              uuid primary key default gen_random_uuid(),
+    organisation_id uuid not null references public.organisation (id) on delete cascade,
+    created_by      uuid not null references public.account (id) on delete cascade,
+    -- The OFFERED role. Accepting takes it on a fresh join only; an existing
+    -- member's role is never changed by presenting a token (set_organisation_role
+    -- is the admin path).
+    role            public.organisation_role not null default 'member',
+    expiry          timestamptz not null,
+    -- null = unlimited (a reusable cohort link). Unlike the Click's create_invite,
+    -- which never writes this column and leaves the enforcement path dead,
+    -- create_organisation_invitation defaults it to 1 so a link handed to one
+    -- person is single-use.
+    max_uses        integer,
+    used_count      integer not null default 0,
+    -- null = live; revoke_organisation_invitation stamps it.
+    revoked_at      timestamptz,
+    created_at      timestamptz not null default now(),
+    constraint organisation_invitation_max_uses_positive
+        check (max_uses is null or max_uses > 0)
+);
+
+create index if not exists organisation_invitation_org_idx
+    on public.organisation_invitation (organisation_id);
+
+alter table public.organisation_invitation enable row level security;
+revoke all on public.organisation_invitation from anon, authenticated;
+
+comment on table public.organisation_invitation is
+    'ADR-0055 — durable, revocable, redemption-tracked organisation invitation. The row id IS the shareable bearer token; possession is the whole of the authorisation. Names no invitee: binding happens at accept time from auth.uid(), so somebody with no account when the link was sent can register and then present it. Deny-all RLS, RPC-only access.';
+```
+
+- [ ] **Step 4: Write create_organisation_invitation**
+
+Create `supabase/schema/functions/create_organisation_invitation.sql`:
+
+```sql
+-- public.create_organisation_invitation
 --
 -- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
 
 -- ---------------------------------------------------------------------------
--- invite_organisation_member(organisation_id, account_id, role)  [2]
--- Admin-gated propose half. Writes an 'invited' membership; grants nothing.
--- Idempotent: re-inviting refreshes invited_at and the offered role, and never
--- demotes an already-active member back to 'invited'.
+-- create_organisation_invitation(organisation_id, role, expiry, max_uses)
+--   -> the token, as text
+--
+-- The PROPOSE half of the two-sided grant. Admin-gated: unlike the Click's
+-- create_invite, which was widened to is_member by 0061, admission to a
+-- commercial entity is not a peer act — and the same gate applies to the revoke
+-- half, so nobody can mint an invitation they cannot subsequently kill.
+--
+-- NOT idempotent, by design and matching create_invite: every call mints a new
+-- row and returns a new token. There is no "reuse the live invitation" path,
+-- because two admins sharing a cohort link must be able to revoke independently.
+--
+-- max_uses defaults to 1 (single-use, the staff case). Pass NULL for a reusable
+-- cohort link (the four-hundred-parents case).
 -- ---------------------------------------------------------------------------
-create or replace function public.invite_organisation_member(
+create or replace function public.create_organisation_invitation(
     p_organisation_id uuid,
-    p_account_id      uuid,
-    p_role            public.organisation_role default 'member'
+    p_role            public.organisation_role default 'member',
+    p_expiry          timestamptz default (now() + interval '7 days'),
+    p_max_uses        integer default 1
 )
-returns void
+returns text
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+    v_token uuid;
 begin
     if not public.is_organisation_admin(p_organisation_id) then
-        raise exception 'invite_organisation_member: caller is not an admin of %', p_organisation_id
+        raise exception 'create_organisation_invitation: caller is not an admin of %', p_organisation_id
             using errcode = 'insufficient_privilege';
     end if;
-    if not exists (select 1 from public.account a
-                    where a.id = p_account_id and a.closed_at is null) then
-        raise exception 'invite_organisation_member: account % does not exist', p_account_id;
+    if p_expiry is null then
+        raise exception 'create_organisation_invitation: expiry must be non-null';
+    end if;
+    if p_max_uses is not null and p_max_uses < 1 then
+        raise exception 'create_organisation_invitation: max_uses must be null (unlimited) or >= 1';
     end if;
 
-    insert into public.organisation_membership
-        (organisation_id, account_id, role, state, invited_at)
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses)
     values
-        (p_organisation_id, p_account_id, p_role, 'invited', now())
-    on conflict (organisation_id, account_id) do update
-        set role       = excluded.role,
-            invited_at = excluded.invited_at,
-            state      = case when public.organisation_membership.state = 'active'
-                              then public.organisation_membership.state
-                              else 'invited' end,
-            removed_at = null;
+        (p_organisation_id, auth.uid(), coalesce(p_role, 'member'), p_expiry, p_max_uses)
+    returning id into v_token;
 
+    -- The token itself is NEVER audited: the audit log is readable by more eyes
+    -- than the invitation is, and a logged bearer token is a live credential.
     perform public._audit_append(
-        null, 'organisation.member_invited', 'organisation', p_organisation_id,
-        jsonb_build_object('account_id', p_account_id, 'role', p_role)
+        null, 'organisation.invitation_created', 'organisation', p_organisation_id,
+        jsonb_build_object('role', coalesce(p_role, 'member'), 'max_uses', p_max_uses)
     );
+
+    return v_token::text;
 end;
 $$;
 
-comment on function public.invite_organisation_member(uuid, uuid, public.organisation_role) is
-    'ADR-0055 — admin invites an account into the organisation (propose half; grants nothing until accepted).';
+comment on function public.create_organisation_invitation(uuid, public.organisation_role, timestamptz, integer) is
+    'ADR-0055 — mints a durable, revocable organisation invitation and returns the row id as the shareable token. Admin-gated on both mint and revoke. max_uses defaults to 1; NULL means a reusable cohort link. Names no invitee: binding happens at accept time.';
 
-revoke execute on function public.invite_organisation_member(uuid, uuid, public.organisation_role) from public, anon;
-grant execute on function public.invite_organisation_member(uuid, uuid, public.organisation_role)  to authenticated;
+revoke execute on function public.create_organisation_invitation(uuid, public.organisation_role, timestamptz, integer) from public, anon;
+grant execute on function public.create_organisation_invitation(uuid, public.organisation_role, timestamptz, integer)  to authenticated;
 ```
 
-- [ ] **Step 4: Write accept_organisation_invitation**
+- [ ] **Step 5: Write peek_organisation_invitation**
+
+Create `supabase/schema/functions/peek_organisation_invitation.sql`:
+
+```sql
+-- public.peek_organisation_invitation
+--
+-- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
+
+-- ---------------------------------------------------------------------------
+-- peek_organisation_invitation(token) -> zero or one row
+--
+-- Preview before joining. NO membership gate — the invitee is not a member yet,
+-- so no gate could apply: a live token IS the authorisation.
+--
+-- FAILURE IS AN EMPTY RESULT, NEVER AN EXCEPTION. Invalid, unknown, malformed,
+-- expired, revoked and used-up all return zero rows, exactly as peek_invite does.
+-- A preview must not let a caller distinguish "wrong token" from "expired token".
+--
+-- WHY plpgsql RATHER THAN language sql. An organisation token arrives from a web
+-- URL, so it can be arbitrary text. peek_invite casts straight to uuid and a
+-- malformed token therefore raises 22P02 invalid_text_representation — a real
+-- error where the contract promises silence. The shape guard below is checked
+-- BEFORE the cast, which a WHERE-clause regex could not guarantee.
+--
+-- THE NAME IS THE REAL NAME. peek_invite returns a derived 'Click <id-stub>'
+-- placeholder only because click.name became ciphertext (0023) and a non-member
+-- holds no group key (0024). An organisation name is plaintext business
+-- information and is the entire point of previewing an invitation. Do not copy
+-- the placeholder here.
+-- ---------------------------------------------------------------------------
+create or replace function public.peek_organisation_invitation(p_invitation_token text)
+returns table (
+    organisation_id   uuid,
+    organisation_name text,
+    offered_role      public.organisation_role,
+    member_count      integer
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+    if p_invitation_token is null
+       or p_invitation_token !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        return;   -- not a well-formed token: empty result, never an exception
+    end if;
+
+    return query
+    select o.id,
+           o.name,
+           i.role,
+           (select count(*)::integer
+              from public.organisation_membership m
+             where m.organisation_id = o.id and m.state = 'active')
+      from public.organisation_invitation i
+      join public.organisation o on o.id = i.organisation_id
+     -- The liveness predicate. accept_organisation_invitation re-checks this
+     -- identical set and raises on each clause; keep the two in step.
+     where i.id = p_invitation_token::uuid
+       and i.revoked_at is null
+       and i.expiry >= now()
+       and (i.max_uses is null or i.used_count < i.max_uses)
+       and o.state = 'active';
+end;
+$$;
+
+comment on function public.peek_organisation_invitation(text) is
+    'ADR-0055 — previews an organisation invitation before joining. No membership gate: a live token is the authorisation. Returns the REAL organisation name (an organisation is outside the encryption boundary; the Click id-stub placeholder is a group-key workaround and is not copied). Invalid, malformed, expired, revoked or used-up all yield ZERO ROWS, never an exception.';
+
+revoke execute on function public.peek_organisation_invitation(text) from public, anon;
+grant execute on function public.peek_organisation_invitation(text)  to authenticated;
+```
+
+- [ ] **Step 6: Write accept_organisation_invitation**
 
 Create `supabase/schema/functions/accept_organisation_invitation.sql`:
 
@@ -569,62 +995,230 @@ Create `supabase/schema/functions/accept_organisation_invitation.sql`:
 -- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
 
 -- ---------------------------------------------------------------------------
--- accept_organisation_invitation(organisation_id)  [2]
--- Invitee-gated accept half. Only the invited account may accept, and only
--- against a live 'invited' row. Idempotent on an already-active membership.
+-- accept_organisation_invitation(token) -> organisation id
+--
+-- The ACCEPT half. THIS IS WHERE BINDING HAPPENS: the invitation row names
+-- nobody, so the membership is created here, once, from auth.uid() at accept
+-- time. That is what lets somebody who had no account when the link was sent
+-- register first and then present it. The invitation row only ever learns that
+-- SOMEONE redeemed (used_count), never who.
+--
+-- Loud where the peek is silent: every clause of the peek's liveness predicate
+-- raises here with its own message.
+--
+-- A REMOVED ACCOUNT CANNOT SELF-REJOIN on a token minted before the removal —
+-- that would let a departed staffer walk back in on a stale link. A FRESH
+-- invitation, minted after the removal, does reinstate them: the admin's act of
+-- minting it IS the reinstatement decision, and the two-sided discipline holds.
+--
+-- Idempotent: an already-active member re-presenting a token is a no-op that
+-- returns the same organisation id and does not re-count the redemption.
 -- ---------------------------------------------------------------------------
-create or replace function public.accept_organisation_invitation(p_organisation_id uuid)
+create or replace function public.accept_organisation_invitation(p_invitation_token text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_account     uuid := auth.uid();
+    v_invitation  public.organisation_invitation%rowtype;
+    v_org_state   public.organisation_state;
+    v_prior_state public.organisation_member_state;
+    v_removed_at  timestamptz;
+    v_inserted    boolean;
+begin
+    if v_account is null then
+        raise exception 'accept_organisation_invitation: no authenticated principal';
+    end if;
+    if p_invitation_token is null
+       or p_invitation_token !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        raise exception 'accept_organisation_invitation: invalid invitation';
+    end if;
+
+    select * into v_invitation
+      from public.organisation_invitation
+     where id = p_invitation_token::uuid;
+    if not found then
+        raise exception 'accept_organisation_invitation: invalid invitation';
+    end if;
+    if v_invitation.revoked_at is not null then
+        raise exception 'accept_organisation_invitation: invitation revoked';
+    end if;
+    if v_invitation.expiry < now() then
+        raise exception 'accept_organisation_invitation: invitation expired';
+    end if;
+    if v_invitation.max_uses is not null
+       and v_invitation.used_count >= v_invitation.max_uses then
+        raise exception 'accept_organisation_invitation: invitation fully used';
+    end if;
+
+    select o.state into v_org_state
+      from public.organisation o where o.id = v_invitation.organisation_id;
+    if v_org_state is distinct from 'active' then
+        raise exception 'accept_organisation_invitation: organisation % is not active',
+            v_invitation.organisation_id;
+    end if;
+
+    select m.state, m.removed_at into v_prior_state, v_removed_at
+      from public.organisation_membership m
+     where m.organisation_id = v_invitation.organisation_id
+       and m.account_id = v_account;
+
+    if v_prior_state = 'removed'
+       and v_removed_at is not null
+       and v_invitation.created_at <= v_removed_at then
+        raise exception 'accept_organisation_invitation: this account was removed from % and the invitation predates the removal',
+            v_invitation.organisation_id
+            using errcode = 'insufficient_privilege';
+    end if;
+
+    -- THE BIND. Fresh joins take the offered role; an EXISTING member's role is
+    -- deliberately absent from the DO UPDATE, so presenting a 'member' link can
+    -- never demote an admin. joined_at is likewise not re-stamped.
+    insert into public.organisation_membership
+        (organisation_id, account_id, role, state, joined_at)
+    values
+        (v_invitation.organisation_id, v_account, v_invitation.role, 'active', now())
+    on conflict (organisation_id, account_id) do update
+        set state      = 'active',
+            removed_at = null
+    returning (xmax = 0) into v_inserted;
+
+    -- Count a redemption on a genuinely new membership (xmax = 0 => INSERT) or on
+    -- a reinstatement. A no-op re-accept counts nothing, so used_count means
+    -- "distinct accounts that ever joined on this token", not "attempts".
+    if v_inserted or v_prior_state = 'removed' then
+        update public.organisation_invitation
+           set used_count = used_count + 1
+         where id = v_invitation.id;
+
+        perform public._audit_append(
+            null, 'organisation.member_joined', 'organisation', v_invitation.organisation_id,
+            jsonb_build_object('account_id', v_account,
+                               'role', v_invitation.role,
+                               'reinstated', v_prior_state = 'removed')
+        );
+    end if;
+
+    return v_invitation.organisation_id;
+end;
+$$;
+
+comment on function public.accept_organisation_invitation(text) is
+    'ADR-0055 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. A removed account cannot self-rejoin on a pre-removal token; a fresh invitation reinstates. Idempotent.';
+
+revoke execute on function public.accept_organisation_invitation(text) from public, anon;
+grant execute on function public.accept_organisation_invitation(text)  to authenticated;
+```
+
+- [ ] **Step 7: Write revoke_organisation_invitation and list_organisation_invitations**
+
+Create `supabase/schema/functions/revoke_organisation_invitation.sql`:
+
+```sql
+-- public.revoke_organisation_invitation
+--
+-- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
+
+-- ---------------------------------------------------------------------------
+-- revoke_organisation_invitation(token)
+-- Admin-gated kill switch. Idempotent: re-revoking matches zero rows, raises
+-- nothing, and preserves the ORIGINAL revoked_at stamp. A revoked invitation
+-- fails peek (silently) and accept (loudly).
+-- ---------------------------------------------------------------------------
+create or replace function public.revoke_organisation_invitation(p_invitation_token text)
 returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
-    v_account uuid := auth.uid();
-    v_state   public.organisation_member_state;
+    v_org uuid;
 begin
-    if v_account is null then
-        raise exception 'accept_organisation_invitation: no authenticated principal';
+    if p_invitation_token is null
+       or p_invitation_token !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        raise exception 'revoke_organisation_invitation: invalid invitation';
     end if;
 
-    select m.state into v_state
-      from public.organisation_membership m
-     where m.organisation_id = p_organisation_id
-       and m.account_id = v_account;
-
-    if v_state is null then
-        raise exception 'accept_organisation_invitation: no invitation for caller in %', p_organisation_id
+    select organisation_id into v_org
+      from public.organisation_invitation
+     where id = p_invitation_token::uuid;
+    if not found then
+        raise exception 'revoke_organisation_invitation: invalid invitation';
+    end if;
+    if not public.is_organisation_admin(v_org) then
+        raise exception 'revoke_organisation_invitation: caller is not an admin of %', v_org
             using errcode = 'insufficient_privilege';
     end if;
 
-    if v_state = 'active' then
-        return;  -- idempotent
-    end if;
-
-    if v_state <> 'invited' then
-        raise exception 'accept_organisation_invitation: membership is %, not invited', v_state;
-    end if;
-
-    update public.organisation_membership
-       set state = 'active', accepted_at = now(), removed_at = null
-     where organisation_id = p_organisation_id
-       and account_id = v_account;
-
-    perform public._audit_append(
-        null, 'organisation.member_accepted', 'organisation', p_organisation_id,
-        jsonb_build_object('account_id', v_account)
-    );
+    update public.organisation_invitation
+       set revoked_at = now()
+     where id = p_invitation_token::uuid
+       and revoked_at is null;   -- idempotent: re-revoke is a no-op
 end;
 $$;
 
-comment on function public.accept_organisation_invitation(uuid) is
-    'ADR-0055 — the invited account accepts (accept half). Only the invitee, only against a live invitation.';
+comment on function public.revoke_organisation_invitation(text) is
+    'ADR-0055 — revokes an organisation invitation (admin-gated, idempotent). Unlike the Click pair, mint and revoke carry the SAME gate, so nobody can create an invitation they cannot kill.';
 
-revoke execute on function public.accept_organisation_invitation(uuid) from public, anon;
-grant execute on function public.accept_organisation_invitation(uuid)  to authenticated;
+revoke execute on function public.revoke_organisation_invitation(text) from public, anon;
+grant execute on function public.revoke_organisation_invitation(text)  to authenticated;
 ```
 
-- [ ] **Step 5: Write set_organisation_role, remove_organisation_member and list_organisation_members**
+Create `supabase/schema/functions/list_organisation_invitations.sql`:
+
+```sql
+-- public.list_organisation_invitations
+--
+-- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
+
+-- ---------------------------------------------------------------------------
+-- list_organisation_invitations(organisation_id)
+-- The portal's outstanding-invitations view. This is what replaces the 'invited'
+-- membership state a bearer token cannot produce: the answer to "who have we
+-- invited and not heard back from" is a list of live invitations, not a list of
+-- half-joined people.
+--
+-- Returns invitation_id, which IS the token. That is deliberate: an admin who
+-- minted a link needs to re-share or revoke it, and the gate below already
+-- restricts this to admins of that organisation.
+--
+-- Admin-gated INSIDE the query: a non-admin gets an empty result rather than an
+-- error, matching list_pending_capture_requests.
+-- ---------------------------------------------------------------------------
+create or replace function public.list_organisation_invitations(p_organisation_id uuid)
+returns table (
+    invitation_id uuid,
+    offered_role  public.organisation_role,
+    expiry        timestamptz,
+    max_uses      integer,
+    used_count    integer,
+    revoked_at    timestamptz,
+    created_at    timestamptz,
+    created_by    uuid
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select i.id, i.role, i.expiry, i.max_uses, i.used_count,
+           i.revoked_at, i.created_at, i.created_by
+      from public.organisation_invitation i
+     where i.organisation_id = p_organisation_id
+       and public.is_organisation_admin(p_organisation_id)
+     order by i.created_at desc;
+$$;
+
+comment on function public.list_organisation_invitations(uuid) is
+    'ADR-0055 — the admin view of outstanding organisation invitations, replacing the invited-member list a bearer token cannot produce. Returns the token itself so an admin can re-share or revoke. Non-admins get an empty result, not an error.';
+
+revoke execute on function public.list_organisation_invitations(uuid) from public, anon;
+grant execute on function public.list_organisation_invitations(uuid)  to authenticated;
+```
+
+- [ ] **Step 8: Write set_organisation_role, remove_organisation_member and list_organisation_members**
 
 Create `supabase/schema/functions/set_organisation_role.sql`:
 
@@ -759,22 +1353,22 @@ Create `supabase/schema/functions/list_organisation_members.sql`:
 -- ---------------------------------------------------------------------------
 create or replace function public.list_organisation_members(p_organisation_id uuid)
 returns table (
-    account_id  uuid,
-    role        public.organisation_role,
-    state       public.organisation_member_state,
-    invited_at  timestamptz,
-    accepted_at timestamptz
+    account_id uuid,
+    role       public.organisation_role,
+    state      public.organisation_member_state,
+    joined_at  timestamptz,
+    removed_at timestamptz
 )
 language sql
 stable
 security definer
 set search_path = ''
 as $$
-    select m.account_id, m.role, m.state, m.invited_at, m.accepted_at
+    select m.account_id, m.role, m.state, m.joined_at, m.removed_at
       from public.organisation_membership m
      where m.organisation_id = p_organisation_id
        and public.is_organisation_admin(p_organisation_id)
-     order by m.invited_at;
+     order by m.joined_at;
 $$;
 
 comment on function public.list_organisation_members(uuid) is
@@ -784,23 +1378,42 @@ revoke execute on function public.list_organisation_members(uuid) from public, a
 grant execute on function public.list_organisation_members(uuid)  to authenticated;
 ```
 
-- [ ] **Step 6: Register the five function files in `supabase/config.toml`**
+- [ ] **Step 9: Register the eight function files in `supabase/config.toml`**
 
-Four are `language plpgsql` and go in the plpgsql group in alphabetical position: `accept_organisation_invitation.sql`, `invite_organisation_member.sql`, `remove_organisation_member.sql`, `set_organisation_role.sql`. One is `language sql` and goes in the SQL group in alphabetical position: `list_organisation_members.sql` (after `list_my_premises.sql`).
+Six are `language plpgsql` and belong in the first group: `accept_organisation_invitation.sql`, `create_organisation_invitation.sql`, `peek_organisation_invitation.sql`, `remove_organisation_member.sql`, `revoke_organisation_invitation.sql`, `set_organisation_role.sql`. Two are `language sql` and belong in the second: `list_organisation_invitations.sql`, `list_organisation_members.sql`.
 
-- [ ] **Step 7: Run the test to verify it passes**
+Note that `peek_organisation_invitation` is `plpgsql` even though its Click counterpart `peek_invite` is `language sql` — the token-shape guard has to run before the uuid cast, which a `language sql` body cannot express. That also means it carries no topological ordering constraint at all.
 
-```
-supabase db reset
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0099b_organisation_membership.test.sql
-```
-Expected: PASS, ending with `NOTICE: 0099b organisation membership: all assertions passed`.
-
-- [ ] **Step 8: Commit**
+Place the eight lines, then let the sync check decide the exact positions:
 
 ```bash
-git add supabase/config.toml supabase/schema/functions/invite_organisation_member.sql supabase/schema/functions/accept_organisation_invitation.sql supabase/schema/functions/set_organisation_role.sql supabase/schema/functions/remove_organisation_member.sql supabase/schema/functions/list_organisation_members.sql supabase/tests/0099b_organisation_membership.test.sql
-git commit -m "feat(org): two-sided organisation membership invite, accept, role and removal"
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+Expected: `IN SYNC`.
+
+- [ ] **Step 10: Run the test to verify it passes**
+
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f supabase/migrations/0104_organisation_foundation.sql
+psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f supabase/migrations/0105_organisation_invitation.sql
+files=(); while IFS= read -r l; do files+=("$l"); done < <(python3 scripts/sql_functions.py apply-order)
+for f in "${files[@]}"; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null || { echo "CANONICAL APPLY FAILED: $f"; exit 1; }
+done
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0105_organisation_invitation.test.sql
+```
+Expected: PASS, ending with `NOTICE: 0105 organisation invitation: all assertions passed` and `ROLLBACK`, exit 0.
+
+- [ ] **Step 11: Commit**
+
+```bash
+git add supabase/config.toml supabase/migrations/0105_organisation_invitation.sql supabase/schema/functions/create_organisation_invitation.sql supabase/schema/functions/peek_organisation_invitation.sql supabase/schema/functions/accept_organisation_invitation.sql supabase/schema/functions/revoke_organisation_invitation.sql supabase/schema/functions/list_organisation_invitations.sql supabase/schema/functions/set_organisation_role.sql supabase/schema/functions/remove_organisation_member.sql supabase/schema/functions/list_organisation_members.sql supabase/tests/0105_organisation_invitation.test.sql
+git commit -m "feat(org): token-based organisation invitations, mirroring the Click invite machinery"
 ```
 
 ---
@@ -808,29 +1421,35 @@ git commit -m "feat(org): two-sided organisation membership invite, accept, role
 ### Task 3: Organisation-owned seats
 
 **Files:**
-- Create: `supabase/migrations/0100_organisation_owned_seats.sql`
+- Create: `supabase/migrations/0106_organisation_owned_seats.sql`
 - Modify: `supabase/schema/functions/is_licence_owner.sql`
+- Modify: `supabase/schema/functions/_licence_applies_to_click.sql`
 - Create: `supabase/schema/functions/sync_organisation_subscription.sql`
 - Create: `supabase/schema/functions/list_organisation_seats.sql`
-- Test: `supabase/tests/0100_organisation_owned_seats.test.sql`
+- Test: `supabase/tests/0106_organisation_owned_seats.test.sql`
 
 **Interfaces:**
-- Consumes: `public.is_organisation_admin(uuid)` from Task 1; existing `public.subscription`, `public.licence`, `public.assign_licence(uuid, uuid)`, `public.accept_licence(uuid)`, `public.revoke_licence(uuid)`.
+- Consumes: `public.is_organisation_admin(uuid)` from Task 1, the invitation RPCs from Task 2; existing `public.subscription`, `public.licence`, `public.assign_licence(uuid, uuid)`, `public.accept_licence(uuid)`, `public.revoke_licence(uuid)`, `public.create_click(text, public.click_category)`, `public.create_invite(uuid, timestamptz, text)`, `public.join_click(text)`, `public.accept_capture(uuid)`.
 - Produces:
   - `public.licence_product` enum: `photographer | streaming`
   - `public.licence.product` column, `public.licence.organisation_id` column, `public.subscription.organisation_id` column
   - `public.is_licence_owner(p_licence_id uuid) returns boolean` — now also true for an admin of the owning organisation
+  - `public._licence_applies_to_click(p_account_id uuid, p_click_id uuid) returns boolean` — the paid arm now requires `product = 'photographer'`
   - `public.sync_organisation_subscription(p_organisation_id uuid, p_external_ref text, p_photographer_seats int, p_streaming_seats int, p_tier text, p_renews_at timestamptz) returns uuid`
   - `public.list_organisation_seats(p_organisation_id uuid) returns table(licence_id uuid, product public.licence_product, assignee_id uuid)`
 
 The existing `owner_id` columns become nullable, with a check that exactly one owner is set. Every existing row keeps an account owner and is backfilled `product = 'photographer'`, because every seat that exists today is a capture seat.
 
+**Adding a product axis silently escalates receive seats into capture seats, and that must be closed in the same task that opens it.** `_licence_applies_to_click` grants capture on **any** `kind = 'paid'` row assigned to the account, with no product predicate. `accept_capture` is granted to `authenticated` and gated only on membership, so the moment a `streaming` seat exists, a sponsored parent admitted to any Click can call `accept_capture` and self-grant `can_capture` — a receive-only R49 licence buying the R99 photographer role, in every Click they are a member of. The predicate is therefore rebuilt here, in place, from its true-latest definition (`0007_clicks_membership_optin.sql`), adding `product = 'photographer'` to the paid arm. Task 5's test asserts the escalation is actually closed; this task's test asserts a real photographer seat still works, so the tightening cannot go too far unnoticed.
+
+**Apply order matters for this one file.** `_licence_applies_to_click` references `l.product`, which migration 0106 creates. Both the CI bootstrap and the CLI seed path apply every migration before the canonical function set, so a from-zero replay is fine — but a deploy that applies functions ahead of migrations would fail loudly with `column l.product does not exist`. That is the correct failure (no silent fallbacks); just do not be surprised by it.
+
 - [ ] **Step 1: Write the failing test**
 
-Create `supabase/tests/0100_organisation_owned_seats.test.sql`:
+Create `supabase/tests/0106_organisation_owned_seats.test.sql`:
 
 ```sql
--- 0100_organisation_owned_seats.test.sql
+-- 0106_organisation_owned_seats.test.sql
 --
 -- Contract under test:
 --   A. sync_organisation_subscription mints the right seat counts per product.
@@ -840,6 +1459,11 @@ Create `supabase/tests/0100_organisation_owned_seats.test.sql`:
 --   D. An admin can assign an org seat, and the assignee can accept it.
 --   E. Reducing the seat count reclaims only UNASSIGNED seats.
 --   F. A non-admin cannot sync the organisation's subscription.
+--   G. REGRESSION on the capture-escalation fix: adding product='photographer' to
+--      the paid arm of _licence_applies_to_click must not break the thing it is
+--      supposed to allow. A staffer holding an org PHOTOGRAPHER seat can still
+--      accept_capture in a school Click. (The negative half — a streaming seat
+--      must NOT admit — is asserted in 0108, where a sponsored parent exists.)
 
 begin;
 
@@ -855,9 +1479,13 @@ declare
     v_staff  uuid := gen_random_uuid();
     v_other  uuid := gen_random_uuid();
     v_org    uuid;
+    v_token  text;
     v_sub    uuid;
     v_sub2   uuid;
     v_lic    uuid;
+    v_click  uuid;
+    v_ctok   text;
+    v_cap    boolean;
     v_n      int;
     v_raised boolean;
 begin
@@ -871,8 +1499,10 @@ begin
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
-    perform public.invite_organisation_member(v_org, v_staff, 'member');
-    perform pg_temp.become(v_staff); perform public.accept_organisation_invitation(v_org);
+    v_token := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_staff);
+    perform public.accept_organisation_invitation(v_token);
 
     -- A. Mint seats.
     perform pg_temp.become(v_admin);
@@ -928,7 +1558,21 @@ begin
     end;
     assert v_raised, 'F: a plain member synced the organisation subscription';
 
-    raise notice '0100 organisation owned seats: all assertions passed';
+    -- G. A real photographer seat still admits capture. The staffer accepted
+    --    v_lic (an org photographer seat) in case D. Put them in a SCHOOL Click
+    --    so the free_personal arm (family-category only) cannot mask the result:
+    --    if this passes, it passed on the paid+photographer arm and nothing else.
+    perform pg_temp.become(v_admin);
+    v_click := public.create_click(encode('greenfield-3b'::bytea, 'base64'), 'school');
+    v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
+    perform pg_temp.become(v_staff);
+    perform public.join_click(v_ctok);
+    perform public.accept_capture(v_click);
+    select m.can_capture into v_cap from public.membership m
+      where m.click_id = v_click and m.account_id = v_staff;
+    assert v_cap, 'G: an org photographer seat no longer admits capture';
+
+    raise notice '0106 organisation owned seats: all assertions passed';
 end $$;
 
 rollback;
@@ -936,17 +1580,21 @@ rollback;
 
 - [ ] **Step 2: Run test to verify it fails**
 
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0106_organisation_owned_seats.test.sql
 ```
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0100_organisation_owned_seats.test.sql
-```
-Expected: FAIL with `column l.organisation_id does not exist`.
+Expected: FAIL at case A with `function public.sync_organisation_subscription(...) does not exist`, and a non-zero exit. Note that this is the first failure, **not** `column l.organisation_id does not exist`: the `sync_organisation_subscription` call runs before any statement that touches `l.organisation_id`, so the missing function is what aborts the block. Postgres renders the unresolved literal arguments as `unknown` in that message.
 
 - [ ] **Step 3: Write the migration**
 
-Create `supabase/migrations/0100_organisation_owned_seats.sql`:
+Create `supabase/migrations/0106_organisation_owned_seats.sql`:
 
 ```sql
--- 0100_organisation_owned_seats.sql
+-- 0106_organisation_owned_seats.sql
 --
 -- ADR-0055 — a subscription and a seat may be owned by an ORGANISATION rather
 -- than by one human account, so a school's licensing outlives whoever bought it.
@@ -1050,7 +1698,88 @@ revoke execute on function public.is_licence_owner(uuid)    from public, anon;
 grant execute on function public.is_licence_owner(uuid)     to authenticated;
 ```
 
-- [ ] **Step 5: Write sync_organisation_subscription and list_organisation_seats**
+- [ ] **Step 5: Rebuild _licence_applies_to_click and close the capture escalation**
+
+Replace the function body in `supabase/schema/functions/_licence_applies_to_click.sql`, keeping the file's existing ADR-0050 header block above it. The base is its true-latest definition (`0007_clicks_membership_optin.sql` — it has been defined exactly once and never revised), and the **only** change is the `product` predicate on the paid arm:
+
+```sql
+-- ---------------------------------------------------------------------------
+-- _licence_applies_to_click(account_id, click_id) — internal helper.
+--   The deferred capture-licence rule (§6.1): does the account hold a licence
+--   APPLICABLE to this Click?
+--     * paid PHOTOGRAPHER (assigned to, or owned by, the account) → any Click.
+--     * free_personal (owned by the account) → family-category Click only.
+--
+--   ADR-0055: the product predicate on the paid arm is load-bearing, not tidying.
+--   Before migration 0106 every paid seat was a capture seat, so `kind = 'paid'`
+--   was a complete test. It is not any more. A school-sponsored parent holds a
+--   paid STREAMING seat — a receive-only R49 licence — and accept_capture is
+--   granted to `authenticated` and gated only on membership. Without this
+--   predicate that parent could self-grant can_capture in every Click they
+--   belong to, buying the R99 photographer role for R49. Removing this line
+--   re-opens a privilege escalation; it is not a performance filter.
+--
+--   Existing rows are unaffected: 0106 backfills product = 'photographer' for
+--   every seat that predates it, because every seat that predates it is a
+--   capture seat.
+--   SECURITY DEFINER helper, search_path-pinned, internal (no client grant).
+-- ---------------------------------------------------------------------------
+create or replace function public._licence_applies_to_click(
+    p_account_id uuid,
+    p_click_id   uuid
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    v_category public.click_category;
+begin
+    select c.category into v_category from public.click c where c.id = p_click_id;
+    if v_category is null then
+        return false;
+    end if;
+
+    -- A paid PHOTOGRAPHER licence assigned to (or owned by) the account applies
+    -- to any Click. A paid STREAMING licence applies to none: it is a receive
+    -- entitlement and confers no capture right anywhere.
+    if exists (
+        select 1 from public.licence l
+        where l.kind = 'paid'
+          and l.product = 'photographer'
+          and (l.assignee_id = p_account_id or l.owner_id = p_account_id)
+    ) then
+        return true;
+    end if;
+
+    -- A free_personal licence applies only to a family-category Click.
+    if v_category = 'family' and exists (
+        select 1 from public.licence l
+        where l.kind = 'free_personal'
+          and l.owner_id = p_account_id
+    ) then
+        return true;
+    end if;
+
+    return false;
+end;
+$$;
+
+comment on function public._licence_applies_to_click(uuid, uuid) is
+    'data-model.md §6.1 / ADR-0055 — the deferred capture-licence rule: paid PHOTOGRAPHER (any Click), free_personal (family-category Click only). A paid STREAMING seat confers no capture right anywhere; without that predicate a sponsored parent could self-grant can_capture through accept_capture.';
+
+-- EXECUTE posture, replayed in migration order. Never widen these.
+-- ===========================================================================
+-- EXECUTE grants — authenticated only; revoke public + anon.
+-- _licence_applies_to_click is an internal helper: revoked from all client
+-- roles (only the SECURITY DEFINER callers above invoke it).
+-- ===========================================================================
+revoke execute on function public._licence_applies_to_click(uuid, uuid)        from public, anon, authenticated;
+```
+
+- [ ] **Step 6: Write sync_organisation_subscription and list_organisation_seats**
 
 Create `supabase/schema/functions/sync_organisation_subscription.sql`:
 
@@ -1196,30 +1925,56 @@ revoke execute on function public.list_organisation_seats(uuid) from public, ano
 grant execute on function public.list_organisation_seats(uuid)  to authenticated;
 ```
 
-- [ ] **Step 6: Register the two new function files in `supabase/config.toml`**
+- [ ] **Step 7: Register the two new function files in `supabase/config.toml`**
 
-`sync_organisation_subscription.sql` is `language plpgsql` — add it to the plpgsql group in alphabetical position (after `sync_subscription.sql`). `list_organisation_seats.sql` is `language sql` — add it to the SQL group after `list_organisation_members.sql`. `is_licence_owner.sql` is already listed; Task 1 moved `is_organisation_admin.sql` above it, which is what makes this task's rewrite apply cleanly.
+`sync_organisation_subscription.sql` is `language plpgsql` and belongs in the first group; `list_organisation_seats.sql` is `language sql` and belongs in the second. `is_licence_owner.sql` and `_licence_applies_to_click.sql` are already listed — they were edited in place, so nothing about their registration changes.
 
-- [ ] **Step 7: Run the test to verify it passes**
-
-```
-supabase db reset
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0100_organisation_owned_seats.test.sql
-```
-Expected: PASS, ending with `NOTICE: 0100 organisation owned seats: all assertions passed`.
-
-- [ ] **Step 8: Run the existing commercial regression tests**
-
-```
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0096_stream_subscription_owner_immutable.test.sql
-```
-Expected: PASS. Relaxing `owner_id` to nullable must not have broken the personal subscription path.
-
-- [ ] **Step 9: Commit**
+`is_licence_owner` now calls `is_organisation_admin` and both are `language sql`, so ordering between them is real. It is also handled: `apply-order` topologically sorts the SQL group and placed `is_organisation_admin.sql` first when Task 1 added it. Confirm with the sync check rather than by reading the list:
 
 ```bash
-git add supabase/config.toml supabase/migrations/0100_organisation_owned_seats.sql supabase/schema/functions/is_licence_owner.sql supabase/schema/functions/sync_organisation_subscription.sql supabase/schema/functions/list_organisation_seats.sql supabase/tests/0100_organisation_owned_seats.test.sql
-git commit -m "feat(org): organisation-owned subscriptions and seats with a product axis"
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+Expected: `IN SYNC`.
+
+- [ ] **Step 8: Run the test to verify it passes**
+
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+for m in 0104_organisation_foundation 0105_organisation_invitation 0106_organisation_owned_seats; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "supabase/migrations/${m}.sql"
+done
+files=(); while IFS= read -r l; do files+=("$l"); done < <(python3 scripts/sql_functions.py apply-order)
+for f in "${files[@]}"; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null || { echo "CANONICAL APPLY FAILED: $f"; exit 1; }
+done
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0106_organisation_owned_seats.test.sql
+```
+Expected: PASS, ending with `NOTICE: 0106 organisation owned seats: all assertions passed` and `ROLLBACK`, exit 0.
+
+- [ ] **Step 9: Run the existing commercial and capture regression tests**
+
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+for t in supabase/tests/0096_stream_subscription_owner_immutable.test.sql \
+         supabase/tests/0061_create_invite_member_gated.test.sql; do
+  echo "--- $t"
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$t" || { echo "FAILED: $t"; exit 1; }
+done
+```
+Expected: both PASS. Relaxing `owner_id` to nullable must not have broken the personal subscription path, and tightening `_licence_applies_to_click` must not have broken the Click invite path.
+
+- [ ] **Step 10: Commit**
+
+```bash
+git add supabase/config.toml supabase/migrations/0106_organisation_owned_seats.sql supabase/schema/functions/is_licence_owner.sql supabase/schema/functions/_licence_applies_to_click.sql supabase/schema/functions/sync_organisation_subscription.sql supabase/schema/functions/list_organisation_seats.sql supabase/tests/0106_organisation_owned_seats.test.sql
+git commit -m "feat(org): organisation-owned subscriptions and seats with a product axis; close the streaming-seat capture escalation"
 ```
 
 ---
@@ -1227,10 +1982,10 @@ git commit -m "feat(org): organisation-owned subscriptions and seats with a prod
 ### Task 4: The organisation Flow pool
 
 **Files:**
-- Create: `supabase/migrations/0101_organisation_flow_pool.sql`
+- Create: `supabase/migrations/0107_organisation_flow_pool.sql`
 - Create: `supabase/schema/functions/_flow_pool_for_publisher.sql`
 - Modify: `supabase/schema/functions/_flow_debit.sql`
-- Test: `supabase/tests/0101_organisation_flow_pool.test.sql`
+- Test: `supabase/tests/0107_organisation_flow_pool.test.sql`
 
 **Interfaces:**
 - Consumes: `public.licence` with `organisation_id` and `product` from Task 3; the existing `public.flow_usage_period` and `public._flow_debit(uuid, bigint)`.
@@ -1243,10 +1998,10 @@ The delivery gate `fetch_stream_blob_ciphertext` is **not** edited. `_flow_debit
 
 - [ ] **Step 1: Write the failing test**
 
-Create `supabase/tests/0101_organisation_flow_pool.test.sql`:
+Create `supabase/tests/0107_organisation_flow_pool.test.sql`:
 
 ```sql
--- 0101_organisation_flow_pool.test.sql
+-- 0107_organisation_flow_pool.test.sql
 --
 -- Contract under test:
 --   A. A publisher with NO organisation seat debits the personal period, as before.
@@ -1272,6 +2027,8 @@ declare
     v_p2    uuid := gen_random_uuid();
     v_solo  uuid := gen_random_uuid();
     v_org   uuid;
+    v_tok1  text;
+    v_tok2  text;
     v_lic   uuid;
     v_bytes bigint;
 begin
@@ -1285,10 +2042,12 @@ begin
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
-    perform public.invite_organisation_member(v_org, v_p1, 'member');
-    perform public.invite_organisation_member(v_org, v_p2, 'member');
-    perform pg_temp.become(v_p1); perform public.accept_organisation_invitation(v_org);
-    perform pg_temp.become(v_p2); perform public.accept_organisation_invitation(v_org);
+    v_tok1 := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    v_tok2 := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_p1); perform public.accept_organisation_invitation(v_tok1);
+    perform pg_temp.become(v_p2); perform public.accept_organisation_invitation(v_tok2);
 
     perform pg_temp.become(v_admin);
     perform public.sync_organisation_subscription(v_org, 'web-flow-001', 2, 1, 'org', null);
@@ -1336,7 +2095,7 @@ begin
     assert not has_function_privilege('authenticated', 'public._flow_debit(uuid, bigint)', 'EXECUTE'),
         'E: authenticated can call _flow_debit';
 
-    raise notice '0101 organisation flow pool: all assertions passed';
+    raise notice '0107 organisation flow pool: all assertions passed';
 end $$;
 
 rollback;
@@ -1344,17 +2103,21 @@ rollback;
 
 - [ ] **Step 2: Run test to verify it fails**
 
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0107_organisation_flow_pool.test.sql
 ```
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0101_organisation_flow_pool.test.sql
-```
-Expected: FAIL with `relation "public.organisation_flow_period" does not exist`.
+Expected: FAIL at case B with `relation "public.organisation_flow_period" does not exist`, and a non-zero exit. Case A passes in the red phase and is supposed to: `_flow_debit` already exists and already writes the personal period, so A is asserting the behaviour this task must **preserve**, not the behaviour it adds.
 
 - [ ] **Step 3: Write the migration**
 
-Create `supabase/migrations/0101_organisation_flow_pool.sql`:
+Create `supabase/migrations/0107_organisation_flow_pool.sql`:
 
 ```sql
--- 0101_organisation_flow_pool.sql
+-- 0107_organisation_flow_pool.sql
 --
 -- ADR-0055 — the organisation is the Flow pooling unit. ADR-0042 pools Flow
 -- across a household of up to six via Apple Family Sharing; a school is not a
@@ -1471,20 +2234,37 @@ revoke all on function public._flow_debit(uuid, bigint) from public, anon, authe
 
 - [ ] **Step 6: Register the new function file in `supabase/config.toml`**
 
-`_flow_pool_for_publisher.sql` is `language sql` and is called by `_flow_debit.sql`, which is `language plpgsql` and therefore resolves at runtime — so no ordering exception is needed. Add it to the SQL group in alphabetical position, before `_stream_entitlement_admits.sql`. `_flow_debit.sql` is already listed.
+`_flow_pool_for_publisher.sql` is `language sql` and belongs in the second group. Its only caller, `_flow_debit.sql`, is `language plpgsql` and resolves references at runtime, so it imposes no ordering constraint either way. `_flow_debit.sql` is already listed — it was edited in place.
+
+```bash
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+Expected: `IN SYNC`.
 
 - [ ] **Step 7: Run the test to verify it passes**
 
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+for m in 0104_organisation_foundation 0105_organisation_invitation \
+         0106_organisation_owned_seats 0107_organisation_flow_pool; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "supabase/migrations/${m}.sql"
+done
+files=(); while IFS= read -r l; do files+=("$l"); done < <(python3 scripts/sql_functions.py apply-order)
+for f in "${files[@]}"; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null || { echo "CANONICAL APPLY FAILED: $f"; exit 1; }
+done
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0107_organisation_flow_pool.test.sql
 ```
-supabase db reset
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0101_organisation_flow_pool.test.sql
-```
-Expected: PASS, ending with `NOTICE: 0101 organisation flow pool: all assertions passed`.
+Expected: PASS, ending with `NOTICE: 0107 organisation flow pool: all assertions passed` and `ROLLBACK`, exit 0.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add supabase/config.toml supabase/migrations/0101_organisation_flow_pool.sql supabase/schema/functions/_flow_pool_for_publisher.sql supabase/schema/functions/_flow_debit.sql supabase/tests/0101_organisation_flow_pool.test.sql
+git add supabase/config.toml supabase/migrations/0107_organisation_flow_pool.sql supabase/schema/functions/_flow_pool_for_publisher.sql supabase/schema/functions/_flow_debit.sql supabase/tests/0107_organisation_flow_pool.test.sql
 git commit -m "feat(org): organisation flow pool routed through the existing _flow_debit seam"
 ```
 
@@ -1493,26 +2273,63 @@ git commit -m "feat(org): organisation flow pool routed through the existing _fl
 ### Task 5: Sponsored receive entitlement
 
 **Files:**
-- Create: `supabase/migrations/0102_organisation_sponsored_receive.sql`
+- Create: `supabase/migrations/0108_organisation_sponsored_receive.sql`
+- Create: `supabase/schema/functions/_enqueue_account_notice.sql`
+- Create: `supabase/schema/functions/_release_sponsored_receive.sql`
 - Create: `supabase/schema/functions/sponsor_stream_seat.sql`
 - Create: `supabase/schema/functions/withdraw_stream_sponsorship.sql`
-- Test: `supabase/tests/0102_organisation_sponsored_receive.test.sql`
+- Modify: `supabase/schema/functions/revoke_licence.sql`
+- Modify: `supabase/schema/functions/transfer_licence.sql`
+- Modify: `supabase/schema/functions/assign_licence.sql`
+- Test: `supabase/tests/0108_organisation_sponsored_receive.test.sql`
 
 **Interfaces:**
-- Consumes: `public.is_organisation_admin(uuid)` from Task 1, org streaming seats from Task 3; the existing `public.stream_entitlement` and `public._stream_entitlement_admits(uuid)`.
+- Consumes: `public.is_organisation_admin(uuid)` from Task 1, org streaming seats from Task 3; the existing `public.stream_entitlement`, `public._stream_entitlement_admits(uuid)`, `public.accept_capture(uuid)`, `public._audit_append(...)`.
 - Produces:
   - `public.stream_entitlement.sponsoring_organisation_id` column
+  - `public.account_notice_delivery` table — the owed-notice outbox
+  - `public._enqueue_account_notice(p_account_id uuid, p_kind text, p_channel text, p_organisation_id uuid, p_licence_id uuid, p_actor_account_id uuid) returns integer` — internal, granted to nobody
+  - `public._release_sponsored_receive(p_licence_id uuid, p_previous_assignee uuid) returns integer` — internal, granted to nobody
   - `public.sponsor_stream_seat(p_licence_id uuid, p_account_id uuid) returns void`
   - `public.withdraw_stream_sponsorship(p_licence_id uuid) returns void`
+  - `public.revoke_licence(uuid)`, `public.transfer_licence(uuid, uuid)`, `public.assign_licence(uuid, uuid)` — unchanged signatures, now releasing the entitlement with the seat
 
 The existing `school_sponsored` value of `stream_entitlement_source` is reused; no new enum value. This is the one place where one account's action writes another account's entitlement, so the gate is written first and tested hardest.
 
+#### The seat-return hole this task closes
+
+`revoke_licence` and `transfer_licence` free or re-point a seat without touching `stream_entitlement`. There is no trigger on `public.licence`, and `_stream_entitlement_admits` gates on `status` alone. The consequences are concrete:
+
+- **Revoke, then re-sponsor.** Revoking a sponsored seat leaves the parent's entitlement `active`. Sponsoring the freed seat to somebody else lights up a second live entitlement. Repeat, and **one billed seat backs an unlimited number of active entitlements**.
+- **Transfer.** Re-pointing a sponsored seat leaves the *old* assignee entitled and makes the new one entitled too.
+- **Assign over an existing assignee.** `assign_licence` has the same shape as `transfer_licence` and the same hole. The blocker named three paths; this is the fourth, found while closing them, and it is closed by the same helper rather than left as a known gap.
+
+All four now route through **one** helper, `_release_sponsored_receive`, so the entitlement always follows the seat and there is a single place to read the rule.
+
+#### The lapse is silent in-app, but the parent is told by email
+
+Founder decision, 2026-07-27. When a sponsored streaming seat is freed by any path, the parent's receive entitlement lapses **without an interactive prompt** — no modal, no blocking dialogue, nothing that makes a school's administrative act feel like the parent's problem. But a notification is **owed** to them, explaining what happened and who did it.
+
+Slice 1 has no email provider — none exists anywhere in the backend; the only SMTP in the repo is Supabase auth's own magic-link delivery. So the honest structure is: **enqueue a durable owed-notice row now, and let slice 2's email delivery drain it.** No SMTP call is invented here, and the requirement is not quietly dropped either.
+
+`public.account_notice_delivery` is a faithful copy of the existing outbox idiom (`approval_notification_delivery` in 0063, `stream_notification_delivery` in 0065) — the same seven lifecycle columns, the same four states, the same three indexes, the same `on conflict ... do update` re-arm. Three things differ, each for a stated reason:
+
+1. **It is account-keyed, not device-keyed.** Both existing outboxes have `push_token_id uuid **not null**`, so an account with no registered device gets **zero** owed rows. The parent whose sponsorship lapsed is precisely the person who may have no myClick device — that is *why* the channel is email. Reusing either table means dropping a NOT NULL on a security-reviewed table, and the live-unique index leads with `push_token_id`, so under Postgres' default `NULLS DISTINCT` the ON CONFLICT re-arm would silently stop firing and every withdrawal would write another row.
+2. **It carries a `channel` column, checked at exactly `('email')`.** Widening it later is a one-line constraint swap. Pretending to support channels we cannot send is the dishonest version.
+3. **It holds no email address, ever.** By standing posture no address is persisted in the app schema; `auth.users` is the only holder, read on demand inside a `SECURITY DEFINER` body (`get_account_id_by_email`, 0072, service-role only; `admin_member_verified_emails`, 0081, which was held at the merge gate as posture-cracking and carries its own ADR, PROTOCOL note and DPIA note). The owed row keys on `target_account_id`; resolving the address is the deferred claim RPC's job and needs its own sign-off.
+
+**`claim_*`, `mark_*` and the edge function are deliberately deferred, and that is what makes the deferral honest.** `claim_account_notice_deliveries` is the function that must read `auth.users.email` — a posture decision explicitly outside slice 1's scope. Slice 2 adds it as a straight copy of 0063's bodies. Keep all four states from day one so that slice adds no `ALTER`.
+
+The `_audit_append` call stays: it is the record that the act *happened*. The owed row is a different thing — work that is **not yet done**. Do not try to drain the audit log: it has no `state`, no `attempt_count`, no claim, no way to record "already emailed" without mutating an append-only ledger, and its only indexes are `(click_id, created_at)` and `(actor_id)` with `click_id` NULL for every organisation event.
+
+**The enqueue is gated on a lapse actually happening.** `withdraw_stream_sponsorship` on a self-paying parent matches zero entitlement rows (case F below) — that parent's access never changed, and emailing them "your sponsorship lapsed" would be a support ticket we manufactured. `_release_sponsored_receive` therefore reads `row_count` and enqueues only when it is greater than zero.
+
 - [ ] **Step 1: Write the failing test**
 
-Create `supabase/tests/0102_organisation_sponsored_receive.test.sql`:
+Create `supabase/tests/0108_organisation_sponsored_receive.test.sql`:
 
 ```sql
--- 0102_organisation_sponsored_receive.test.sql
+-- 0108_organisation_sponsored_receive.test.sql
 --
 -- Contract under test:
 --   A. An org admin holding an unassigned STREAMING seat can sponsor a parent:
@@ -1522,8 +2339,17 @@ Create `supabase/tests/0102_organisation_sponsored_receive.test.sql`:
 --      the assertion that matters most.
 --   C. An admin cannot sponsor using a PHOTOGRAPHER seat.
 --   D. Precedence: sponsorship does NOT overwrite an existing own_subscription.
---   E. Withdrawal lapses a sponsored parent and frees the seat.
---   F. Withdrawal does NOT lapse a parent who has their own subscription.
+--   E. Withdrawal lapses a sponsored parent, frees the seat, and leaves exactly
+--      ONE owed notice naming the organisation and the actor.
+--   F. Withdrawal does NOT lapse a parent who has their own subscription, and
+--      owes them NO notice.
+--   G. ESCALATION: a sponsored parent holds a paid STREAMING seat. Admitted to a
+--      Click, they must still be REFUSED capture. Without the product predicate
+--      in _licence_applies_to_click this passes silently and R49 buys R99.
+--   H. SEAT-RETURN via revoke_licence lapses the previous assignee.
+--   I. SEAT-RETURN via transfer_licence lapses the OLD assignee.
+--   J. SEAT-RETURN via assign_licence re-point lapses the OLD assignee.
+--   K. The owed-notice outbox is deny-all and its enqueue helper is ungranted.
 
 begin;
 
@@ -1538,30 +2364,46 @@ declare
     v_admin  uuid := gen_random_uuid();
     v_par    uuid := gen_random_uuid();
     v_payer  uuid := gen_random_uuid();
+    v_other  uuid := gen_random_uuid();
     v_org    uuid;
     v_seat   uuid;
     v_seat2  uuid;
+    v_seat3  uuid;
+    v_seat4  uuid;
+    v_seat5  uuid;
     v_photo  uuid;
+    v_click  uuid;
+    v_ctok   text;
     v_status public.stream_entitlement_status;
     v_source public.stream_entitlement_source;
     v_assg   uuid;
+    v_actor  uuid;
+    v_licref uuid;
+    v_n      int;
     v_raised boolean;
 begin
     insert into auth.users (id, email) values
         (v_admin, 'sp-admin@test.local'), (v_par, 'sp-parent@test.local'),
-        (v_payer, 'sp-payer@test.local');
+        (v_payer, 'sp-payer@test.local'), (v_other, 'sp-other@test.local');
     perform pg_temp.become(v_admin); perform public.create_account('sp-admin@test.local');
     perform pg_temp.become(v_par);   perform public.create_account('sp-parent@test.local');
     perform pg_temp.become(v_payer); perform public.create_account('sp-payer@test.local');
+    perform pg_temp.become(v_other); perform public.create_account('sp-other@test.local');
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
-    perform public.sync_organisation_subscription(v_org, 'web-sponsor-001', 1, 2, 'org', null);
+    perform public.sync_organisation_subscription(v_org, 'web-sponsor-001', 1, 5, 'org', null);
 
     select l.id into v_seat from public.licence l
       where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null limit 1;
 
-    -- B first: a non-admin must not be able to do this.
+    -- Guard against a VACUOUS case B. An exception handler cannot tell "denied"
+    -- from "function does not exist", so B would pass in the red phase for the
+    -- wrong reason. Assert the function is actually there first.
+    assert to_regprocedure('public.sponsor_stream_seat(uuid, uuid)') is not null,
+        'B: sponsor_stream_seat is missing; case B would pass vacuously';
+
+    -- B: a non-admin must not be able to do this.
     perform pg_temp.become(v_par);
     v_raised := false;
     begin
@@ -1605,21 +2447,115 @@ begin
     select e.source into v_source from public.stream_entitlement e where e.account_id = v_payer;
     assert v_source = 'own_subscription', 'D: sponsorship overwrote an own subscription';
 
-    -- E. Withdrawal lapses the sponsored parent and frees the seat.
+    -- G. ESCALATION. The parent holds a paid STREAMING seat (case A). Put them in
+    --    a SCHOOL Click so the free_personal arm cannot mask the result, and
+    --    assert accept_capture REFUSES. Before the product predicate landed in
+    --    _licence_applies_to_click this succeeded: kind='paid' was the whole test.
+    perform pg_temp.become(v_admin);
+    v_click := public.create_click(encode('greenfield-3b'::bytea, 'base64'), 'school');
+    v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
+    perform pg_temp.become(v_par);
+    perform public.join_click(v_ctok);
+    v_raised := false;
+    begin
+        perform public.accept_capture(v_click);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'G: a sponsored parent self-granted capture from a streaming seat';
+    assert not exists (select 1 from public.membership m
+                        where m.click_id = v_click and m.account_id = v_par and m.can_capture),
+        'G: can_capture was set despite the raise';
+
+    -- E. Withdrawal lapses the sponsored parent, frees the seat, owes ONE notice.
+    perform pg_temp.become(v_admin);
     perform public.withdraw_stream_sponsorship(v_seat);
     select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
     assert v_status = 'lapsed', 'E: withdrawal did not lapse the sponsored parent';
+    assert not public._stream_entitlement_admits(v_par),
+        'E: the delivery gate still admits a lapsed parent';
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat;
     assert v_assg is null, 'E: seat not returned to the pool';
 
-    -- F. Withdrawal leaves a self-paying account alone.
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_n = 1, 'E: expected exactly one owed notice, got ' || v_n;
+    select d.actor_account_id, d.licence_id into v_actor, v_licref
+      from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_actor = v_admin, 'E: the owed notice does not name who did it';
+    assert v_licref = v_seat, 'E: the owed notice does not name the seat';
+    assert exists (select 1 from public.account_notice_delivery d
+                    where d.target_account_id = v_par
+                      and d.kind = 'sponsorship-withdrawn'
+                      and d.channel = 'email'
+                      and d.organisation_id = v_org),
+        'E: the owed notice is not routed to email for this organisation';
+
+    -- E2. A second withdrawal on the same, now-unassigned seat is a no-op and
+    --     owes nothing further.
+    perform public.withdraw_stream_sponsorship(v_seat);
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_n = 1, 'E2: an idempotent re-withdrawal owed a second notice, count = ' || v_n;
+
+    -- F. Withdrawal leaves a self-paying account alone, and owes it NOTHING.
     perform public.withdraw_stream_sponsorship(v_seat2);
     select e.status, e.source into v_status, v_source
       from public.stream_entitlement e where e.account_id = v_payer;
     assert v_status = 'active' and v_source = 'own_subscription',
         'F: withdrawal lapsed an account that pays for itself';
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_payer;
+    assert v_n = 0, 'F: a self-paying account was told its sponsorship lapsed';
 
-    raise notice '0102 organisation sponsored receive: all assertions passed';
+    -- H. SEAT RETURN via revoke_licence. Re-sponsor onto a fresh seat, then
+    --    revoke it as a plain seat operation. The entitlement must follow.
+    select l.id into v_seat3 from public.licence l
+      where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null limit 1;
+    perform public.sponsor_stream_seat(v_seat3, v_par);
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active', 'H: re-sponsorship did not reactivate the parent';
+
+    perform public.revoke_licence(v_seat3);
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'lapsed', 'H: revoke_licence left the previous assignee entitled';
+    -- One live notice per (account, organisation): the re-arm updates, never duplicates.
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_n = 1, 'H: the owed notice duplicated instead of re-arming, count = ' || v_n;
+    select d.licence_id into v_licref from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_licref = v_seat3, 'H: the re-armed notice still names the old seat';
+
+    -- I. SEAT RETURN via transfer_licence. The OLD assignee must lapse.
+    select l.id into v_seat4 from public.licence l
+      where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null limit 1;
+    perform public.sponsor_stream_seat(v_seat4, v_par);
+    perform public.transfer_licence(v_seat4, v_other);
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'lapsed', 'I: transfer_licence left the OLD assignee entitled';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat4;
+    assert v_assg = v_other, 'I: transfer did not re-point the seat';
+
+    -- J. SEAT RETURN via assign_licence re-point — the fourth path, same helper.
+    select l.id into v_seat5 from public.licence l
+      where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null limit 1;
+    perform public.sponsor_stream_seat(v_seat5, v_par);
+    perform public.assign_licence(v_seat5, v_other);
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'lapsed', 'J: assign_licence re-point left the OLD assignee entitled';
+
+    -- K. The outbox is deny-all and its enqueue helper is granted to nobody.
+    assert not has_table_privilege('authenticated', 'public.account_notice_delivery', 'SELECT'),
+        'K: authenticated can select account_notice_delivery directly';
+    assert not has_function_privilege('authenticated',
+             'public._enqueue_account_notice(uuid, text, text, uuid, uuid, uuid)', 'EXECUTE'),
+        'K: authenticated can call _enqueue_account_notice';
+    assert not has_function_privilege('authenticated',
+             'public._release_sponsored_receive(uuid, uuid)', 'EXECUTE'),
+        'K: authenticated can call _release_sponsored_receive';
+
+    raise notice '0108 organisation sponsored receive: all assertions passed';
 end $$;
 
 rollback;
@@ -1627,17 +2563,21 @@ rollback;
 
 - [ ] **Step 2: Run test to verify it fails**
 
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0108_organisation_sponsored_receive.test.sql
 ```
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0102_organisation_sponsored_receive.test.sql
-```
-Expected: FAIL with `function public.sponsor_stream_seat(uuid, uuid) does not exist`.
+Expected: FAIL with `assertion failed - B: sponsor_stream_seat is missing; case B would pass vacuously`, and a non-zero exit. That guard exists precisely so the red phase cannot be satisfied by case B's exception handler swallowing a missing-function error.
 
 - [ ] **Step 3: Write the migration**
 
-Create `supabase/migrations/0102_organisation_sponsored_receive.sql`:
+Create `supabase/migrations/0108_organisation_sponsored_receive.sql`:
 
 ```sql
--- 0102_organisation_sponsored_receive.sql
+-- 0108_organisation_sponsored_receive.sql
 --
 -- ADR-0055 — an organisation may fund a parent's Streaming licence.
 --
@@ -1655,9 +2595,286 @@ create index if not exists stream_entitlement_sponsoring_org_idx
 
 comment on column public.stream_entitlement.sponsoring_organisation_id is
     'ADR-0055 — the organisation funding this receive entitlement when source = school_sponsored. Account-scoped by decision: the licence covers the parent''s whole myClick, not only the sponsor''s photos.';
+
+-- ---------------------------------------------------------------------------
+-- account_notice_delivery — the owed-notice outbox.
+--
+-- Founder decision, 2026-07-27: a sponsorship lapse is SILENT in-app (no
+-- interactive prompt) but the parent must still be TOLD, by email, what happened
+-- and who did it. Slice 1 has no email provider, so slice 1 records the owed row
+-- and slice 2's delivery drains it. No SMTP is invented here, and the
+-- requirement is not dropped.
+--
+-- Faithful copy of the existing outbox idiom (approval_notification_delivery,
+-- 0063; stream_notification_delivery, 0065): the same seven lifecycle columns,
+-- the same four states, the same three indexes, the same on-conflict re-arm.
+-- Three deliberate differences:
+--   1. ACCOUNT-KEYED, not device-keyed. Both existing outboxes have
+--      push_token_id NOT NULL, so an account with no registered device gets ZERO
+--      owed rows. The parent whose sponsorship lapsed is exactly the person who
+--      may have no device — which is why the channel is email.
+--   2. A channel column, checked at exactly ('email'). Widening it later is a
+--      one-line constraint swap; claiming channels we cannot send is dishonest.
+--   3. NO email address, ever. auth.users is the only holder of an address
+--      (0072 / 0081); the address is resolved at claim time, which is slice 2.
+--
+-- All four states ship now so slice 2 adds no ALTER. claim_* / mark_* and the
+-- edge function are deliberately absent: they are the surface that must read
+-- auth.users.email, and that is a posture decision outside slice 1's scope.
+-- ---------------------------------------------------------------------------
+create table if not exists public.account_notice_delivery (
+    id                uuid primary key default gen_random_uuid(),
+    target_account_id uuid not null references public.account (id) on delete cascade,
+    channel           text not null default 'email',
+    kind              text not null,
+    organisation_id   uuid references public.organisation (id) on delete cascade,
+    licence_id        uuid references public.licence (id) on delete set null,
+    -- Who did it. The founder decision requires the notice to say so.
+    actor_account_id  uuid references public.account (id) on delete set null,
+    occurred_at       timestamptz not null default now(),
+    state             text not null default 'pending',
+    attempt_count     integer not null default 0,
+    available_at      timestamptz not null default now(),
+    locked_at         timestamptz,
+    sent_at           timestamptz,
+    last_error        text,
+    created_at        timestamptz not null default now(),
+    updated_at        timestamptz not null default now(),
+    constraint account_notice_delivery_channel_check check (channel in ('email')),
+    constraint account_notice_delivery_kind_check    check (kind in ('sponsorship-withdrawn')),
+    constraint account_notice_delivery_state_check
+        check (state in ('pending', 'sending', 'sent', 'failed'))
+);
+
+alter table public.account_notice_delivery enable row level security;
+revoke all on public.account_notice_delivery from anon, authenticated;
+
+create index if not exists account_notice_delivery_pending_idx
+    on public.account_notice_delivery (state, available_at, created_at)
+    where state = 'pending';
+
+create index if not exists account_notice_delivery_target_idx
+    on public.account_notice_delivery (target_account_id);
+
+-- One live notice per account per channel per kind per organisation; sent and
+-- failed history is retained. The coalesce is the 0063 idiom and is load-bearing:
+-- organisation_id is nullable, and under Postgres' default NULLS DISTINCT two
+-- NULL rows would not conflict, so the ON CONFLICT re-arm would silently stop
+-- firing and every lapse would write another row.
+create unique index if not exists account_notice_delivery_live_unique
+    on public.account_notice_delivery (
+        target_account_id,
+        channel,
+        kind,
+        coalesce(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid)
+    )
+    where state in ('pending', 'sending');
+
+comment on table public.account_notice_delivery is
+    'ADR-0055 — durable owed-notice outbox for account-addressed notices that are not push. Written in slice 1, drained by slice 2''s email delivery. Account-keyed (not device-keyed) and holds NO email address: auth.users is the only holder and the address is resolved at claim time. Deny-all: RLS on, no policies, no grants.';
 ```
 
-- [ ] **Step 4: Write sponsor_stream_seat**
+- [ ] **Step 4: Write _enqueue_account_notice**
+
+Create `supabase/schema/functions/_enqueue_account_notice.sql`:
+
+```sql
+-- public._enqueue_account_notice
+--
+-- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
+
+-- ---------------------------------------------------------------------------
+-- _enqueue_account_notice(account, kind, channel, organisation, licence, actor)
+--   -> rows written
+--
+-- Records that a notice is OWED to an account. Slice 2's delivery drains it.
+-- Body copied from _enqueue_approval_notification_for_account: the same
+-- allow-list validation, the same ON CONFLICT re-arm against the live-unique
+-- key, the same row_count return.
+--
+-- RE-ARM, NOT DUPLICATE. A parent whose sponsorship lapses, is re-sponsored and
+-- lapses again gets ONE email describing the most recent lapse — so the update
+-- refreshes occurred_at, the actor and the seat, and clears any prior error.
+-- Because the unique index is partial on ('pending','sending'), sent and failed
+-- history is retained and never blocks a genuinely new later notice.
+--
+-- NEVER STORES AN ADDRESS. The row keys on target_account_id; auth.users is the
+-- only holder of an email address, and resolving it is the deferred claim RPC's
+-- job (see 0072 / 0081 for the posture this preserves).
+--
+-- Internal: revoked from every client role, granted to nobody.
+-- ---------------------------------------------------------------------------
+create or replace function public._enqueue_account_notice(
+    p_account_id       uuid,
+    p_kind             text,
+    p_channel          text default 'email',
+    p_organisation_id  uuid default null,
+    p_licence_id       uuid default null,
+    p_actor_account_id uuid default null
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_count integer := 0;
+begin
+    if p_account_id is null then
+        return 0;
+    end if;
+    if p_kind not in ('sponsorship-withdrawn') then
+        raise exception '_enqueue_account_notice: unsupported kind %', p_kind;
+    end if;
+    if coalesce(p_channel, 'email') not in ('email') then
+        raise exception '_enqueue_account_notice: unsupported channel %', p_channel;
+    end if;
+
+    insert into public.account_notice_delivery (
+        target_account_id,
+        channel,
+        kind,
+        organisation_id,
+        licence_id,
+        actor_account_id,
+        occurred_at
+    )
+    values (
+        p_account_id,
+        coalesce(p_channel, 'email'),
+        p_kind,
+        p_organisation_id,
+        p_licence_id,
+        p_actor_account_id,
+        now()
+    )
+    on conflict (target_account_id, channel, kind,
+                 coalesce(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid))
+        where state in ('pending', 'sending')
+    do update set
+        occurred_at      = excluded.occurred_at,
+        licence_id       = excluded.licence_id,
+        actor_account_id = excluded.actor_account_id,
+        available_at     = now(),
+        updated_at       = now(),
+        last_error       = null;
+
+    get diagnostics v_count = row_count;
+    return v_count;
+end;
+$$;
+
+comment on function public._enqueue_account_notice(uuid, text, text, uuid, uuid, uuid) is
+    'ADR-0055 — internal helper: records that a notice is OWED to an account, for slice 2''s email delivery to drain. Re-arms an existing live row rather than duplicating. Keys on target_account_id and NEVER stores an email address.';
+
+revoke execute on function public._enqueue_account_notice(uuid, text, text, uuid, uuid, uuid) from public, anon, authenticated;
+```
+
+- [ ] **Step 5: Write _release_sponsored_receive**
+
+Create `supabase/schema/functions/_release_sponsored_receive.sql`:
+
+```sql
+-- public._release_sponsored_receive
+--
+-- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
+
+-- ---------------------------------------------------------------------------
+-- _release_sponsored_receive(licence_id, previous_assignee) -> entitlements lapsed
+--
+-- THE ONE PLACE THE ENTITLEMENT FOLLOWS THE SEAT. Every path that frees or
+-- re-points a seat calls this: withdraw_stream_sponsorship, revoke_licence,
+-- transfer_licence and assign_licence. Before it existed, none of them touched
+-- stream_entitlement, there is no trigger on public.licence, and
+-- _stream_entitlement_admits gates on status alone — so revoke-then-re-sponsor
+-- let ONE billed seat back an unlimited number of live entitlements, and a
+-- transfer left the old assignee entitled.
+--
+-- READS THE PRODUCT ITSELF, and does nothing for a photographer seat. A staffer
+-- may hold BOTH a photographer seat and a sponsored streaming seat; releasing
+-- the photographer seat must not lapse a receive entitlement that a different
+-- seat is funding.
+--
+-- DOES NOTHING IF ANOTHER SEAT FROM THE SAME ORGANISATION STILL FUNDS THEM.
+-- Two streaming seats from one organisation on one account should not happen,
+-- but if it does, releasing one must not lapse an entitlement the other pays for.
+--
+-- THE NOTICE IS GATED ON AN ACTUAL LAPSE. row_count > 0 is the test. A
+-- self-paying parent matches zero rows — their access never changed, and telling
+-- them their sponsorship lapsed would be a support ticket we manufactured.
+--
+-- Internal: revoked from every client role, granted to nobody.
+-- ---------------------------------------------------------------------------
+create or replace function public._release_sponsored_receive(
+    p_licence_id        uuid,
+    p_previous_assignee uuid
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_org     uuid;
+    v_product public.licence_product;
+    v_lapsed  integer := 0;
+begin
+    if p_licence_id is null or p_previous_assignee is null then
+        return 0;
+    end if;
+
+    select l.organisation_id, l.product
+      into v_org, v_product
+      from public.licence l where l.id = p_licence_id;
+
+    -- A personal seat funds no sponsorship; a photographer seat funds no receive
+    -- entitlement. Either way there is nothing riding on this seat.
+    if v_org is null or v_product is distinct from 'streaming' then
+        return 0;
+    end if;
+
+    if exists (
+        select 1 from public.licence l2
+         where l2.organisation_id = v_org
+           and l2.product = 'streaming'
+           and l2.assignee_id = p_previous_assignee
+           and l2.id <> p_licence_id
+    ) then
+        return 0;   -- another seat from the same organisation still funds them
+    end if;
+
+    update public.stream_entitlement e
+       set status                     = 'lapsed',
+           sponsoring_organisation_id = null,
+           updated_at                 = now()
+     where e.account_id = p_previous_assignee
+       and e.source = 'school_sponsored'
+       and e.sponsoring_organisation_id = v_org;
+    get diagnostics v_lapsed = row_count;
+
+    if v_lapsed > 0 then
+        -- Founder decision, 2026-07-27: silent in-app, but a notice is owed.
+        perform public._enqueue_account_notice(
+            p_previous_assignee,
+            'sponsorship-withdrawn',
+            'email',
+            v_org,
+            p_licence_id,
+            auth.uid()
+        );
+    end if;
+
+    return v_lapsed;
+end;
+$$;
+
+comment on function public._release_sponsored_receive(uuid, uuid) is
+    'ADR-0055 — internal helper: the single place a sponsored receive entitlement follows its seat. Called by withdraw_stream_sponsorship, revoke_licence, transfer_licence and assign_licence. Lapses the previous assignee and enqueues the owed email notice, but only when a row actually lapsed.';
+
+revoke execute on function public._release_sponsored_receive(uuid, uuid) from public, anon, authenticated;
+```
+
+- [ ] **Step 6: Write sponsor_stream_seat**
 
 Create `supabase/schema/functions/sponsor_stream_seat.sql`:
 
@@ -1759,7 +2976,7 @@ revoke execute on function public.sponsor_stream_seat(uuid, uuid) from public, a
 grant execute on function public.sponsor_stream_seat(uuid, uuid)  to authenticated;
 ```
 
-- [ ] **Step 5: Write withdraw_stream_sponsorship**
+- [ ] **Step 7: Write withdraw_stream_sponsorship**
 
 Create `supabase/schema/functions/withdraw_stream_sponsorship.sql`:
 
@@ -1774,6 +2991,16 @@ Create `supabase/schema/functions/withdraw_stream_sponsorship.sql`:
 -- list: an account with its own active subscription is untouched; an account
 -- that was only sponsored lapses. Forward-only — photos already downloaded stay
 -- with the parent, as everywhere else in the product. Idempotent.
+--
+-- The lapse itself is delegated to _release_sponsored_receive, which is also
+-- what revoke_licence, transfer_licence and assign_licence call. There is
+-- exactly one implementation of "the entitlement follows the seat", so no path
+-- can drift from the others. The lapse is SILENT in-app; the helper enqueues the
+-- owed email notice (founder decision, 2026-07-27).
+--
+-- The audit append fires whether or not anything lapsed — it records the ACT.
+-- The owed notice does not: it is gated inside the helper on a row actually
+-- having lapsed, so a self-paying parent is never told otherwise.
 -- ---------------------------------------------------------------------------
 create or replace function public.withdraw_stream_sponsorship(p_licence_id uuid)
 returns void
@@ -1798,6 +3025,9 @@ begin
         raise exception 'withdraw_stream_sponsorship: caller is not an admin of %', v_org
             using errcode = 'insufficient_privilege';
     end if;
+    if v_product <> 'streaming' then
+        raise exception 'withdraw_stream_sponsorship: seat % is a % seat, not a streaming seat', p_licence_id, v_product;
+    end if;
 
     update public.licence set assignee_id = null where id = p_licence_id;
 
@@ -1805,13 +3035,7 @@ begin
         return;  -- idempotent
     end if;
 
-    update public.stream_entitlement e
-       set status                     = 'lapsed',
-           sponsoring_organisation_id = null,
-           updated_at                 = now()
-     where e.account_id = v_assignee
-       and e.source = 'school_sponsored'
-       and e.sponsoring_organisation_id = v_org;
+    perform public._release_sponsored_receive(p_licence_id, v_assignee);
 
     perform public._audit_append(
         null, 'organisation.sponsorship_withdrawn', 'organisation', v_org,
@@ -1827,23 +3051,213 @@ revoke execute on function public.withdraw_stream_sponsorship(uuid) from public,
 grant execute on function public.withdraw_stream_sponsorship(uuid)  to authenticated;
 ```
 
-- [ ] **Step 6: Register the two new function files in `supabase/config.toml`**
+- [ ] **Step 8: Rebuild revoke_licence, transfer_licence and assign_licence**
 
-Both `sponsor_stream_seat.sql` and `withdraw_stream_sponsorship.sql` are `language plpgsql` — add them to the plpgsql group in alphabetical position.
+All three are canonical files defined exactly once, in `0010_licences_billing.sql`, and never revised — so that is the true-latest base for each. Keep each file's existing ADR-0050 header block and replace the function body. The **only** change in each is capturing the previous assignee and calling the shared helper; the gate, the existence check, the signature and the EXECUTE posture are untouched.
 
-- [ ] **Step 7: Run the test to verify it passes**
+`supabase/schema/functions/revoke_licence.sql`:
 
+```sql
+-- ---------------------------------------------------------------------------
+-- revoke_licence(licence_id)
+--   Revokes a seat (§7.8). Owner-gated. Unassigns (assignee_id := null). The
+--   seat remains owned and re-assignable. Idempotent.
+--
+--   ADR-0055: a seat can now fund a RECEIVE ENTITLEMENT, so freeing it must free
+--   that too. Without this, revoke-then-re-sponsor lets ONE billed seat back an
+--   unlimited number of live entitlements — there is no trigger on public.licence
+--   and _stream_entitlement_admits gates on status alone. The helper is a no-op
+--   for a personal seat or a photographer seat, so nothing else changes.
+-- ---------------------------------------------------------------------------
+create or replace function public.revoke_licence(p_licence_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_previous uuid;
+begin
+    if not public.is_licence_owner(p_licence_id) then
+        raise exception 'revoke_licence: caller does not own licence %', p_licence_id;
+    end if;
+
+    select l.assignee_id into v_previous from public.licence l where l.id = p_licence_id;
+
+    update public.licence set assignee_id = null where id = p_licence_id;
+
+    perform public._release_sponsored_receive(p_licence_id, v_previous);
+end;
+$$;
+
+comment on function public.revoke_licence(uuid) is
+    'data-model.md §7.8 / ADR-0055 — revokes (unassigns) a licence seat (is_licence_owner-gated; idempotent). A sponsored receive entitlement riding on the seat is released with it.';
+
+-- EXECUTE posture, replayed in migration order. Never widen these.
+revoke execute on function public.revoke_licence(uuid)           from public, anon;
+grant execute on function public.revoke_licence(uuid)            to authenticated;
 ```
-supabase db reset
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0102_organisation_sponsored_receive.test.sql
-```
-Expected: PASS, ending with `NOTICE: 0102 organisation sponsored receive: all assertions passed`.
 
-- [ ] **Step 8: Commit**
+`supabase/schema/functions/transfer_licence.sql`:
+
+```sql
+-- ---------------------------------------------------------------------------
+-- transfer_licence(licence_id, new_assignee)
+--   Re-assigns a seat (§7.8). Owner-gated. Re-points assignee_id. The new
+--   assignee must exist. Idempotent.
+--
+--   ADR-0055: releases the OLD assignee's sponsored receive entitlement. Without
+--   this, a transfer leaves the previous holder entitled AND makes the new one
+--   entitled — one seat, two live entitlements. The `is distinct from` guard
+--   means re-transferring to the same account stays a true no-op and does not
+--   lapse somebody who still holds the seat.
+-- ---------------------------------------------------------------------------
+create or replace function public.transfer_licence(
+    p_licence_id   uuid,
+    p_new_assignee uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_previous uuid;
+begin
+    if not public.is_licence_owner(p_licence_id) then
+        raise exception 'transfer_licence: caller does not own licence %', p_licence_id;
+    end if;
+    if not exists (select 1 from public.account a where a.id = p_new_assignee and a.closed_at is null) then
+        raise exception 'transfer_licence: new assignee account % does not exist', p_new_assignee;
+    end if;
+
+    select l.assignee_id into v_previous from public.licence l where l.id = p_licence_id;
+
+    update public.licence set assignee_id = p_new_assignee where id = p_licence_id;
+
+    if v_previous is distinct from p_new_assignee then
+        perform public._release_sponsored_receive(p_licence_id, v_previous);
+    end if;
+end;
+$$;
+
+comment on function public.transfer_licence(uuid, uuid) is
+    'data-model.md §7.8 / ADR-0055 — re-assigns a licence seat to a new account (is_licence_owner-gated). The previous assignee''s sponsored receive entitlement is released with the seat.';
+
+-- EXECUTE posture, replayed in migration order. Never widen these.
+revoke execute on function public.transfer_licence(uuid, uuid)   from public, anon;
+grant execute on function public.transfer_licence(uuid, uuid)    to authenticated;
+```
+
+`supabase/schema/functions/assign_licence.sql`:
+
+```sql
+-- ---------------------------------------------------------------------------
+-- assign_licence(licence_id, assignee_account_id)
+--   Assigns a seat (§7.8; usually bundled into propose_capture's offer).
+--   Owner-gated. Sets assignee_id. Idempotent. The two-sided accept half is
+--   accept_licence. The target account must exist.
+--
+--   ADR-0055: assigning OVER an existing assignee is the same hole as
+--   transfer_licence — the fourth unassign path, closed by the same helper.
+--   Assigning an unassigned seat is unaffected: v_previous is null and the
+--   helper returns 0 immediately.
+-- ---------------------------------------------------------------------------
+create or replace function public.assign_licence(
+    p_licence_id          uuid,
+    p_assignee_account_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_previous uuid;
+begin
+    if not public.is_licence_owner(p_licence_id) then
+        raise exception 'assign_licence: caller does not own licence %', p_licence_id;
+    end if;
+    if not exists (select 1 from public.account a where a.id = p_assignee_account_id and a.closed_at is null) then
+        raise exception 'assign_licence: assignee account % does not exist', p_assignee_account_id;
+    end if;
+
+    select l.assignee_id into v_previous from public.licence l where l.id = p_licence_id;
+
+    update public.licence set assignee_id = p_assignee_account_id where id = p_licence_id;
+
+    if v_previous is distinct from p_assignee_account_id then
+        perform public._release_sponsored_receive(p_licence_id, v_previous);
+    end if;
+end;
+$$;
+
+comment on function public.assign_licence(uuid, uuid) is
+    'data-model.md §7.8 / ADR-0055 — assigns a licence seat to an account (is_licence_owner-gated). Re-pointing an already-assigned seat releases the previous assignee''s sponsored receive entitlement.';
+
+-- EXECUTE posture, replayed in migration order. Never widen these.
+revoke execute on function public.assign_licence(uuid, uuid)     from public, anon;
+grant execute on function public.assign_licence(uuid, uuid)      to authenticated;
+```
+
+- [ ] **Step 9: Register the new function files in `supabase/config.toml`**
+
+Four new files, all `language plpgsql`: `_enqueue_account_notice.sql`, `_release_sponsored_receive.sql`, `sponsor_stream_seat.sql`, `withdraw_stream_sponsorship.sql`. `assign_licence.sql`, `revoke_licence.sql` and `transfer_licence.sql` are already listed — they were edited in place.
+
+Every caller here is `plpgsql` and resolves references at runtime, so nothing in this task imposes an ordering constraint. Confirm with the sync check rather than by inspection:
 
 ```bash
-git add supabase/config.toml supabase/migrations/0102_organisation_sponsored_receive.sql supabase/schema/functions/sponsor_stream_seat.sql supabase/schema/functions/withdraw_stream_sponsorship.sql supabase/tests/0102_organisation_sponsored_receive.test.sql
-git commit -m "feat(org): organisation-sponsored receive entitlement with own-subscription precedence"
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+Expected: `IN SYNC`.
+
+- [ ] **Step 10: Run the test to verify it passes**
+
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+for m in 0104_organisation_foundation 0105_organisation_invitation \
+         0106_organisation_owned_seats 0107_organisation_flow_pool \
+         0108_organisation_sponsored_receive; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "supabase/migrations/${m}.sql"
+done
+files=(); while IFS= read -r l; do files+=("$l"); done < <(python3 scripts/sql_functions.py apply-order)
+for f in "${files[@]}"; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null || { echo "CANONICAL APPLY FAILED: $f"; exit 1; }
+done
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0108_organisation_sponsored_receive.test.sql
+```
+Expected: PASS, ending with `NOTICE: 0108 organisation sponsored receive: all assertions passed` and `ROLLBACK`, exit 0.
+
+- [ ] **Step 11: Run the licence and streaming regression tests**
+
+Rebuilding three functions that every seat operation goes through earns its own check, separate from the full sweep in Task 7.
+
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+fail=0
+for t in supabase/tests/0096_stream_subscription_owner_immutable.test.sql \
+         supabase/tests/0106_organisation_owned_seats.test.sql; do
+  echo "--- $t"
+  out="$(psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$t" 2>&1)" \
+    || { echo "FAILED: $t"; echo "$out" | tail -20; fail=1; }
+done
+[ "$fail" -eq 0 ] || { echo "REGRESSION FAILED"; exit 1; }
+echo "REGRESSION GREEN"
+```
+Expected: `REGRESSION GREEN`. Task 3's seat test exercises `assign_licence` and `accept_licence` on unassigned seats, which is exactly the path the rebuild must leave alone.
+
+- [ ] **Step 12: Commit**
+
+```bash
+git add supabase/config.toml supabase/migrations/0108_organisation_sponsored_receive.sql supabase/schema/functions/_enqueue_account_notice.sql supabase/schema/functions/_release_sponsored_receive.sql supabase/schema/functions/sponsor_stream_seat.sql supabase/schema/functions/withdraw_stream_sponsorship.sql supabase/schema/functions/revoke_licence.sql supabase/schema/functions/transfer_licence.sql supabase/schema/functions/assign_licence.sql supabase/tests/0108_organisation_sponsored_receive.test.sql
+git commit -m "feat(org): sponsored receive entitlement, seat-return release helper, and the owed-notice outbox"
 ```
 
 ---
@@ -1851,12 +3265,12 @@ git commit -m "feat(org): organisation-sponsored receive entitlement with own-su
 ### Task 6: Salesperson and the commission ledger
 
 **Files:**
-- Create: `supabase/migrations/0103_salesperson_and_commission.sql`
+- Create: `supabase/migrations/0109_salesperson_and_commission.sql`
 - Create: `supabase/schema/functions/set_salesperson.sql`
 - Create: `supabase/schema/functions/assign_organisation_salesperson.sql`
 - Create: `supabase/schema/functions/set_organisation_discount.sql`
 - Create: `supabase/schema/functions/accrue_organisation_commission.sql`
-- Test: `supabase/tests/0103_salesperson_and_commission.test.sql`
+- Test: `supabase/tests/0109_salesperson_and_commission.test.sql`
 
 **Interfaces:**
 - Consumes: `public.organisation` from Task 1.
@@ -1873,10 +3287,10 @@ Operator-only functions are `SECURITY DEFINER` with **no** `grant execute` at al
 
 - [ ] **Step 1: Write the failing test**
 
-Create `supabase/tests/0103_salesperson_and_commission.test.sql`:
+Create `supabase/tests/0109_salesperson_and_commission.test.sql`:
 
 ```sql
--- 0103_salesperson_and_commission.test.sql
+-- 0109_salesperson_and_commission.test.sql
 --
 -- Contract under test:
 --   A. The operator functions are granted to NOBODY (not authenticated, not anon).
@@ -1955,7 +3369,7 @@ begin
     select a.salesperson_account_id into v_who from public.commission_accrual a where a.id = v_acc;
     assert v_who = v_sales2, 'D: new accrual did not go to the new salesperson';
 
-    raise notice '0103 salesperson and commission: all assertions passed';
+    raise notice '0109 salesperson and commission: all assertions passed';
 end $$;
 
 rollback;
@@ -1963,17 +3377,23 @@ rollback;
 
 - [ ] **Step 2: Run test to verify it fails**
 
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0109_salesperson_and_commission.test.sql
 ```
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0103_salesperson_and_commission.test.sql
-```
-Expected: FAIL with `relation "public.commission_accrual" does not exist`.
+Expected: FAIL at the FIRST assertion of case A with `ERROR: function "public.set_salesperson(uuid, numeric, boolean)" does not exist`, and a non-zero exit.
+
+It is **not** `relation "public.commission_accrual" does not exist`, and the reason is worth knowing before you read the failure: `has_function_privilege` parses its second argument as a `regprocedure`, so a missing function makes it **raise** rather than return false. Case A therefore aborts the block before anything reaches the table. The same trap makes a `has_function_privilege` assertion useless as a "this is not granted" check when the function might legitimately be absent — here it is exactly what we want, because in the green phase the function must exist and must be ungranted.
 
 - [ ] **Step 3: Write the migration**
 
-Create `supabase/migrations/0103_salesperson_and_commission.sql`:
+Create `supabase/migrations/0109_salesperson_and_commission.sql`:
 
 ```sql
--- 0103_salesperson_and_commission.sql
+-- 0109_salesperson_and_commission.sql
 --
 -- ADR-0055 §2.5 — the salesperson is a MUTABLE ASSIGNMENT over an IMMUTABLE
 -- LEDGER. organisation.salesperson_account_id is current state; commission
@@ -2245,7 +3665,7 @@ revoke all on function public.accrue_organisation_commission(uuid, date, date, n
 
 - [ ] **Step 5: Add the commission rate override column**
 
-The organisation table from Task 1 does not yet carry the override. Append to `supabase/migrations/0103_salesperson_and_commission.sql`:
+The organisation table from Task 1 does not yet carry the override. Append to `supabase/migrations/0109_salesperson_and_commission.sql`:
 
 ```sql
 alter table public.organisation
@@ -2266,20 +3686,38 @@ comment on column public.organisation.commission_rate_override is
 
 - [ ] **Step 6: Register the four new function files in `supabase/config.toml`**
 
-All four are `language plpgsql` — add `accrue_organisation_commission.sql`, `assign_organisation_salesperson.sql`, `set_organisation_discount.sql` and `set_salesperson.sql` to the plpgsql group in alphabetical position. They are granted to nobody, which is an `EXECUTE` posture inside each file and nothing to do with this list; the seed path applies them regardless.
+All four are `language plpgsql` and belong in the first group: `accrue_organisation_commission.sql`, `assign_organisation_salesperson.sql`, `set_organisation_discount.sql`, `set_salesperson.sql`. They are granted to nobody, which is an `EXECUTE` posture inside each file and nothing to do with this list; both apply paths apply them regardless.
+
+```bash
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+Expected: `IN SYNC`.
 
 - [ ] **Step 7: Run the test to verify it passes**
 
+```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+for m in 0104_organisation_foundation 0105_organisation_invitation \
+         0106_organisation_owned_seats 0107_organisation_flow_pool \
+         0108_organisation_sponsored_receive 0109_salesperson_and_commission; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "supabase/migrations/${m}.sql"
+done
+files=(); while IFS= read -r l; do files+=("$l"); done < <(python3 scripts/sql_functions.py apply-order)
+for f in "${files[@]}"; do
+  psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null || { echo "CANONICAL APPLY FAILED: $f"; exit 1; }
+done
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0109_salesperson_and_commission.test.sql
 ```
-supabase db reset
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/0103_salesperson_and_commission.test.sql
-```
-Expected: PASS, ending with `NOTICE: 0103 salesperson and commission: all assertions passed`.
+Expected: PASS, ending with `NOTICE: 0109 salesperson and commission: all assertions passed` and `ROLLBACK`, exit 0.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add supabase/config.toml supabase/migrations/0103_salesperson_and_commission.sql supabase/schema/functions/set_salesperson.sql supabase/schema/functions/assign_organisation_salesperson.sql supabase/schema/functions/set_organisation_discount.sql supabase/schema/functions/accrue_organisation_commission.sql supabase/tests/0103_salesperson_and_commission.test.sql
+git add supabase/config.toml supabase/migrations/0109_salesperson_and_commission.sql supabase/schema/functions/set_salesperson.sql supabase/schema/functions/assign_organisation_salesperson.sql supabase/schema/functions/set_organisation_discount.sql supabase/schema/functions/accrue_organisation_commission.sql supabase/tests/0109_salesperson_and_commission.test.sql
 git commit -m "feat(org): salesperson flag, operator discount, and the immutable commission ledger"
 ```
 
@@ -2294,29 +3732,45 @@ git commit -m "feat(org): salesperson flag, operator discount, and the immutable
 - Consumes: everything from Tasks 1 to 6.
 - Produces: no new code. This task is the gate that says slice 1 did not break the product it was added to.
 
-Relaxing `owner_id` on two tables and rewriting `is_licence_owner` and `_flow_debit` touch paths that existing features depend on. That is the whole reason this is its own task with its own reviewer gate.
+Relaxing `owner_id` on two tables and rewriting `is_licence_owner`, `_licence_applies_to_click`, `_flow_debit`, `assign_licence`, `revoke_licence` and `transfer_licence` touches paths that existing features depend on — including the capture-licence rule and every seat operation in the product. That is the whole reason this is its own task with its own reviewer gate.
 
-- [ ] **Step 1: Reset and apply every migration cleanly**
+- [ ] **Step 1: Rebuild the database from zero and apply every migration cleanly**
 
-```
-supabase db reset
-```
-Expected: all migrations 0001 to 0103 apply with no error.
+Run the **cold rebuild** block from Global Constraints in full. It destroys the local volume, so warn first.
 
-- [ ] **Step 2: Run every test in the suite**
+Expected: `Applied 105 migrations from zero.` (99 existing plus this slice's six) and `Applied 15N canonical function files (ADR-0050 apply-order).`, exit 0 — that is, migrations 0001 to 0109 apply with no error. If the migration count is not 105, a file is missing or an ordinal collided; stop and check `python3 scripts/check-migration-ordinals.py` before going further.
+
+- [ ] **Step 2: Run every test in the suite, and fail loudly**
 
 ```bash
+set -euo pipefail
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
+fail=0
 for f in supabase/tests/*.test.sql; do
   echo "--- $f"
-  psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f "$f" >/dev/null || echo "FAILED: $f"
+  if ! out="$(psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$f" 2>&1)"; then
+    echo "FAILED: $f"
+    echo "$out" | tail -20
+    fail=1
+  fi
 done
+if [ "$fail" -ne 0 ]; then
+  echo "SUITE FAILED"
+  exit 1
+fi
+echo "SUITE GREEN"
 ```
-Expected: no line beginning with `FAILED:`.
+Expected: `SUITE GREEN` and exit 0 — 35 files (29 existing plus this slice's six).
+
+`-v ON_ERROR_STOP=1` is what makes this loop mean anything. Without it, a failed `plpgsql` `assert` aborts the transaction but the trailing `rollback` succeeds, `psql` exits **0**, and the loop reports green while asserting nothing. Capturing output, echoing `FAILED:`, setting the flag and exiting non-zero is the second half: a loop that only prints a failure is invisible to CI.
 
 - [ ] **Step 3: Assert every new function pins its search path and none is over-granted**
 
 ```bash
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -c "
+export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
+psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "
 select p.proname,
        p.proconfig,
        has_function_privilege('authenticated', p.oid, 'EXECUTE') as authenticated_can_execute
@@ -2326,19 +3780,26 @@ select p.proname,
    and (p.proname like '%organisation%'
         or p.proname in ('sponsor_stream_seat','withdraw_stream_sponsorship',
                          'set_salesperson','_flow_pool_for_publisher','_flow_debit',
-                         'is_licence_owner'))
+                         'is_licence_owner','_licence_applies_to_click',
+                         '_enqueue_account_notice','_release_sponsored_receive',
+                         'assign_licence','revoke_licence','transfer_licence'))
  order by p.proname;"
 ```
-Expected: every row's `proconfig` contains a `search_path` entry (never NULL), and `authenticated_can_execute` is **false** for `set_salesperson`, `set_organisation_discount`, `assign_organisation_salesperson`, `accrue_organisation_commission`, `_flow_debit` and `_flow_pool_for_publisher`. Any other row may be true.
+Expected: every row's `proconfig` contains a `search_path` entry (never NULL), and `authenticated_can_execute` is **false** for `set_salesperson`, `set_organisation_discount`, `assign_organisation_salesperson`, `accrue_organisation_commission`, `_flow_debit`, `_flow_pool_for_publisher`, `_licence_applies_to_click`, `_enqueue_account_notice` and `_release_sponsored_receive`. Any other row may be true.
 
 The `0029_authenticated_security_definer_function_executable` advisor will keep firing on the new RPCs. That is the intended posture — deny-all tables plus `EXECUTE`-only `SECURITY DEFINER` functions — and is not a defect.
 
 - [ ] **Step 4: Verify no function was changed by a migration, and every new file is registered**
 
 ```bash
-grep -lE "create or replace function" supabase/migrations/0099_*.sql supabase/migrations/010[0-3]_*.sql
+grep -lE "create or replace function" supabase/migrations/010[4-9]_*.sql
 ```
 Expected: no output. ADR-0050 requires every function change to live in `supabase/schema/functions/`.
+
+```bash
+python3 scripts/check-migration-ordinals.py
+```
+Expected: exit 0, with only the allowlisted `0065` pair reported. This slice's ordinals are 0104 to 0109 and none of them may collide.
 
 ```bash
 for f in $(git diff --name-only origin/staging...HEAD -- supabase/schema/functions/); do
@@ -2346,7 +3807,13 @@ for f in $(git diff --name-only origin/staging...HEAD -- supabase/schema/functio
   grep -q "$b" supabase/config.toml || echo "UNREGISTERED: $b"
 done
 ```
-Expected: no line beginning with `UNREGISTERED:`. An unregistered function file is invisible to `supabase db reset` and to the deploy.
+Expected: no line beginning with `UNREGISTERED:`. An unregistered function file is invisible to the CLI seed path and to the deploy.
+
+```bash
+diff <(python3 scripts/sql_functions.py apply-order | sed 's|^supabase/|  "./|; s|$|",|') \
+     <(grep -oE '^  "\./schema/functions/[^"]+",$' supabase/config.toml) && echo "IN SYNC"
+```
+Expected: `IN SYNC`. This is the stronger check of the two — `config.toml` and `apply-order` must stay byte-order-identical, because CI applies the function set through `apply-order` and the CLI applies it through `config.toml`.
 
 - [ ] **Step 5: Commit**
 
@@ -2373,7 +3840,15 @@ These are documents, so they commit **direct to main** through a worktree cut fr
 
 - [ ] **Step 1: Correct the design document and the ADR**
 
-Apply the three corrections from the top of this plan. In `docs/organisation-portal-slice-1-design.md` §4.5, replace the claim that a new `org_sponsored` source value is added with the fact that `school_sponsored` already exists and only a `sponsoring_organisation_id` column is new. In §6, replace the claim that the delivery gate changes with the fact that `_flow_debit` is the seam and `fetch_stream_blob_ciphertext` is untouched. In §10, remove the delivery-gate risk and keep the sponsorship-write risk. Make the same two corrections in ADR-0055's status paragraph and §2.3.
+Apply the five corrections from the top of this plan. Two of them are the ones most easily missed, so they are spelled out:
+
+**§4.3 is stale in two separate ways and both are now false.** It says `assign_licence`, `accept_licence`, `revoke_licence` and `transfer_licence` "need no behavioural change", and it names `revoke_licence` as the seat-return path with the words "This is already the behaviour of `revoke_licence`". Neither survives Task 5. Three of those four functions were rebuilt to call `_release_sponsored_receive`, because a seat can now fund a receive entitlement and none of them touched `stream_entitlement`: there is no trigger on `public.licence` and `_stream_entitlement_admits` gates on `status` alone, so revoke-then-re-sponsor let one billed seat back unlimited live entitlements and a transfer left the old assignee entitled. Returning a seat to the pool is now *two* facts — the seat is unassigned **and** the entitlement riding on it is released — and the second one is new code.
+
+**§4.5 must state the lapse behaviour the founder decided.** The lapse is silent in-app — no interactive prompt — but a notice is owed to the parent by email, naming the organisation and who did it. Slice 1 writes the owed row into `public.account_notice_delivery`; slice 2 adds the delivery. Say that plainly rather than leaving "they lapse after a grace window, with copy that says so honestly", which implies an in-app surface that does not exist.
+
+Then the rest: in `docs/organisation-portal-slice-1-design.md` §4.5, replace the claim that a new `org_sponsored` source value is added with the fact that `school_sponsored` already exists and only a `sponsoring_organisation_id` column is new. In §6, replace the claim that the delivery gate changes with the fact that `_flow_debit` is the seam and `fetch_stream_blob_ciphertext` is untouched. In §10, remove the delivery-gate risk and keep the sponsorship-write risk.
+
+The design document in this repo was already rewritten for §4.2, §4.3, §4.5, §5, §8 and §11 when this plan was revised on 2026-07-27. Confirm those sections still match what shipped, and carry **every** correction above into ADR-0055, which still has the old wording in its status paragraph and §2.3 — it was written before the founder decisions and before the seat-return hole was found.
 
 - [ ] **Step 2: Add the organisation entities to the data model**
 
