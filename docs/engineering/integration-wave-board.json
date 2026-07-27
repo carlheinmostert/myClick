@@ -2933,7 +2933,7 @@
             {
               "id": "C-T9",
               "text": "THE FIX. On the filmstrip, scroll back and forth across a mix of stills, videos and Live Photos. The photo must NOT change size at all as it moves into and out of the centre. This is the pulse you filmed. [C3]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2227"
             },
             {
@@ -2979,7 +2979,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6140a4fd",
+      "tip": "dbcfa43e",
       "deviceBuild": null
     }
   ],
