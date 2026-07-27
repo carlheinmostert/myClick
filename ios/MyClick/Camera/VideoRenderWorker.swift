@@ -71,6 +71,55 @@ final class VideoRenderWorker: @unchecked Sendable {
         var finishWall = 0.0
         /// Non-nil when the render threw. Written to the diag line so a failure is self-evidencing.
         var error: String?
+
+        // --- A12 audio-interleave forensics (instrumentation only; no behaviour hangs off any of these) ---
+        //
+        // WHY THESE EXIST. Build 2229 stalled a mic-on render with Pass 2 having placed 109 of 131 video frames
+        // but only NINE audio samples into a ~4.4 s clip that should carry on the order of 200 AAC samples. The
+        // ready-wait pump is called with `.positiveInfinity`, so no PTS ceiling can be holding it back, which
+        // leaves exactly one shape: the AUDIO input was ALSO refusing (the `isReadyForMoreMediaData` guard in
+        // `pumpAudio` returning), so both inputs were non-ready at the same instant. One candidate explanation is
+        // a timestamp-origin mismatch — the writer session opens at `.zero` while samples carry their SOURCE
+        // presentation timestamps, so an audio track that does not share the video track's origin (an edit list,
+        // or a capture-side rebase that only reached video) would leave the writer holding audio it cannot place.
+        // Two earlier rounds of reasoning about this writer were confidently wrong, so these fields MEASURE it
+        // instead of arguing it. Each is written at most once per render, or bumped by an integer add — no string
+        // building and no logging on the per-frame or per-sample paths.
+
+        /// Source VIDEO track time range + timescale, read once at load. Half of the origin test.
+        var videoTimeRange: CMTimeRange?
+        var videoTimeScale: CMTimeScale?
+        /// Source AUDIO track time range + timescale. Both stay nil when the sealed original has no audio track,
+        /// which the diag line renders as `none` — a mute clip and a failed read must not look alike.
+        var audioTimeRange: CMTimeRange?
+        var audioTimeScale: CMTimeScale?
+        /// The audio writer input's RESOLVED output settings (`passthrough` when nil) and whether `canAdd`
+        /// accepted it. Recorded once, where the input is created, so the line states what was actually asked of
+        /// the writer rather than what the source reads like it asks.
+        var audioConfig: String?
+        var audioCanAdd: Bool?
+        /// PTS of the FIRST and LAST audio sample actually APPENDED. Against `videoTimeRange` / `audioTimeRange`
+        /// these say whether the samples that DID land sat where the writer expected them.
+        var firstAudioPTS: CMTime?
+        var lastAudioPTS: CMTime?
+        /// PTS of the sample the one-sample lookahead is HOLDING but has not placed. Overwritten as the lookahead
+        /// advances, cleared on a successful append, and re-read authoritatively at the stall throw — so on a
+        /// failure it names the sample that never landed, and reads `none` when nothing was held.
+        var pendingAudioPTS: CMTime?
+        /// How many times `pumpAudio` returned EARLY specifically because `audioWriterIn.isReadyForMoreMediaData`
+        /// was false. THIS IS THE CRUX NUMBER. Large ⇒ the audio input is genuinely refusing while the video
+        /// input waits on it, and both inputs really are non-ready together. Zero ⇒ the pump is leaving for some
+        /// other reason entirely and the timestamp-origin hypothesis is dead — look at the PTS ceiling and the
+        /// reader instead.
+        var audioNotReadyReturns = 0
+        /// The state of the world at the instant the Pass-2 video ready-wait gave up. All captured at the throw,
+        /// which is why a composite here costs nothing per frame. Nil ⇒ no stall (the render ended some other way).
+        var stallFrameIndex: Int?
+        var stallVideoPTS: CMTime?
+        var stallAudioReady: Bool?
+        var stallAudioFinished: Bool?
+        var stallWriterStatus: Int?
+        var stallAudioSamples: Int?
     }
 
     private let store: EncryptedPocketStore
@@ -371,6 +420,16 @@ final class VideoRenderWorker: @unchecked Sendable {
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)
 
+        // The origin test, half one (A12 instrumentation). Pass 2 opens the writer session at `.zero` while every
+        // sample it is fed carries its SOURCE track's own presentation timestamp, so the two tracks' time ranges
+        // are the thing that decides whether that is coherent. Read here, at load, because a render that throws
+        // mid-Pass-2 must still leave both ranges in the diag line. NON-THROWING on purpose: a measurement is
+        // never allowed to become a new way for a render to fail (an unreadable range prints `none`).
+        if let (range, scale) = loadTrackTiming(track) {
+            diag.videoTimeRange = range
+            diag.videoTimeScale = scale
+        }
+
         // X46 — REAL render progress. Estimate the clip's frame count (duration × nominal fps) so the two
         // streaming passes can report an honest fraction complete. When Pass 1 runs the render is two full
         // sweeps of the clip, so each pass carries HALF the bar; a `timelineOverride` skips Pass 1 so Pass 2
@@ -436,12 +495,28 @@ final class VideoRenderWorker: @unchecked Sendable {
         let audioTrack = try? loadFirstAudioTrack(asset)
         var audioWriterIn: AVAssetWriterInput?
         if let audioTrack {
+            // The origin test, half two (A12 instrumentation). Captured HERE rather than beside the video read
+            // because this is the first point the audio track is resolved at all, and moving that resolution
+            // earlier would be an ordering change — this round measures, it does not rearrange.
+            if let (range, scale) = loadTrackTiming(audioTrack) {
+                diag.audioTimeRange = range
+                diag.audioTimeScale = scale
+            }
             let inp = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
             inp.expectsMediaDataInRealTime = false
+            // Record what was actually asked of the writer: the RESOLVED settings (nil ⇒ passthrough, no re-encode)
+            // and whether the writer accepted the input. The source reads as "passthrough" but the diag line
+            // should state it from the object, so a future settings change cannot silently outdate the reading.
+            diag.audioConfig = inp.outputSettings
+                .map { String(describing: $0).replacingOccurrences(of: " ", with: "") }   // keep the line token-safe
+                ?? "passthrough"
             // FAIL LOUD, like the video input two lines up. A refusal used to lose the original's sound with no log
             // and no throw, so a mic-on clip would come back from the render silently mute — and §8.18 promises the
             // render inherits the original's audio UNCHANGED. If it cannot, that is an error, not a downgrade.
-            guard writer.canAdd(inp) else { throw VideoRenderError.writerFailed("cannot add audio input") }
+            // The result is stashed before the guard so the diag line carries it on BOTH paths.
+            let audioCanAdd = writer.canAdd(inp)
+            diag.audioCanAdd = audioCanAdd
+            guard audioCanAdd else { throw VideoRenderError.writerFailed("cannot add audio input") }
             writer.add(inp)
             audioWriterIn = inp
         }
@@ -535,13 +610,23 @@ final class VideoRenderWorker: @unchecked Sendable {
                     }
                 }
                 guard let sample = pendingAudio else { return }
-                guard CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), limit) <= 0 else { return }
-                guard audioWriterIn.isReadyForMoreMediaData else { return }
+                // Read the PTS ONCE and reuse it for the ceiling compare and the telemetry — the compare needed it
+                // anyway, so recording the held sample's timestamp costs nothing extra on the per-sample path.
+                let samplePTS = CMSampleBufferGetPresentationTimeStamp(sample)
+                diag.pendingAudioPTS = samplePTS
+                guard CMTimeCompare(samplePTS, limit) <= 0 else { return }
+                // THE CRUX COUNTER. Every early return from here means the audio input refused data at a moment
+                // the pump had a sample in hand and inside the ceiling — i.e. a moment when audio could not
+                // release a waiting video input either.
+                guard audioWriterIn.isReadyForMoreMediaData else { diag.audioNotReadyReturns += 1; return }
                 guard audioWriterIn.append(sample) else {
                     throw VideoRenderError.writerFailed(
                         "audio writer rejected a sample: \(writer.error.map { String(describing: $0) } ?? "unknown")")
                 }
+                if diag.audioSamples == 0 { diag.firstAudioPTS = samplePTS }
+                diag.lastAudioPTS = samplePTS
                 diag.audioSamples += 1
+                diag.pendingAudioPTS = nil   // placed — the lookahead is empty again
                 pendingAudio = nil
             }
         }
@@ -574,8 +659,31 @@ final class VideoRenderWorker: @unchecked Sendable {
                 }
                 if CFAbsoluteTimeGetCurrent() - _readyWaitStart > Self.writerReadyStallTimeout {
                     let underlying = writer.error.map { " error=\(String(describing: $0))" } ?? ""
+                    // CAPTURE THE STALL, DO NOT JUST NAME IT (A12 instrumentation). "not ready for 10s" says the
+                    // video input refused; it does not say whether the SIBLING was refusing at the same instant,
+                    // which is the whole question. Read the audio side here, at the throw, while it is still true:
+                    // if `audioReady=false` the two inputs were deadlocked against each other; if it is true the
+                    // pump had a sample it could have placed and something else stopped it. Everything is read
+                    // from state already in hand, so this costs nothing until the render is already failing.
+                    // `p2Wall` is stamped after the loop, which a throw never reaches — which is why the build-2229
+                    // line read `P2[wall=0]` next to a 62 s total and said nothing about how long Pass 2 actually
+                    // ran. Stamp it here so the failure path reports the same measurement the success path does.
+                    diag.p2Wall = CFAbsoluteTimeGetCurrent() - _p2s
+                    diag.stallFrameIndex = frame.frameIndex
+                    diag.stallVideoPTS = pts
+                    diag.stallAudioReady = audioWriterIn?.isReadyForMoreMediaData
+                    diag.stallAudioFinished = audioFinished
+                    diag.stallWriterStatus = writer.status.rawValue
+                    diag.stallAudioSamples = diag.audioSamples
+                    // Authoritative re-read of the lookahead: `none` here genuinely means nothing was held.
+                    diag.pendingAudioPTS = pendingAudio.map { CMSampleBufferGetPresentationTimeStamp($0) }
                     throw VideoRenderError.writerFailed(
-                        "video writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s (status=\(writer.status.rawValue))\(underlying)")
+                        "video writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s "
+                        + "(status=\(writer.status.rawValue))\(underlying)"
+                        + " frame=\(frame.frameIndex) vpts=\(diagSeconds(pts))"
+                        + " audioReady=\(diagBool(diag.stallAudioReady)) audioFinished=\(audioFinished)"
+                        + " audioAppended=\(diag.audioSamples) audioPendingPTS=\(diagSeconds(diag.pendingAudioPTS))"
+                        + " audioNotReady=\(diag.audioNotReadyReturns)")
                 }
                 // Interleave point 2 (A12), and the load-bearing one. When the video input goes non-ready on a
                 // two-track writer, feeding the AUDIO input is the only thing that releases it. A spin that does
@@ -625,6 +733,10 @@ final class VideoRenderWorker: @unchecked Sendable {
             while true {
                 if pendingAudio == nil { pendingAudio = audioOut.copyNextSampleBuffer() }
                 guard let sample = pendingAudio else { break }
+                // Same held-sample telemetry as the pump, so a failure in the flush leg reads identically to a
+                // failure in the interleave leg (A12 instrumentation).
+                let samplePTS = CMSampleBufferGetPresentationTimeStamp(sample)
+                diag.pendingAudioPTS = samplePTS
                 // X63 fail-loud escape (audio twin of the video spin above): same bounded wait so a
                 // wedged writer during audio pass-through fails loud instead of spinning forever.
                 let _audioReadyWaitStart = CFAbsoluteTimeGetCurrent()
@@ -646,7 +758,10 @@ final class VideoRenderWorker: @unchecked Sendable {
                     throw VideoRenderError.writerFailed(
                         "audio writer rejected a sample: \(writer.error.map { String(describing: $0) } ?? "unknown")")
                 }
+                if diag.audioSamples == 0 { diag.firstAudioPTS = samplePTS }
+                diag.lastAudioPTS = samplePTS
                 diag.audioSamples += 1
+                diag.pendingAudioPTS = nil
                 pendingAudio = nil
             }
         }
@@ -853,6 +968,44 @@ final class VideoRenderWorker: @unchecked Sendable {
         return try outcome.get()
     }
 
+    /// Read a track's `timeRange` + `naturalTimeScale` for the A12 diagnostic line. Same synchronous
+    /// semaphore bridge as the geometry / duration loads above.
+    ///
+    /// NON-THROWING, AND THAT IS THE POINT. Every other loader here is `throws` because the render genuinely
+    /// cannot proceed without what it returns; this one exists only to describe the render, so an unreadable
+    /// property must degrade to `none` in the diag line rather than invent a new way for a working render to
+    /// fail. Returns nil only when a property load errors.
+    private static func loadTrackTiming(_ track: AVAssetTrack) -> (CMTimeRange, CMTimeScale)? {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: (CMTimeRange, CMTimeScale)?
+        Task {
+            if let range = try? await track.load(.timeRange),
+               let scale = try? await track.load(.naturalTimeScale) {
+                outcome = (range, scale)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        return outcome
+    }
+
+    /// Format a `CMTime` for the diagnostic line: seconds to 3 decimals, or `none`.
+    ///
+    /// `isNumeric` is the guard that matters — it rejects invalid, indefinite, and both infinities in one test,
+    /// so an unset or nonsensical time prints a word instead of `nan`, `inf`, or a garbage magnitude that a
+    /// human would then try to reason about. A diagnostic that can print plausible nonsense is worse than one
+    /// that prints nothing.
+    static func diagSeconds(_ time: CMTime?) -> String {
+        guard let time, time.isNumeric else { return "none" }
+        let seconds = CMTimeGetSeconds(time)
+        guard seconds.isFinite else { return "none" }
+        return String(format: "%.3f", seconds)
+    }
+
+    /// Format an optional Bool for the diagnostic line. `none` distinguishes "there was no audio input to ask"
+    /// from "the audio input said false" — the two mean completely different things about a stall.
+    static func diagBool(_ value: Bool?) -> String { value.map { "\($0)" } ?? "none" }
+
     private static func loadTrackGeometry(_ track: AVAssetTrack) throws -> (CGSize, CGAffineTransform) {
         let sem = DispatchSemaphore(value: 0)
         var outcome: Result<(CGSize, CGAffineTransform), Error>!
@@ -887,15 +1040,45 @@ final class VideoRenderWorker: @unchecked Sendable {
     // no line — and `os_log` is effectively invisible on a device, so a failure left no evidence of any kind. It
     // now runs from a `defer` in `renderMovie` and carries `diag.error`, so the next device run documents its own
     // failure into a file that can be copied off the phone. Ungated (no `#if DEBUG`) for exactly that reason.
+    //
+    // The line also carries the A12 audio-interleave sections — `VTR` / `ATR` (both source tracks' time ranges,
+    // the timestamp-origin comparison), `AUD` (how the audio input was configured and what actually went through
+    // it, including the crux `notReady` count), and `STALL` (both inputs' state at the instant a Pass-2 ready-wait
+    // gave up). See `RenderDiag` for why each one is there.
     private static func appendVideoRenderDiag(_ diag: RenderDiag) {
         func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
         func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
+        // A track's range, or the single word `none` when there was no such track (or its properties would not
+        // read). Printed for BOTH tracks so the two origins can be compared at a glance.
+        func range(_ r: CMTimeRange?, _ scale: CMTimeScale?) -> String {
+            guard let r else { return "none" }
+            return "start=\(diagSeconds(r.start)) dur=\(diagSeconds(r.duration)) scale=\(scale.map { "\($0)" } ?? "-")"
+        }
         let totalWall = CFAbsoluteTimeGetCurrent() - diag.t0
         let outcome = diag.error.map { " OUTCOME=FAILED error=\($0)" } ?? " OUTCOME=ok"
+        // VTR / ATR — the two source tracks' time ranges: the origin comparison.
+        // AUD — what the audio input was configured as, and what actually went through it.
+        // STALL — the state of both inputs at the instant the Pass-2 ready-wait gave up (`none` = no stall).
+        // Always emitted, in a fixed order, present-or-`none`: a line whose fields come and go cannot be diffed
+        // between two device runs, and diffing runs is the entire use of this file.
+        let audioSection = "AUD[cfg=\(diag.audioConfig ?? "none") canAdd=\(diagBool(diag.audioCanAdd)) "
+            + "firstPTS=\(diagSeconds(diag.firstAudioPTS)) lastPTS=\(diagSeconds(diag.lastAudioPTS)) "
+            + "pendingPTS=\(diagSeconds(diag.pendingAudioPTS)) notReady=\(diag.audioNotReadyReturns)]"
+        let stallSection: String
+        if let stallFrame = diag.stallFrameIndex {
+            stallSection = "STALL[frame=\(stallFrame) vpts=\(diagSeconds(diag.stallVideoPTS)) "
+                + "audioReady=\(diagBool(diag.stallAudioReady)) audioFinished=\(diagBool(diag.stallAudioFinished)) "
+                + "status=\(diag.stallWriterStatus.map { "\($0)" } ?? "-") "
+                + "appended=\(diag.stallAudioSamples.map { "\($0)" } ?? "-")]"
+        } else {
+            stallSection = "STALL[none]"
+        }
         let line = "estFrames=\(diag.estimatedFrames) hasPass1=\(diag.hasPass1) total=\(ms(totalWall))ms load=\(ms(diag.loadWall))ms "
             + "P1[wall=\(ms(diag.p1Wall)) recog=\(ms(diag.p1Recognize)) frames=\(diag.p1Frames) recogPerFrame=\(per(diag.p1Recognize, diag.p1Frames))ms] "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
-            + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms\(outcome)\n"
+            + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms "
+            + "VTR[\(range(diag.videoTimeRange, diag.videoTimeScale))] ATR[\(range(diag.audioTimeRange, diag.audioTimeScale))] "
+            + "\(audioSection) \(stallSection)\(outcome)\n"
         log.error("videorender-diag: \(line, privacy: .public)")
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
