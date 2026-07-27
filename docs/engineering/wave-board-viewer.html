@@ -3074,6 +3074,11 @@
               "text": "On the OLDEST supported device (iPhone 12 mini, A14), receive a burst of about ten published photos. The app never dies and the phone never drops to the home screen - this is the bounded thumbnail decode holding inside the extension memory budget.",
               "status": "Pass",
               "notes": "build 2225 - A14, no jetsam across a ten-photo burst"
+            },
+            {
+              "id": "B-T5",
+              "text": "Open the Stream in-app after receiving notifications. Photos look exactly as they did before this change - the notification path did not disturb the in-app render.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3189,7 +3194,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "803e225a",
+      "tip": "245f0738",
       "deviceBuild": null
     }
   ],
