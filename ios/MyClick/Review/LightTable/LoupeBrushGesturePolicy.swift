@@ -9,7 +9,7 @@ enum LoupeBrushGesturePolicy {
     /// True when a brush overlay is mounted for this photo and must own one-finger drags.
     ///
     /// `removalAllowed` is the STILLS-ONLY gate (founder decision 2026-07-26), supplied by
-    /// `PersonRemovalAvailability` — the one place that decides it. It arms the REMOVAL branch only: a Live
+    /// `StillOnlyEditAvailability` — the one place that decides it. It arms the REMOVAL branch only: a Live
     /// Photo or a video may still carry a DoF refine brush, so it must not ride on `editable` (which gates
     /// both). Without it the filmstrip mounted the erase brush on motion media that removal can never treat.
     /// Deliberately NOT defaulted: a new call site must state its answer rather than silently inherit "yes".

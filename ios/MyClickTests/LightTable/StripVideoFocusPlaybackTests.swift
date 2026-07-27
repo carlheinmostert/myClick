@@ -54,21 +54,36 @@ final class StripVideoFocusPlaybackTests: XCTestCase {
         XCTAssertTrue(
             StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: true,
                                                            surfaceReadyForFocusedFrame: true,
-                                                           manualObscureMode: false))
+                                                           manualObscureMode: false,
+                                                           manualBlurAvailable: false))
     }
 
-    func test_shouldToggleOnPlateTap_neverInManualObscureMode() {
+    func test_shouldToggleOnPlateTap_neverInManualObscureMode_whereBlurCanActuallyPlaceAMask() {
         XCTAssertFalse(
             StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: true,
                                                             surfaceReadyForFocusedFrame: true,
-                                                            manualObscureMode: true),
+                                                            manualObscureMode: true,
+                                                            manualBlurAvailable: true),
             "Blur-mode plate tap places a mask — play/pause must not steal it")
+    }
+
+    func test_shouldToggleOnPlateTap_blurModeDoesNotReserveTheTapOnAVideo() {
+        // Manual blur is stills-only (founder decision 2026-07-27), so on a plain video Blur mode has NO claim
+        // on this tap. Reserving it anyway would leave the only strip pause control dead for any user who left
+        // Blur mode switched on — the mask it was being held for can never be placed there.
+        XCTAssertTrue(
+            StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: true,
+                                                            surfaceReadyForFocusedFrame: true,
+                                                            manualObscureMode: true,
+                                                            manualBlurAvailable: false),
+            "Blur mode reserved a video plate tap for a mask that can never be placed there")
     }
 
     func test_shouldToggleOnPlateTap_falseWhenNotReady() {
         XCTAssertFalse(
             StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: true,
                                                             surfaceReadyForFocusedFrame: false,
-                                                            manualObscureMode: false))
+                                                            manualObscureMode: false,
+                                                            manualBlurAvailable: false))
     }
 }

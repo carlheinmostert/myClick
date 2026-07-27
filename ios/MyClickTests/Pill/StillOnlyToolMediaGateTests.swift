@@ -1,33 +1,44 @@
 import XCTest
 @testable import MyClick
 
-/// THE REMOVE TOOL IS DISABLED — NOT HIDDEN — ON MOTION MEDIA (founder decision 2026-07-26, stills-only removal).
+/// THE STILL-ONLY TOOLS ARE DISABLED — NOT HIDDEN — ON MOTION MEDIA. Person removal (founder decision
+/// 2026-07-26) and manual blur (2026-07-27).
 ///
 /// The Edit → Remove → Erase brush branch shipped with no media test at all, so the toolbar happily armed an
 /// erase on a Live Photo, where the erase rewrites the still half while develop pairs it with the untreated
-/// render movie (gone at rest, present on play). It is gated now, and gated as a DISABLED control on purpose:
-/// the chip still renders, still names itself, and a tap floats the plain-English reason, so the user learns the
-/// limit instead of hunting for a tool that vanished.
+/// render movie (gone at rest, present on play). Faces → Face blur had the same hole and a worse consequence:
+/// manual blur is the fallback for a person the DETECTOR MISSED, so that person has no track on the movie
+/// either and stays FULLY VISIBLE there, while the provenance stamp counts the mask.
+///
+/// Both are gated now, and gated as DISABLED controls on purpose: the chip still renders, still names itself,
+/// and a tap floats the plain-English reason, so the user learns the limit instead of hunting for a tool that
+/// vanished. Each tool asks the shared verdict for ITS OWN sentence.
 ///
 /// These tests drive the REAL production tree from `PillChromeBuilders.lightTable` and mirror the pill's own tap
 /// routing (`FloatingToolPill.handleChromeL1Tap` / `handleChromeL2Tap` refuse a disabled branch or toggle;
 /// `handleChromeAction` routes a `requiresConfirm` action through `ActionGate`). The Light Table is not
 /// simulator-renderable, so the law is proven here.
 @MainActor
-final class RemoveToolMediaGateTests: XCTestCase {
+final class StillOnlyToolMediaGateTests: XCTestCase {
 
     private static let removeID = "pill.surface.lightTable.shared.l1.remove"
     private static let eraseBrushID = "pill.surface.lightTable.shared.l1.remove.eraseBrush"
     private static let applyBrushID = "pill.surface.lightTable.shared.l1.remove.applyBrush"
+    private static let facesID = "pill.surface.lightTable.shared.l1.faces"
+    private static let faceBlurID = "pill.surface.lightTable.shared.l1.faces.faceBlur"
+    private static let faceMarkersID = "pill.surface.lightTable.shared.l1.faces.faceMarkers"
 
     /// The production Light Table chrome for a given media verdict, with a pending brush so `Apply brush` is
-    /// vended too, and counting closures so we can prove nothing fires behind the gate.
-    private func makeChrome(verdict: PersonRemovalAvailability.Verdict,
+    /// vended too, and counting closures so we can prove nothing fires behind the gate. ONE verdict feeds BOTH
+    /// tools — the media answer is shared; only the refusal sentence differs.
+    private func makeChrome(verdict: StillOnlyEditAvailability.Verdict,
                             armed: @escaping () -> Void = {},
-                            applied: @escaping () -> Void = {}) -> PillChrome {
+                            applied: @escaping () -> Void = {},
+                            blurToggled: @escaping () -> Void = {}) -> PillChrome {
         PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            manualBlurVerdict: { verdict },
             manualObscureOn: { false },
-            toggleManualObscure: {},
+            toggleManualObscure: { blurToggled() },
             markersOn: { false },
             toggleMarkers: {},
             stylesSelected: { ObscureStyle.factoryDefault },
@@ -57,7 +68,7 @@ final class RemoveToolMediaGateTests: XCTestCase {
         ))
     }
 
-    private func node(_ id: String, verdict: PersonRemovalAvailability.Verdict) -> PillNode {
+    private func node(_ id: String, verdict: StillOnlyEditAvailability.Verdict) -> PillNode {
         guard let hit = Self.find(id: id, in: makeChrome(verdict: verdict).nodes) else {
             XCTFail("node \(id) was not vended for verdict \(verdict)")
             fatalError("missing node \(id)")
@@ -83,10 +94,10 @@ final class RemoveToolMediaGateTests: XCTestCase {
         return node.disabledHint
     }
 
-    // MARK: - the tool is present but disabled on every gated media kind
+    // MARK: - Remove: present but disabled on every gated media kind
 
     func test_removeBranchDisabledOnLivePhotoVideoAndRendering() {
-        for verdict in [PersonRemovalAvailability.Verdict.livePhoto, .video, .rendering] {
+        for verdict in [StillOnlyEditAvailability.Verdict.livePhoto, .video, .rendering] {
             let remove = node(Self.removeID, verdict: verdict)
             XCTAssertFalse(remove.isEnabled(), "Remove must be disabled for \(verdict)")
             // NOT HIDDEN: no visibility rule was attached, so the chip still renders (dimmed) and can be read.
@@ -111,25 +122,78 @@ final class RemoveToolMediaGateTests: XCTestCase {
         XCTAssertEqual(remove.statusLine(), "Erase")
     }
 
-    // MARK: - the copy a refused tap carries
+    // MARK: - Face blur: present but disabled on every gated media kind
 
-    func test_refusedTapFloatsTheFounderVoiceReason() {
+    func test_faceBlurToggleDisabledOnLivePhotoVideoAndRendering() {
+        for verdict in [StillOnlyEditAvailability.Verdict.livePhoto, .video, .rendering] {
+            let blur = node(Self.faceBlurID, verdict: verdict)
+            XCTAssertFalse(blur.isEnabled(), "Face blur must be disabled for \(verdict)")
+            XCTAssertNil(blur.visibility, "Face blur must stay visible — the user should learn the limit")
+            XCTAssertEqual(blur.label, "Face blur")
+        }
+    }
+
+    func test_faceBlurToggleEnabledOnAPlainStill_withItsPlainOnOffLine() {
+        let blur = node(Self.faceBlurID, verdict: .available)
+        XCTAssertTrue(blur.isEnabled())
+        XCTAssertNil(blur.disabledHint)
+        XCTAssertEqual(blur.statusLine(), "Off")   // the untouched stills wording (the toggle is off in this rig)
+    }
+
+    func test_faceBlurToggleDisabledWithNoPhoto_butSaysNothing() {
+        let blur = node(Self.faceBlurID, verdict: .noPhoto)
+        XCTAssertFalse(blur.isEnabled())
+        XCTAssertNil(blur.disabledHint)
+        XCTAssertEqual(blur.statusLine(), "Off")
+    }
+
+    func test_faceBlurToggleCannotFlipBehindTheGate() {
+        // The stale-menu case: the Faces menu is opened on a still, then the photo under it becomes a Live
+        // Photo (a strip scroll / loupe page). The toggle must refuse rather than arming Blur mode.
+        var flips = 0
+        let chrome = makeChrome(verdict: .livePhoto, blurToggled: { flips += 1 })
+        guard let blur = Self.find(id: Self.faceBlurID, in: chrome.nodes) else {
+            return XCTFail("Face blur node not vended")
+        }
+        XCTAssertFalse(blur.isEnabled())
+        if blur.isEnabled() { blur.activate() }   // mirror the pill's toggle arm
+        XCTAssertEqual(flips, 0, "Blur mode armed on a Live Photo")
+    }
+
+    // MARK: - the copy each refused tap carries — one verdict, two sentences
+
+    func test_refusedRemoveTapFloatsTheRemovalReason() {
         let expected = "Photos only for now — we can't remove someone from a video, or from a Live Photo's motion."
         XCTAssertEqual(tapRefusal(node(Self.removeID, verdict: .livePhoto)), expected)
         XCTAssertEqual(tapRefusal(node(Self.removeID, verdict: .video)), expected)
         XCTAssertEqual(tapRefusal(node(Self.removeID, verdict: .rendering)),
-                       PersonRemovalAvailability.renderingRefusalHint)
+                       StillOnlyEditAvailability.Tool.personRemoval.renderingRefusalHint)
     }
 
-    func test_tileStatusLineCarriesTheCompactReason() {
+    func test_refusedFaceBlurTapFloatsTheBlurReason_notTheRemovalOne() {
+        // Sharing one predicate must NOT mean sharing one sentence: telling a user we "can't remove someone"
+        // when they tapped Face blur would be a lie about the tool they touched.
+        let expected = "Photos only for now — a blur you add here wouldn't reach a video, or a Live Photo's motion."
+        XCTAssertEqual(tapRefusal(node(Self.faceBlurID, verdict: .livePhoto)), expected)
+        XCTAssertEqual(tapRefusal(node(Self.faceBlurID, verdict: .video)), expected)
+        XCTAssertEqual(tapRefusal(node(Self.faceBlurID, verdict: .rendering)),
+                       StillOnlyEditAvailability.Tool.manualBlur.renderingRefusalHint)
+        XCTAssertNotEqual(tapRefusal(node(Self.faceBlurID, verdict: .livePhoto)),
+                          tapRefusal(node(Self.removeID, verdict: .livePhoto)))
+    }
+
+    func test_tileStatusLineCarriesTheCompactReason_forBothTools() {
         // The L2 tile's status line is `lineLimit(1)`, so it shows the SHORT reason while the sentence rides
         // the floating hint. Both are derived from the one verdict, so they cannot contradict each other.
         XCTAssertEqual(node(Self.removeID, verdict: .livePhoto).statusLine(), "Photos only")
         XCTAssertEqual(node(Self.removeID, verdict: .video).statusLine(), "Photos only")
         XCTAssertEqual(node(Self.removeID, verdict: .rendering).statusLine(), "Still finishing")
+        XCTAssertEqual(node(Self.faceBlurID, verdict: .livePhoto).statusLine(), "Photos only")
+        XCTAssertEqual(node(Self.faceBlurID, verdict: .video).statusLine(), "Photos only")
+        XCTAssertEqual(node(Self.faceBlurID, verdict: .rendering).statusLine(), "Still finishing")
     }
 
-    // MARK: - nothing behind the refused branch stays live
+    // MARK: - nothing behind the refused Remove branch stays live
 
     func test_eraseBrushChildCannotArmBehindTheGate() {
         // Belt-and-braces for the stale-menu case: the Remove menu is opened on a still, then the photo under
@@ -140,7 +204,7 @@ final class RemoveToolMediaGateTests: XCTestCase {
             return XCTFail("Erase brush node not vended")
         }
         XCTAssertFalse(brush.isEnabled())
-        XCTAssertEqual(brush.disabledHint, PersonRemovalAvailability.motionRefusalHint)
+        XCTAssertEqual(brush.disabledHint, StillOnlyEditAvailability.Tool.personRemoval.motionRefusalHint)
         // The pill's toggle arm refuses before `activate` — mirror it and prove nothing armed.
         if brush.isEnabled() { brush.activate() }
         XCTAssertEqual(arms, 0, "the erase brush armed on a Live Photo")
@@ -160,7 +224,7 @@ final class RemoveToolMediaGateTests: XCTestCase {
         // A disabled action vends no ARMED consequence cue either (it cannot arm), but it does vend the
         // disabled reason — the two are exact inverses and never both speak.
         XCTAssertNil(apply.confirmCue)
-        XCTAssertEqual(apply.disabledHint, PersonRemovalAvailability.motionRefusalHint)
+        XCTAssertEqual(apply.disabledHint, StillOnlyEditAvailability.Tool.personRemoval.motionRefusalHint)
     }
 
     func test_stillsPathIsUnchanged_applyBrushStillArmsAndFires() {
@@ -180,14 +244,26 @@ final class RemoveToolMediaGateTests: XCTestCase {
         XCTAssertEqual(fires, 1)
     }
 
-    // MARK: - the other Edit tools are deliberately NOT gated
+    // MARK: - the surrounding tools are deliberately NOT gated
 
-    func test_focusBranchIsUntouchedByTheRemovalGate() {
-        // The founder scoped this to REMOVAL only; whether blur / focus / style / lens have the same hole is a
-        // separate decision. Prove Focus keeps its own (DoF-based) enablement on a Live Photo.
+    func test_focusBranchIsUntouchedByTheStillOnlyGate() {
+        // The founder scoped this to REMOVAL and MANUAL BLUR. Focus/DoF and Style diverge across the
+        // still/movie pair too, but they only ever ADD obscuring — the movie ends up MORE covered than the
+        // still, never less — so they leak nothing and stay open pending a separate decision.
         let focus = node("pill.surface.lightTable.shared.l1.depthOfField", verdict: .livePhoto)
         XCTAssertTrue(focus.isEnabled())
         let edit = node("pill.surface.lightTable.shared.l1.edit", verdict: .livePhoto)
         XCTAssertTrue(edit.isEnabled(), "the Edit group itself must stay open — only Remove inside it is gated")
+    }
+
+    func test_facesGroupAndMarkersSurviveTheBlurGate() {
+        // Only the Face blur CHILD is gated. Face markers is a pure visibility toggle (it reveals nothing) and
+        // Styles only changes HOW an already-obscured face is covered, so the Faces branch must stay open —
+        // otherwise gating blur would silently take markers and styles away on every Live Photo.
+        let faces = node(Self.facesID, verdict: .livePhoto)
+        XCTAssertTrue(faces.isEnabled(), "the Faces group must stay open — only Face blur inside it is gated")
+        let markers = node(Self.faceMarkersID, verdict: .livePhoto)
+        XCTAssertTrue(markers.isEnabled())
+        XCTAssertNil(markers.disabledHint)
     }
 }

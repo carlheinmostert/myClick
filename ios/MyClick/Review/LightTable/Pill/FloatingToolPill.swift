@@ -1006,9 +1006,10 @@ struct FloatingToolPill: View {
     private func handleChromeL1Tap(_ node: PillNode) {
         switch node.kind {
         case .branch:
-            // A DISABLED branch does not open — it explains itself instead (the stills-only person-removal gate
-            // is the first such branch; see `PersonRemovalAvailability`). Refusing here rather than hiding the
-            // chip is deliberate: the user should learn the limit, not wonder where the tool went.
+            // A DISABLED branch does not open — it explains itself instead (the stills-only edit gate, which
+            // disables the Light Table's Remove branch and its Face blur toggle; see
+            // `StillOnlyEditAvailability`). Refusing here rather than hiding the chip is deliberate: the user
+            // should learn the limit, not wonder where the tool went.
             guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             let next = PillComposition.exclusiveToggle(openID: openBranchID, tappedID: node.id)
             if let prev = openBranchID, prev != next {
@@ -1083,10 +1084,11 @@ struct FloatingToolPill: View {
             drillPath = PillComposition.drill(path: drillPath, into: node.id, kind: .branch)
             disarm()
         case .toggle:
-            // A DISABLED toggle must not flip. Before the stills-only person-removal gate, `isEnabled` was
-            // simply not consulted here, so a toggle could arm a mode its own tool had already refused — which
-            // is how the Erase brush stayed live under an open Remove menu when the photo underneath it changed
-            // to a Live Photo or a video. Refuse and explain, exactly like a disabled branch.
+            // A DISABLED toggle must not flip. Before the stills-only edit gate, `isEnabled` was simply not
+            // consulted here, so a toggle could arm a mode its own tool had already refused — which is how the
+            // Erase brush stayed live under an open Remove menu when the photo underneath it changed to a Live
+            // Photo or a video. Refuse and explain, exactly like a disabled branch. The Light Table's Face blur
+            // toggle now rides the same arm.
             guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             Haptics.tap()
             node.activate()

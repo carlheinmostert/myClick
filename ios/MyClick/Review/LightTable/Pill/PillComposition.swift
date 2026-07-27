@@ -130,8 +130,9 @@ struct PillNode: Identifiable {
     /// THE DISABLED-REASON COPY for a node that `isEnabled()` turns off — plain-English text naming WHY the
     /// tool cannot act right now. A refused tap floats it in the pill's existing transient hint capsule
     /// (`FloatingToolPill.barTransient`, the same capsule a toggle's flip-time explanation uses), so the user
-    /// learns the limit instead of tapping a dead control. Seeded by the stills-only person-removal gate
-    /// (`PersonRemovalAvailability`); nil for every node whose disabled state needs no explanation.
+    /// learns the limit instead of tapping a dead control. Seeded by the stills-only edit gate
+    /// (`StillOnlyEditAvailability` — the Remove branch and its children, and the Face blur toggle); nil for
+    /// every node whose disabled state needs no explanation.
     ///
     /// A CLOSURE, not a String, so live session truth (which photo is centred, what kind of media it is) is
     /// read at tap time — the same pattern as `isOn` / `isEnabled` / `badge` / `confirmCueText`.

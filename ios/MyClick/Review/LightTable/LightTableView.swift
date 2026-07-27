@@ -1348,8 +1348,20 @@ var body: some View {
                     }
                     // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals
                     // a hidden face, Blur re-hides a revealed one (mirrors the loupe).
+                    // STILLS ONLY (founder decision 2026-07-27): this is manual blur, gated exactly like the
+                    // strip placement above. The action stays IN the menu rather than vanishing from it — same
+                    // "disabled, not hidden" principle the toolbar follows — and a refused tap names the rule in
+                    // the table's error banner. Identifying a person is deliberately NOT gated: it only ever
+                    // reveals on the still, leaving the movie MORE covered, never less.
                     Button(target.isHidden ? "Unblur" : "Blur") {
-                        session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
+                        let verdict = StillOnlyEditAvailability.verdict(
+                            for: session.frames.first(where: { $0.id == target.frameId }))
+                        if verdict.isAvailable {
+                            session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect,
+                                                          on: target.frameId)
+                        } else {
+                            session.lastError = verdict.refusalHint(for: .manualBlur)
+                        }
                         stripFaceMenu = nil
                     }
                     .accessibilityIdentifier("strip-who-is-this-blur-toggle")
@@ -1887,8 +1899,17 @@ var body: some View {
 
     private var lightTablePillChrome: PillChrome {
         withToolbarExpansionTracking(PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            // The pill reads this to DISABLE (never hide) the Face blur toggle on a Live Photo, a video, or a
+            // still-rendering frame, and to carry the founder-voice reason on a refused tap. Same verdict the
+            // Remove sub-tree reads below — one predicate, two tools, two sentences.
+            manualBlurVerdict: { stillOnlyEditVerdict },
             manualObscureOn: { session.manualObscureMode },
-            toggleManualObscure: { session.manualObscureMode.toggle() },
+            toggleManualObscure: {
+                // Belt-and-braces behind the pill's own gate: the seam into the session refuses too, so a
+                // surface that ever forgets to consult the verdict still cannot arm Blur mode on motion media.
+                guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
+                session.manualObscureMode.toggle()
+            },
             markersOn: { session.showMarkers },
             toggleMarkers: { session.showMarkers.toggle() },
             provenanceOn: { session.showProvenance },
@@ -1923,19 +1944,19 @@ var body: some View {
             },
             // The pill reads this to DISABLE (never hide) the whole Remove sub-tree on a Live Photo, a video, or
             // a still-rendering frame, and to carry the founder-voice reason on a refused tap.
-            removalVerdict: { removalVerdict },
+            removalVerdict: { stillOnlyEditVerdict },
             removeOn: { session.removeMode },
             armRemovePerson: {
                 // Belt-and-braces behind the pill's own gate: the seam into the session refuses too, so a
                 // surface that ever forgets to consult the verdict still cannot arm removal on motion media.
-                guard PersonRemovalAvailability.allows(styleTargetFrame) else { return }
+                guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.armRemovePerson()
             },
             disarmRemovePerson: { session.disarmRemovePerson() },
             removeBrushOn: { session.removeBrushMode },
             toggleRemoveBrush: {
-                guard PersonRemovalAvailability.allows(styleTargetFrame) else { return }
+                guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.toggleRemoveBrushMode()
             },
@@ -1950,7 +1971,7 @@ var body: some View {
                       let frame = session.frames.first(where: { $0.id == id }),
                       // Stills only — the last host-side stop before the erase runs. `confirmStripRemoval`'s
                       // decrypt failure stays the final backstop below it.
-                      PersonRemovalAvailability.allows(frame) else { return }
+                      StillOnlyEditAvailability.allows(frame) else { return }
                 commitStripRemoveBrush(brush, on: frame)
                 if session.stripPendingRemoval != nil {
                     Task { @MainActor in await session.confirmStripRemoval() }
@@ -2183,8 +2204,10 @@ var body: some View {
             // no stray mask), a lone tap fires `count: 1` after the double-tap window. The location-providing
             // overload reports the tap point in the plate's LOCAL space (the `plateSize` rect this modifier sits
             // on). GATED on `manualObscureMode`: with the mode OFF a single tap is a pure no-op (browse/pan only —
-            // never a stray mask, the same browse-safe gate the loupe enforces). Fail-closed lives in
-            // `placeManualMask` (decrypt/obscure failure places nothing and never surfaces the clear original).
+            // never a stray mask, the same browse-safe gate the loupe enforces) — AND on MEDIA KIND since
+            // 2026-07-27: manual blur is stills-only (`StillOnlyEditAvailability`), so a tap on a Live Photo or a
+            // video plate refuses with the reason instead of placing. Fail-closed lives in `placeManualMask`
+            // (decrypt/obscure failure places nothing and never surfaces the clear original).
             .onTapGesture(count: 1, coordinateSpace: .local) { platePoint in
                 guard isCurrent else { return }
                 // X23/X29 — never open face "Who is this?" under Import / sheets / host modals.
@@ -2250,19 +2273,37 @@ var body: some View {
                     return
                 }
                 // AN35 / AN-T9 — browse-mode tap on a focused plain Video toggles play/pause (after face/score
-                // gates above). Live stays long-press play-once; Blur mode still places a mask below.
+                // gates above). Live stays long-press play-once; Blur mode still places a mask below, but ONLY
+                // on media where a mask can land: manual blur is stills-only since 2026-07-27, so on a plain
+                // video Blur mode no longer reserves this tap. Without that term the gate below would have left
+                // this tap dead for anyone who happened to leave Blur mode on — and after C5 it is the ONLY way
+                // to pause a strip video without opening the loupe.
                 let focusedPlainVideo = frame.isVideo && !frame.isLivePhoto && !frame.isRendering
                     && localMotionPlaybackAllowed
                 let surfaceReady = stripVideoSurface.loadedFrameID == frame.id && stripVideoSurface.isReady
-                if StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: focusedPlainVideo,
-                                                                  surfaceReadyForFocusedFrame: surfaceReady,
-                                                                  manualObscureMode: session.manualObscureMode) {
+                if StripVideoFocusPlayback.shouldToggleOnPlateTap(
+                        focusedIsPlayablePlainVideo: focusedPlainVideo,
+                        surfaceReadyForFocusedFrame: surfaceReady,
+                        manualObscureMode: session.manualObscureMode,
+                        manualBlurAvailable: StillOnlyEditAvailability.allows(frame)) {
                     stripVideoSurface.togglePlayPause()
                     return
                 }
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
                 // pure no-op (browse/pan only — never a stray mask, the same browse-safe gate the loupe enforces).
                 guard session.manualObscureMode else { return }
+                // ...and gated on MEDIA KIND (founder decision 2026-07-27). `placeManualMask` persists through
+                // `applyFaceFix`, which writes `renderBlob` and NEVER `renderVideoBlob`, so on a Live Photo the
+                // mask covered the still while develop shipped the untreated movie beside it — and since manual
+                // blur is the fallback for a person the DETECTOR MISSED, that person has no track on the movie
+                // either and is fully visible there. A plain video refused only by accident, at the decrypt
+                // inside the session, with a message that blamed the photo. Refused here with the RULE named,
+                // in the table's own error banner. The session's gate is the model-level backstop.
+                let blurVerdict = StillOnlyEditAvailability.verdict(for: frame)
+                guard blurVerdict.isAvailable else {
+                    session.lastError = blurVerdict.refusalHint(for: .manualBlur)
+                    return
+                }
                 // K16 (Carl's corrected spec) — PLACING a blur at the FILMSTRIP level AUTO-ADVANCES to that photo
                 // at the 100% single-photo level (the loupe), with the new blur SELECTED there so its
                 // move/resize/delete toolbar shows. Carl: "At the filmstrip level, if I place a blur, it should
@@ -2847,7 +2888,7 @@ var body: some View {
                 dofOnThisPhoto: session.isDepthOfField(frame.id),
                 removeMode: session.removeMode,
                 removeBrushMode: session.removeBrushMode,
-                removalAllowed: PersonRemovalAvailability.allows(frame))
+                removalAllowed: StillOnlyEditAvailability.allows(frame))
             // Hide the brush while a confirm / erase owns the strip (same as the loupe).
             // Do NOT gate on edit-stack depth — Applied edits must not disable the brush.
             let brushIdle = session.stripPendingRemoval == nil
@@ -2911,9 +2952,9 @@ var body: some View {
             return
         }
         // Stills only (founder decision 2026-07-26) — the brush overlay is not even mounted on motion media, so
-        // this is defence in depth rather than the gate itself. See `PersonRemovalAvailability`.
+        // this is defence in depth rather than the gate itself. See `StillOnlyEditAvailability`.
         guard session.removeMode, session.removeBrushMode,
-              PersonRemovalAvailability.allows(frame) else { return }
+              StillOnlyEditAvailability.allows(frame) else { return }
         session.removalRejectionNotice = nil
         session.lastError = nil
         session.previewRemoveBrushStroke(brush)
@@ -3539,13 +3580,14 @@ var body: some View {
         return session.frames.first(where: { $0.id == id })
     }
 
-    /// STILLS-ONLY PERSON REMOVAL (founder decision 2026-07-26) for the tool's current target photo. The single
-    /// place the Light Table host asks; the toolbar's Remove branch, the filmstrip brush mount and the loupe's
-    /// removal overlay all read it, so the rule cannot drift between surfaces. See `PersonRemovalAvailability`
-    /// for the leak this closes (an erase on a Live Photo rewrites the still while develop ships the untreated
-    /// render movie beside it).
-    private var removalVerdict: PersonRemovalAvailability.Verdict {
-        PersonRemovalAvailability.verdict(for: styleTargetFrame)
+    /// STILLS-ONLY EDITS (person removal, founder decision 2026-07-26; manual blur, 2026-07-27) for the tool's
+    /// current target photo. The single place the Light Table host asks; the toolbar's Remove branch and Face
+    /// blur toggle, the filmstrip brush mount and the loupe's removal overlay all read it, so the rule cannot
+    /// drift between surfaces — or between the two tools. See `StillOnlyEditAvailability` for the leaks this
+    /// closes (an edit on a Live Photo rewrites the still while develop ships the untreated render movie beside
+    /// it; for manual blur the missed person has no track on that movie at all, so they are fully visible).
+    private var stillOnlyEditVerdict: StillOnlyEditAvailability.Verdict {
+        StillOnlyEditAvailability.verdict(for: styleTargetFrame)
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
@@ -3660,9 +3702,17 @@ var body: some View {
                                 isOn: { micEnabled },
                                 activate: { onMicToggle() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
+                // STILLS ONLY (founder decision 2026-07-27): like the `.remove` vendor below, this legacy
+                // tool-card entry is currently UNREFERENCED (the pill chrome tree in `lightTablePillChrome`
+                // replaced it), but if it is ever re-wired it must not become a second, ungated way into manual
+                // blur — so it consults the same predicate the live surfaces do. `PillTool.toggle` has no
+                // `isEnabled` seam, hence the guard inside `activate`.
                 PillTool.toggle(spec: .manualObscure,
                                 isOn: { session.manualObscureMode },
-                                activate: { session.manualObscureMode.toggle() }),
+                                activate: {
+                                    guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
+                                    session.manualObscureMode.toggle()
+                                }),
                 // MARKERS — shared toggle showing the obscuring FOOTPRINT only (fail-closed; never reveals faces).
                 // The glyph + name + state line all come from the single-source `ToggleSpec.markers` (the dashed
                 // footprint), so the card and the HUD finally agree (item 8 — the old card "viewfinder" glyph is gone).
@@ -3705,7 +3755,7 @@ var body: some View {
                 PillTool.toggle(spec: .remove,
                                 isOn: { session.removeMode },
                                 activate: {
-                                    guard PersonRemovalAvailability.allows(styleTargetFrame) else { return }
+                                    guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
                                     session.toggleRemoveMode(currentPhotoID: styleTargetFrameID)
                                 }),
                 // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the

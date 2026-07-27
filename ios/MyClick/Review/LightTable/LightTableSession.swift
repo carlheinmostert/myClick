@@ -83,6 +83,12 @@ final class LightTableSession: ObservableObject {
     /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
     /// the pill toggle (never cached). Persisted (AH11): seeded from the stored toggle at init and written on
     /// every change, so it survives table-close and app-kill; it is deliberately NOT reset on surface deactivate.
+    ///
+    /// It stays MEDIA-BLIND on purpose, like `editToolArmed`: whether a mask may actually be placed is the
+    /// separate, per-photo question `StillOnlyEditAvailability` answers (stills only, founder decision
+    /// 2026-07-27), asked at every placement / edit seam. This flag is one persisted global; the photo under it
+    /// changes with every scroll, so a mode that tried to also mean "and this photo accepts a mask" would be
+    /// wrong the moment the strip moved.
     @Published var manualObscureMode: Bool = false {
         didSet { AppSettings.storeManualObscureMode(manualObscureMode, defaults: settingsDefaults) }   // AH11
     }
@@ -219,7 +225,7 @@ final class LightTableSession: ObservableObject {
     /// _gestures` — a parent scroll starves a child drag). Manual-obscure is a TAP, not a drag, so it is excluded.
     /// Photo-scoped brush mount (`LoupeBrushGesturePolicy.brushArmed`) also requires `removeMode` for the
     /// removal brush — `removeBrushMode` alone must not freeze the strip scroll without mounting a brush — AND,
-    /// since 2026-07-26, that the photo is a STILL (`PersonRemovalAvailability`). This coarse session flag stays
+    /// since 2026-07-26, that the photo is a STILL (`StillOnlyEditAvailability`). This coarse session flag stays
     /// media-blind on purpose: the modes cannot be armed on a Live Photo or a video in the first place (every
     /// surface gates before calling `toggleRemoveBrushMode`), so a stale `true` here would only ever cost a
     /// frozen strip scroll, never an erase.
@@ -1995,10 +2001,32 @@ final class LightTableSession: ObservableObject {
         }
     }
 
-    /// Whether a frame can accept a strip-placed manual mask: a recognised id whose original is still decryptable.
-    /// Pure read used by the view to gate the single-tap (so a tap on a frame we can't decrypt is a clean no-op,
-    /// never a fake or a leak).
-    func canPlaceManualMask(on id: UUID) -> Bool { frames.contains { $0.id == id } }
+    /// Whether a frame can accept a strip-placed manual mask: a recognised id whose original is still decryptable
+    /// AND — since 2026-07-27 — a STILL (`StillOnlyEditAvailability`). Pure read used by the view to gate the
+    /// single-tap (so a tap on a frame we can't decrypt, or on motion media the mask could never reach, is a
+    /// clean no-op, never a fake or a leak).
+    func canPlaceManualMask(on id: UUID) -> Bool {
+        StillOnlyEditAvailability.allows(frames.first(where: { $0.id == id }))
+    }
+
+    /// THE MANUAL-BLUR MEDIA GATE, resolved for one frame (founder decision 2026-07-27). Every manual-blur seam
+    /// on this session runs it BEFORE touching the store, so a refusal names the RULE ("Photos only for now…")
+    /// instead of the storage accident underneath it. Returns true when the edit may proceed; on a refusal it
+    /// sets `lastError` to the founder-voice reason and returns false. A `.noPhoto` verdict carries no copy (the
+    /// limit is "there is nothing here"), so it refuses silently — the callers all guard the id first anyway.
+    ///
+    /// WHY manual blur is gated at all: an edit persists through `applyFaceFix`, which writes `renderBlob` only
+    /// and never `renderVideoBlob`. A hand-placed mask on a Live Photo therefore covers the still while develop
+    /// ships the untreated movie beside it — and because manual blur is the fallback for a person the DETECTOR
+    /// MISSED, that person has no track on the movie either, so they are fully visible there. See
+    /// `StillOnlyEditAvailability` for the whole shape.
+    private func allowManualBlur(on id: UUID) -> Bool {
+        let verdict = StillOnlyEditAvailability.verdict(for: frames.first(where: { $0.id == id }))
+        guard !verdict.isAvailable else { return true }
+        if let hint = verdict.refusalHint(for: .manualBlur) { lastError = hint }
+        print("[LightTable] manual blur: refused on \(id) — verdict \(verdict) (stills only).")
+        return false
+    }
 
     /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE manual mask
     /// AT THE TAPPED POINT on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the
@@ -2018,9 +2046,15 @@ final class LightTableSession: ObservableObject {
     /// (double-tap), where the same persisted region is already shown. Returns the NEW mask's id on success
     /// (AH16: the caller opens the loupe with it selected, so the dashed outline + handles appear), or nil on any
     /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    ///
+    /// STILLS ONLY (founder decision 2026-07-27), refused BEFORE step 1. A Live Photo used to sail through here:
+    /// the mask covered the still and develop shipped the untreated movie beside it, with the person the
+    /// detector missed fully visible on play. A plain video refused only by accident, at the decrypt in step 1,
+    /// with a message that blamed the photo. See `StillOnlyEditAvailability`.
     @discardableResult
     func placeManualMask(atImagePoint imagePoint: CGPoint, on id: UUID) -> UUID? {
         guard frames.contains(where: { $0.id == id }) else { return nil }
+        guard allowManualBlur(on: id) else { return nil }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
@@ -2055,10 +2089,13 @@ final class LightTableSession: ObservableObject {
     /// (e.g. a non-spatial trigger). The strip tap path now passes the tapped image point to
     /// `placeManualMask(atImagePoint:on:)`; this preserves the prior centred behaviour for any caller without a
     /// location. Decrypts ONLY to read the image dimensions for the centre; a decrypt failure is the same
-    /// fail-closed bail as the placement itself (nothing placed, `lastError` set).
+    /// fail-closed bail as the placement itself (nothing placed, `lastError` set). STILLS ONLY, refused before
+    /// its own decrypt as well as inside `placeManualMask` — this path decrypts FIRST, so leaning on the
+    /// placement's gate alone would still have opened the original on media the mask can never reach.
     @discardableResult
     func placeManualMaskCentered(on id: UUID) -> UUID? {
         guard frames.contains(where: { $0.id == id }) else { return nil }
+        guard allowManualBlur(on: id) else { return nil }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
@@ -2124,9 +2161,16 @@ final class LightTableSession: ObservableObject {
     /// the clear original is never surfaced, the frame keeps its previous obscured render, and `lastError` carries
     /// the reason. Faces are matched by RECT (CGRect equality) so the strip menu need not thread a face id; returns
     /// true on a successful persist, false (fail-closed, or no detected face at that rect) otherwise.
+    ///
+    /// STILLS ONLY (founder decision 2026-07-27), refused BEFORE step 1 — this is manual blur, the same tool as
+    /// `placeManualMask` and gated identically. BOTH directions are refused: the blur direction is the leak
+    /// (the still gets covered, the untreated movie does not), and the unblur direction is the same tool making
+    /// the same still/movie pair disagree, so letting one half through would be an incoherent tool rather than a
+    /// smaller gate. See `StillOnlyEditAvailability`.
     @discardableResult
     func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, on id: UUID) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
+        guard allowManualBlur(on: id) else { return false }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)

@@ -50,6 +50,10 @@ import AVFoundation
 ///    in `display` and rebuilt only when the blur set changes.
 ///  - Persist on close / page. If `editFaces` changed from the seed, the final render is re-obscured and
 ///    persisted via `session.applyFaceFix(id:render:faces:)`. A persist throw is logged LOUD.
+///  - STILLS ONLY for the two gated tools. `applyFaceFix` writes `renderBlob` and the thumbnail and never
+///    `renderVideoBlob`, so on a Live Photo every mask edit and every erase covers the still while develop
+///    ships the untreated movie beside it. Person removal (2026-07-26) and manual blur (2026-07-27) therefore
+///    refuse on motion media via `StillOnlyEditAvailability`; Focus/DoF and Style are deliberately untouched.
 struct LightTableInspectEditor: View {
     @ObservedObject var session: LightTableSession
     /// The frame the editor opened on. While in focus mode the loupe-slide pages left/right between photos
@@ -447,16 +451,34 @@ struct LightTableInspectEditor: View {
             removalAllowed: removalAvailable)
     }
 
-    /// STILLS-ONLY PERSON REMOVAL for the INSPECTED photo (founder decision 2026-07-26), from the one predicate
-    /// every surface reads (`PersonRemovalAvailability`).
+    /// STILLS-ONLY EDITS for the INSPECTED photo, from the one predicate every surface reads
+    /// (`StillOnlyEditAvailability`). Governs PERSON REMOVAL (founder decision 2026-07-26) and MANUAL BLUR
+    /// (founder decision 2026-07-27) — one media answer, two tools, so the loupe cannot let one through and
+    /// refuse the other. Focus/DoF and Style are deliberately NOT gated by it (they only ever ADD obscuring).
     ///
     /// A plain video already failed closed here by accident — a movie decrypts no still `original`, so
-    /// `editable` is false and nothing removal-related mounts. A LIVE PHOTO did not: `isEmbeddedVideo` excludes
-    /// it (`frame.isVideo && !frame.isLivePhoto && …`), so the loupe treats it as an ordinary editable still and
-    /// the erase brush, the arm-confirm ring and the erase itself all worked — on the STILL half only, while
-    /// develop pairs that erased still with the untreated render movie. This closes it explicitly rather than
-    /// leaning on a side effect of the decrypt path.
-    private var removalAvailable: Bool { PersonRemovalAvailability.allows(frame) }
+    /// `editable` is false and neither tool mounts. A LIVE PHOTO did not: `isEmbeddedVideo` excludes it
+    /// (`frame.isVideo && !frame.isLivePhoto && …`), so the loupe treats it as an ordinary editable still and
+    /// the erase brush, the arm-confirm ring, the erase, AND every manual-mask edit all worked — on the STILL
+    /// half only, while develop pairs that still with the untreated render movie. This closes it explicitly
+    /// rather than leaning on a side effect of the decrypt path.
+    private var stillOnlyEditsAvailable: Bool { StillOnlyEditAvailability.allows(frame) }
+
+    /// The removal arm of `stillOnlyEditsAvailable`, kept as its own name because the removal mounts read it by
+    /// tool rather than by rule. Same answer — one predicate, never two.
+    private var removalAvailable: Bool { stillOnlyEditsAvailable }
+
+    /// Refuse a MANUAL BLUR edit on motion media and say why (founder decision 2026-07-27). The loupe surfaces
+    /// `session.lastError` in its own banner, so this is the loupe's equivalent of the toolbar's transient hint
+    /// capsule. Returns true when the edit may proceed. Manual blur is the fallback for a person the DETECTOR
+    /// MISSED: missed on the still means no track on the render movie, so a mask that only reaches `renderBlob`
+    /// leaves them fully visible in the published motion. See `StillOnlyEditAvailability`.
+    private func allowManualBlurEdit() -> Bool {
+        let verdict = StillOnlyEditAvailability.verdict(for: frame)
+        guard !verdict.isAvailable else { return true }
+        if let hint = verdict.refusalHint(for: .manualBlur) { session.lastError = hint }
+        return false
+    }
 
     /// The loupe's photo render IDENTITY (redesign 2026-07-08 — item 4). The zoomed loupe holds its own drawn
     /// image (`displayedImage`), and SwiftUI's value diff of a nested `CGImage` did NOT detect a depth-of-field
@@ -999,6 +1021,10 @@ struct LightTableInspectEditor: View {
             }
             // AH21 — "Show anyway" becomes a deliberate Blur / Unblur, so blurring/revealing happens THROUGH the
             // menu (a stray tap never flips it): Unblur reveals a hidden face, Blur re-hides a revealed one.
+            // STILLS ONLY (2026-07-27): `toggleDetected` refuses on motion media and floats the reason in the
+            // loupe's error banner. The action stays in the menu rather than disappearing from it — same
+            // "disabled, not hidden" principle the toolbar follows — so the user learns the limit. Identifying a
+            // person is NOT gated: it only ever reveals on the still, leaving the movie MORE covered, never less.
             Button((whoIsThisFace?.isHidden ?? true) ? "Unblur" : "Blur") {
                 if let id = whoIsThisFaceId { toggleDetected(id: id) }
                 whoIsThisFaceId = nil
@@ -1758,7 +1784,7 @@ struct LightTableInspectEditor: View {
     /// (X54) appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
     private func resolveRemovalBrush(_ brush: PersonBrushMask) {
         // Stills only (founder decision 2026-07-26) — the brush surface is not mounted on a Live Photo or a
-        // video at all, so this is defence in depth on the stroke seam. See `PersonRemovalAvailability`.
+        // video at all, so this is defence in depth on the stroke seam. See `StillOnlyEditAvailability`.
         guard removalAvailable else { return }
         session.removalRejectionNotice = nil
         session.lastError = nil
@@ -2324,7 +2350,12 @@ struct LightTableInspectEditor: View {
     /// continuous gesture (the previous behaviour) piled full-res buffers at finger speed while the runloop never
     /// drained, until Jetsam killed the app (~1.7GB resident). The phase gate is the pure
     /// `MarkerDrag.shouldReObscure` law, so the deferral can never silently regress.
+    ///
+    /// Stills only (founder decision 2026-07-27) — a move/resize is a manual-blur edit. Defence in depth behind
+    /// the selection gate (no selection on motion media means no handle row means no drag), silent because a
+    /// continuous gesture is the wrong place to float a sentence; the refusal was already spoken at the tap.
     private func applyHandleDrag(_ kind: MarkerHandleKind, translation: CGSize, fit: CGRect, phase: MarkerDrag.DragPhase) {
+        guard stillOnlyEditsAvailable else { return }
         guard let id = selectedFaceId,
               let i = editFaces.firstIndex(where: { $0.id == id }), editFaces[i].source == .manual else { return }
         // THE ONE honest size (item 22): the handle-drag maps its delta against the SAME image the marker layer,
@@ -3123,6 +3154,8 @@ struct LightTableInspectEditor: View {
         // mask (which selects it) or INSIDE a detected face. A detected-face tap ALWAYS opens the "Who is this?"
         // identity menu regardless of Blur mode (AH29, superseding AH5) — the menu must never be unreachable just
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
+        // It is MEDIA-BLIND — the stills-only manual-blur rule (2026-07-27) is applied one step later, on the
+        // `.addManual` and `.selectManual` arms of `applyTapAction`, so this mode law keeps its own clean shape.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
     }
@@ -3275,6 +3308,15 @@ struct LightTableInspectEditor: View {
             tapDetected(id: id)
             LoupeTapDiag.log("outcome detected-menu id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .selectManual(let id):
+            // STILLS ONLY (founder decision 2026-07-27). SELECTING a manual mask is the gateway to moving,
+            // resizing and deleting it — the handle row mounts only for a selected mask — so on motion media
+            // the selection itself is refused. That leaves no dead affordance: the user never gets handles that
+            // silently ignore the drag, they get the reason instead. `deleteSelected` / `applyHandleDrag` keep
+            // their own guards as defence in depth.
+            guard allowManualBlurEdit() else {
+                LoupeTapDiag.log("outcome select REFUSED stills-only id=\(LoupeTapDiag.id(id))")
+                return
+            }
             selectedFaceId = (selectedFaceId == id) ? nil : id   // tap-again toggles off; select at current level
             LoupeTapDiag.log("outcome select id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .deselect:
@@ -3285,6 +3327,14 @@ struct LightTableInspectEditor: View {
             // on the picture; this re-guards the pixel bounds before the reverse-detect). Reached only with
             // the mode ON (the gate above). Placed + selected AT THE CURRENT LEVEL — no auto-zoom (already 100%
             // or deeper via pinch; the toolbar renders at 100% via the BUG A flip/clamp fix).
+            //
+            // STILLS ONLY (founder decision 2026-07-27) — refused here, where the user can be TOLD why, rather
+            // than only deep in `addManualFace`. A mask placed on a Live Photo would cover the still while
+            // develop ships the untreated movie beside it.
+            guard allowManualBlurEdit() else {
+                LoupeTapDiag.log("outcome place REFUSED stills-only imgPt=\(LoupeTapDiag.p(imgPt))")
+                return
+            }
             guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else {
                 LoupeTapDiag.log("outcome place DROPPED out-of-bounds imgPt=\(LoupeTapDiag.p(imgPt))")
                 return
@@ -3298,7 +3348,10 @@ struct LightTableInspectEditor: View {
     }
 
     /// Reverse-detect a face at `imagePoint` and append the hidden, blur-only ReviewFace. Returns its id.
+    /// Stills only (founder decision 2026-07-27) — defence in depth behind the router's own refusal above, so a
+    /// future caller that reaches this directly still cannot place a mask the render movie will never carry.
     private func addManualFace(atImagePoint imagePoint: CGPoint) -> UUID? {
+        guard stillOnlyEditsAvailable else { return nil }
         guard let original else { return nil }
         let face = manualCapture.face(atImagePoint: imagePoint, in: original)
         editFaces.append(face)
@@ -3323,7 +3376,12 @@ struct LightTableInspectEditor: View {
         }
     }
 
+    /// Stills only (founder decision 2026-07-27): this IS manual blur — the same hand edit
+    /// `LightTableSession.setDetectedFaceHidden` runs on the strip, and gated identically. Both directions are
+    /// refused, because letting the unblur half through would leave an incoherent tool rather than a smaller
+    /// gate. The refusal names the rule in the loupe's error banner. See `StillOnlyEditAvailability`.
     private func toggleDetected(id: UUID) {
+        guard allowManualBlurEdit() else { return }
         guard let i = editFaces.firstIndex(where: { $0.id == id }) else { return }
         // AH33 — flip the obscure state through `setHidden`, which BLURRING a recognised face CLEARS its identity
         // (a freshly-hidden matched face becomes a hidden UNNAMED face: name "", isMatch false), so `caption(for:)`
@@ -3406,7 +3464,12 @@ struct LightTableInspectEditor: View {
     /// report — the signature of a gesture/preference re-entrancy fault, not a Swift trap). Hopping one turn
     /// lets the tap fully resolve and the gesture machinery settle BEFORE the view tree changes, so the unmount
     /// happens on a clean turn. Idempotent: a stale double-fire after the id already cleared no-ops at the guard.
+    ///
+    /// Stills only (founder decision 2026-07-27) — defence in depth: on motion media a manual mask can no longer
+    /// be SELECTED (see `applyTapAction`), so this row does not mount at all, but deleting a mask is a
+    /// manual-blur edit and must refuse on its own terms if it is ever reached another way.
     private func deleteSelected() {
+        guard stillOnlyEditsAvailable else { return }
         guard selectedFaceId != nil else { return }
         DispatchQueue.main.async {
             guard let id = selectedFaceId else { return }

@@ -262,6 +262,13 @@ enum PillChromeBuilders {
     // MARK: - Light Table shared L1
 
     struct LightTableInputs {
+        /// STILLS-ONLY GATE (founder decision 2026-07-27). The live media verdict for the photo the MANUAL BLUR
+        /// tool would act on, from the same place the Remove tool reads (`StillOnlyEditAvailability`). Anything
+        /// but `.available` DISABLES the Face blur toggle — dimmed and refusing to flip, with its refusal copy
+        /// floated in the pill's transient hint — rather than hiding it, so the user learns the limit instead of
+        /// hunting for a tool that vanished. Defaults to `.available` so tests and non-Light-Table callers that
+        /// do not model media keep their existing shape.
+        var manualBlurVerdict: () -> StillOnlyEditAvailability.Verdict = { .available }
         var manualObscureOn: () -> Bool
         var toggleManualObscure: () -> Void
         var markersOn: () -> Bool
@@ -279,12 +286,13 @@ enum PillChromeBuilders {
         var applyFocusRefinements: () -> Void = {}
         var discardFocusRefinements: () -> Void = {}
         /// STILLS-ONLY GATE (founder decision 2026-07-26). The live media verdict for the photo the Remove
-        /// tool would act on, from the one place that decides it (`PersonRemovalAvailability`). Anything but
+        /// tool would act on, from the one place that decides it (`StillOnlyEditAvailability`). Anything but
         /// `.available` DISABLES the Remove branch — dimmed and refusing to open, with its refusal copy floated
         /// in the pill's transient hint — rather than hiding it, so the user learns the limit instead of
         /// hunting for a tool that vanished. Defaults to `.available` so tests and non-Light-Table callers that
-        /// do not model media keep their existing shape.
-        var removalVerdict: () -> PersonRemovalAvailability.Verdict = { .available }
+        /// do not model media keep their existing shape. Same verdict as `manualBlurVerdict` above (one
+        /// predicate, one answer); only the refusal SENTENCE differs, and each tool asks for its own.
+        var removalVerdict: () -> StillOnlyEditAvailability.Verdict = { .available }
         var removeOn: () -> Bool
         var armRemovePerson: () -> Void
         var disarmRemovePerson: () -> Void
@@ -312,6 +320,17 @@ enum PillChromeBuilders {
         // variant sits one level deeper (Faces -> Styles -> family -> variant, drillPath depth 2). `styleBranch`
         // is built ahead of `faces` so it can be appended as the third Faces child.
         let styles = styleBranch(i)
+        // STILLS-ONLY MANUAL BLUR (founder decision 2026-07-27). Read ONCE here, from the same predicate the
+        // Remove sub-tree reads, and applied to the Face blur toggle only — Face markers and Styles are NOT
+        // gated (markers are a pure visibility toggle; style only ever changes HOW an already-obscured face is
+        // covered), so the parent Faces branch stays open. The tool is DISABLED, never hidden: the tile still
+        // renders (dimmed), still names itself, and a tap floats its plain-English reason. See
+        // `StillOnlyEditAvailability` for why motion media is refused — a hand-placed mask rewrites the still
+        // half while develop ships the untreated movie, and manual blur is precisely the fallback for a person
+        // the detector missed, so that person is fully visible in the delivered motion.
+        let blurVerdict = i.manualBlurVerdict()
+        let blurAllowed = { i.manualBlurVerdict().isAvailable }
+        let blurRefusal = { i.manualBlurVerdict().refusalHint(for: .manualBlur) ?? "" }
         let faces = PillNode(
             id: "pill.surface.lightTable.shared.l1.faces",
             kind: .branch,
@@ -326,7 +345,14 @@ enum PillChromeBuilders {
                     label: "Face blur",
                     glyph: .custom(.manualObscure),
                     statusKind: .onOff,
+                    // The tile's status line is `lineLimit(1)` in a grid cell, so a refused Face blur shows the
+                    // COMPACT reason here ("Photos only") and the full founder-voice sentence rides the
+                    // transient hint capsule on the refused tap. Both come from the same verdict, so they cannot
+                    // say different things. nil on an available frame, which leaves the plain On/Off line.
+                    statusExample: blurVerdict.statusWord,
+                    disabledHintText: blurRefusal,
                     isOn: i.manualObscureOn,
+                    isEnabled: blurAllowed,
                     activate: i.toggleManualObscure
                 ),
                 PillNode(
@@ -412,11 +438,12 @@ enum PillChromeBuilders {
         // sub-tree: the branch, the Erase brush toggle and the Apply brush action all gate on the same answer,
         // so no child stays live behind a refused parent. The tools are DISABLED, never hidden — the branch
         // still renders (dimmed), still names itself, and a tap floats its plain-English reason. See
-        // `PersonRemovalAvailability` for why motion media is refused (an erase would rewrite the still half of
-        // a Live Photo while develop ships the untreated movie alongside it).
+        // `StillOnlyEditAvailability` for why motion media is refused (an erase would rewrite the still half of
+        // a Live Photo while develop ships the untreated movie alongside it). The copy is asked for BY TOOL —
+        // removal's sentence is about erasing someone, blur's is about a mask not reaching the motion.
         let removalVerdict = i.removalVerdict()
         let removalAllowed = { i.removalVerdict().isAvailable }
-        let removalRefusal = { i.removalVerdict().refusalHint ?? "" }
+        let removalRefusal = { i.removalVerdict().refusalHint(for: .personRemoval) ?? "" }
         var removeChildren: [PillNode] = [
             PillNode(
                 id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
