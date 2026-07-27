@@ -2812,6 +2812,11 @@
               "id": "AU-T12",
               "text": "REGRESSION — sit on the Members screen for a full minute with nothing happening elsewhere. The list never flashes 'Loading', the 'Waiting to be let in' section never disappears and returns, and the red badge never blinks off. [AU3]",
               "status": "Pending"
+            },
+            {
+              "id": "AU-T13",
+              "text": "REGRESSION — with a request in the queue, tap Approve. The row leaves and STAYS gone; it must not reappear a few seconds later and vanish again. [AU3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3138,7 +3143,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c0f81acf",
+      "tip": "15731564",
       "deviceBuild": null
     }
   ],
