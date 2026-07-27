@@ -2945,7 +2945,7 @@
             {
               "id": "C-T11",
               "text": "Tap just off the edge of the Lens and Provenance words under the photo, and tap the photo counter. None of those should put a blur on your photo. Then tap a face in the very bottom of the picture, between those words - that SHOULD still work. [C3]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2227"
             },
             {
@@ -2979,7 +2979,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dbcfa43e",
+      "tip": "931aa5e1",
       "deviceBuild": null
     }
   ],
