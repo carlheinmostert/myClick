@@ -2782,6 +2782,11 @@
               "id": "AU-T6",
               "text": "Rename a Click, then swipe up to the home screen and come back into the app. Go to My Clicks — the new name is there. [AU1]",
               "status": "Pending"
+            },
+            {
+              "id": "AU-T7",
+              "text": "REGRESSION — with the keyboard down, tap the 'I take photos here' and 'Stream this Click' switches. Both flip on the FIRST tap, exactly as before. [AU1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3108,7 +3113,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "16aded6d",
+      "tip": "b8735156",
       "deviceBuild": null
     }
   ],
