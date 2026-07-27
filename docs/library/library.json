@@ -253,6 +253,11 @@
           "file": "docs/design/login-gate/login-gate-mockup.html",
           "title": "The login gate — mockup",
           "desc": "Six states drawn against the app's real tokens: the newcomer door, waiting for the code, the passkey offer, the near-empty returning-user gate, and the invited newcomer landing straight inside their Click."
+        },
+        {
+          "file": "docs/engineering/org-portal-mockup.html",
+          "title": "Organisation portal — landing, sign-in and help mockup",
+          "desc": "Four blue treatments over the public landing page, the passkey-first sign-in, and the help centre re-shelled into the same site. Interactive: switch treatment and light or dark."
         }
       ]
     },
@@ -665,6 +670,11 @@
           "file": "docs/adr/0054-sidecar-free-notification-open.md",
           "title": "ADR 0054 — The notification path opens a Stream publication without its observation sidecar",
           "desc": "Accepted (2026-07-26). Stream poke notifications arrive with text and no thumbnail: the Notification Service Extension still opens blobs with the retired pre-envelope BlobCrypto path, while still publishes moved to stream-envelope-v1 on 2026-07-11. The correct opener needs the observation sidecar and the sidecar is not in the notification payload. Decision: move the envelope-opening primitives into the NotificationCryptoKit package and open the publication WITHOUT its sidecar, skipping the sidecar digest check — a deliberate, bounded weakening on the notification path only, and no server change. It is defensible because the sidecar has no pixel-producing role: OpenedPublication.sidecarCBOR has zero consumers in the app, obscuration is baked into the published pixels at publish time, and a thumbnail assembled without the sidecar is byte-identical to one assembled with it. What stays authenticated is the transport wrap under K_wrap and the payload envelope under K_payload, with every manifest context field equality-checked against the transport binding before any byte is returned. The residual is stated plainly: a Click member who already holds K_blob could seal a manifest naming a sidecar that was never uploaded, producing a banner thumbnail the in-app Stream then refuses to open — an inconsistency, not a disclosure, and not an obscuration bypass. The rejected alternative (plumb the sidecar through the outbox, the claim RPC and the APNs payload) fit the 4 KB budget comfortably at ~1,569 of 4,096 bytes and was refused anyway: measured over 22 real staging blobs the sidecar's serialized length is a near-exact face counter — 173 bytes at zero faces, +82 bytes per face, ±2 bytes jitter — so carrying it would hand Apple a per-photo count of recognised children, which PROTOCOL §12.1 and §12.5 forbid by name. Also records the still-only crypto split (the extension binary contains no video or Live decoder, so §12.2's moving-media bar is structural not conventional), the move to CGImageSourceCreateThumbnailAtIndex at 360 px (StreamStillWire.maxEdge is 16384; a full UIImage decode would allocate ~1 GB against an extension budget commonly cited near 24 MB — a cited figure, not a measured one, and the lowest-device measurement is still owed), and one known gap it does not close: NotifCacheEntry carries no worldID, so the extension passes expectedWorldID: nil and skips the cross-world check — equally true of both approaches, and fixed additively with the implementation. PROTOCOL §12 was reconciled to the shipped system in the same change."
+        },
+        {
+          "file": "docs/adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md",
+          "title": "ADR-0055 — Organisation outside the encryption boundary",
+          "desc": "The Organisation is commercial, not a Click. It owns subscriptions, pools Flow for its photographers, and may sponsor a parent's Streaming licence. A seat licenses a role and never grants it."
         }
       ]
     },
@@ -993,6 +1003,11 @@
           "file": "docs/design/video-audio-capture-and-playback-spec.md",
           "title": "Video audio - capture the track, and control it on playback",
           "desc": "AN4. Why video has no sound (the capture session has no microphone), what is already built (render passthrough, PROTOCOL 8.18, the Stream hasAudio bit), and the three-state playback sound control for Stream, the Light Table loupe and the Film Strip."
+        },
+        {
+          "file": "docs/organisation-portal-slice-1-design.md",
+          "title": "Organisation portal — slice 1 design",
+          "desc": "The organisation as a commercial entity: bulk seats, a shared Flow pool, school-sponsored parent receive licences, and the salesperson commission relationship. Data model and RPC surface only."
         }
       ]
     },

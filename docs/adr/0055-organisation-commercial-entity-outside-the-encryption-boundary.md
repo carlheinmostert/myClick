@@ -1,0 +1,95 @@
+# ADR 0055 — The Organisation is a commercial entity outside the encryption boundary; it pools Flow and may sponsor receive licences
+
+*Status: Accepted (2026-07-27). Resolves the school/bulk seat pricing follow-up recorded as owed by [ADR-0042](0042-flow-pricing-photographer-metered.md), and gives schools a licensing home that survives the departure of any individual admin. Until now a `Subscription` was owned by one human account, so a school's entire licensing position hung off whichever Apple ID happened to buy it. This ADR introduces **Organisation** as a first-class commercial entity that is deliberately **not** a Click: a Click is group-keyed and server-blind by construction, whereas billing requires the server to read, invoice, and outlive individuals. The Organisation owns subscriptions, holds a **shared Flow pool** (the institutional replacement for Apple Family Sharing's six-person household pool, which a school structurally cannot use), and may **sponsor a parent's Streaming licence** through a new `org_sponsored` entitlement source — the first case in the system where one account's action writes another account's entitlement, and therefore the change requiring the tightest review. A seat remains the **licence to perform a role, never the grant of the role**: the per-Click request-and-approve flow of [ADR-0025](0025-photographer-role-request-and-approve.md) is untouched, so the portal can never make anyone a photographer of anyone's children. Sponsorship is **account-scoped, knowingly** — a school-funded Streaming licence covers the parent's whole myClick, not only the school's photos — because Click-scoped entitlements would be a materially larger build for a worse story. No cryptography changes: no key hierarchy, no group key, no rotation, no `PROTOCOL.md` change. The design that implements this is [organisation-portal-slice-1-design.md](../organisation-portal-slice-1-design.md).*
+
+## Table of contents
+
+1. [Context](#1-context)
+2. [Decision](#2-decision)
+   - [2.1 The Organisation is commercial, and sits outside the encryption boundary](#21-the-organisation-is-commercial-and-sits-outside-the-encryption-boundary)
+   - [2.2 A seat licenses a role; it never grants it](#22-a-seat-licenses-a-role-it-never-grants-it)
+   - [2.3 The Organisation is the Flow pooling unit](#23-the-organisation-is-the-flow-pooling-unit)
+   - [2.4 Sponsored receive, account-scoped by choice](#24-sponsored-receive-account-scoped-by-choice)
+   - [2.5 Commission is a mutable assignment over an immutable ledger](#25-commission-is-a-mutable-assignment-over-an-immutable-ledger)
+3. [Alternatives considered and rejected](#3-alternatives-considered-and-rejected)
+4. [Consequences](#4-consequences)
+5. [Relates to](#5-relates-to)
+
+## 1. Context
+
+[ADR-0012](0012-capture-eligibility-vs-billing-licence.md) decoupled capture eligibility from the billing licence so recognition could ship while monetisation stayed unresolved, and explicitly parked the question of what the paid tier gates. [ADR-0042](0042-flow-pricing-photographer-metered.md) answered that question for individuals — a R49 Streaming licence to receive, a R99 Photographer licence to shoot and publish with 200 GB of bundled Flow, prepaid Flow Expansion Packs at a flat R0.50/GB — and recorded school and bulk seat pricing as an owed follow-up.
+
+That follow-up is now load-bearing, because schools are a v1.0 user type. The founding brief §5 asserted that a school "doesn't need special infrastructure, special pricing, or special engineering" and that its install is one Apple ID on a marketing iPad. Every part of that is false once a school has several photographers, a parent body to serve, and an invoice to pay:
+
+- A `Subscription` is owned by a **single human account**. The school's licensing therefore dies with whoever bought it — a marketing officer who leaves takes the school's seats with them.
+- Flow pools across a **household of up to six** via Apple Family Sharing. A school is not a household and routinely has more than six staff, so there is no mechanism by which a school's photographers can share an allowance.
+- A parent needs a Streaming licence to receive photos at all. With no way for a school to fund that, the school's own photographs are invisible to the families they are of — which breaks the schools go-to-market thesis rather than merely inconveniencing it.
+
+The instinct from the domain model is that everything is a Click. That instinct is wrong here, and the reason is the whole architecture: a Click exists to make the server blind. Billing exists to make the server able to charge. Forcing commercial data through a cryptographic boundary designed to prevent the server from reading it produces either a broken billing system or a leaky Click.
+
+## 2. Decision
+
+### 2.1 The Organisation is commercial, and sits outside the encryption boundary
+
+**Organisation** is a new first-class entity: a plain, server-readable commercial record with a name, a billing email, an operator-set discount, a state, and an optional assigned salesperson. It owns `Subscription`s — `subscription` gains a nullable organisation owner alongside the existing account owner, with exactly one set, and the existing owner-immutability guard extends to cover it.
+
+It has **no relationship to any Click**. It holds no group key, no ciphertext, no roster, and no premises. The server learns that Greenfield School pays for twelve photographer seats; it learns nothing about which children are in which class, and the boundary that guarantees that is unchanged.
+
+Organisation membership is a thin `(organisation, account, role, state)` record. Belonging to an organisation is not the same as holding a seat.
+
+### 2.2 A seat licenses a role; it never grants it
+
+Seats reuse the existing `Licence` entity rather than introducing a parallel one, gaining a product axis (`photographer` or `streaming`) alongside the existing free-versus-paid `kind`. The existing assign, accept, revoke and transfer functions carry the whole lifecycle; only the ownership predicate changes, to admit an organisation admin acting for a licence their organisation owns.
+
+The invariant that matters: **an organisation seat makes someone licensed to be a photographer, and nothing more.** Which Clicks they may actually shoot under is still the member-requests, admin-approves flow of [ADR-0025](0025-photographer-role-request-and-approve.md), inside the app, decided by whoever runs that Click. An organisation administrator — or a salesperson, or the operator — can never, through any portal action, cause a camera to recognise a child. That property is what makes it safe to give a commercial surface this much power over licensing.
+
+### 2.3 The Organisation is the Flow pooling unit
+
+One pool per organisation: a bundled allowance derived from its assigned photographer seats, a prepaid pack balance drawn down after the bundle, and a consumption counter ticked by the delivery gate. The overflow behaviour of [ADR-0042](0042-flow-pricing-photographer-metered.md) §2.5 is inherited unchanged and is **not** re-decided here — warnings, a grace window, then new publishing pauses while capture keeps working and already-published photos stay live.
+
+The delivery meter, which ticks in `fetch_stream_blob_ciphertext` once per recipient per photo, must first resolve **which** pool to debit: an organisation's pool when the publisher holds an active organisation-owned photographer seat, otherwise their personal or household allowance as now. This is the only hot-path change in the design and the one most able to do damage, since it either bills the wrong party or fails to bill at all.
+
+Two properties are accepted rather than engineered around: Flow is consumed by the organisation, so one photographer can exhaust the pool for everyone; and the warnings are per-pool, so a multi-photographer school gets one shared signal rather than per-person ones.
+
+### 2.4 Sponsored receive, account-scoped by choice
+
+`stream_entitlement.source` gains `org_sponsored`, with the sponsoring organisation recorded. Precedence when several bases exist: an own active subscription wins (a parent who already pays is not downgraded, and the school is not billed for an existing customer); otherwise sponsorship makes the entitlement active; otherwise the existing trial and latent-trial arms apply unchanged. When sponsorship ends the entitlement falls back down that list, lapsing after a grace window with honest copy, and photos already downloaded remain the parent's — the forward-only rule stated everywhere else.
+
+**This is the first place in the system where one account's action writes another account's entitlement.** `sync_stream_subscription` is self-scoped by construction; sponsorship is not. The new function is therefore gated on the caller being an admin of an organisation that owns an unassigned `streaming` seat, and writes only the entitlement of that seat's assignee. Nothing else about the entitlement table becomes third-party writable.
+
+Sponsorship is **account-scoped, not Click-scoped**, and the consequence is accepted openly: a school-funded Streaming licence lights up the parent's entire myClick, including their own peer and family Clicks, not merely the school's photographs. Click-scoped entitlements were rejected (§3).
+
+### 2.5 Commission is a mutable assignment over an immutable ledger
+
+An account may be flagged as a salesperson by the operator, never self-serve. The flag carries exactly one privilege — creating an organisation and inviting its first administrator — and grants no visibility into any Click, roster, photo, or other organisation.
+
+`organisation.salesperson_account_id` is **current state**; `commission_accrual` rows are **immutable history**, each recording the revenue and the rate at the time it was computed. Commission runs for as long as the organisation pays, at a platform default rate with a per-organisation override, on net revenue after processor fees and after the operator-set discount, applied to all organisation spend including Flow top-ups. Removing a salesperson stops future accruals without rewriting past ones; reassigning points future accruals elsewhere; an organisation with nobody assigned accrues to nobody.
+
+## 3. Alternatives considered and rejected
+
+- **Model the organisation as a Click.** Rejected: a Click is group-keyed and server-blind; billing requires the server to read and invoice. Forcing commercial data across that boundary yields either a broken billing system or a leaky Click.
+- **Leave the subscription owned by a human account and let schools share an Apple ID.** Rejected: it is the status quo, it caps Flow sharing at a household of six, and a departing marketing officer takes the school's licensing with them.
+- **Click-scoped receive entitlements, so a school funds only its own photographs.** Rejected: a materially larger build introducing a scoping mechanism that would have to be designed, enforced at the gate, and defended, in exchange for a worse customer story. "Your school's licence covers your whole myClick" is both simpler and better; the subsidised personal use is a rounding error at R49 a head.
+- **A published volume discount curve for seats.** Rejected for now: no curve ships. A discount is a field only the operator can set, through a function granted to neither `anon` nor `authenticated`. Flow packs stay flat at R0.50/GB per [ADR-0042](0042-flow-pricing-photographer-metered.md) §2.6.
+- **Selling organisation seats through Apple in-app purchase.** Rejected: Apple offers no institutional seat-management infrastructure. Organisations buy on the web under the enterprise-services carve-out for software sold directly to organisations for their staff; consumers continue to buy through in-app purchase, so a wrong call on that judgement is contained to the organisation flow.
+- **Commission that survives only while the salesperson is active.** Rejected as the default: commission is justified by ongoing training and support, and continues while the organisation pays. The lever is reassignment or removal, which affects future periods only.
+
+## 4. Consequences
+
+- **A school's licensing outlives its people.** Seats belong to the organisation, not to whoever bought them.
+- **Schools can fund their parent body**, which is what makes the schools go-to-market thesis work rather than stalling at "the photos are invisible to the families".
+- **The recognition guarantee is untouched.** No portal action grants capture in any Click; [ADR-0025](0025-photographer-role-request-and-approve.md)'s two-sided flow is the only path, and no cryptography changes.
+- **One self-scoped posture is deliberately loosened** (§2.4), and is the highest-review item in the implementation.
+- **The delivery gate becomes pool-aware**, adding the first billing branch to the hot path of every photo delivery.
+- **The founding brief owes a rewrite.** §5's "no special infrastructure, special pricing, or special engineering" is now false and must be restated; §14's revenue projection needs rebasing off R99 / R49 / sponsored parent seats / commission share.
+- **The web becomes a first-class product surface**, with the portal served from the apex origin so the existing `myclick.camera` passkeys work without a new credential.
+
+## 5. Relates to
+
+- **[ADR-0042](0042-flow-pricing-photographer-metered.md)** — the two-sided pricing model and the Flow meter. This ADR closes its owed school/bulk seat pricing follow-up and adds the institutional pooling unit; it does not change any price, the metering point, or the overflow behaviour.
+- **[ADR-0012](0012-capture-eligibility-vs-billing-licence.md)** — parked the billing overlay and the monetisation question. This ADR is where the organisation half of that overlay is switched on.
+- **[ADR-0025](0025-photographer-role-request-and-approve.md)** — the member-requests, admin-approves photographer flow, deliberately untouched: a seat licenses the role, the Click still grants it.
+- **[ADR-0016](0016-streaming-relay-distribution-and-light-table-publish.md)** — the receive subscription that sponsorship funds, and the blind relay whose gate now resolves a pool.
+- **[ADR-0050](0050-canonical-function-files-one-file-per-function.md)** — functions are canonical files, not migrations; the implementation follows it.
+- **[organisation-portal-slice-1-design.md](../organisation-portal-slice-1-design.md)** — the design this decision authorises.
+- **`docs/data-model.md` §6** — the commercial entities this extends.
