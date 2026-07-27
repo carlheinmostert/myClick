@@ -618,9 +618,20 @@ struct MyClickApp: App {
                         // ONLY place the gate is opened; a later sign-in from Settings (gate already
                         // dismissed) never re-raises it.
                         #if DEBUG
-                        // A-B automated-testing rig (sim only): sign in from the minted token hash BEFORE the launch gate
-                        // reads the session, so the gate opens as `.restoring` and provisioning dismisses it the real way.
-                        if DeviceEnvironment.isSimulator, let abConfig = ABTestConfig.fromLaunchArguments() {
+                        // A-B automated-testing rig (DEBUG builds only): sign in from the minted token hash BEFORE the
+                        // launch gate reads the session, so the gate opens as `.restoring` and provisioning dismisses it
+                        // the real way.
+                        //
+                        // DEBUG, not simulator-only (ADR-0053, amended). The rig exists to make DEVICE verification cheap,
+                        // and a simulator cannot settle the questions that most need a device: recognition MATCH scores
+                        // (the sim has no Neural Engine, so Vision's landmarks pass fails and face embeddings fall back to
+                        // the unaligned square-margin crop) and hardware-attested Secure-Enclave keys. Gating the rig to
+                        // the simulator therefore locked it out of the exact verification it was built for. The boundary
+                        // that actually protects a shipped app is the `#if DEBUG` wrap on this call site AND on every
+                        // `Debug/ABRig/` source — none of it compiles into a Release/App Store binary. A rig launch still
+                        // requires BOTH `-ABTestAccount` and a `-ABTestTokenHash` minted by a service-role helper against
+                        // a `is_test_rig`-flagged account, so an ordinary debug launch is unaffected.
+                        if let abConfig = ABTestConfig.fromLaunchArguments() {
                             await ABTestEntry.signInIfPresent(abConfig)
                         }
                         #endif
@@ -641,9 +652,10 @@ struct MyClickApp: App {
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
                         #if DEBUG
-                        // A-B rig: the account is provisioned + crypto bootstrapped + roster refreshed; now do the role's
-                        // on-device world build and/or the fixture import through the real pipelines.
-                        if DeviceEnvironment.isSimulator, let abConfig = ABTestConfig.fromLaunchArguments() {
+                        // A-B rig (DEBUG builds only, device included — see the sign-in call site above): the account is
+                        // provisioned + crypto bootstrapped + roster refreshed; now do the role's on-device world build
+                        // and/or the fixture import through the real pipelines.
+                        if let abConfig = ABTestConfig.fromLaunchArguments() {
                             await ABTestEntry.runPostProvision(abConfig, viewfinder: viewfinder, session: session)
                         }
                         #endif

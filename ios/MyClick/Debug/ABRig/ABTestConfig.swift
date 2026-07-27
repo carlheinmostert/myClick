@@ -1,9 +1,9 @@
 #if DEBUG
 import Foundation
 
-/// The parsed A-B rig launch configuration (DEBUG + simulator only; see `ABTestEntry`,
-/// `DeviceEnvironment.isSimulator`). PURE over its `[String]` input so it is fully unit-testable —
-/// it reads NO process state itself except in `fromLaunchArguments()`.
+/// The parsed A-B rig launch configuration (DEBUG builds only — simulator AND device; see
+/// `ABTestEntry` and the call sites in `MyClickApp`). PURE over its `[String]` input so it is fully
+/// unit-testable — it reads NO process state itself except in `fromLaunchArguments()`.
 ///
 /// None of the flags end in `Rig` / `Repro` / `Probe`, on purpose: `MyClickApp.debugRigActive` must
 /// stay `false` for the A-B path so the real sign-in GATE is NOT suppressed. The rig signs in for
