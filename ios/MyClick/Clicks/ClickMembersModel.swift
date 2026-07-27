@@ -677,12 +677,20 @@ final class ClickMembersModel: ObservableObject {
     /// Derive the toggle state from the two authoritative fields. **Total by construction**: `off` is the
     /// fall-through, deliberately NOT an enumeration of `{none, declined}`.
     ///
-    /// That matters because `!canCapture && state == .approved` is REACHABLE in real data:
-    /// `remove_member` (migration 0064) clears `can_capture` **without** resetting `capture_request_state`,
-    /// so a member who was removed and later rejoined carries `approved` with no grant. An enumeration
-    /// would leave that member unmapped and the section would render nothing — a member who simply cannot
-    /// find the control, with no error to explain why. `.selfGranted` would fall in the same hole. Any
-    /// future sixth value lands on `off`, which is the fail-closed reading.
+    /// That matters because `!canCapture && state == .approved` WAS reachable in real data, and the
+    /// total derivation is what stopped it rendering nothing. Until migration 0099, `leave_click` and
+    /// `remove_member` cleared `can_capture` **without** resetting `capture_request_state`, so a member
+    /// who left or was removed and later rejoined carried `approved` with no grant. 0099 closed that at
+    /// the source — both exit RPCs now reset the stamp in the same statement — and backfilled the rows
+    /// already written, so the combination is no longer MINTABLE.
+    ///
+    /// The fall-through nevertheless stays total, for two reasons that outlive the fix. First, a row can
+    /// still legitimately sit at `!canCapture` with a stamp that is neither `.requested` nor `.none`:
+    /// `.declined` is the ordinary case, and 0099's own NOT-SWEPT block records that a `.declined` stamp
+    /// carried through an exit before the fix is deliberately left standing rather than erased, because
+    /// it is a real admin decision. Second, an enumeration would leave any future sixth value unmapped
+    /// and the section would render nothing — a member who simply cannot find the control, with no error
+    /// to explain why. `off` is the fail-closed reading for both.
     static func photographyState(canCapture: Bool,
                                  requestState: CaptureRequestState) -> PhotographyState {
         if canCapture { return .on }
