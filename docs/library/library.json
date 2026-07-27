@@ -1008,6 +1008,11 @@
           "file": "docs/organisation-portal-slice-1-design.md",
           "title": "Organisation portal — slice 1 design",
           "desc": "The organisation as a commercial entity: bulk seats, a shared Flow pool, school-sponsored parent receive licences, and the salesperson commission relationship. Data model and RPC surface only."
+        },
+        {
+          "file": "docs/organisation-portal-slice-1-plan.md",
+          "title": "Organisation portal — slice 1 implementation plan",
+          "desc": "Eight TDD tasks across migrations 0099-0103: organisation and membership, org-owned seats with a product axis, the shared Flow pool, sponsored receive, and the immutable commission ledger. Opens with three corrections to the design found by reading the code."
         }
       ]
     },
