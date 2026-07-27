@@ -62,9 +62,15 @@ struct LoupeChromeReproHarness: View {
                             // Mount the REAL `LightTableControlBand` with the same 22pt content inset the
                             // production host uses, so the rig's band has production height, width and scrim.
                             // Since C5 the band takes no playback argument at all — it is one row on every
-                            // surface for every media type; since C3 it overlays the picture rather than sitting
-                            // under it, which is what this rig now photographs.
-                            bottomBandRack: { f in
+                            // surface for every media type; since the screen-bottom stack it hangs off the
+                            // SCREEN's floor with the transport stacked above it, which is what this rig now
+                            // photographs.
+                            //
+                            // PASS THE SCRIM EXTENT THROUGH, exactly as the production host does. It is the
+                            // number that decides whether the gradient paints at all, and the rig exists to show
+                            // where the scrim lands over each seeded shape — hard-coding `.full` here would
+                            // photograph a picture-anchored scrim the app never draws.
+                            bottomBandRack: { f, scrim in
                                 AnyView(LightTableControlBand(
                                     lens: (label: LensCornerLabel(activeLensName: nil),
                                            context: ContributingClicksContext(contributingClickIDs: [],
@@ -74,7 +80,8 @@ struct LoupeChromeReproHarness: View {
                                     statusMode: CaptureMode.forLightTableMedia(isVideo: f.isVideo,
                                                                                isLivePhoto: f.isLivePhoto),
                                     statusDot: LightTableStatusDot.resolve(isKept: f.isKept),
-                                    contentInset: 22))
+                                    contentInset: 22,
+                                    scrim: scrim))
                             }
                         )
                         // MEASUREMENT HUD — the threaded inset the loupe actually receives, stated in points so a
@@ -122,9 +129,10 @@ private final class ChromeReproModel: ObservableObject {
             // chrome stack has room to sit BELOW the picture, and the case whose mis-anchoring put the
             // Lens/Provenance band 148pt ABOVE the transport it should sit under.
             // `-LoupeChromeTall` seeds the 9:16 shape a portrait VIDEO has: it nearly fills the region, so it is
-            // the shape with the least slack under the picture. Since C3 the aperture reserves the transport
-            // strip unconditionally, so even this shape leaves the capsule its own room and the placement's
-            // clamp stays a fail-safe — this seed is what photographs that.
+            // the shape with the least slack under the picture — and since the screen-bottom stack it is the one
+            // seed where the chrome genuinely lies ON the photo (the founder's accepted case) and where the band
+            // scrim therefore paints. The portrait / landscape seeds are the opposite end: their pictures end
+            // well above the screen floor, so both rows sit on the frosted backdrop and no scrim draws at all.
             let original: CGImage
             if args.contains("-LoupeChromeLandscape") {
                 original = DeviceShapedImage.landscape()

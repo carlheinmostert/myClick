@@ -86,13 +86,36 @@ final class LightTableControlBandTests: XCTestCase {
                        LightTableControlBandLayout.baseRowHeight)
     }
 
-    /// ONE band, TWO surfaces. The loupe draws the same control band on its photo's bottom edge, and since C3
-    /// both surfaces overlay by the same depth — so the two review surfaces read as one band. (This used to say
-    /// "the loupe reserves exactly the height the band renders at"; the loupe reserves nothing for it now, and
-    /// `LoupeChromeStack.bandHeight` is the OVERLAY depth. The equality is the same; its meaning changed.)
-    func test_loupeBandRow_overlaysByTheSameDepthAsTheStripBand() {
+    /// ONE band, TWO surfaces — and, since the screen-bottom stack, two ANCHORS. The filmstrip's band still
+    /// seats on the centred plate's picture-aperture bottom (device-tested, passed); the loupe's hangs off the
+    /// SCREEN's floor with the transport stacked above it. What survives that split is the HEIGHT: the two rows
+    /// draw at the same depth, so the surfaces still read as one band. (The equality has now meant three things
+    /// — the loupe's reserve, then both surfaces' overlay depth, now the row height plus the loupe's stacking
+    /// distance. The number is the same; keep it that way.)
+    func test_loupeBandRow_drawsAtTheSameDepthAsTheStripBand() {
         XCTAssertEqual(LoupeChromeStack.bandHeight, LightTableControlBandLayout.bandHeight,
                        "the loupe's band and the strip's band must stay the same height")
+    }
+
+    // MARK: - the scrim's PAINTED extent (the loupe's band can miss the picture entirely)
+
+    /// THE FILMSTRIP'S DEFAULT IS THE WHOLE RAMP, and it must stay that way. On the strip the plate photo FILLS
+    /// its aperture and the band seats on that aperture's bottom edge, so every point of the gradient lands on
+    /// the photo — there is nothing to trim, and the strip does not compute an extent at all. Only the loupe
+    /// does, because only the loupe aspect-FITS under a screen-anchored row.
+    func test_scrimExtent_fullIsTheWholeDesignedRamp_withNothingTrimmed() {
+        XCTAssertEqual(LightTableBandScrimExtent.full.height, LightTableControlBandLayout.scrimHeight,
+                       accuracy: 0.0001)
+        XCTAssertEqual(LightTableBandScrimExtent.full.bottomInset, 0, accuracy: 0.0001)
+    }
+
+    /// The "draw nothing" case is a real value rather than an optional, so the band's `if scrim.height > 0`
+    /// guard has exactly one thing to test. Named `unpainted`, not `none`, because `.none` on an optional of
+    /// this type would silently mean `nil`.
+    func test_scrimExtent_unpaintedDrawsNothing() {
+        XCTAssertEqual(LightTableBandScrimExtent.unpainted.height, 0, accuracy: 0.0001)
+        XCTAssertEqual(LightTableBandScrimExtent.unpainted.bottomInset, 0, accuracy: 0.0001)
+        XCTAssertNotEqual(LightTableBandScrimExtent.unpainted, .full)
     }
 
     // MARK: - Band width (the FILMSTRIP's; the loupe seats its own — see `LoupeChromeStack.Placement.bandWidth`)
@@ -179,9 +202,11 @@ final class LightTableControlBandTests: XCTestCase {
                       "and the Status chip swallows rather than editing the photo under it")
     }
 
-    /// THE TRADE, PINNED. Only the drawn elements report, so the band's empty middle passes through and a face in
-    /// the bottom 34pt of the picture stays tappable. If someone ever "fixes" a near-miss by swallowing the whole
-    /// band row, this is the test that says what it cost.
+    /// THE TRADE, PINNED. Only the drawn elements report, so the band's empty middle passes through and a face
+    /// under the band row stays tappable — wherever that row sits (on the strip it is always the picture's
+    /// bottom 34pt; in the loupe it is the screen's floor, which lies on the photo only for the taller shapes).
+    /// If someone ever "fixes" a near-miss by swallowing the whole band row, this is the test that says what it
+    /// cost.
     func test_bandHitGate_letsTheEmptyGapsThroughToThePhoto() {
         let lens = CGRect(x: 20, y: 737, width: 88, height: 34)
         let chip = CGRect(x: 300, y: 737, width: 74, height: 34)

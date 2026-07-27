@@ -2565,8 +2565,14 @@ var body: some View {
     /// be seated at the FITTED PICTURE's x-origin and width (`LoupeChromeStack.Placement.bandMinX` /
     /// `.bandWidth`); it was seated at the screen's, which spread the scrim's black across the frosted backdrop
     /// on both sides of any height-limited fit — worst in landscape, ~163pt each side of a 16:9 photo.
+    ///
+    /// THE SAME GUARANTEE HAS A VERTICAL HALF NOW, and only the loupe needs it. Its band anchors to the SCREEN's
+    /// bottom (the founder's screen-bottom stack), so on most aspects the row sits BELOW the aspect-fit picture
+    /// — where the gradient must not draw at all. `scrim` carries how much of the ramp may paint; the strip's
+    /// own mount leaves it at `.full`, because there the band seats on the picture's own bottom edge.
     @ViewBuilder
-    private func controlBand(for frame: LightTableFrame, contentInset: CGFloat = 10) -> some View {
+    private func controlBand(for frame: LightTableFrame, contentInset: CGFloat = 10,
+                             scrim: LightTableBandScrimExtent = .full) -> some View {
         let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
             (label: LensCornerLabel(activeLensName: model.activeLensName),
              context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
@@ -2578,7 +2584,8 @@ var body: some View {
             statusCounter: positionTop(frame),
             statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
             statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
-            contentInset: contentInset)
+            contentInset: contentInset,
+            scrim: scrim)
     }
 
     /// Load the centred plain video's obscured render into the film-strip aperture.
@@ -3231,9 +3238,9 @@ var body: some View {
                                 // bottom edge (Lens · Provenance · `index / total`), so the two review surfaces read
                                 // identically and the loupe's counter is no longer stranded top-right. There is
                                 // no playback argument to pass any more: since C5 the band NEVER carries a
-                                // transport on either surface, and the loupe's own transport row sits BELOW it
-                                // in the reserved strip under the picture (`LoupeChromeStack`). The slot
-                                // self-gates to fit.
+                                // transport on either surface, and the loupe's own transport row is stacked
+                                // directly ABOVE this band at the screen's bottom edge (`LoupeChromeStack`).
+                                // The slot self-gates to fit.
                                 //
                                 // C3 — the 22pt inset is passed INTO the band rather than padded around it. The
                                 // band's scrim has to span the full seated width so its vertical edges land on
@@ -3241,7 +3248,13 @@ var body: some View {
                                 // here would have drawn two hard gradient edges 22pt inside the picture. The
                                 // seat itself is the loupe's own — `LoupeChromeStack.Placement.bandMinX` /
                                 // `.bandWidth`, the fitted picture's, not the screen's.
-                                bottomBandRack: { AnyView(controlBand(for: $0, contentInset: 22)) })
+                                //
+                                // THE SECOND CLOSURE ARGUMENT IS THE SCRIM'S PAINTED EXTENT, and it must be
+                                // passed straight through. The loupe's band hangs off the SCREEN's floor now, so
+                                // on most aspects it sits below the fitted picture entirely and the gradient has
+                                // to draw nothing rather than wash the frosted backdrop. Only the loupe knows
+                                // where its picture ends, so only the loupe can compute it.
+                                bottomBandRack: { AnyView(controlBand(for: $0, contentInset: 22, scrim: $1)) })
     }
 
     /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).

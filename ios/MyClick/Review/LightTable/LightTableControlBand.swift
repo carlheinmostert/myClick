@@ -28,6 +28,15 @@
 // photo resize." The band is now a PURE OVERLAY drawn on the picture's bottom edge, on the filmstrip and in the
 // loupe alike, and no plate — centred or not — is a different size from any other.
 //
+// THE TWO SURFACES NO LONGER SHARE AN ANCHOR (the SCREEN-BOTTOM STACK, Carl 2026-07-27). C3's filmstrip half
+// was device-tested and PASSED, and the strip is untouched: its band still seats on the CENTRED PLATE's picture
+// bottom edge (`bandCentreOffsetY`). The LOUPE's copy moved — it is now anchored to the BOTTOM OF THE SCREEN
+// (the safe-inset floor) with the play/scrub transport stacked directly above it, because C3's loupe half made
+// the picture surrender a permanent 65pt to an always-reserved transport strip and the founder rejected that on
+// device. See `LoupeChromeStack`. What that costs the band here is that it can now sit BELOW the picture's
+// bottom edge — over the frosted backdrop rather than over the photo — which is why the scrim's painted extent
+// became a parameter (`LightTableBandScrimExtent`) instead of always being the whole ramp.
+//
 // THAT IS WHY THE BAND IS A SCRIM AND NOT A PLATE. It used to be a solid ~72%-black rounded rectangle with a
 // hairline stroke, which cost the photo nothing while it sat in reserved film black. Laid straight over the
 // picture, that same plate would be a heavy black bar across the bottom of every frame. It is now a soft
@@ -40,7 +49,8 @@
 // controls to protect (EmbeddedVideoPlayPauseChrome / build 1594). Its frame comes from
 // `LightTableControlBandLayout`, which seats it by its BOTTOM edge on the plate's picture-aperture bottom; the
 // scrim reaches UP over the picture from there. In the LOUPE the seat comes from `LoupeChromeStack.placement`,
-// which hands the band the FITTED PICTURE's x-origin and width — see `contentInset` below for why that matters.
+// which anchors the band's BOTTOM at the screen's safe-inset floor and hands it the FITTED PICTURE's x-origin
+// and width — see `contentInset` below for why that width matters.
 //
 // WHO TAKES A TAP, AND WHO LETS IT THROUGH (the C3 follow-up, device-proven 2026-07-26). Losing the solid plate
 // means the band's row is LIVE PHOTO: whatever the band does not claim, the picture underneath gets. Both halves
@@ -90,9 +100,16 @@ enum LightTableControlBandLayout {
     /// height of an overlay laid on top of the photo.
     static var bandHeight: CGFloat { baseRowHeight }
 
-    /// The soft scrim's total height, measured UP from the band's bottom edge: the text row plus the fade above
-    /// it. Chosen as a little over two rows so the darkening under the labels arrives gradually — a fade shorter
-    /// than the row it protects reads as an edge, which is the bar C3 set out to remove.
+    /// The soft scrim's DESIGNED ramp height, measured UP from the band's bottom edge: the text row plus the
+    /// fade above it. Chosen as a little over two rows so the darkening under the labels arrives gradually — a
+    /// fade shorter than the row it protects reads as an edge, which is the bar C3 set out to remove.
+    ///
+    /// This is the ramp's height, NOT necessarily the painted height. On the FILMSTRIP the two are the same
+    /// (the band sits on the picture's bottom edge, so the whole ramp lands on the photo). In the LOUPE the band
+    /// is anchored to the SCREEN's bottom and the picture may end well above it, so only the part of the ramp
+    /// that actually overlaps the photo is painted — `LightTableBandScrimExtent`, computed by
+    /// `LoupeChromeStack.placement`. The ramp itself is never compressed: it is drawn at this height and
+    /// CLIPPED, so the fade's shape is identical on both surfaces.
     static let scrimHeight: CGFloat = 72
 
     /// The scrim's gradient ramp, top (0) to bottom (1), as black opacities. Values, not a formula, because the
@@ -195,6 +212,42 @@ enum LightTableControlBandLayout {
         let apertureBottomFromPlateCentre = plateSize.height / 2 - rebate
         return plateCentreOffsetY + apertureBottomFromPlateCentre - bandHeight / 2
     }
+}
+
+// MARK: - How much of the scrim actually paints (the SCREEN-BOTTOM STACK — a band that can miss the picture)
+
+/// THE PAINTED EXTENT OF THE BAND'S SCRIM — the C3-fallout guarantee, carried across the loupe's move to the
+/// screen bottom.
+///
+/// WHAT IT PROTECTS. `7a888a36` fixed a shipped defect: the loupe seated the band at `screen.width` while the
+/// photo is aspect-FIT, so on every height-limited fit the scrim painted black onto the
+/// `FrostedViewfinderBackdrop` either side of the picture (~163pt per side for a 16:9 photo in landscape). The
+/// rule it established — THE SCRIM DARKENS THE PICTURE, NEVER THE BACKDROP — is unchanged. What changed is that
+/// the loupe's band now anchors to the SCREEN's bottom rather than the picture's, so it can miss the picture
+/// VERTICALLY as well as horizontally: aspect-fit almost any photo into the loupe's aperture and the picture's
+/// bottom edge lands well above the safe-inset floor the band sits on.
+///
+/// Horizontal containment is still handled by the SEAT (the band is seated at the fitted picture's `minX` /
+/// `width`, so its scrim can never be wider than the photo). This value handles the VERTICAL half: how tall the
+/// ramp is allowed to paint, and how far above the band's own bottom edge it has to stop.
+///
+/// WHEN THE ROW MISSES THE PICTURE ENTIRELY the height is ZERO and no scrim draws at all — the frosted backdrop
+/// already carries white text, and a gradient laid on it would be the black bar C3 removed, just relocated.
+struct LightTableBandScrimExtent: Equatable {
+    /// How tall the scrim PAINTS, measured up from its own bottom edge. Zero draws nothing.
+    let height: CGFloat
+    /// How far ABOVE the band's own bottom edge the painted scrim stops — the strip of the row that lies below
+    /// the picture and must stay clean.
+    let bottomInset: CGFloat
+
+    /// THE FILMSTRIP's, and the default: the plate photo FILLS its aperture and the band seats on that
+    /// aperture's bottom edge, so the whole designed ramp lands on the photo and nothing is trimmed. The strip
+    /// passed on device with exactly this; it does not compute an extent and must not start.
+    static let full = LightTableBandScrimExtent(height: LightTableControlBandLayout.scrimHeight, bottomInset: 0)
+
+    /// No scrim at all — the row is entirely off the picture. Named `unpainted` rather than `none` on purpose:
+    /// `.none` on an optional of this type would silently mean `nil`, and the two must never be confused.
+    static let unpainted = LightTableBandScrimExtent(height: 0, bottomInset: 0)
 }
 
 // MARK: - The band's tap targets, reported (so the loupe's window-level tap observer can swallow them)
@@ -465,11 +518,12 @@ struct BandPlayPauseButton: View {
 
 /// The band's backing: black fading UP into the photo, drawn from `LightTableControlBandLayout.scrimStops`.
 ///
-/// NON-INTERACTIVE BY CONTRACT. The band lies on the picture now, so anything in it that takes a hit takes it
-/// away from the photo — a face tap, a manual mask placement. Only the three DRAWN elements have shapes (the
-/// Lens label, the Provenance label, and the Status chip, which swallows rather than acts); the scrim behind
-/// them must not, or the bottom 34pt of every photo becomes untappable. The caller applies
-/// `allowsHitTesting(false)`; this view adds no shape of its own.
+/// NON-INTERACTIVE BY CONTRACT. The band lies on the picture (on the strip always; in the loupe whenever the
+/// photo reaches down to the screen's bottom), so anything in it that takes a hit takes it away from the photo
+/// — a face tap, a manual mask placement. Only the three DRAWN elements have shapes (the Lens label, the
+/// Provenance label, and the Status chip, which swallows rather than acts); the scrim behind them must not, or
+/// the bottom 34pt of the photo becomes untappable. The caller applies `allowsHitTesting(false)`; this view
+/// adds no shape of its own.
 ///
 /// That is the other half of the tap-target law in the file header: the drawn elements' targets were widened to
 /// the full row height precisely BECAUSE the scrim between them stays transparent to taps.
@@ -494,7 +548,8 @@ struct LightTableBandScrim: View {
 /// TALLER than the row, so it reaches up over the photo and fades out; the row's own text stays inside
 /// `baseRowHeight`. The text carries a tight shadow as well as the scrim: over sand or a blown-out sky the
 /// gradient alone is a thin margin, and the shadow is what makes the labels read without darkening the whole
-/// bottom of the frame.
+/// bottom of the frame. That shadow is what carries the labels in the loupe's common case now, where the row
+/// sits below the picture on the frosted backdrop and there is no scrim behind it at all (`scrim`).
 struct LightTableControlBand: View {
     let lens: (label: LensCornerLabel, context: ContributingClicksContext)?
     let provenance: ProvenanceOverlaySummary?
@@ -512,6 +567,14 @@ struct LightTableControlBand: View {
     /// it used to be seated at `screen.width`, which painted the scrim onto the frosted backdrop either side of
     /// the picture — ~163pt each side of a 16:9 photo in landscape.
     var contentInset: CGFloat = 10
+    /// How much of the scrim's designed ramp actually paints, and where its bottom edge stops. Defaults to the
+    /// WHOLE ramp, which is the FILMSTRIP's case and stays untouched: there the band seats on the plate's
+    /// picture-aperture bottom, so every point of the ramp is over the photo.
+    ///
+    /// The LOUPE passes a computed extent (`LoupeChromeStack.Placement.bandScrim`) because its band anchors to
+    /// the SCREEN's bottom now: on a letterboxed photo the row sits below the picture entirely, and darkening
+    /// the frosted backdrop there would be the black bar C3 removed, relocated. See `LightTableBandScrimExtent`.
+    var scrim: LightTableBandScrimExtent = .full
 
     var body: some View {
         // SPACING PAYS FOR SLOP. Each label carries `labelHitSlop` either side so its hit rect is not glyph-
@@ -541,9 +604,21 @@ struct LightTableControlBand: View {
         // the chip, not the gradient.
         .shadow(color: .black.opacity(0.65), radius: 2.5, y: 0.5)
         .background(alignment: .bottom) {
-            LightTableBandScrim()
-                .frame(height: LightTableControlBandLayout.scrimHeight)
-                .allowsHitTesting(false)
+            // DRAW THE RAMP AT ITS DESIGNED HEIGHT AND CLIP IT — never compress it into the painted height. The
+            // stops are a legibility judgement tuned against a blown-out sky; squeezing 72pt of fade into the
+            // 20pt that happens to overlap a letterboxed photo would put 0.74 black straight onto the picture's
+            // bottom edge, which is the hard bar this scrim exists to avoid. Clipping keeps the fade's shape and
+            // simply stops it where the photo stops. `padding(.bottom,)` then lifts it off the band's own bottom
+            // edge by the strip of row that lies below the picture. Nothing draws at all when the row misses the
+            // picture entirely — see `LightTableBandScrimExtent`.
+            if scrim.height > 0 {
+                LightTableBandScrim()
+                    .frame(height: LightTableControlBandLayout.scrimHeight)
+                    .frame(height: scrim.height, alignment: .top)
+                    .clipped()
+                    .padding(.bottom, max(0, scrim.bottomInset))
+                    .allowsHitTesting(false)
+            }
         }
         .accessibilityIdentifier("lt-control-band")
     }

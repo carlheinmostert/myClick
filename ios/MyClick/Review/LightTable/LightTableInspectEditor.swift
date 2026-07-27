@@ -99,11 +99,17 @@ struct LightTableInspectEditor: View {
     // compensating per-photo Shred was added to the loupe's toolbar either.
     /// The loupe's fixed BOTTOM CONTROL BAND slot ("one large photo" surface), fed the live loupe frame. The host
     /// passes the SAME `LightTableControlBand` it mounts under the strip's centred plate (Lens · Provenance ·
-    /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar under a
-    /// pixel-peeked photo would crowd the pan); defaulted to an empty view so existing call sites (previews / the
-    /// repro harness) compile unchanged. The loupe never mounts the Publish / streams rack — publishing is the
-    /// strip's flick only (build 896).
-    var bottomBandRack: (LightTableFrame) -> AnyView = { _ in AnyView(EmptyView()) }
+    /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar over a
+    /// pixel-peeked photo would cover what the user zoomed in to see); defaulted to an empty view so existing
+    /// call sites (previews / the repro harness) compile unchanged. The loupe never mounts the Publish / streams
+    /// rack — publishing is the strip's flick only (build 896).
+    ///
+    /// THE SECOND ARGUMENT IS THE SCRIM'S PAINTED EXTENT, and the host MUST pass it through to the band. The
+    /// loupe's band is anchored to the screen's floor, so it commonly sits below the aspect-fit picture, over
+    /// the frosted backdrop — where the gradient must not draw at all. Only the loupe can compute that (it owns
+    /// the fitted picture rect), which is why it is handed to the host rather than left for the band to guess.
+    /// The strip's own mount takes `LightTableBandScrimExtent.full` and is unaffected.
+    var bottomBandRack: (LightTableFrame, LightTableBandScrimExtent) -> AnyView = { _, _ in AnyView(EmptyView()) }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -324,9 +330,9 @@ struct LightTableInspectEditor: View {
     @State private var keyPhotoOffer: LoupeKeyPhotoPrompt.Offer?
     /// Mounted transport row's LOCAL height (`LoupeTransportMeasuredHeightKey`). Nil until first layout; the
     /// chrome then seats with `LoupeChromeStack.effectiveTransportHeight` so a Dynamic-Type-taller caption
-    /// (device: 72.33 vs reserved 65) extends the row DOWNWARD into the safe margin instead of riding up over
-    /// the picture (AN-T4 A). C3: it moves the SEAT only — the aperture reserve stays constant, because a
-    /// reserve that widens when the measurement lands resizes the photo as the clip finishes loading.
+    /// (device: 72.33 vs a composed 65) gets a seat that fits and the Live key-photo prompt still clears its top
+    /// (AN-T4 A). It moves NOTHING ELSE: the aperture reserves nothing, and both rows' bottom edges are fixed
+    /// off the region floor — a measurement that lands mid-flight must never resize the photo or shift a row.
     @State private var measuredTransportHeight: CGFloat?
     /// The Lens/Provenance band's TAP TARGETS in true-glass loupe space (`LightTableBandTargetsKey`), so
     /// `handleCatcherTap` can swallow a tap that belongs to the band. Empty while the band is hidden (at zoom),
@@ -695,12 +701,23 @@ struct LightTableInspectEditor: View {
                         .allowsHitTesting(true)
                         .zIndex(20)
 
-                    // The play/scrub transport sits in the strip the aperture RESERVES below the picture, seated
-                    // from the PICTURE's bottom edge downward (`LoupeChromeStack`). It used to hang off the
-                    // SCREEN bottom by `max(safeArea.bottom, 12) + 64` — where the undocumented `+ 64` was the
-                    // Lens/Provenance band's clearance from BEFORE AF4 moved that band onto the picture edge. With
-                    // the band photo-anchored and the transport screen-anchored the two drifted apart, and on a
-                    // letterboxed frame they swapped order outright. One anchor now serves both.
+                    // The play/scrub transport is a SCREEN-BOTTOM OVERLAY stacked directly above the
+                    // Lens/Provenance band — its bottom edge is the band's top edge (`LoupeChromeStack`). The
+                    // aperture reserves NOTHING for it: the photo is full-region whether this row is mounted or
+                    // not, which is the founder's "no movement or resizing".
+                    //
+                    // ON THE PICTURE IS ALLOWED HERE, AND IT IS NOT AN AN-T4 REVERSAL. Carl rejected the capsule
+                    // crossing a subject when it was seated against the PICTURE's bottom edge — on a letterboxed
+                    // photo that rides up INTO the image, photo above and below it. Anchored to the screen it
+                    // lands in the letterbox on almost every shape, and for the tall shapes where the picture
+                    // does reach this far down he accepted the overlap in terms: "if the photo/video needs to go
+                    // underneath them it can". Do not restore a reserve from the AN-T4 note alone.
+                    //
+                    // (Its seat used to hang off the SCREEN bottom by `max(safeArea.bottom, 12) + 64`, where the
+                    // undocumented `+ 64` was the band's clearance from BEFORE AF4 moved the band onto the
+                    // picture edge; the two anchors drifted apart and on a letterboxed frame the rows swapped
+                    // order outright. One anchor serves both, and now it is the screen floor again — with the
+                    // band's height, not a magic 64, as the stacking distance.)
                     let stack = chromeStackPlacement(region: region)
                     seatChromeRow(EmbeddedVideoPlaybackControls(controller: videoSurface)
                                     .padding(.horizontal, 22)
@@ -722,11 +739,10 @@ struct LightTableInspectEditor: View {
                     // Same bottom-chrome-stack seating as the video transport, so Live and video place identically.
                     // This row is EXACTLY `LoupeTransportRow.height` — the same capsule the video transport is,
                     // and nothing else. It used to grow a second stacked child (a permanent "Use shutter still"
-                    // button), which took it ~19pt past the reserve; back when the row was seated by its BOTTOM
-                    // edge that surplus rode UP over the picture and lifted the row off the Provenance band
-                    // below. Carl rejected that on device; the button is gone and the prompt that replaced it
-                    // mounts SEPARATELY below. (Since C3 a surplus would grow DOWNWARD into the safe margin
-                    // instead, but the rule stands: nothing else goes in this row.)
+                    // button), which took it ~19pt past the composed height; seated by its BOTTOM edge that
+                    // surplus rode UP over the picture and lifted the row off the Provenance band below. Carl
+                    // rejected that on device; the button is gone and the prompt that replaced it mounts
+                    // SEPARATELY below. The rule stands: nothing else goes in this row.
                     seatChromeRow(LivePhotoKeyPhotoScrub(
                                     controller: liveScrubSurface,
                                     currentTimeSeconds: frame.keyPhotoTimeSeconds,
@@ -756,37 +772,40 @@ struct LightTableInspectEditor: View {
                     }
                 }
 
-                // THE LENS / PROVENANCE BAND — the same band the filmstrip draws, in the same place: seated by
-                // its BOTTOM edge ON the picture's bottom edge AND at the picture's own left edge and width, its
-                // soft scrim fading up over the photo. Shown only at fit, because at zoom it would cover pixels
-                // the user went in to inspect.
+                // THE LENS / PROVENANCE BAND — the same band the filmstrip draws, but no longer in the same
+                // place. Its BOTTOM edge is the SCREEN's floor (the region's `maxY`, already inside the real
+                // safe inset), so it is the row nearest the glass edge with the transport stacked above it.
+                // Shown only at fit, because zoomed in the picture fills the aperture and the band would cover
+                // pixels the user went in to inspect.
                 //
-                // PICTURE-WIDE, NOT SCREEN-WIDE. C3 shipped this seated at `screen.width`, which is only the
-                // same thing when the fit happens to be width-limited. Aspect-fit a 16:9 photo into a landscape
-                // 874x402 glass and the picture is ~547.6pt wide inside an 874pt band — ~163pt of the scrim's
-                // black painted onto the `FrostedViewfinderBackdrop` on each side, which is documented right
-                // here in this file as never opaque black. `bandMinX` / `bandWidth` come off the SAME fitted
-                // rect the marker layer and the pan clamp read, so there is nothing to keep in sync.
+                // PICTURE-WIDE, NOT SCREEN-WIDE — unchanged by the move. C3 shipped this seated at
+                // `screen.width`, which is only the same thing when the fit happens to be width-limited.
+                // Aspect-fit a 16:9 photo into a landscape 874x402 glass and the picture is ~547.6pt wide inside
+                // an 874pt band — ~163pt of the scrim's black painted onto the `FrostedViewfinderBackdrop` on
+                // each side, which is documented right here in this file as never opaque black. `bandMinX` /
+                // `bandWidth` come off the SAME fitted rect the marker layer and the pan clamp read.
                 //
-                // AF4 anchored this band to the PHOTO'S aspect-fit BOTTOM EDGE rather than the screen safe-area
-                // bottom — right instinct (on a letterboxed frame the picture ends well above the home indicator,
-                // so a screen-pinned band floated far below the image), but it left the play/scrub transport
-                // screen-pinned, so on a letterboxed frame the band rendered ABOVE the transport. Both rows come
-                // from ONE clamped, photo-anchored line now (`LoupeChromeStack`): this band ON the picture above
-                // that line, the transport in the reserved strip below it.
+                // AND PICTURE-DEEP. Anchoring to the screen opened the same hole vertically: on almost every
+                // aspect the row now sits BELOW the picture's bottom edge, over the frosted backdrop. So the
+                // scrim's painted extent is computed too (`stack.bandScrim`) and it darkens only the part of the
+                // photo the row actually covers — zero when it covers none. The backdrop plus the band's own
+                // text shadow carry the labels there; a gradient laid on the backdrop would be C3's black bar
+                // relocated.
                 //
-                // C3 — MOUNTING AND UNMOUNTING THIS COSTS THE PHOTO NOTHING. It used to be part of the aperture
-                // reserve, so pinching past fit grew the picture and pinching back shrank it. It reserves
-                // nothing now. DEVICE-ONLY-TRUTH: its overlap with the loupe's pan/zoom gesture lanes is
-                // first-pass and verified on device.
+                // MOUNTING AND UNMOUNTING THIS COSTS THE PHOTO NOTHING, and moves nothing else. It used to be
+                // part of the aperture reserve, so pinching past fit grew the picture and pinching back shrank
+                // it; it reserves nothing now, and the transport above it does not drop into its place when it
+                // hides. DEVICE-ONLY-TRUTH: its overlap with the loupe's pan/zoom gesture lanes is first-pass
+                // and verified on device.
                 if showsBottomBand {
                     let stack = chromeStackPlacement(region: region)
                     // The seat is NAMED so the band's Lens / Provenance / Status targets report their rects in
                     // the SAME space `LoupeTapCatcher` reports its tap point in (both are screen-sized boxes
                     // centred on the phantom geo), and `handleCatcherTap` can swallow a tap that belongs to the
                     // band. Without that the window-level recogniser places a mask on the photo even when the
-                    // label's own SwiftUI gesture also fired — device-proven.
-                    seatChromeRow(bottomBandRack(frame),
+                    // label's own SwiftUI gesture also fired — device-proven. The reported rects follow the seat,
+                    // so moving the row to the screen floor moves the swallow targets with it for free.
+                    seatChromeRow(bottomBandRack(frame, stack.bandScrim),
                                   bottomY: stack.bandBottomY,
                                   minX: stack.bandMinX, width: stack.bandWidth,
                                   screen: screen, geo: geo,
@@ -825,8 +844,9 @@ struct LightTableInspectEditor: View {
                 }
             }
             // Production: widen the transport row's SEAT when the mounted row measures taller than the composed
-            // floor (AN-T4 A — measured 72.33 vs reserved 65). Always on, not diagnostic-gated. C3: the aperture
-            // reserve does NOT follow it — the surplus grows downward, the photo stays put.
+            // floor (AN-T4 A — measured 72.33 vs a composed 65). Always on, not diagnostic-gated. Nothing else
+            // follows it: the aperture reserves nothing and both rows are bottom-pinned at fixed Ys, so the
+            // surplus grows upward over the picture and neither the photo nor the band moves.
             .onPreferenceChange(LoupeTransportMeasuredHeightKey.self) { height in
                 if measuredTransportHeight != height {
                     measuredTransportHeight = height
@@ -1194,12 +1214,12 @@ struct LightTableInspectEditor: View {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
             GeometryReader { ap in
-                // AN-T4: reserve the play/scrub transport strip at the bottom of the well (same height
-                // `apertureSize` / `chromeStackPlacement` use) so the photo sits above it instead of the capsule
-                // riding up over the picture. The GeometryReader still fills the NegativeTrimFrame well; the
-                // photo aperture is the top slice. C3: the reserve is a CONSTANT — it does not grow or shrink
-                // with the media type, the clip's readiness, or the zoom, so the photo never resizes under you.
-                // The Lens/Provenance band is NOT in it; that band overlays this aperture's bottom edge.
+                // THE PHOTO APERTURE IS THE WHOLE WELL. `chromeBottomReserve` is ZERO in every state (the
+                // screen-bottom stack), so this subtraction is a no-op — and it is written rather than deleted
+                // on purpose: `apertureSize` (the pinch anchor, the pan clamp, the marker projection and the tap
+                // un-projection) subtracts the SAME value, so the drawn picture and the hit-test basis cannot
+                // drift apart the way the filmstrip's did before C3. Neither chrome row takes anything from the
+                // photo now; both overlay it from the screen's bottom edge.
                 let reserve = chromeBottomReserve
                 let photoAp = CGSize(width: ap.size.width, height: max(0, ap.size.height - reserve))
                 // The aspect-fit rect of the photo inside the aperture at fit — the marker basis and the
@@ -1294,8 +1314,8 @@ struct LightTableInspectEditor: View {
                 // the detected branch fires at fit AND zoomed. The fit-sized `markerLayer` stays centred inside
                 // this aperture box (`aspectFitRect` already centres the photo there), so markers are unmoved.
                 //
-                // APERTURE = photo well minus the constant transport reserve (AN-T4 / C3), not the full
-                // NegativeTrimFrame well.
+                // APERTURE = the whole photo well. `chromeBottomReserve` is zero (the screen-bottom stack), so
+                // this is the same box `apertureSize` hands the projection — one basis, by construction.
                 .frame(width: photoAp.width, height: photoAp.height)
                 // THE PHOTO ZOOM/PAN. Anchored at the pinch point so the zoom grows AROUND it; the offset
                 // pans the zoomed photo. The FRAME does not carry this — only the aperture content does.
@@ -2574,20 +2594,23 @@ struct LightTableInspectEditor: View {
         LoupeChromeStack.effectiveTransportHeight(measured: measuredTransportHeight)
     }
 
-    /// Bottom strip reserved for the loupe's play/scrub transport row, from `LoupeChromeStack.apertureReserve`.
+    /// Bottom strip the loupe photo aperture gives up to chrome, from `LoupeChromeStack.apertureReserve`: ZERO.
     ///
-    /// C3 — CONSTANT. The live gates are still passed in, and `apertureReserve` still ignores them: the photo
-    /// must not change size when a clip becomes ready, when you page from a still to a video, or when a pinch
-    /// past fit hides the Lens/Provenance band. The band itself is no longer in this number at all — it overlays
-    /// the picture. Nor is `effectiveTransportHeight`: a measured-taller row widens the SEAT, never the reserve,
-    /// because a reserve that moves when a measurement lands is a resize.
+    /// THE SCREEN-BOTTOM STACK — NOTHING IS RESERVED, AND THE LIVE GATES ARE STILL PASSED IN so a test can prove
+    /// it. Both chrome rows are screen-bottom OVERLAYS now, so the photo must not change size when a clip
+    /// becomes ready, when you page from a still to a video, or when a pinch past fit hides the Lens/Provenance
+    /// band — and it must not be permanently shorter than the region either, which is what C3's unconditional
+    /// 65pt transport reserve cost every still and what the founder rejected on device. Reading the reserve
+    /// through a named function rather than deleting the arithmetic is deliberate: `apertureSize` and
+    /// `centreFrame` both subtract THIS, so the drawn picture and the hit-test basis cannot drift apart the way
+    /// they did on the filmstrip before C3.
     private var chromeBottomReserve: CGFloat {
         LoupeChromeStack.apertureReserve(hasTransport: hasBottomTransport, hasBand: showsBottomBand)
     }
 
-    /// Photo aperture inside the film region — FULL width (minus gutter), height SHORTENED by the constant
-    /// chrome reserve so the play/scrub capsule always has a strip of its own below the picture and never cuts
-    /// across a subject (AN-T4). Pinch, pan, markers and `chromeStackPlacement` all read this size.
+    /// Photo aperture inside the film region — FULL width (minus gutter) and, since the screen-bottom stack,
+    /// FULL height (minus rebate): `chromeBottomReserve` is zero, so the picture uses the whole region in every
+    /// state. Pinch, pan, markers and `chromeStackPlacement` all read this size.
     private func apertureSize(in regionSize: CGSize) -> CGSize {
         let fullHeight = max(0, regionSize.height - frameRebate * 2)
         return CGSize(width: max(0, regionSize.width - frameGutter * 2),
@@ -2601,16 +2624,19 @@ struct LightTableInspectEditor: View {
 
     // MARK: - the bottom chrome stack (transport + Lens/Provenance band on ONE photo-relative anchor)
 
-    /// Does the Lens/Provenance band show right now? Only at fit — a band laid over a pixel-peeked photo would
-    /// cover pixels the user zoomed in to inspect. (This used to add "and at full zoom the loupe suppresses the
-    /// publish flick anyway"; C7 retired the loupe's vertical swipe at EVERY zoom, so the crowding reason is the
-    /// whole reason now.) C3: hiding it costs the photo nothing — the band reserves no aperture.
+    /// Does the Lens/Provenance band show right now? Only at fit — zoomed in, the picture fills the aperture, so
+    /// a band at the screen's bottom would cover pixels the user went in to inspect. (This used to add "and at
+    /// full zoom the loupe suppresses the publish flick anyway"; C7 retired the loupe's vertical swipe at EVERY
+    /// zoom, so the crowding reason is the whole reason now.) Hiding it costs the photo nothing — the band
+    /// reserves no aperture — AND it moves nothing else: the transport's seat is a constant off the region
+    /// floor, so it does not slide down into the vacated row.
     private var showsBottomBand: Bool { zoom <= fitZoom + 0.001 }
 
     /// Is a play/scrub transport row mounted right now — the UNION of the two transport gates in `body` (a ready
-    /// embedded video, or a settled Live photo)? C3: this NO LONGER sizes anything. The aperture reserves the
-    /// transport strip unconditionally, precisely so that this flag flipping (a clip finishing its load, a page
-    /// from a still to a video) cannot resize the photo. It survives as a diagnostic read.
+    /// embedded video, or a settled Live photo)? This NO LONGER sizes or moves anything: the aperture reserves
+    /// nothing and both chrome rows sit at fixed Ys, precisely so that this flag flipping (a clip finishing its
+    /// load, a page from a still to a video) cannot resize the photo or shift the band. It survives as a
+    /// diagnostic read.
     private var hasBottomTransport: Bool {
         EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: isEmbeddedVideo,
                                                          surfaceReady: videoSurface.isReady)
@@ -2620,11 +2646,14 @@ struct LightTableInspectEditor: View {
     /// THE FITTED PICTURE, in true-glass screen space — the ONE rect every bottom-chrome seat reads.
     ///
     /// It is the SAME aspect-fit geometry the marker layer and the pan clamp read (`aspectFitRect` inside the
-    /// rebate/gutter-free aperture), shifted by the aperture's screen origin. Returned as a whole RECT rather
-    /// than just a bottom Y because the Lens/Provenance band needs the picture's WIDTH and LEFT EDGE too: it is
-    /// laid ON the photo, so its scrim's vertical edges have to fall on the photo's edges. Nothing here
-    /// recomputes the fit — the loupe already computed it, and a second copy is exactly how the band's width and
-    /// the photo's width drifted apart in the first place.
+    /// rebate/gutter-free aperture), shifted by the aperture's screen origin. Returned as a whole RECT because
+    /// the chrome seats need all of it: the band takes the picture's WIDTH and LEFT EDGE (its scrim's vertical
+    /// edges have to fall on the photo's edges), and both rows' overlap plus the scrim's painted extent come off
+    /// the picture's vertical span. Nothing here recomputes the fit — the loupe already computed it, and a
+    /// second copy is exactly how the band's width and the photo's width drifted apart in the first place.
+    ///
+    /// IT NO LONGER SEATS EITHER ROW'S Y. Both rows hang off the region floor now (`LoupeChromeStack`), so a
+    /// change in this rect can change what the chrome COVERS but never where the chrome IS.
     ///
     /// A degenerate image size (mid-render) yields `.zero`; `LoupeChromeStack.placement` owns the fallback to
     /// the region, so this and the diagnostic dump cannot disagree about it.
@@ -2636,14 +2665,16 @@ struct LightTableInspectEditor: View {
         return CGRect(x: origin.x + fit.minX, y: origin.y + fit.minY, width: fit.width, height: fit.height)
     }
 
-    /// Where this frame's bottom chrome sits — the ONE anchor shared by the transport and the band: the
-    /// picture's bottom edge, with the transport reserved BELOW it and the band overlaying ABOVE it. The band
-    /// also takes the picture's LEFT EDGE and WIDTH from the same rect, so its scrim spans exactly the photo.
+    /// Where this frame's bottom chrome sits — the ONE anchor shared by the transport and the band: the film
+    /// region's FLOOR, with the band on it and the transport stacked directly above. Both Ys are constants for a
+    /// given region, so no chrome moves when a clip loads, when the band hides at zoom, or when a taller row
+    /// measures. The picture rect still feeds the band's LEFT EDGE and WIDTH, the two rows' reported overlap,
+    /// and how much of the band's scrim may paint.
     ///
-    /// The chrome tracks the real picture at ANY aspect with no hard-coded offset. FAIL-SAFE: a degenerate image
-    /// size (mid-render) makes `loupePictureRect` return `.zero` and the placement falls back to the region —
-    /// bottom on the region floor, which is already inside the safe inset, so the chrome is never placed over
-    /// the home indicator.
+    /// FAIL-SAFE: a degenerate image size (mid-render) makes `loupePictureRect` return `.zero` and the placement
+    /// falls back to the region, so the band spans the region rather than collapsing to a sliver. The rows' own
+    /// Ys are already inside the safe inset by construction — the region's floor IS the safe floor — so the
+    /// chrome is never placed over the home indicator.
     private func chromeStackPlacement(region: CGRect) -> LoupeChromeStack.Placement {
         LoupeChromeStack.placement(pictureRect: loupePictureRect(region: region), region: region,
                                    transportHeight: effectiveTransportHeight)
@@ -2653,8 +2684,9 @@ struct LightTableInspectEditor: View {
 
     /// Where the prompt sits right now, in true-glass screen space. Derived, never stored: the body positions the
     /// prompt with this and `handleCatcherTap` hit-tests with this, so the target and the pixels are the same
-    /// rect by construction. (It used to be optional because the placement was — since C3 the transport row is
-    /// always placed, whether or not one is mounted, so there is no "nowhere to hang it" case left.)
+    /// rect by construction. (It used to be optional because the placement was — the transport row's seat is a
+    /// constant off the region floor now, computed whether or not a row is mounted, so there is no "nowhere to
+    /// hang it" case left.)
     private func keyPhotoPromptRect(screen: CGSize, region: CGRect) -> CGRect {
         let stack = chromeStackPlacement(region: region)
         return LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY,
@@ -2771,12 +2803,13 @@ struct LightTableInspectEditor: View {
     }
 
     /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space, SCREEN-WIDE. Correct for
-    /// the play/scrub transport, which is padded chrome sitting in its own reserved strip BELOW the picture and
-    /// so has no photo edge to line up with.
+    /// the play/scrub transport: it is padded chrome inside its OWN capsule plate (`.background(.black.opacity
+    /// (0.5), in: Capsule())`), so its darkening is bounded by the capsule and can never wash the frosted
+    /// backdrop the way an unbounded gradient would. Nothing about it needs to line up with a photo edge.
     ///
-    /// NOT correct for the Lens/Provenance band — that one lies ON the photo, so it takes the picture-width
-    /// overload below. Seating the band here (which is what C3 shipped) is what painted its scrim across the
-    /// frosted backdrop either side of an aspect-fit picture.
+    /// NOT correct for the Lens/Provenance band — its scrim is an UNBOUNDED gradient, so it takes the
+    /// picture-width overload below. Seating the band here (which is what C3 shipped) is what painted its scrim
+    /// across the frosted backdrop either side of an aspect-fit picture.
     private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
                                         screen: CGSize, geo: GeometryProxy) -> some View {
         seatChromeRow(row, bottomY: bottomY, minX: 0, width: screen.width, screen: screen, geo: geo)
@@ -2789,12 +2822,12 @@ struct LightTableInspectEditor: View {
     /// screen-space coordinates map straight through the phantom `geo` — the rows line up with the photo, not
     /// with the phantom width.
     ///
-    /// Pinning by the BOTTOM (rather than the top) is deliberate: it is what keeps the clamp's promise — chrome
-    /// never runs off the bottom of the screen — even if a row's intrinsic height ever drifts from the constant.
-    /// That is a BACKSTOP, not a licence: the reserve is fixed and every row mounted here must measure
-    /// `LoupeTransportRow.height`. Since C3 the placement hands this a `bottomY` measured DOWN from the picture's
-    /// bottom edge, so a taller row eats into the bottom rebate and safe margin rather than riding up over the
-    /// picture — but it is still an overflow, and the row's height is still pinned by test.
+    /// Pinning by the BOTTOM (rather than the top) is deliberate: it is what keeps the promise that chrome never
+    /// runs off the bottom of the screen — even if a row's intrinsic height ever drifts from the constant. That
+    /// is a BACKSTOP, not a licence: every row mounted here must measure `LoupeTransportRow.height`. Since the
+    /// screen-bottom stack the placement hands this a `bottomY` fixed off the region floor, so a taller row
+    /// reaches further UP over the picture — an overlay doing what an overlay does, but still an overflow, and
+    /// the row's height is still pinned by test.
     ///
     /// `coordinateSpaceName` names the finished screen-sized box — applied BEFORE the `.position`, so the named
     /// space's origin is the true-glass origin, the same origin `LoupeTapCatcher` reports its tap points against.
@@ -3626,10 +3659,12 @@ struct LightTableInspectEditor: View {
         let photoLoupe = diagChromeFrames[.photo] ?? .null
 
         // The SAME fitted rect the live seat reads, so the dump records what was actually drawn — including the
-        // band's width, which is the number the screen-wide-scrim defect got wrong.
+        // band's width, which is the number the screen-wide-scrim defect got wrong, and (since the screen-bottom
+        // stack) how far each row's fixed Y sits below the photo's bottom edge.
         let picture = loupePictureRect(region: region)
         let photoBottomY = picture.height > 0 ? picture.maxY : region.maxY
-        let placement = LoupeChromeStack.placement(pictureRect: picture, region: region)
+        let placement = LoupeChromeStack.placement(pictureRect: picture, region: region,
+                                                   transportHeight: effectiveTransportHeight)
         let measuredTransport = diagChromeFrames[.transport].map(\.height)
         let chrome = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: chromeBottomReserve,
@@ -3739,8 +3774,8 @@ private struct LoupePhotoFrameReporter: ViewModifier {
 }
 
 /// Preference the loupe transport row publishes with its LOCAL rendered height. Lives here (SwiftUI), not in
-/// `LightTableLayout` (pure CoreGraphics), so the chrome stack can widen its reserve when the mounted row
-/// measures taller than `LoupeTransportRow.height` (AN-T4 A — device dump reserved 65 / measured 72.33).
+/// `LightTableLayout` (pure CoreGraphics), so the chrome stack can widen the row's SEAT when the mounted row
+/// measures taller than `LoupeTransportRow.height` (AN-T4 A — device dump composed 65 / measured 72.33).
 struct LoupeTransportMeasuredHeightKey: PreferenceKey {
     static var defaultValue: CGFloat? { nil }
     static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
@@ -3748,8 +3783,9 @@ struct LoupeTransportMeasuredHeightKey: PreferenceKey {
     }
 }
 
-/// Reports the transport row's LOCAL height so the loupe can widen `LoupeChromeStack`'s reserve when the
-/// mounted row exceeds the composed floor (AN-T4 A). Uses local size — not `loupeSpace` — because the
+/// Reports the transport row's LOCAL height so the loupe can widen the row's SEAT (and the Live key-photo
+/// prompt's hang above it) when the mounted row exceeds `LoupeChromeStack.transportHeight` (AN-T4 A). It cannot
+/// move the row's bottom edge or the picture — both are fixed. Uses local size — not `loupeSpace` — because the
 /// transport is a sibling of `trueGlass`. Always on in production; also feeds the DEBUG diagnostic dump.
 private struct LoupeTransportFrameReporter: ViewModifier {
     func body(content: Content) -> some View {
