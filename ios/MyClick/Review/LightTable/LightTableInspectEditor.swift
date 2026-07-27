@@ -441,6 +441,25 @@ struct LightTableInspectEditor: View {
             removeBrushMode: session.removeBrushMode)
     }
 
+    /// Presentation bindings for the two dialogs `body` raises, hoisted out of the chain for the same reason
+    /// `scoreExplanationAlert` was factored out: an inline `Binding(get:set:)` is expensive to infer, and with
+    /// AN4 A19's render-revision `.onChange` added the body went over the type-checker's ceiling and the build
+    /// failed outright. Behaviour is unchanged — same getter, same nil-on-dismiss setter.
+    private var whoIsThisPresented: Binding<Bool> {
+        Binding(get: { whoIsThisFaceId != nil }, set: { if !$0 { whoIsThisFaceId = nil } })
+    }
+
+    private var correctionNotePresented: Binding<Bool> {
+        Binding(get: { correctionNote != nil }, set: { if !$0 { correctionNote = nil } })
+    }
+
+    /// AN4 A19 — the inspected frame's RENDER REVISION (`LightTableSession.renderRevision(of:)`), hoisted out of
+    /// `body` for the same reason `renderRefreshToken` is: an inline `session.renderRevision(of: frame.id)` in an
+    /// `.onChange(of:)` pushed this body past the type-checker's budget and failed the build outright. A change
+    /// here means a NEWER obscured render movie landed for the frame under the loupe, so both playback surfaces
+    /// (and the Live pairing) must reload rather than keep the asset they hold.
+    private var frameRenderRevision: Int { session.renderRevision(of: frame.id) }
+
     /// The loupe's photo render IDENTITY (redesign 2026-07-08 — item 4). The zoomed loupe holds its own drawn
     /// image (`displayedImage`), and SwiftUI's value diff of a nested `CGImage` did NOT detect a depth-of-field
     /// toggle (or an erase) while zoomed — the user saw stale pre-DoF pixels until an unrelated re-zoom. Keying
@@ -871,6 +890,16 @@ struct LightTableInspectEditor: View {
             keyPhotoOffer = nil
             liveScrubParked = false
         }
+        // AN4 A19 — a NEWER obscured render landed for the frame under the loupe (a Retry, or the Show-anyway
+        // re-render the loupe itself just asked for). `frame.id` did not change, so nothing else here re-runs the
+        // load and both players would keep the superseded movie: on a mic-on clip that is silent playback under a
+        // sound control claiming the clip has no audio. Both loaders are safe to call — each is a no-op for the
+        // media kind it does not own, and each early-returns when it is already current.
+        .onChange(of: frameRenderRevision) { (_: Int, _: Int) in
+            loadEmbeddedVideoSurface()
+            loadLiveScrubSurface()
+            loadLiveAperture()
+        }
         // REMOVE-PERSON UX (spec section 4.2). The host toolbar's Undo sets `undoRequested` (a one-shot command)
         // — the editor owns the snapshot + live render, so it consumes the flag and performs the restore here.
         .onChange(of: session.removalFlow.undoRequested) { _, requested in
@@ -937,8 +966,7 @@ struct LightTableInspectEditor: View {
         // original); "Show anyway" reveals it without identifying (the old toggle). A plain list of names matches
         // the review screen's minimal style — the SAME dialog `ReviewView` shows, now on the live surface.
         .confirmationDialog("Who is this?",
-                            isPresented: Binding(get: { whoIsThisFaceId != nil },
-                                                 set: { if !$0 { whoIsThisFaceId = nil } }),
+                            isPresented: whoIsThisPresented,
                             titleVisibility: .visible) {
             ForEach(session.rosterMembers(), id: \.id) { member in
                 // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
@@ -969,8 +997,7 @@ struct LightTableInspectEditor: View {
         // too poor to teach, face not confirmed (then it also stayed blurred), or a storage failure (named as
         // exactly that — fail loud, house rule). Identical copy to `ReviewView`.
         .alert(correctionNote?.title ?? "",
-               isPresented: Binding(get: { correctionNote != nil },
-                                    set: { if !$0 { correctionNote = nil } })) {
+               isPresented: correctionNotePresented) {
             Button("OK") { correctionNote = nil }
         } message: {
             Text(correctionNote?.message ?? "")
@@ -3394,6 +3421,13 @@ struct LightTableInspectEditor: View {
             return
         }
         let id = frame.id
+        // AN4 A19 — read the revision BEFORE the decrypt (see `LightTableView.syncStripEmbeddedVideo` for why),
+        // and early-return only when the surface already holds THIS render of THIS frame. The guard is new: this
+        // used to be called once per `seed()`, which had already torn the surface down, but it is now also driven
+        // by the render-revision `.onChange` below — without the guard a bump would tear down and re-decrypt a
+        // player that was already correct, under a user who may be mid-playback.
+        let revision = session.renderRevision(of: id)
+        if videoSurface.isCurrent(frameID: id, revision: revision) { return }
         // X38 — decrypt off MainActor (same hang class as strip open / Live pairing).
         Task { @MainActor in
             do {
@@ -3402,7 +3436,7 @@ struct LightTableInspectEditor: View {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
-                videoSurface.load(url: url, frameID: id)
+                videoSurface.load(url: url, frameID: id, revision: revision)
                 // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load` tears
                 // the previous one down (dropping its audio-session demand and returning to the muted default),
                 // so without this the remembered unmute would lapse on every loupe open and every page.
@@ -3423,7 +3457,8 @@ struct LightTableInspectEditor: View {
         }
         liveAperture.prepare(frameID: frame.id, session: session,
                              placeholderImage: displayedImage,
-                             keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
+                             keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds,
+                             renderRevision: session.renderRevision(of: frame.id))
     }
 
     /// X34 — back the loupe Live key-photo SCRUBBER with a real player over the obscured render movie, decrypted
@@ -3438,6 +3473,12 @@ struct LightTableInspectEditor: View {
         }
         let id = frame.id
         let restore = frame.keyPhotoTimeSeconds ?? 0
+        // AN4 A19 — same pre-decrypt read + already-current guard as `loadEmbeddedVideoSurface`. A Live's paired
+        // clip is the same obscured render movie and is replaced by the same re-render paths, so the key-photo
+        // scrubber was pinned to a superseded asset in exactly the same way. The guard also protects a scrub in
+        // progress: an unrelated frame's render landing must not yank this player back to `restore`.
+        let revision = session.renderRevision(of: id)
+        if liveScrubSurface.isCurrent(frameID: id, revision: revision) { return }
         // X38 — decrypt off MainActor (same hang class as the loupe video surface / Live pairing).
         Task { @MainActor in
             do {
@@ -3446,7 +3487,7 @@ struct LightTableInspectEditor: View {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
-                liveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
+                liveScrubSurface.load(url: url, frameID: id, revision: revision, restoringAt: restore)
                 // AN4 Part 2 — same re-apply as the video surface above: a Live's paired clip carries sound
                 // through the identical path, and its player is torn down and rebuilt on every page.
                 liveScrubSurface.setSoundOn(session.playbackSoundOn)

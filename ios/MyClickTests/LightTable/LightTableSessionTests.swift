@@ -94,6 +94,61 @@ final class LightTableSessionTests: XCTestCase {
         XCTAssertNil(session.currentNegativeFrame)                              // not a reviewable negative yet
     }
 
+    /// AN4 A19 — every landed render bumps that frame's RENDER REVISION, and nothing else does.
+    ///
+    /// The revision is what tells a mounted playback surface that the movie it is holding has been superseded
+    /// (a Retry, or a Show-anyway re-render). Before it existed, the surfaces guarded on the frame id alone and
+    /// kept the OLD asset forever: a mic-on clip played silently on the film strip, its sound control showing
+    /// "no audio in this clip", while the same clip developed to Photos played with sound.
+    func test_applyVideoRender_bumpsRenderRevision_perFrame() throws {
+        let s = try store()
+        let session = LightTableSession(store: s)
+        try session.load()
+        let a = UUID()
+        let b = UUID()
+        session.appendRenderingVideo(id: a, placeholder: img())
+        session.appendRenderingVideo(id: b, placeholder: img())
+
+        // Nothing rendered yet — a frame is at revision 0, and so is an id the session has never seen.
+        XCTAssertEqual(session.renderRevision(of: a), 0)
+        XCTAssertEqual(session.renderRevision(of: UUID()), 0)
+
+        session.applyVideoRender(id: a, poster: img(), faces: [])
+        XCTAssertEqual(session.renderRevision(of: a), 1, "the first render landing is a new asset")
+        XCTAssertEqual(session.renderRevision(of: b), 0, "another frame's render must not move this one")
+
+        // A re-render of the SAME frame (Retry / Show-anyway) — the id is unchanged, so the revision is the
+        // only thing that can tell a loaded surface its movie is stale.
+        session.applyVideoRender(id: a, poster: img(), faces: [])
+        XCTAssertEqual(session.renderRevision(of: a), 2)
+        XCTAssertEqual(session.renderRevision(of: b), 0)
+
+        session.applyVideoRender(id: b, poster: img(), faces: [])
+        XCTAssertEqual(session.renderRevision(of: b), 1)
+    }
+
+    /// The revision must move ONLY on real content change. Progress ticks, a failure, and a retry request all
+    /// leave the sealed render movie exactly as it was — a bump on any of them would tear a player down and
+    /// re-decrypt under the user for nothing.
+    func test_renderRevision_unmovedByProgressFailureAndRetry() throws {
+        let s = try store()
+        let session = LightTableSession(store: s)
+        try session.load()
+        let id = UUID()
+        session.appendRenderingVideo(id: id, placeholder: img())
+
+        session.updateRenderProgress(id: id, fraction: 0.4, currentFrame: 40, totalFrames: 100)
+        XCTAssertEqual(session.renderRevision(of: id), 0)
+        session.markRenderFailed(id: id, reason: "writer failed")
+        XCTAssertEqual(session.renderRevision(of: id), 0)
+        session.retryRender(id: id)
+        XCTAssertEqual(session.renderRevision(of: id), 0, "asking for a re-render is not a new render")
+
+        // Only the render actually LANDING moves it.
+        session.applyVideoRender(id: id, poster: img(), faces: [])
+        XCTAssertEqual(session.renderRevision(of: id), 1)
+    }
+
     /// X51 — an empty strip clamps harmlessly to 0 (no out-of-range index).
     func test_focusNewestNegative_onEmptyStrip_clampsToZero() throws {
         let s = try store()

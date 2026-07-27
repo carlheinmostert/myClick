@@ -103,6 +103,75 @@ final class EmbeddedRenderMovieSurfaceTests: XCTestCase {
         XCTAssertEqual(controller.loadedRevision, 2)
     }
 
+    /// AN4 A19 — the reload gate every host now asks. A matching frame id is NOT enough: a bumped revision (a
+    /// Retry or a Show-anyway re-render landed) must read as not-current so the host reloads instead of
+    /// early-returning on the superseded movie. That early return is why a mic-on clip played silently on the
+    /// film strip under a "no audio in this clip" glyph while Photos played the same clip with sound.
+    @MainActor
+    func test_isCurrent_requiresMatchingRevision_notJustFrameID() {
+        let controller = EmbeddedRenderMovieController()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+        defer {
+            controller.tearDown()
+            try? FileManager.default.removeItem(at: url)
+        }
+
+        let id = UUID()
+        controller.load(url: url, frameID: id, revision: 3)
+        XCTAssertTrue(controller.isCurrent(frameID: id, revision: 3),
+                      "same frame, same render — the host must early-return and leave the player alone")
+        XCTAssertFalse(controller.isCurrent(frameID: id, revision: 4),
+                       "same frame, NEWER render — the host must reload, not keep the stale asset")
+        XCTAssertFalse(controller.isCurrent(frameID: UUID(), revision: 3),
+                       "another frame entirely")
+    }
+
+    /// A torn-down surface is never current, whatever revision is asked about — otherwise a host would skip the
+    /// load that mounts the player at all.
+    @MainActor
+    func test_isCurrent_isFalseAfterTearDown() {
+        let controller = EmbeddedRenderMovieController()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let id = UUID()
+        controller.load(url: url, frameID: id, revision: 0)
+        XCTAssertTrue(controller.isCurrent(frameID: id, revision: 0))
+        controller.tearDown()
+        XCTAssertFalse(controller.isCurrent(frameID: id, revision: 0))
+        XCTAssertEqual(controller.loadedRevision, 0)
+    }
+
+    /// The reload a bumped revision forces must actually REPLACE the asset — same frame id, new movie, new
+    /// revision — and must not shred the incoming file on the way (the OCD3 guard in `load`).
+    @MainActor
+    func test_reloadAtNewRevision_replacesAssetForSameFrame() {
+        let controller = EmbeddedRenderMovieController()
+        let older = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        let newer = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        FileManager.default.createFile(atPath: older.path, contents: Data(), attributes: nil)
+        FileManager.default.createFile(atPath: newer.path, contents: Data(), attributes: nil)
+        defer {
+            controller.tearDown()
+            try? FileManager.default.removeItem(at: older)
+            try? FileManager.default.removeItem(at: newer)
+        }
+
+        let id = UUID()
+        controller.load(url: older, frameID: id, revision: 0)
+        let staleIdentity = controller.loadedAssetIdentity
+        controller.load(url: newer, frameID: id, revision: 1)
+        XCTAssertEqual(controller.loadedRevision, 1)
+        XCTAssertEqual(controller.loadedFrameID, id)
+        XCTAssertNotEqual(controller.loadedAssetIdentity, staleIdentity,
+                          "the player must be pointing at the NEW render, not the one it already had")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newer.path),
+                      "the incoming render movie must survive the teardown of the one it replaces")
+        XCTAssertTrue(controller.isCurrent(frameID: id, revision: 1))
+    }
+
     // MARK: - Play/pause chrome (X8 device Fail build 1593)
 
     func test_playPause_accessibilityIDs_matchHistoricalSeams() {

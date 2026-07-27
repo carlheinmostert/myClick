@@ -51,7 +51,15 @@ final class EmbeddedRenderMovieController: ObservableObject {
     @Published private(set) var soundOn = false
     /// Frame id whose render movie is currently loaded (nil when torn down).
     @Published private(set) var loadedFrameID: UUID?
-    /// Session render revision the current player asset represents.
+    /// WHICH render of that frame this player's asset is — `LightTableSession.renderRevision(of:)` as it stood
+    /// when the decrypt that produced this asset started (AN4 A19).
+    ///
+    /// A frame id alone does not identify a render movie. `applyVideoRender` lands again on a Retry and on a
+    /// loupe Show-anyway re-render, replacing the movie bytes under the same id, and until A19 every host
+    /// guarded on the id alone — so a surface that had already loaded a frame kept playing the SUPERSEDED asset
+    /// forever. On a mic-on clip that meant silent playback and a "no audio in this clip" glyph over an asset
+    /// that genuinely had no audio track, while Photos played the same clip with sound (device, build 2232).
+    /// `isCurrent(frameID:revision:)` below is what the hosts ask; nothing should compare `loadedFrameID` alone.
     @Published private(set) var loadedRevision: Int = 0
     /// Stable, development-diagnostic identity for the decrypted asset currently assigned to the player.
     @Published private(set) var loadedAssetIdentity: String?
@@ -85,6 +93,20 @@ final class EmbeddedRenderMovieController: ObservableObject {
     /// path at all. Comparing URLs would silently regress both.
     private var loadGeneration: UInt64 = 0
 
+    /// Whether this surface is live AND holding the CURRENT render of `frameID` (AN4 A19).
+    ///
+    /// THE ONLY QUESTION A HOST SHOULD ASK. Every host used to compare `loadedFrameID == frame.id` and treat a
+    /// match as "nothing to do", which is what pinned a superseded render movie in place after a Retry or a
+    /// Show-anyway re-render. Pass `LightTableSession.renderRevision(of:)` and a newer render reads as
+    /// not-current — the reload guard reloads, and the "is the surface showing this frame" checks fall back to
+    /// the poster for the beat it takes rather than showing (or playing) the stale clip.
+    func isCurrent(frameID: UUID, revision: Int) -> Bool {
+        isReady && loadedFrameID == frameID && loadedRevision == revision
+    }
+
+    /// Point the player at a decrypted render-movie temp. `revision` is the frame's render revision at the time
+    /// the decrypt that produced `url` STARTED (`LightTableSession.renderRevision(of:)`) — every app call site
+    /// passes it; the 0 default serves the revision-agnostic lifecycle tests only.
     func load(url: URL, frameID: UUID? = nil, revision: Int = 0, restoringAt seconds: Double = 0) {
         // NEVER delete the file we are about to play. An unconditional delete here unlinks the incoming asset
         // before `AVPlayerItem` ever opens it; the item then fails validation, `markLoadFailed` tears the surface

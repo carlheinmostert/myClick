@@ -593,6 +593,30 @@ final class LightTableSession: ObservableObject {
     /// can say which failure they saw without the tile shouting AVFoundation at a parent.
     @Published private(set) var renderFailures: [UUID: String] = [:]
 
+    /// AN4 A19 — the RENDER REVISION per frame id: how many obscured render movies have landed for that frame
+    /// while this session has been alive. Absent means "the one it was loaded from the pocket with" (revision 0).
+    ///
+    /// WHY THIS EXISTS. A frame's obscured render movie is not written once. `applyVideoRender` also lands after
+    /// a Retry (A13) and after a loupe Show-anyway re-render (`showAnywayTrack` → `requestReRender` →
+    /// `VideoRenderWorker` → `setVideoRender`), and each of those replaces the movie bytes under the SAME frame
+    /// id. Every playback surface guarded purely on the frame id (`loadedFrameID == frame.id`), so once a movie
+    /// was loaded a NEWER render of that same frame could never replace it: the surface kept playing the
+    /// superseded asset. That was invisible while it only meant a marginally older obscure. It stopped being
+    /// invisible when clips gained SOUND — a mic-on clip played silently on the film strip and its sound control
+    /// showed the "no audio in this clip" glyph, because the asset the strip was holding genuinely had no audio
+    /// track, while the same clip developed to Photos played with sound (device, build 2232).
+    ///
+    /// WHAT BUMPS IT: `applyVideoRender`, and only `applyVideoRender` — the single point where a COMPLETED
+    /// render is applied to the session. Deliberately NOT the decrypted temp URL: every decrypt mints a unique
+    /// path (`LightTablePlaybackTemp`), so a URL-derived revision would force a reload on every decrypt and tear
+    /// the player down under the user mid-playback for no content change. The revision moves when the CONTENT
+    /// moved, and at no other time.
+    @Published private(set) var renderRevisions: [UUID: Int] = [:]
+
+    /// The current render revision for a frame id — 0 for a frame whose render has not been replaced during this
+    /// session (the overwhelmingly common case: everything loaded from the pocket at open).
+    func renderRevision(of id: UUID) -> Int { renderRevisions[id] ?? 0 }
+
     /// A13 — late-bound re-render request, wired by `ViewfinderModel` to `VideoRenderWorker.enqueue`. The session
     /// has no worker of its own (it is constructed before one exists and is used headless in tests), so Retry
     /// asks through this rather than reaching for a dependency it cannot have. Nil in tests: `retryRender` then
@@ -674,6 +698,10 @@ final class LightTableSession: ObservableObject {
         renderProgress[id] = nil   // X46 — the in-place render bar is done; drop its progress entry
         renderFrameCounts[id] = nil   // X46 — and its frame-count caption
         renderFailures[id] = nil   // A13 — a retry that succeeded clears the error state with it
+        // AN4 A19 — a NEW render movie now exists for this frame id. Bump the revision so every playback surface
+        // holding the previous one reloads instead of early-returning on a matching frame id (see
+        // `renderRevisions`). This is the ONLY bump: it is the one place a completed render reaches the session.
+        renderRevisions[id] = renderRevision(of: id) + 1
         clampIndex()
     }
 

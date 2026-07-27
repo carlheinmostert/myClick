@@ -1593,7 +1593,7 @@ var body: some View {
                 syncStripEmbeddedVideo()
                 syncStripLiveAperture()
             }
-            .onChange(of: session.negativeFrames.map(\.id)) { _, _ in
+            .onChange(of: stripPlaybackSyncKey) { (_: Int, _: Int) in
                 syncStripEmbeddedVideo()
                 syncStripLiveAperture()
             }
@@ -2225,7 +2225,11 @@ var body: some View {
                 // gates above). Live stays long-press play-once; Blur mode still places a mask below.
                 let focusedPlainVideo = frame.isVideo && !frame.isLivePhoto && !frame.isRendering
                     && localMotionPlaybackAllowed
-                let surfaceReady = stripVideoSurface.loadedFrameID == frame.id && stripVideoSurface.isReady
+                // AN4 A19 — "ready" means ready WITH THE CURRENT RENDER. A surface still holding a superseded
+                // movie must not accept a play tap: the reload is already in flight, and playing the stale asset
+                // is exactly the silent, sound-control-lying playback this revision exists to stop.
+                let surfaceReady = stripVideoSurface.isCurrent(frameID: frame.id,
+                                                               revision: session.renderRevision(of: frame.id))
                 if StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: focusedPlainVideo,
                                                                   surfaceReadyForFocusedFrame: surfaceReady,
                                                                   manualObscureMode: session.manualObscureMode) {
@@ -2576,6 +2580,20 @@ var body: some View {
         }
     }
 
+    /// The ONE key the strip's playback surfaces re-sync on, folding the two things that can invalidate what
+    /// they hold: the set of frames on the table, and each frame's RENDER REVISION (AN4 A19 — a Retry or a
+    /// Show-anyway re-render replaces a frame's obscured movie under an unchanged id, and nothing else here
+    /// fires for that, so without the revision the strip sat on the superseded asset until the user paged away
+    /// and back). Folded into a single hashed key, and hoisted out of `body`, because this body is at the
+    /// type-checker's ceiling: adding a second `.onChange` for the revision failed the build outright. The
+    /// syncs' own guards make a bump for an off-centre frame a cheap no-op.
+    private var stripPlaybackSyncKey: Int {
+        var h = Hasher()
+        h.combine(session.negativeFrames.map(\.id))
+        h.combine(session.renderRevisions)
+        return h.finalize()
+    }
+
     /// Load the centred plain video's obscured render into the film-strip aperture.
     /// AN35 / AN-T9 — autoplay when the focused plate's surface is ready; pause (via tearDown) when
     /// scrolled past / loupe / non-video. Live long-press play-once is unchanged (separate surface).
@@ -2589,7 +2607,10 @@ var body: some View {
             stripVideoSurface.tearDown()
             return
         }
-        if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady {
+        // AN4 A19 — THE RELOAD GUARD, and it must ask about the RENDER, not just the frame. A matching frame id
+        // with a bumped revision (a Retry or a Show-anyway re-render landed) means the asset in the player has
+        // been superseded, so this must fall through and reload rather than early-return on the stale one.
+        if stripVideoSurface.isCurrent(frameID: frame.id, revision: session.renderRevision(of: frame.id)) {
             applyStripVideoFocusAction(
                 StripVideoFocusPlayback.focusAction(focusedIsPlayablePlainVideo: true,
                                                     surfaceReadyForFocusedFrame: true,
@@ -2597,6 +2618,11 @@ var body: some View {
             return
         }
         let id = frame.id
+        // Read the revision BEFORE the decrypt, never after: `writeRenderMovieTemp` copies whatever bytes are
+        // sealed at that moment, so stamping the post-decrypt revision onto them could mark superseded bytes as
+        // current. Reading it first is conservative in the safe direction — a render landing mid-decrypt costs
+        // one extra reload, and can never leave a stale asset believing it is the newest.
+        let revision = session.renderRevision(of: id)
         // X38 — decrypt the render movie OFF the main actor (same class of hang as pocket loadAll).
         Task { @MainActor in
             do {
@@ -2605,7 +2631,7 @@ var body: some View {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
-                stripVideoSurface.load(url: url, frameID: id)
+                stripVideoSurface.load(url: url, frameID: id, revision: revision)
                 // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load`
                 // tears the old one down (dropping its audio demand and returning to the muted default), so
                 // without this a remembered unmute would silently lapse on every page change.
@@ -2683,7 +2709,8 @@ var body: some View {
         }
         stripLiveAperture.prepare(frameID: frame.id, session: session,
                                   placeholderImage: frame.displayRender,
-                                  keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
+                                  keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds,
+                                  renderRevision: session.renderRevision(of: frame.id))
     }
 
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
@@ -2801,8 +2828,11 @@ var body: some View {
             && frame.isVideo
             && !frame.isLivePhoto
             && !frame.isRendering
-            && stripVideoSurface.loadedFrameID == frame.id
-            && stripVideoSurface.isReady
+            // AN4 A19 — draw the movie layer only while it IS this frame's current render. A superseded asset
+            // falls back to the (already refreshed) obscured poster for the beat the reload takes, instead of
+            // painting pixels from a render the table has moved past.
+            && stripVideoSurface.isCurrent(frameID: frame.id,
+                                           revision: session.renderRevision(of: frame.id))
         // X65 — the on-photo media+counter chip is SUPPRESSED on ALL plates whenever the control band is visible,
         // not just the centred one. The count lives ONLY in the band's merged Status chip for the centred photo;
         // off-centre neighbours are hidden-until-focused (Carl approved: no counter on neighbours). "" draws no
