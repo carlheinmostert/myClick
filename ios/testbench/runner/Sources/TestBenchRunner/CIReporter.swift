@@ -1,4 +1,5 @@
 import Foundation
+import RecognitionKit
 
 // MARK: - CI regression reporter
 
@@ -30,18 +31,16 @@ final class CIReporter {
             return true
         }
 
-        // Load dev embedding (fallback roster source when roster.json is absent).
-        let devEmbedding: DevEmbedding
+        // Prefer the real device roster (fixtures/roster.json); the legacy single-person dev
+        // embedding is only reached for if roster.json cannot serve. Same source as the batch
+        // runner, and it throws rather than recognising against nobody.
+        let roster: [EnrolledPerson]
         do {
-            devEmbedding = try DevEmbedding(testbenchRoot: testbenchRoot)
+            roster = try loadRoster(testbenchRoot: testbenchRoot)
         } catch {
-            fputs("[CI] ERROR: could not load fixtures/embedding.json: \(error)\n", stderr)
+            fputs("[CI] ERROR: \(error)\n", stderr)
             return false
         }
-
-        // Prefer the real device roster (fixtures/roster.json); fall back to the
-        // single-person dev roster. Same source as the batch runner.
-        let roster = loadRoster(testbenchRoot: testbenchRoot, devEmbedding: devEmbedding)
 
         var allPassed = true
 
@@ -99,8 +98,11 @@ final class CIReporter {
                 if actual.score < expected.expectedScoreMin {
                     return "score \(String(format: "%.2f", actual.score)) < \(String(format: "%.2f", expected.expectedScoreMin))"
                 }
+                // Case-insensitive: the recorded name is a snapshot of a display name the operator
+                // can re-type on the device at any time, so "lauren" vs "Lauren" is a rename, not a
+                // regression (see rosterNamesMatch).
                 if expected.expectedDecision == "recognised",
-                   let want = expected.expectedPerson, actual.name != want {
+                   let want = expected.expectedPerson, !rosterNamesMatch(actual.name, want) {
                     return "expected person=\(want) got=\(actual.name ?? "nil")"
                 }
                 return nil

@@ -76,6 +76,42 @@
 --   must not silently reset a deliberate choice. This is why receive_scope appears in the INSERT
 --   values and nowhere in the DO UPDATE.
 --
+-- STATE-ONLY IS THE WHOLE WRITE SET, AND THAT IS DELIBERATE FOR EVERY OTHER COLUMN TOO (0101).
+--   The audit behind 0099 and 0101 asked whether the conflict path should also scrub the columns a
+--   re-joiner might carry back in. It should not, and the reason is the same in every case: the
+--   idempotent no-op re-call by an ALREADY-PENDING or ALREADY-ACTIVE member goes through this exact
+--   DO UPDATE, so an unscoped write here fires on a live membership and destroys live state.
+--
+--     receive_scope          -- NOT written. 0088's decision above, unchanged: a re-joiner keeps
+--                               the scope they chose.
+--     capture_request_state  -- NOT written. 0099 closed both exit doors (leave_click and
+--                               remove_member reset it to 'none' alongside can_capture), so a
+--                               re-joiner already arrives clean. Writing it here would need a CASE
+--                               scoped to the 'left' branch, because an unscoped write on the
+--                               no-op re-call would wipe a LIVE outstanding 'requested' or a
+--                               legitimate 'approved'. Real complexity for a door already shut.
+--     is_admin               -- NOT written. Same argument: both exit RPCs already clear it, and
+--                               with 0101's `and state = 'active'` filter on set_admin no writer
+--                               can put it back on a dead row. A belt here would fire on the no-op
+--                               re-call and strip a live admin's rights.
+--     admitted_at            -- NOT written, and this is the load-bearing one. With 0101 removing
+--                               accept_capture's and set_admin's rogue activations, admit_member is
+--                               the ONLY writer of the pending -> active edge and it re-stamps
+--                               admitted_at on that edge. _stream_blob_deliverable_to is the only
+--                               READER and it reads state = 'active' rows only, so a value carried
+--                               through 'left' -> 'pending' is dead data that is always overwritten
+--                               before it can be read. An unscoped write here would move an
+--                               already-ACTIVE re-caller's window FORWARD and amputate history they
+--                               legitimately hold -- exactly the harm admit_member's
+--                               `and state = 'pending'` guard exists to prevent (0086's own
+--                               comment) -- and it would make admitted_at a two-writer column,
+--                               breaking the single-writer invariant with the very belt meant to
+--                               protect it.
+--
+--   THIS IS ONLY SAFE BECAUSE 0101 REMOVED THE TWO ROGUE ACTIVATION PATHS. If a new pending ->
+--   active writer is ever added, it MUST stamp admitted_at on the edge, or this decision has to be
+--   revisited here.
+--
 -- THE BACKFILL, AND WHY IT IS SAFE. Every PEER, NON-ADMIN membership currently sitting at 'mine'
 --   is moved to 'all'. The founder has never deliberately set a peer Click to only-my-people, so
 --   every such row is a casualty of this bug rather than a preference being overwritten. The

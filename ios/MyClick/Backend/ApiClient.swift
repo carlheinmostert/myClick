@@ -305,6 +305,17 @@ final class ApiClient {
     /// ADR-0012) — left in place untouched. The way the photographer role is actually granted in the
     /// beta is the request-and-approve flow below (migration 0058 / ADR-0025), which is decoupled from
     /// billing and does not consult the licence gate.
+    ///
+    /// GRANTS THE ROLE ONLY, NEVER MEMBERSHIP (migration 0101). It **raises** unless the caller is
+    /// already an ACTIVE member: it used to accept a pending member and write `state = 'active'`
+    /// alongside the grant, which made it a second, ungated admission path — no `is_admin` check, no
+    /// group-key distribution (ADR-0011 / PROTOCOL.md §6.2, which the admin device performs *before*
+    /// admitting), no `member-request-approved` notification, and no `admitted_at` re-stamp, so a
+    /// re-joining member came back active, keyless, and holding the Stream join window of their
+    /// original admission. It also now stamps `capture_request_state = .selfGranted` in the same
+    /// statement as the grant, so the grant and its provenance can never come apart, and it is a no-op
+    /// for a member who already holds the role (so an existing `.approved` provenance is never
+    /// rewritten).
     func acceptCapture(clickID: UUID) async throws {
         try await callVoid("accept_capture", params: AcceptCaptureParams(clickID: clickID))
     }

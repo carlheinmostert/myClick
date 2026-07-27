@@ -60,6 +60,9 @@ These resolve the consistency critic's 12 findings. Where a task below contradic
 ---
 
 ### Task A1: Migration 0095 — `account.is_test_rig` column + flag the two rig accounts by email
+
+> RENAMED 2026-07-27: `supabase/migrations/0095_test_rig_account_flag.sql` was authored at ordinal `0095`, which `0095_correct_admitted_at_join_window_self_references.sql` had already claimed; `scripts/check-migration-ordinals.py` failed the duplicate. The file (and its paired test, which moves with its migration by house rule) now sits at **`0100`**. Every `0095` below — file paths, `\i` includes, `'0095 FAILED:'` assertion strings — is quoted verbatim as authored and refers to the file now at `0100`. This is a historical plan artifact; it is not being retro-fitted.
+
 **Home:** staging (applied via the migration flow, ADR-0043)
 **Files:**
 - Create: `supabase/migrations/0095_test_rig_account_flag.sql`

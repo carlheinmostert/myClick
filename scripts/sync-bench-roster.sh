@@ -13,4 +13,7 @@ xcrun devicectl device copy from \
   --source "Library/Application Support/roster.json" \
   --destination "$DEST"
 echo "Synced roster -> $DEST"
-python3 -c "import json;d=json.load(open('$DEST'));print('people:',len(d));[print('  -',p['name'],f\"({len(p['templates'])} poses)\") for p in d]"
+# `captures`, not `templates` — the exported shape is [EnrolledPerson] with id / name / captures
+# (verified against a live export). The old key raised KeyError here, AFTER the copy had already
+# landed, so a SUCCESSFUL sync exited non-zero under `set -euo pipefail`.
+python3 -c "import json;d=json.load(open('$DEST'));print('people:',len(d));[print('  -',p['name'],f\"({len(p['captures'])} poses)\") for p in d]"
