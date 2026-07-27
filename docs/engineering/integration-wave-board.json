@@ -2883,7 +2883,8 @@
             {
               "id": "A-T20",
               "text": "If ANY render fails, the tile must say 'Couldnt finish this video / Nothing was saved to Photos. Your clip is still here.' with a Retry button. PASS: a failure is visible and retryable. FAIL: a frozen bar with no message. [A13]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2229. Failed tile shows the message + Retry exactly as designed - the observability fix took."
             }
           ],
           "stack": {
@@ -3046,7 +3047,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "22cc77c1",
+      "tip": "77155ac8",
       "deviceBuild": null
     }
   ],
