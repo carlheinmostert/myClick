@@ -2802,6 +2802,11 @@
               "id": "AU-T10",
               "text": "On the Members screen, drag the list down and let go. It refreshes and the spinner is clearly visible against the dark card — not a dark smudge. [AU3]",
               "status": "Pending"
+            },
+            {
+              "id": "AU-T11",
+              "text": "As an admin on the Members screen, background the app; while it is away have the other account ask to join. Bring myClick back — the request is there immediately, no waiting. [AU3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3128,7 +3133,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f4477d20",
+      "tip": "b27f59f9",
       "deviceBuild": null
     }
   ],
