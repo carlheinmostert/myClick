@@ -2951,7 +2951,8 @@
             {
               "id": "C-T12",
               "text": "Turn the phone to LANDSCAPE in the full-screen view on a photo that does not fill the width. There must be no black bar running down either side of the photo. [C3]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2227"
             }
           ],
           "stack": {
@@ -2978,7 +2979,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1290d570",
+      "tip": "37be807c",
       "deviceBuild": null
     }
   ],
