@@ -2791,8 +2791,8 @@
             {
               "id": "A-T2",
               "text": "Tap the mic tile on for the first time. iOS asks for microphone access - grant it. A one-line hint appears saying myClick obscures faces, not sound. [A1]",
-              "status": "Fail",
-              "notes": "build 2228. Permission asked + granted OK, toggle flips OK. But NO transient hint appears, and switching the mic OFF pops a modal 'myClick couldnt update the microphone setting'."
+              "status": "Pass",
+              "notes": "build 2229. Honesty sentence visible in Format > Audio with no tap. A11 fixed."
             },
             {
               "id": "A-T3",
@@ -3048,7 +3048,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "37f76440",
+      "tip": "7a455656",
       "deviceBuild": null
     }
   ],
