@@ -547,6 +547,90 @@ final class VideoRenderWorkerTests: XCTestCase {
             stillWidth: 0, stillHeight: 3024, movieExtent: CGSize(width: 1440, height: 1080)))
     }
 
+    // MARK: - A12: the audio pump's decision, and the CMTime trap that wedged it
+
+    /// THE REGRESSION TEST FOR THE BUILD-2230 WEDGE, stated as the property that failed rather than as a story.
+    ///
+    /// On device, `copyNextSampleBuffer()` made its FIRST read past the end of a fully-drained audio track, came
+    /// back NON-nil, and carried a NON-NUMERIC presentation timestamp. The pump's ceiling guard rejected it, the
+    /// one-sample lookahead PARKED it, and every later iteration skipped the read, re-failed the same compare and
+    /// returned — about five thousand times. The audio input was never finished, the video input was never
+    /// released, and the ten-second stall guard threw away the whole clip. Every mic-on capture did this.
+    ///
+    /// The property: a sample the pump cannot reason about must never be HELD. `.unplaceable` is what releases it.
+    func test_audioPumpDecision_neverHoldsASampleItCannotReasonAbout() {
+        // Every flavour of non-numeric CMTime, against every kind of ceiling. None may hold.
+        let unplaceable: [(String, CMTime)] = [
+            ("invalid", .invalid),
+            ("indefinite", .indefinite),
+            ("+infinity", .positiveInfinity),
+            ("-infinity", .negativeInfinity),
+            // The shape the device actually produced: a zeroed CMTime, whose flags carry no `valid` bit.
+            ("zero flags", CMTime(value: 0, timescale: 0, flags: CMTimeFlags(rawValue: 0), epoch: 0))
+        ]
+        let ceilings: [(String, CMTime?)] = [
+            ("no ceiling", nil),
+            ("a video PTS", CMTime(seconds: 3.670, preferredTimescale: 600)),
+            ("zero", .zero)
+        ]
+        for (timeLabel, time) in unplaceable {
+            XCTAssertFalse(time.isNumeric, "test premise: \(timeLabel) must be non-numeric")
+            for (ceilingLabel, ceiling) in ceilings {
+                XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: time, limit: ceiling), .unplaceable,
+                               "a \(timeLabel) PTS against \(ceilingLabel) must be released, never parked in the lookahead")
+            }
+        }
+    }
+
+    /// `nil` IS NOT `.positiveInfinity`, and this is the measurement that proves why the ceiling had to stop being
+    /// a `CMTime`. `.positiveInfinity` is a no-op ceiling for every NUMERIC time and a HARD BLOCKING ceiling for
+    /// exactly one class: non-numeric. That one asymmetry is the entire defect.
+    ///
+    /// The first two assertions are on CoreMedia itself, deliberately: the fix rests on this behaviour, so if a
+    /// future OS changes it this test says so rather than the next device build saying so.
+    func test_positiveInfinityCeiling_blocksExactlyTheNonNumericSample_whichIsWhyTheCeilingIsOptional() {
+        let real = CMTime(seconds: 4.011, preferredTimescale: 44_100)
+        // CoreMedia, measured: a normal time compares LESS than positive infinity (the sentinel looks harmless)...
+        XCTAssertEqual(CMTimeCompare(real, .positiveInfinity), -1)
+        // ...and an INVALID time compares GREATER than positive infinity. This is the trap.
+        XCTAssertEqual(CMTimeCompare(.invalid, .positiveInfinity), 1)
+
+        // So the OLD ceiling expression would have rejected — and therefore parked — the invalid sample.
+        XCTAssertFalse(CMTimeCompare(CMTime.invalid, .positiveInfinity) <= 0,
+                       "premise: the old `<= 0` ceiling guard rejects an invalid PTS even at an infinite ceiling")
+
+        // The NEW expression cannot: `nil` skips the compare instead of making it vacuous.
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: real, limit: nil), .place)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: .invalid, limit: nil), .unplaceable)
+    }
+
+    /// The ordinary ceiling behaviour the interleave still depends on — a numeric sample past the current video
+    /// PTS is HELD for a later pump, and one at or before it is placed. Fixing the wedge must not have turned the
+    /// top-of-frame ceiling into a no-op, which would let audio run arbitrarily ahead of video.
+    func test_audioPumpDecision_holdsNumericSamplesPastTheCeiling_placesTheRest() {
+        let videoPTS = CMTime(seconds: 3.670, preferredTimescale: 600)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(
+            samplePTS: CMTime(seconds: 4.011, preferredTimescale: 44_100), limit: videoPTS), .holdForCeiling)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(
+            samplePTS: CMTime(seconds: 3.500, preferredTimescale: 44_100), limit: videoPTS), .place)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: videoPTS, limit: videoPTS), .place,
+                       "at the ceiling is inside it — the pump drains up to AND INCLUDING the current video PTS")
+    }
+
+    /// THE DIAGNOSTIC THAT HID THE BUG. `pendingPTS=none` read as "the lookahead was empty" while the lookahead was
+    /// in fact holding one unplaceable sample and re-failing on it thousands of times, because `diagSeconds`
+    /// collapsed nil and non-numeric into the same word. A field that reports "nothing is wrong" and "the exact
+    /// thing that is wrong" identically is worse than no field.
+    func test_diagSeconds_saysInvalid_forANonNumericTime_andNone_onlyForNil() {
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(nil), "none")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.invalid), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.indefinite), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.positiveInfinity), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.negativeInfinity), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(CMTime(seconds: 4.011, preferredTimescale: 44_100)), "4.011")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.zero), "0.000")
+    }
+
     // MARK: - Pixel fixtures + comparison (EllipseObscurerTests / ImageCodecTests idiom)
 
     /// A flat `width`x`height` grey image. Non-square on purpose where the callers use it.

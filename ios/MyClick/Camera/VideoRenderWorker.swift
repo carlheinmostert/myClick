@@ -75,16 +75,19 @@ final class VideoRenderWorker: @unchecked Sendable {
         // --- A12 audio-interleave forensics (instrumentation only; no behaviour hangs off any of these) ---
         //
         // WHY THESE EXIST. Build 2229 stalled a mic-on render with Pass 2 having placed 109 of 131 video frames
-        // but only NINE audio samples into a ~4.4 s clip that should carry on the order of 200 AAC samples. The
-        // ready-wait pump is called with `.positiveInfinity`, so no PTS ceiling can be holding it back, which
-        // leaves exactly one shape: the AUDIO input was ALSO refusing (the `isReadyForMoreMediaData` guard in
-        // `pumpAudio` returning), so both inputs were non-ready at the same instant. One candidate explanation is
-        // a timestamp-origin mismatch — the writer session opens at `.zero` while samples carry their SOURCE
-        // presentation timestamps, so an audio track that does not share the video track's origin (an edit list,
-        // or a capture-side rebase that only reached video) would leave the writer holding audio it cannot place.
-        // Two earlier rounds of reasoning about this writer were confidently wrong, so these fields MEASURE it
-        // instead of arguing it. Each is written at most once per render, or bumped by an integer add — no string
-        // building and no logging on the per-frame or per-sample paths.
+        // but only NINE audio samples into a ~4.4 s clip. The reasoning at the time was: the ready-wait pump is
+        // called with `.positiveInfinity`, so no PTS ceiling can be holding it back, which leaves exactly one
+        // shape — the AUDIO input must ALSO have been refusing. THAT REASONING WAS WRONG, and these fields are
+        // what proved it wrong. `.positiveInfinity` IS a blocking ceiling, for exactly one class of value (see
+        // `audioPumpDecision`), and the failing sample was in exactly that class. The nine samples were not a
+        // starved pump at all: 4.011 + 0.357 = 4.368 is the audio track's duration to the millisecond, so the
+        // audio was COMPLETE and the tenth read was one past the end.
+        //
+        // The fields stay, and one was added (`ceilingReturns`) for the reason the mistake was possible: the
+        // ceiling arm of that branch had no counter, so the one path that was actually failing was the one path
+        // no number could describe. Three rounds of reasoning about this writer were confidently wrong, which is
+        // why it is measured rather than argued. Each field is written at most once per render, or bumped by an
+        // integer add — no string building and no logging on the per-frame or per-sample paths.
 
         /// Source VIDEO track time range + timescale, read once at load. Half of the origin test.
         var videoTimeRange: CMTimeRange?
@@ -107,11 +110,31 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// failure it names the sample that never landed, and reads `none` when nothing was held.
         var pendingAudioPTS: CMTime?
         /// How many times `pumpAudio` returned EARLY specifically because `audioWriterIn.isReadyForMoreMediaData`
-        /// was false. THIS IS THE CRUX NUMBER. Large ⇒ the audio input is genuinely refusing while the video
-        /// input waits on it, and both inputs really are non-ready together. Zero ⇒ the pump is leaving for some
-        /// other reason entirely and the timestamp-origin hypothesis is dead — look at the PTS ceiling and the
-        /// reader instead.
+        /// was false. Large ⇒ the audio input is genuinely refusing while the video input waits on it, and both
+        /// inputs really are non-ready together. Zero against a stall ⇒ the pump left for some OTHER reason and
+        /// never reached this guard at all — which is what build 2230 read, because the ceiling guard sat before
+        /// the readiness guard and this counter could not fire on the real failure path. Read it against
+        /// `ceilingReturns`; neither number means anything alone.
         var audioNotReadyReturns = 0
+        /// The TWIN of `audioNotReadyReturns`, and the number whose absence cost three device builds. Counts every
+        /// early return from the pump caused by the PTS CEILING rather than by the input refusing. In build 2230 this
+        /// would have read ~5000 against `notReady=0` and named the culprit in a single run; with only one of the two
+        /// counters instrumented, the real failure path was the one path neither number could describe. Never
+        /// instrument one arm of a two-arm branch.
+        var ceilingReturns = 0
+        /// How many samples the pump refused to reason about because their PTS was NON-NUMERIC (invalid, indefinite,
+        /// or either infinity). Non-zero means the audio track handed us something unplaceable and the pump ended the
+        /// audio leg on it rather than parking it forever — the build-2230 wedge, now loud instead of silent.
+        var audioUnplaceable = 0
+        /// How many times the Pass-2 ready-wait force-finished the audio input after its grace period because the
+        /// pump had placed nothing. Non-zero means a render's sound was cut short to save the render — a real
+        /// degradation, which is exactly why it is counted and logged rather than absorbed.
+        var audioForcedFinishes = 0
+        /// The audio READER's terminal status + error, captured on every exit path (including a throw) before the
+        /// reader is cancelled. End-of-audio is a reader fact; a line that cannot state the reader's status cannot
+        /// tell "the track ended" apart from "the reader died and we never asked".
+        var audioReaderStatus: Int?
+        var audioReaderError: String?
         /// The state of the world at the instant the Pass-2 video ready-wait gave up. All captured at the throw,
         /// which is why a composite here costs nothing per frame. Nil ⇒ no stall (the render ended some other way).
         var stallFrameIndex: Int?
@@ -120,6 +143,14 @@ final class VideoRenderWorker: @unchecked Sendable {
         var stallAudioFinished: Bool?
         var stallWriterStatus: Int?
         var stallAudioSamples: Int?
+        /// THE PROBE (A12, the remaining unknown). At the stall — and only at the stall — the audio input is
+        /// finished and the video input is polled for up to `stallFinishProbeWindow`. True ⇒ finishing the sibling
+        /// released the video input, so "an unfinished second input holds the writer" is PROVEN. False ⇒ that theory
+        /// is dead and the wedge is somewhere else entirely. Nil ⇒ the probe did not run (no audio input, or it was
+        /// already finished, so there was nothing to prove). It is still NOT established why the video input goes
+        /// permanently non-ready: the obvious model does not fit, because at the stall video sat at 3.670 BEHIND
+        /// audio at 4.011, and "the writer holds whichever input is ahead" predicts video should have been free.
+        var stallReleasedByFinish: Bool?
     }
 
     private let store: EncryptedPocketStore
@@ -181,6 +212,73 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// (fail-closed): err toward waiting a little so a genuinely slow-but-healthy encode is never
     /// killed mid-render — the win is bounded-vs-infinite, not a tight bound.
     static let writerReadyStallTimeout: TimeInterval = 10
+
+    /// How long a Pass-2 video ready-wait tolerates having placed NO audio before it finishes the audio input
+    /// outright (the belt-and-braces half of the A12 fix).
+    ///
+    /// THE INVARIANT THIS DEFENDS: a sibling input with nothing more to say always gets finished. Build 2230 proved
+    /// that invariant was resting on one narrow path — the pump's nil-return — and that a single unplaceable sample
+    /// upstream of that path leaves the audio input open forever and the video input waiting on it until the 10 s
+    /// guard kills the whole render. The `isNumeric` guard closes the one hole we found; this closes the SHAPE of
+    /// the hole, whatever else turns out to sit in it.
+    ///
+    /// One second is far outside healthy behaviour: an `expectsMediaDataInRealTime = false` writer with a
+    /// placeable sample in hand takes it in milliseconds, and a whole second in which the video input is refusing
+    /// AND the pump placed nothing is already a wedge, not a slow encode.
+    ///
+    /// IT IS A REAL DEGRADATION AND IS TREATED AS ONE. Finishing audio early truncates the clip's sound. The trade
+    /// is deliberate and one-sided: truncated sound on a clip that develops beats a clip that never develops at
+    /// all, which is what every mic-on capture did for three builds. It is never silent — an error log names it and
+    /// `diag.audioForcedFinishes` counts it, so a render that took this escape says so.
+    static let audioSiblingFinishGrace: TimeInterval = 1
+
+    /// How long the stall probe polls the video input after finishing the audio input, before concluding that
+    /// finishing the sibling did not release it. Throw path only, so it costs nothing on a healthy render.
+    static let stallFinishProbeWindow: TimeInterval = 2
+
+    /// What the audio pump should do with the sample in its hand. ONE predicate, THREE callers (`VideoRenderWorker`,
+    /// `LivePhotoPairing`, `StreamVideoTrimmer`), because the interleave design is shared and so the trap must be
+    /// too — all three grew the identical defect from the identical line, and the only durable fix for that is to
+    /// stop having three copies of the line.
+    enum AudioPumpDecision: Equatable {
+        /// Placeable and inside the ceiling — hand it to the writer input.
+        case place
+        /// Past the ceiling. HOLD it in the lookahead; a later pump with a later ceiling will place it.
+        case holdForCeiling
+        /// Unplaceable: the PTS is non-numeric, so nothing can be reasoned about it — not its order against the
+        /// video, not whether the writer would take it. RELEASE it and end the audio leg.
+        case unplaceable
+    }
+
+    /// Decide what to do with an audio sample at `samplePTS` against an OPTIONAL ceiling.
+    ///
+    /// `limit == nil` MEANS "no ceiling" AND IS NOT SPELLABLE AS A `CMTime`. That is the whole scar. The ready-wait
+    /// used to express "no ceiling" as `.positiveInfinity` and compare through `CMTimeCompare`, on the reasonable-
+    /// sounding assumption that nothing compares greater than infinity. Measured, CoreMedia says otherwise:
+    ///
+    ///     CMTimeCompare(normal 4.011,      .positiveInfinity) = -1   passes
+    ///     CMTimeCompare(.indefinite,       .positiveInfinity) = -1   passes
+    ///     CMTimeCompare(.negativeInfinity, .positiveInfinity) = -1   passes
+    ///     CMTimeCompare(.invalid,          .positiveInfinity) =  1   FAILS
+    ///
+    /// `.positiveInfinity` is a no-op ceiling for every NUMERIC time and a HARD BLOCKING ceiling for exactly one
+    /// class of value: an invalid `CMTime` — which is precisely what `copyNextSampleBuffer()` returned on device
+    /// when it read one past the end of the audio track. The sample failed the ceiling, parked in the one-sample
+    /// lookahead, and every later iteration skipped the read, re-failed the same compare and returned — about five
+    /// thousand times — so the audio input was never finished and the video input was never released.
+    ///
+    /// THE NEXT PERSON WILL REACH FOR THE SENTINEL AGAIN. That is why the ceiling is `CMTime?` rather than a
+    /// documented convention: "no ceiling" now has no `CMTime` spelling to get wrong, and the compare is SKIPPED
+    /// rather than made vacuous.
+    ///
+    /// The `isNumeric` test comes FIRST and is not merely defensive. A non-numeric PTS cannot be ordered against
+    /// anything, so no ceiling — nil or otherwise — is a sound thing to judge it by, and a sample that cannot be
+    /// judged must never enter the lookahead.
+    static func audioPumpDecision(samplePTS: CMTime, limit: CMTime?) -> AudioPumpDecision {
+        guard samplePTS.isNumeric else { return .unplaceable }
+        if let limit, CMTimeCompare(samplePTS, limit) > 0 { return .holdForCeiling }
+        return .place
+    }
 
     /// The render worker's two owned temp-file namespaces in `temporaryDirectory`, written by `renderOne`:
     ///
@@ -550,9 +648,24 @@ final class VideoRenderWorker: @unchecked Sendable {
         var audioOut: AVAssetReaderTrackOutput?
         var audioReader: AVAssetReader?
         if let audioTrack, audioWriterIn != nil {
-            let reader = try AVAssetReader(asset: asset)
-            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)   // passthrough, no re-encode
-            out.alwaysCopiesSampleData = false
+            // ITS OWN `AVURLAsset`, not the one Pass 1 and Pass 2 stream video from. Two readers were chosen to make
+            // reader-side cross-starvation impossible; hanging both off ONE asset instance hands them back a shared
+            // object to contend on and undoes half of what the split was for. A second `AVURLAsset` over the same
+            // file costs one lazy header parse and buys the isolation the two-reader decision was actually asking
+            // for. Nothing else in this function may use it — `asset` stays the video lane's.
+            let audioAsset = AVURLAsset(url: inURL)
+            let reader = try AVAssetReader(asset: audioAsset)
+            // The audio track must be resolved against the SAME asset its reader is built on; a track object
+            // belongs to the asset that vended it.
+            guard let isolatedAudioTrack = try loadFirstAudioTrack(audioAsset) else {
+                throw VideoRenderError.readerFailed("audio track vanished from a second read of the same file")
+            }
+            let out = AVAssetReaderTrackOutput(track: isolatedAudioTrack, outputSettings: nil)   // passthrough, no re-encode
+            // COPIES, deliberately — this was `false` and that was a documented misuse of the flag given this
+            // design. `alwaysCopiesSampleData = false` hands back memory the reader may reclaim on the next read,
+            // and the one-sample LOOKAHEAD's entire purpose is to hold a buffer across arbitrary wall-clock time
+            // while the writer grinds through video frames. Audio buffers are tiny; correctness is not.
+            out.alwaysCopiesSampleData = true
             guard reader.canAdd(out) else { throw VideoRenderError.readerFailed("cannot add audio output") }
             reader.add(out)
             guard reader.startReading() else {
@@ -561,8 +674,14 @@ final class VideoRenderWorker: @unchecked Sendable {
             audioOut = out
             audioReader = reader
         }
-        // A mid-stream throw used to leave this reader alive and reading. Cancel it on EVERY exit.
-        defer { audioReader?.cancelReading() }
+        // A mid-stream throw used to leave this reader alive and reading. Cancel it on EVERY exit — but RECORD the
+        // reader's terminal state first, on every path including a throw, because the diag line's whole job is to
+        // explain the exits that failed and the reader's status is now load-bearing evidence rather than trivia.
+        defer {
+            diag.audioReaderStatus = audioReader?.status.rawValue
+            diag.audioReaderError = audioReader?.error.map { String(describing: $0) }
+            audioReader?.cancelReading()
+        }
 
         // ONE-SAMPLE LOOKAHEAD. `copyNextSampleBuffer()` cannot peek — reading a sample consumes it — and the
         // pump has to compare a sample's PTS against the video's before deciding to write it. So the sample the
@@ -582,24 +701,47 @@ final class VideoRenderWorker: @unchecked Sendable {
             audioFinished = true
         }
 
-        /// Drain audio up to `limit`, then return.
+        /// Drain audio up to `limit`, then return. `nil` means NO CEILING — see `audioPumpDecision`, which owns the
+        /// reason that is a `CMTime?` and not a `.positiveInfinity` sentinel.
         ///
         /// RETURNS RATHER THAN SPINS when the audio input is not ready — that is the load-bearing half. Video
         /// advances, and the next frame (or the next turn of the ready-wait) tries again. If this waited for
         /// audio while the video loop waits for video, the two waits would be the deadlock again wearing a
         /// different hat.
         ///
-        /// THE LIMIT IS `.positiveInfinity` FROM THE READY-WAIT, and that is deliberate rather than lazy. Feeding
-        /// audio only as far as the CURRENT video PTS is not enough to release a video input that has already gone
-        /// non-ready: the writer wants the lagging input to reach PAST the point video is stuck at, so a pump
-        /// ceilinged at that exact point appends nothing and both sides sit still — the original deadlock, one
-        /// frame narrower. Unlimited is safe because it is self-limiting: the audio input goes non-ready once it is
-        /// a window ahead of video, and the pump returns there. The invariant that matters is "always feed whichever
-        /// input will take data", and no PTS ceiling can be part of it.
-        func pumpAudio(upTo limit: CMTime) throws {
+        /// THE READY-WAIT PASSES `nil`, and that is deliberate rather than lazy. Feeding audio only as far as the
+        /// CURRENT video PTS is not enough to release a video input that has already gone non-ready: the writer
+        /// wants the lagging input to reach PAST the point video is stuck at, so a pump ceilinged at that exact
+        /// point appends nothing and both sides sit still — the original deadlock, one frame narrower. Uncapped is
+        /// safe because it is self-limiting: the audio input goes non-ready once it is a window ahead of video, and
+        /// the pump returns there. The invariant that matters is "always feed whichever input will take data", and
+        /// no PTS ceiling can be part of it.
+        ///
+        /// END OF AUDIO IS A READER-STATUS FACT, not only a nil-return fact. The nil return is the ordinary signal,
+        /// but it is ONE signal, and build 2230 was the case where a read past the end came back non-nil carrying
+        /// an invalid timestamp — so the one signal never fired and the input was never finished. Asking the reader
+        /// what it thinks, every pump, means the leg ends when the TRACK ends rather than when one particular API
+        /// happens to say so.
+        func pumpAudio(upTo limit: CMTime?) throws {
             guard !audioFinished, let audioOut, let audioWriterIn else { return }
+            // The reader's own failure used to be discovered only by the POST-loop check, which a stall never
+            // reaches: a wedged render died on the 10 s writer guard and reported a writer fault for what was
+            // actually a dead reader. Ask here, where the stall actually lives.
+            if let audioReader, audioReader.status == .failed {
+                throw VideoRenderError.readerFailed(
+                    audioReader.error.map { String(describing: $0) } ?? "audio reader failed mid-stream")
+            }
             while true {
                 if pendingAudio == nil {
+                    // Reader says the track is done — finish before asking it for anything more. Checked BEFORE the
+                    // read because `.completed` is exactly the state in which a further `copyNextSampleBuffer()`
+                    // has nothing legitimate left to hand back, and the whole defect was trusting what it handed
+                    // back anyway. (`.completed` means all media data has been read; it cannot be set while real
+                    // samples remain, so this never truncates a healthy track.)
+                    if let audioReader, audioReader.status == .completed {
+                        finishAudioInput()
+                        return
+                    }
                     pendingAudio = audioOut.copyNextSampleBuffer()
                     guard pendingAudio != nil else {
                         // AUDIO EXHAUSTED — the normal ending. Finish the input immediately so the writer stops
@@ -610,11 +752,41 @@ final class VideoRenderWorker: @unchecked Sendable {
                     }
                 }
                 guard let sample = pendingAudio else { return }
-                // Read the PTS ONCE and reuse it for the ceiling compare and the telemetry — the compare needed it
+                // Read the PTS ONCE and reuse it for the decision and the telemetry — the decision needed it
                 // anyway, so recording the held sample's timestamp costs nothing extra on the per-sample path.
                 let samplePTS = CMSampleBufferGetPresentationTimeStamp(sample)
                 diag.pendingAudioPTS = samplePTS
-                guard CMTimeCompare(samplePTS, limit) <= 0 else { return }
+                switch Self.audioPumpDecision(samplePTS: samplePTS, limit: limit) {
+                case .place:
+                    break
+                case .holdForCeiling:
+                    // The TWIN of the notReady counter below. Instrumenting only one arm of this branch is what
+                    // hid the defect: the ceiling arm could not be seen, so a pump returning here five thousand
+                    // times looked identical to a pump that was never called.
+                    diag.ceilingReturns += 1
+                    return
+                case .unplaceable:
+                    // A NON-NUMERIC PTS CANNOT ENTER THE LOOKAHEAD. Nothing can be reasoned about it — not its
+                    // order against the video, not whether the writer would take it — so parking it means parking
+                    // it forever, which is the build-2230 wedge exactly: ~5000 iterations re-failing one compare
+                    // on one sample, the audio input never finished, the video input never released, the render
+                    // dead on the 10 s guard.
+                    //
+                    // TREATED AS END-OF-AUDIO, AND NOT THROWN. On device this arrived as the FIRST read past the
+                    // end of a fully-drained track — buffer 9 at 4.011 plus its 0.357 duration is 4.368, the audio
+                    // track's duration to the millisecond — so everything the photographer actually recorded was
+                    // already placed. Throwing would fail every mic-on clip over one artefact buffer past the last
+                    // real sample; ending the leg degrades nothing placeable. It is LOUD in both places that
+                    // matter — this log and the diag file — because a silent version of this is how it hid.
+                    diag.audioUnplaceable += 1
+                    os_log("video render: the audio reader returned a sample with a NON-NUMERIC presentation timestamp (flags=%{public}u) after %{public}d placed samples — treating it as end-of-audio and finishing the audio input rather than parking a sample that can never be placed",
+                           log: .default, type: .error,
+                           samplePTS.flags.rawValue, diag.audioSamples)
+                    pendingAudio = nil
+                    diag.pendingAudioPTS = nil
+                    finishAudioInput()
+                    return
+                }
                 // THE CRUX COUNTER. Every early return from here means the audio input refused data at a moment
                 // the pump had a sample in hand and inside the ceiling — i.e. a moment when audio could not
                 // release a waiting video input either.
@@ -652,6 +824,10 @@ final class VideoRenderWorker: @unchecked Sendable {
             // an explicit writer failure, or after writerReadyStallTimeout of a NON-ready writer, so
             // the kick() catch runs _onRenderFailed and clears the tile (loud Retry, not silent hang).
             let _readyWaitStart = CFAbsoluteTimeGetCurrent()
+            // Belt-and-braces bookkeeping (see `audioSiblingFinishGrace`): the audio count this wait STARTED at, so
+            // "the pump has produced nothing placeable during this wait" is a fact rather than an impression.
+            let _audioAtWaitStart = diag.audioSamples
+            var _forcedFinishAttempted = false
             while !writerInput.isReadyForMoreMediaData {
                 if writer.status == .failed {
                     throw VideoRenderError.writerFailed(
@@ -675,22 +851,69 @@ final class VideoRenderWorker: @unchecked Sendable {
                     diag.stallAudioFinished = audioFinished
                     diag.stallWriterStatus = writer.status.rawValue
                     diag.stallAudioSamples = diag.audioSamples
-                    // Authoritative re-read of the lookahead: `none` here genuinely means nothing was held.
+                    // Authoritative re-read of the lookahead: `none` here genuinely means nothing was held, and
+                    // `invalid` means a sample was held that could never have been placed.
                     diag.pendingAudioPTS = pendingAudio.map { CMSampleBufferGetPresentationTimeStamp($0) }
+
+                    // THE PROBE — the one measurement that settles what is still NOT established: WHY the video
+                    // input goes permanently non-ready. An unfinished sibling input is the necessary condition we
+                    // keep assuming, but the obvious model does not fit the device data (video sat at 3.670,
+                    // BEHIND audio at 4.011, and "the writer holds whichever input is ahead" predicts video should
+                    // have been free). So finish the sibling and WATCH, rather than argue about it for a fourth
+                    // build. If video flips ready inside the window, the unfinished sibling is proven to be the
+                    // cause; if it does not, that whole theory is dead and we look elsewhere. Either result is
+                    // decisive, and this runs on the throw path only — the render is already lost, so a two-second
+                    // poll costs a failing render nothing and a healthy one not even that.
+                    if audioWriterIn != nil, !audioFinished {
+                        finishAudioInput()
+                        var released = false
+                        let probeStart = CFAbsoluteTimeGetCurrent()
+                        while CFAbsoluteTimeGetCurrent() - probeStart < Self.stallFinishProbeWindow {
+                            if writerInput.isReadyForMoreMediaData { released = true; break }
+                            Thread.sleep(forTimeInterval: 0.01)
+                        }
+                        diag.stallReleasedByFinish = released
+                    }
                     throw VideoRenderError.writerFailed(
                         "video writer stalled: not ready for more media for \(Int(Self.writerReadyStallTimeout))s "
                         + "(status=\(writer.status.rawValue))\(underlying)"
                         + " frame=\(frame.frameIndex) vpts=\(diagSeconds(pts))"
-                        + " audioReady=\(diagBool(diag.stallAudioReady)) audioFinished=\(audioFinished)"
+                        + " audioReady=\(diagBool(diag.stallAudioReady)) audioFinished=\(diagBool(diag.stallAudioFinished))"
                         + " audioAppended=\(diag.audioSamples) audioPendingPTS=\(diagSeconds(diag.pendingAudioPTS))"
-                        + " audioNotReady=\(diag.audioNotReadyReturns)")
+                        + " audioNotReady=\(diag.audioNotReadyReturns) audioCeiling=\(diag.ceilingReturns)"
+                        + " audioUnplaceable=\(diag.audioUnplaceable)"
+                        + " stallReleasedByFinish=\(diagBool(diag.stallReleasedByFinish))")
                 }
                 // Interleave point 2 (A12), and the load-bearing one. When the video input goes non-ready on a
                 // two-track writer, feeding the AUDIO input is the only thing that releases it. A spin that does
-                // not drain here can only ever time out — which is precisely what every mic-on clip did. NO PTS
-                // ceiling here (see `pumpAudio`): video is stuck AT `pts`, so a pump that stops at `pts` appends
-                // nothing and the wait cannot end.
-                try pumpAudio(upTo: .positiveInfinity)
+                // not drain here can only ever time out — which is precisely what every mic-on clip did.
+                //
+                // NO PTS CEILING HERE, AND `nil` IS HOW THAT IS SAID. Video is stuck AT `pts`, so a pump that
+                // stops at `pts` appends nothing and the wait cannot end. It used to say the same thing with
+                // `.positiveInfinity`, which is a TRAP and cost three builds: measured, `CMTimeCompare` puts an
+                // INVALID `CMTime` GREATER than positive infinity (= 1), so the sentinel that is a no-op ceiling
+                // for every numeric time is a hard blocking ceiling for exactly the class of value a read past the
+                // end of the audio track returns. The sample parked in the lookahead and wedged the pump forever.
+                // `nil` skips the compare instead of making it vacuous — see `audioPumpDecision`. Do not put a
+                // `CMTime` back here.
+                try pumpAudio(upTo: nil)
+
+                // BELT AND BRACES (see `audioSiblingFinishGrace`). The `isNumeric` guard closes the hole we found;
+                // this closes the SHAPE of it. If a whole second of waiting has produced no placed audio, the
+                // sibling has nothing this writer will take, and leaving it open can only end in the 10 s guard
+                // killing a render that was one `markAsFinished()` away from completing. Finish it and wait out
+                // the rest of the grace — the invariant "a sibling with nothing more to say always gets finished"
+                // becomes structural instead of resting on one narrow path, which is exactly what failed here.
+                if !_forcedFinishAttempted, !audioFinished,
+                   diag.audioSamples == _audioAtWaitStart,
+                   CFAbsoluteTimeGetCurrent() - _readyWaitStart > Self.audioSiblingFinishGrace {
+                    _forcedFinishAttempted = true
+                    diag.audioForcedFinishes += 1
+                    os_log("video render: the video input has refused data for %{public}.1fs at frame %{public}d while the audio pump placed nothing — finishing the audio input to release the writer. The render's sound may be cut short; a failed render would have lost the whole clip.",
+                           log: .default, type: .error,
+                           Self.audioSiblingFinishGrace, frame.frameIndex)
+                    finishAudioInput()
+                }
                 Thread.sleep(forTimeInterval: 0.002)
             }
             // FAIL LOUD, both of these. They used to `return`, which DROPPED the frame: no log, no throw, a
@@ -989,16 +1212,20 @@ final class VideoRenderWorker: @unchecked Sendable {
         return outcome
     }
 
-    /// Format a `CMTime` for the diagnostic line: seconds to 3 decimals, or `none`.
+    /// Format a `CMTime` for the diagnostic line: seconds to 3 decimals, `none` for nil, `invalid` for a time that
+    /// is not numeric.
     ///
-    /// `isNumeric` is the guard that matters — it rejects invalid, indefinite, and both infinities in one test,
-    /// so an unset or nonsensical time prints a word instead of `nan`, `inf`, or a garbage magnitude that a
-    /// human would then try to reason about. A diagnostic that can print plausible nonsense is worse than one
-    /// that prints nothing.
+    /// TWO WORDS, NOT ONE, AND THAT DISTINCTION IS THE POINT. This used to collapse both cases into `none`, and
+    /// collapsing them is what concealed the build-2230 wedge: the diag line read `pendingPTS=none`, which every
+    /// reader took to mean "the lookahead was empty" — while the lookahead was in fact holding one unplaceable
+    /// sample and re-failing on it about five thousand times. A field that reports "nothing is wrong" and "the
+    /// exact thing that is wrong" with the same word is worse than no field. `nan`/`inf`/a garbage magnitude are
+    /// still never printed: a diagnostic that can print plausible nonsense is worse than one that prints nothing.
     static func diagSeconds(_ time: CMTime?) -> String {
-        guard let time, time.isNumeric else { return "none" }
+        guard let time else { return "none" }
+        guard time.isNumeric else { return "invalid" }
         let seconds = CMTimeGetSeconds(time)
-        guard seconds.isFinite else { return "none" }
+        guard seconds.isFinite else { return "invalid" }
         return String(format: "%.3f", seconds)
     }
 
@@ -1042,9 +1269,22 @@ final class VideoRenderWorker: @unchecked Sendable {
     // failure into a file that can be copied off the phone. Ungated (no `#if DEBUG`) for exactly that reason.
     //
     // The line also carries the A12 audio-interleave sections — `VTR` / `ATR` (both source tracks' time ranges,
-    // the timestamp-origin comparison), `AUD` (how the audio input was configured and what actually went through
-    // it, including the crux `notReady` count), and `STALL` (both inputs' state at the instant a Pass-2 ready-wait
-    // gave up). See `RenderDiag` for why each one is there.
+    // the timestamp-origin comparison), `AUD` (how the audio input was configured, what actually went through it,
+    // and BOTH arms of the pump's early-return branch — `notReady` and `ceilingReturns` — plus the reader's own
+    // terminal status), and `STALL` (both inputs' state at the instant a Pass-2 ready-wait gave up, including the
+    // `releasedByFinish` probe). See `RenderDiag` for why each one is there.
+    //
+    // The full current shape of one line, so two device runs can be diffed field-by-field:
+    //   estFrames=<n> hasPass1=<bool> total=<ms>ms load=<ms>ms
+    //   P1[wall=<ms> recog=<ms> frames=<n> recogPerFrame=<ms>ms]
+    //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
+    //   audioSamples=<n> finish=<ms>ms
+    //   VTR[start=<s|none|invalid> dur=<s> scale=<n>] ATR[<same, or none>]
+    //   AUD[cfg=<settings|passthrough|none> canAdd=<bool|none> firstPTS=<s> lastPTS=<s> pendingPTS=<s|none|invalid>
+    //       notReady=<n> ceilingReturns=<n> unplaceable=<n> forcedFinish=<n> readerStatus=<n|none> readerError=<s|none>]
+    //   STALL[none] | STALL[frame=<n> vpts=<s> audioReady=<bool|none> audioFinished=<bool|none> status=<n>
+    //                      appended=<n> releasedByFinish=<bool|none>]
+    //   OUTCOME=ok | OUTCOME=FAILED error=<description>
     private static func appendVideoRenderDiag(_ diag: RenderDiag) {
         func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
         func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
@@ -1063,13 +1303,18 @@ final class VideoRenderWorker: @unchecked Sendable {
         // between two device runs, and diffing runs is the entire use of this file.
         let audioSection = "AUD[cfg=\(diag.audioConfig ?? "none") canAdd=\(diagBool(diag.audioCanAdd)) "
             + "firstPTS=\(diagSeconds(diag.firstAudioPTS)) lastPTS=\(diagSeconds(diag.lastAudioPTS)) "
-            + "pendingPTS=\(diagSeconds(diag.pendingAudioPTS)) notReady=\(diag.audioNotReadyReturns)]"
+            + "pendingPTS=\(diagSeconds(diag.pendingAudioPTS)) notReady=\(diag.audioNotReadyReturns) "
+            + "ceilingReturns=\(diag.ceilingReturns) unplaceable=\(diag.audioUnplaceable) "
+            + "forcedFinish=\(diag.audioForcedFinishes) "
+            + "readerStatus=\(diag.audioReaderStatus.map { "\($0)" } ?? "none") "
+            + "readerError=\(diag.audioReaderError ?? "none")]"
         let stallSection: String
         if let stallFrame = diag.stallFrameIndex {
             stallSection = "STALL[frame=\(stallFrame) vpts=\(diagSeconds(diag.stallVideoPTS)) "
                 + "audioReady=\(diagBool(diag.stallAudioReady)) audioFinished=\(diagBool(diag.stallAudioFinished)) "
                 + "status=\(diag.stallWriterStatus.map { "\($0)" } ?? "-") "
-                + "appended=\(diag.stallAudioSamples.map { "\($0)" } ?? "-")]"
+                + "appended=\(diag.stallAudioSamples.map { "\($0)" } ?? "-") "
+                + "releasedByFinish=\(diagBool(diag.stallReleasedByFinish))]"
         } else {
             stallSection = "STALL[none]"
         }
