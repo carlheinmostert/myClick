@@ -2916,7 +2916,7 @@
               "id": "C-T6",
               "text": "Confirm you can still LEAVE the full-screen view: double-tap the photo returns you to the strip. [C7]",
               "status": "Pending",
-              "notes": "build 2225"
+              "notes": "build 2227"
             },
             {
               "id": "C-T7",
@@ -2975,7 +2975,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3125814d",
+      "tip": "c7e9e896",
       "deviceBuild": null
     }
   ],
