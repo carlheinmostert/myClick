@@ -607,6 +607,33 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// How long the fit-to-content STREAMS panel's top edge takes to ease to its new stop, in seconds. Writes
+    /// through to `StreamsPanelTuning.shared.edgeDuration`.
+    @Published var streamsEdgeDuration: Double {
+        didSet {
+            defaults.set(streamsEdgeDuration, forKey: Self.streamsEdgeDurationKey)
+            StreamsPanelTuning.shared.edgeDuration = streamsEdgeDuration
+        }
+    }
+
+    /// How long an arriving STREAMS chip takes to fade in, in seconds. Writes through to
+    /// `StreamsPanelTuning.shared.chipFade`.
+    @Published var streamsChipFade: Double {
+        didSet {
+            defaults.set(streamsChipFade, forKey: Self.streamsChipFadeKey)
+            StreamsPanelTuning.shared.chipFade = streamsChipFade
+        }
+    }
+
+    /// How long an arriving STREAMS chip waits after the edge starts opening, in seconds. Writes through to
+    /// `StreamsPanelTuning.shared.chipDelay`.
+    @Published var streamsChipDelay: Double {
+        didSet {
+            defaults.set(streamsChipDelay, forKey: Self.streamsChipDelayKey)
+            StreamsPanelTuning.shared.chipDelay = streamsChipDelay
+        }
+    }
+
     /// Developer-only: on-screen HUD on the Stream tab showing `streamBeansHidden` and its inputs (E2/E7/E10
     /// third-failure debug). Also logs every flip to os_log (subsystem camera.myclick, category stream-beans).
     /// Default OFF. Takes effect when you next open the Stream (or immediately if already on Stream).
@@ -677,6 +704,12 @@ final class AppSettings: ObservableObject {
         let seededHandleRim = Self.seeded(defaults, Self.spineHandleRimKey, Double(SpineHandleTuning.defaultRim))
         let seededHandleGloss = Self.seeded(defaults, Self.spineHandleGlossKey, SpineHandleTuning.defaultGloss)
         let seededHandleShadow = Self.seeded(defaults, Self.spineHandleShadowKey, SpineHandleTuning.defaultShadow)
+        let seededStreamsEdge = Self.seeded(defaults, Self.streamsEdgeDurationKey,
+                                            StreamsPanelTuning.defaultEdgeDuration)
+        let seededStreamsChipFade = Self.seeded(defaults, Self.streamsChipFadeKey,
+                                                StreamsPanelTuning.defaultChipFade)
+        let seededStreamsChipDelay = Self.seeded(defaults, Self.streamsChipDelayKey,
+                                                 StreamsPanelTuning.defaultChipDelay)
         self.glazeBlur = seededGlazeBlur
         self.glazeDim = seededGlazeDim
         self.spineHandleWidth = seededHandleWidth
@@ -684,6 +717,9 @@ final class AppSettings: ObservableObject {
         self.spineHandleRim = seededHandleRim
         self.spineHandleGloss = seededHandleGloss
         self.spineHandleShadow = seededHandleShadow
+        self.streamsEdgeDuration = seededStreamsEdge
+        self.streamsChipFade = seededStreamsChipFade
+        self.streamsChipDelay = seededStreamsChipDelay
         GlazeTuning.shared.blur = CGFloat(seededGlazeBlur)
         GlazeTuning.shared.dim = seededGlazeDim
         SpineHandleTuning.shared.width = CGFloat(seededHandleWidth)
@@ -691,6 +727,9 @@ final class AppSettings: ObservableObject {
         SpineHandleTuning.shared.rim = CGFloat(seededHandleRim)
         SpineHandleTuning.shared.gloss = seededHandleGloss
         SpineHandleTuning.shared.shadow = seededHandleShadow
+        StreamsPanelTuning.shared.edgeDuration = seededStreamsEdge
+        StreamsPanelTuning.shared.chipFade = seededStreamsChipFade
+        StreamsPanelTuning.shared.chipDelay = seededStreamsChipDelay
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -998,6 +1037,9 @@ final class AppSettings: ObservableObject {
     private static let spineHandleRimKey = "feel.spineHandleRim"
     private static let spineHandleGlossKey = "feel.spineHandleGloss"
     private static let spineHandleShadowKey = "feel.spineHandleShadow"
+    private static let streamsEdgeDurationKey = "feel.streamsEdgeDuration"
+    private static let streamsChipFadeKey = "feel.streamsChipFade"
+    private static let streamsChipDelayKey = "feel.streamsChipDelay"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
     /// (item 5 — the merged inbound+outbound feed is the default the direction button rests on). `.both` is a

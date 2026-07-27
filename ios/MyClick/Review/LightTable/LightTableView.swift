@@ -76,6 +76,12 @@ extension View {
 //   ├─ b1            (2%)  — the gap BELOW the film strip
 //   └─ Streams UI    (33%) — the rest; the strip slides down below the enlarged B1 gap and Streams takes the loss
 //
+// THE STREAMS BAND IS A CEILING, NOT A HEIGHT, as of the fit-to-content panel (spec:
+// docs/design/light-table-streams-panel-fit-to-content-spec.md). The 33% is what the panel is allowed to be and
+// what it expands to; at rest it fits its content, anchored at the glass bottom, and gives the difference back at
+// the TOP. The freed glass stays EMPTY — the filmstrip must not grow into it, because its 444pt is calibrated to
+// keep a sliver of the previous and next photo showing, and that sliver is the only cue that the strip scrolls.
+//
 // GOVERNING RULE (revised 2026-07-12 — the laser-balance revision): B1 == No Man's Land (the laser table is
 // centred between the Dynamic Island and the film strip). The laser sits at the BOTTOM of No Man's Land, so it
 // already carries 7% of air above it; B1 — the gap below it — grows to match at 7%, so the laser has equal air on
@@ -119,11 +125,25 @@ private struct LightTableBands {
     /// The film strip's bottom edge in screen-y.
     var stripBottom: CGFloat { stripTop + stripHeight }
 
-    /// The Streams UI's top edge in screen-y — the b1 gap below the strip bottom.
+    // DEAD CODE — READ THIS BEFORE CHANGING EITHER OF THE NEXT TWO PROPERTIES.
+    //
+    // Neither is read anywhere at runtime, and no whole-band `LightTableBands` value is ever materialised for the
+    // Streams panel: `bands(for:)` has exactly one caller, `stripLift(for:)`, which reads only `stripCentreY`.
+    // The Streams panel derives its band live in `PublishBandRackMount` from the strip's RENDERED bottom, and the
+    // two shares it genuinely needs (`gapAboveShare`, `gapBelowShare`) are read as statics straight off this type
+    // in `LightTableView.body`.
+    //
+    // So a change here compiles, reads sensibly in review, and has NO effect on the rendered panel. The
+    // fit-to-content spec's original code-sites table pointed an implementer at exactly these two properties and
+    // had to be amended (§16) once that was discovered. They are kept only because deleting them is a separate
+    // cleanup with its own risk of touching `bands(for:)`.
+
+    /// The Streams UI's top edge in screen-y. NOT READ — see the note above.
     var streamsTop: CGFloat { stripBottom + gapBelow }
     /// The Streams UI height — the rest of the screen below its top. Never negative (a pathologically short
     /// screen just yields a zero-height dock rather than a wrap-around, so the layout fails visibly-empty, not
-    /// silently inverted).
+    /// silently inverted). NOT READ — see the note above; the panel's real ceiling is computed in
+    /// `PublishBandRackMount`.
     var streamsHeight: CGFloat { max(0, height - streamsTop) }
 }
 
@@ -408,6 +428,21 @@ struct LightTableView: View {
     /// 1, build-361 feedback: "the Cut word stays up through the whole tear"). The hand has spoken; the word
     /// goes with it.
     @State private var dragActive = false
+
+    /// THE STREAMS PANEL'S RESIZE-FREEZE SIGNAL — true while the hand is dragging the centred photo DOWN toward
+    /// the streams, i.e. while a flick-to-publish is in flight under the finger.
+    ///
+    /// WHY THE PANEL NEEDS IT. The panel now fits its content, so it can resize while the photographer is
+    /// mid-gesture — and the thing it would resize is the DRAG TARGET, moving under the finger during the one
+    /// gesture that commits a photo past the leak boundary. `PublishBandRack` freezes its height on this (and on
+    /// its own active lanes, which it reads off the model directly).
+    ///
+    /// THE `.vertical` + `height > 0` PAIR IS THE WHOLE TEST. `dragAxis` is locked once the drag disambiguates,
+    /// and `drag.height > 0` is the down direction — the only one that publishes. An UP drag is the laser cut and
+    /// never targets this panel, so it deliberately does not freeze it.
+    private var publishDragInFlight: Bool {
+        dragActive && dragAxis == .vertical && drag.height > 0
+    }
 
     /// RELEASE-LEG HEAL BOOST (issue #153 item 1 — the cut must CLOSE the strip DURING the destruction, not as
     /// a separate late beat). At rest 0; on a committed cut release it animates 0 → 1 over `tearHealCloseDur`
@@ -1679,12 +1714,22 @@ var body: some View {
                 // chip per the centred photo's contributing Clicks + My Photos; tap to arm, flick the photo down
                 // to publish. The old `DryingLine` is retired; its implementation file stays for reference.
                 //
-                // BAND LAYOUT: the rack no longer docks to the screen BOTTOM (which left the dead gap below the
-                // strip). It sits in the Streams band — its TOP at the b1 gap (2%) below the strip's RENDERED
-                // bottom and its height filling DOWN to the true glass bottom, so the band lands on ~33% of the
-                // glass AS RENDERED (verified on sim under `-LTBandDiag`). `PublishBandRackMount` measures the
-                // overlay's global top to compute that fill; the rack then splits its band into a top header (16%)
-                // plus two equal halves (streams animation / Click polls), given the band height explicitly.
+                // BAND LAYOUT: the Streams band runs from the b1 gap (2%) below the strip's RENDERED bottom down
+                // to the true glass bottom — ~33% of the glass AS RENDERED (verified on sim under `-LTBandDiag`).
+                // `PublishBandRackMount` measures the overlay's global top to compute it.
+                //
+                // THAT 33% IS THE RACK'S CEILING, NOT ITS HEIGHT. The rack FITS ITS CONTENT below it and is
+                // anchored at the glass BOTTOM, so the freed glass comes back at the top (spec:
+                // light-table-streams-panel-fit-to-content-spec.md). It composes its own height from a handle, a
+                // fixed-point header, an empty-state note, the publish lanes and the chip rows — see
+                // `StreamsPanelHeight`. (It used to fill the band unconditionally and split it into a 16% header
+                // plus two equal halves; there are no halves any more.)
+                //
+                // THE FREED GLASS STAYS EMPTY — the filmstrip does NOT grow into it. Its pinned 444pt is
+                // calibrated to keep a SLIVER of the previous and next photo visible at the strip's edges, and
+                // that sliver is the only cue telling the user the strip scrolls. Grow the strip and the slivers
+                // are the first thing eaten. 444 is a scroll affordance expressed as a height, not a number
+                // waiting to be optimised.
                 //
                 // INV-5 (build 896 — the REAL fix). Streams live ONLY in the STRIP. Gated purely on
                 // `inspecting == nil`: opening the loupe (the double-tap) IS the level-1 zoom — the EDITING
@@ -1892,7 +1937,9 @@ var body: some View {
                                  frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
                                  thumbnail: { session.thumbnail(of: $0) },
                                  // AF47 — glaze the STREAMS band while the floating toolbar is expanded.
-                                 dimmed: toolbarExpanded)
+                                 dimmed: toolbarExpanded,
+                                 // The fit-to-content panel's resize FREEZE — see `publishDragInFlight`.
+                                 publishDragging: publishDragInFlight)
                 .allowsHitTesting(!overlayBlocksUnderlyingHits)
         }
     }
@@ -5716,14 +5763,24 @@ struct TeleportRootOverlay: View {
     }
 }
 
-// MARK: - PublishBandRackMount — measures the overlay's global top, then fills the Streams band to the glass bottom
+// MARK: - PublishBandRackMount — measures the overlay's global top, then bounds the Streams band at the glass bottom
 //
-// The rack must fill from the strip's rendered bottom (+ b1) down to the TRUE glass bottom. The true glass bottom
-// in global screen-y is exactly `refH` (the full glass height, `deviceScreenSize`), so the rack's height is
+// The band reaches from the strip's rendered bottom (+ b1) down to the TRUE glass bottom. The true glass bottom in
+// global screen-y is exactly `refH` (the full glass height, `deviceScreenSize`), so that span is
 // `refH − (boxMinY + streamsTopLocal)` where `boxMinY` is this overlay's measured global top. Measuring `boxMinY`
 // (rather than trusting a threaded bottom inset the sim reports as zero) is what makes the fill correct on BOTH the
 // sim and the device — the device-vs-sim safe-area divergence issue #153 documents. The `.ignoresSafeArea(.bottom)`
 // lets the panel background draw into the bottom safe inset so it reaches the glass edge cleanly (spec).
+//
+// THAT SPAN IS NOW A CEILING, NOT A HEIGHT (spec: light-table-streams-panel-fit-to-content-spec.md §16). The rack
+// fits itself to its content and is usually much shorter; it is passed this number as `bandCeiling` — the
+// expanded stop, and the most the fit-to-content small stop is ever allowed to be — and composes its own height
+// inside. So the box below is sized to the ceiling but the rack is placed at its BOTTOM: the panel stays anchored
+// to the glass bottom and its TOP edge is the one that moves, which is where its handle lives.
+//
+// NOTE FOR ANYONE FOLLOWING THE SPEC'S ORIGINAL CODE-SITES TABLE: `LightTableBands.streamsTop` and
+// `.streamsHeight` are dead code — declared, never read — so the ceiling does NOT come from them. It is the
+// expression below, and nothing else.
 private struct PublishBandRackMount: View {
     @ObservedObject var model: LightTablePublishModel
     let frame: LightTableFrame?
@@ -5739,24 +5796,40 @@ private struct PublishBandRackMount: View {
     let thumbnail: (UUID) -> CGImage?
     /// AF47 — GLAZE the STREAMS band while the floating toolbar is expanded (threaded to `PublishBandRack.dimmed`).
     var dimmed: Bool = false
+    /// The RESIZE FREEZE's publish-drag term — true while the hand is dragging the centred photo down toward the
+    /// streams. Threaded to `PublishBandRack.publishDragging`; one Bool, for the type-checker reason recorded on
+    /// that property.
+    var publishDragging: Bool = false
 
     var body: some View {
         // Fill the host `.overlay(alignment: .top)` region (the whole overlay box) with a top-leading GeometryReader
         // so `probe.frame(in: .global).minY` reports this overlay's GLOBAL top (the content-rect origin, below the
-        // Dynamic Island). The rack is then placed at that origin + `streamsTopLocal` and sized to reach the true
-        // glass bottom (`refH` in global-y). Top-leading so the rack's own `.frame(width:)` starts at the left edge
-        // (not screen-centre — the reason we don't lean on the host overlay's centring for a full-width child).
+        // Dynamic Island). The rack's box is then placed at that origin + `streamsTopLocal` and sized to reach the
+        // true glass bottom (`refH` in global-y). Top-leading so the rack's own `.frame(width:)` starts at the left
+        // edge (not screen-centre — the reason we don't lean on the host overlay's centring for a full-width child).
         GeometryReader { probe in
             let boxMinY = probe.frame(in: .global).minY
-            // Rack top in GLOBAL-y = boxMinY + streamsTopLocal; glass bottom = refH; so its height fills to the edge:
+            // Box top in GLOBAL-y = boxMinY + streamsTopLocal; glass bottom = refH; so the box spans to the edge.
+            // This span is the rack's CEILING; the rack renders at or below it, pinned to the box's BOTTOM.
             let rackHeight = max(0, refH - (boxMinY + streamsTopLocal))
+            // The bottom safe inset, MEASURED the same way the top is: the overlay's content rect ends at
+            // `boxMinY + boxH`, the true glass ends at `refH`, and the difference is the home indicator's
+            // clearance (34pt on an iPhone 17 Pro). Derived here rather than read from `geo.safeAreaInsets`
+            // for the reason the top is measured — this overlay's reported insets do not agree between the sim
+            // and the device. The rack spends it on its CONTENT only; the band's ground still reaches the edge.
+            let bottomInset = max(0, refH - (boxMinY + boxH))
             PublishBandRack(model: model,
                             frame: frame,
-                            bandHeight: rackHeight,
+                            bandCeiling: rackHeight,
                             frameLookup: frameLookup,
                             thumbnail: thumbnail,
-                            dimmed: dimmed)
-                .frame(width: width, height: rackHeight, alignment: .top)
+                            dimmed: dimmed,
+                            publishDragging: publishDragging,
+                            bottomInset: bottomInset)
+                // BOTTOM-aligned: the panel is anchored at the glass bottom, so a rack shorter than the ceiling
+                // gives its space back at the TOP — the edge that carries the handle and the whole read of the
+                // change. Top-aligning it would leave a strip of dead glass along the bottom edge instead.
+                .frame(width: width, height: rackHeight, alignment: .bottom)
                 // Drop the rack from the overlay's content-rect top down to the b1 point below the strip.
                 .offset(y: streamsTopLocal)
                 // Let the panel background reach the true glass bottom (the height already spans into the bottom
@@ -5833,10 +5906,11 @@ private struct LTBandDiagnostic: ViewModifier {
         [LTBandDiag] B1 (gap above): \(Int(gapAbovePx))pt  \(pct(gapAbovePx))   (spec 7%, == No Man's Land)
         [LTBandDiag] Film strip:    \(Int(plateHeight))pt  \(pct(plateHeight))   (spec 51%)
         [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%)
-        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 33%)
-        [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
-        [LTBandDiag] --- Streams internals (header 16% of band, then two EQUAL halves) ---
-        [LTBandDiag] header: \(Int(rackHeight * 0.16))pt  |  each half: \(Int((rackHeight - rackHeight * 0.16) / 2))pt
+        [LTBandDiag] Streams CEILING: \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 33%; the EXPANDED stop)
+        [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack box top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
+        [LTBandDiag] --- Streams internals: handle + header + note + lanes + chips, composed by StreamsPanelHeight ---
+        [LTBandDiag] handle: \(Int(StreamsPanelMetrics.handleHeight))pt  |  header: \(Int(StreamsPanelMetrics.headerHeight))pt (FIXED points, not a share)
+        [LTBandDiag] NOTE: the rendered panel is usually SHORTER than the ceiling above — it fits its content and is pinned to the glass bottom.
         """)
     }
     /// Dedupe key so the dump prints once per distinct rounded geometry, not every render tick.

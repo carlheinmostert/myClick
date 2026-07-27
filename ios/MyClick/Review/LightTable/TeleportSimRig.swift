@@ -110,10 +110,16 @@ struct TeleportSimRig: View {
 
                 VStack {
                     Spacer()
-                    // The rig docks the rack at the bottom; give it a representative Streams-band height (~33% of
-                    // the glass) so it splits into header + two halves exactly as it does in the real Light Table.
+                    // The rig docks the rack at the bottom and hands it a representative Streams-band CEILING
+                    // (~33% of the glass, what `PublishBandRackMount` measures on a real Light Table). The rack
+                    // then fits itself to its content below that, exactly as it does in the real surface — so the
+                    // rig keeps exercising the shipped thing rather than a fixed slab.
+                    //
+                    // (The comment here used to say the 33% made the rack "split into header + two halves". That
+                    // was already stale before this change: the rack is handle + header + note + lanes + chips —
+                    // see `StreamsPanelHeight` — and there were never two halves.)
                     PublishBandRack(model: model, frame: frame,
-                                    bandHeight: geo.size.height * 0.33,
+                                    bandCeiling: geo.size.height * 0.33,
                                     thumbnail: { _ in thumb })
                 }
             }

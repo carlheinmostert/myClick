@@ -412,6 +412,43 @@ final class LightTablePublishModel: ObservableObject {
         return live + sortedNonLive + (photosBand.armed ? [] : [photosBand])
     }
 
+    /// THE SMALL STOP'S SET — what the fit-to-content STREAMS panel shows before the handle is opened
+    /// (spec: docs/design/light-table-streams-panel-fit-to-content-spec.md, "The default set").
+    ///
+    /// Three things, in `validBands` order (live first, then coverage descending, My Photos last when unarmed):
+    ///   1. LIVE destinations — every armed Click, plus My Photos when it is armed. Non-negotiable: flick-to-
+    ///      publish sends into the armed streams, so an armed destination that is not on screen is a photo the
+    ///      photographer can publish into a Click they cannot see.
+    ///   2. CANDIDATES — un-armed Clicks with recognised faces in THIS photo (`isCandidate`). Part of the
+    ///      default set, NOT an opt-in mode: the green count on an un-armed chip is the app saying *this photo
+    ///      has faces for a Click you have not switched on*, and a signal that only fires when you go looking
+    ///      for it is not a signal.
+    ///   3. MY PHOTOS — always present, positioned by the existing ordering rules.
+    ///
+    /// Everything else — a streaming Click with no faces in this photo and no arm on it — is one tap away at the
+    /// expanded stop.
+    func defaultBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
+        defaultBands(from: validBands(for: frame), frame: frame)
+    }
+
+    /// The default-set filter over an ALREADY-COMPUTED roster. The panel needs both the full roster (for the
+    /// expanded stop and the handle's hidden count) and the default set in the same render pass; taking the
+    /// roster as a parameter keeps `validBands` — which sorts by coverage, so it is not free — to one call.
+    func defaultBands(from bands: [LightTablePublishBand],
+                      frame: LightTableFrame?) -> [LightTablePublishBand] {
+        bands.filter { $0.armed || $0.isMyPhotos || isCandidate($0, frame: frame) }
+    }
+
+    /// How many destinations the small stop is hiding — the handle's collapsed label ("6 more"). Zero means the
+    /// small stop already shows everything, and the handle greys out rather than reading "0 more".
+    ///
+    /// Takes the roster for the same reason `defaultBands(from:frame:)` does: the panel already holds it, and
+    /// `validBands` sorts by coverage, so a convenience overload that recomputed it would be a third sort per
+    /// render in exchange for one shorter call site.
+    func hiddenBandCount(from bands: [LightTablePublishBand], frame: LightTableFrame?) -> Int {
+        max(0, bands.count - defaultBands(from: bands, frame: frame).count)
+    }
+
     private var myPhotosBand: LightTablePublishBand {
         LightTablePublishBand(id: myPhotosID, name: "My Photos", isMyPhotos: true,
                               armed: armedClicks.contains(myPhotosID), hasFaces: false)
@@ -426,6 +463,20 @@ final class LightTablePublishModel: ObservableObject {
         return streamingClickIDs.filter { !isFamilyClick($0) }.isEmpty
     }
 
+    /// True for the NOTHING-LIVE empty state: streaming destinations exist, but nothing is armed.
+    ///
+    /// A DIFFERENT STATE FROM `isZeroClick`, and new copy goes with it. Fit-to-content makes "you have Clicks,
+    /// none of them are armed" a normal and common state — it is the state of every first run — and the panel
+    /// had no copy for it, because the only empty state it handled was zero-Click, which means something else
+    /// entirely (no destinations exist at all). Zero-Click says nothing about choosing a Click because there is
+    /// no Click to choose; this one is a nudge with a next action in it.
+    ///
+    /// Reads the EFFECTIVE armed set (`armedClicks`), not the durable intent, so a Click whose streaming was
+    /// turned off elsewhere counts as not-live here exactly as it does on the chips.
+    func isNothingLive(_ frame: LightTableFrame?) -> Bool {
+        !isZeroClick(frame) && armedClicks.isEmpty
+    }
+
     /// RED state for `band` on `frame` (INV-2): armed, but this photo has zero recognised faces for it.
     /// Advisory only — it still publishes. Never true for My Photos (a save, not a recognition target).
     func isArmedButEmpty(_ band: LightTablePublishBand, frame: LightTableFrame?) -> Bool {
@@ -433,7 +484,15 @@ final class LightTablePublishModel: ObservableObject {
         return coverage(of: frame, in: band.id) == 0
     }
 
-    /// GREEN state for `band` on `frame` (INV-2): a candidate — unarmed but this photo HAS faces for it.
+    /// A CANDIDATE for `frame`: an un-armed Click that this photo has recognised faces for.
+    ///
+    /// LOAD-BEARING as of the fit-to-content STREAMS panel — this is the predicate that decides which un-armed
+    /// Clicks appear at the panel's small stop (`defaultBands`), so it sits on the same surface as the armed set
+    /// and is unit-tested rather than assumed. It was declared and called from nowhere before that.
+    ///
+    /// NOT THE SAME PREDICATE AS THE CHIP'S GREEN (INV-2), and the two must not be "unified". `StreamChip`'s
+    /// green branch is `coverage > 0` ALONE — it fires on an ARMED chip with faces too, which is a SUPERSET of
+    /// this. Folding one into the other would change chip colours, and INV-2 freezes them.
     func isCandidate(_ band: LightTablePublishBand, frame: LightTableFrame?) -> Bool {
         guard !band.isMyPhotos, !band.armed, let frame else { return false }
         return coverage(of: frame, in: band.id) > 0

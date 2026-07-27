@@ -31,6 +31,7 @@ struct FeelTuningView: View {
     var body: some View {
         List {
             glazeSection
+            streamsPanelSection
             handleSection
             zoomSection
         }
@@ -55,6 +56,37 @@ struct FeelTuningView: View {
                 .onFrostedBackdrop(.header)
         } footer: {
             Text("Open the Light Table and expand the toolbar's publish branch: the STREAMS band is what these two blur and dim. Applies live — no rebuild, no re-open.")
+                .onFrostedBackdrop(.body)
+        }
+        .cardSurface()
+    }
+
+    /// The fit-to-content STREAMS panel's motion. The panel resizes as you page between photos — that is the
+    /// surface saying the options changed for THIS picture, and the whole question these three answer is whether
+    /// the motion reads as deliberate or as instability. Judge it by paging the filmstrip with a mix of photos
+    /// that have and have not got faces for an un-armed Click.
+    private var streamsPanelSection: some View {
+        Section {
+            FeelSlider(title: "Edge ease", value: $settings.streamsEdgeDuration,
+                       range: 0.05...0.80, step: 0.01,
+                       defaultValue: StreamsPanelTuning.defaultEdgeDuration,
+                       identifier: "feel-streams-edge",
+                       caption: "How long the panel's TOP edge takes to settle at its new size. Slow and confident reads as deliberate; a fast snap reads as a glitch. The edge is the thing carrying the message that this photo's options are different, so it gets the time. Starts deliberately slower than the publish lanes' 0.22s.")
+            FeelSlider(title: "Chip fade", value: $settings.streamsChipFade,
+                       range: 0.05...0.60, step: 0.01,
+                       defaultValue: StreamsPanelTuning.defaultChipFade,
+                       identifier: "feel-streams-chip-fade",
+                       caption: "How long an arriving Click chip takes to fade in once the edge has opened room for it. It fades and settles — it never slides.")
+            FeelSlider(title: "Chip delay", value: $settings.streamsChipDelay,
+                       range: 0...0.40, step: 0.01,
+                       defaultValue: StreamsPanelTuning.defaultChipDelay,
+                       identifier: "feel-streams-chip-delay",
+                       caption: "How long the chip WAITS after the edge starts opening. At 0 the two move together and the read is \u{201C}the layout moved\u{201D}; with a lead the space exists before the chip lands in it and the read is \u{201C}a new option arrived\u{201D}. This dial is the difference between those two sentences.")
+        } header: {
+            Text("Light Table — STREAMS panel")
+                .onFrostedBackdrop(.header)
+        } footer: {
+            Text("Open the Light Table and page between photos. The panel fits its content, so it breathes as the live Clicks and this photo's candidates change. Applies live — no rebuild, no re-open.")
                 .onFrostedBackdrop(.body)
         }
         .cardSurface()

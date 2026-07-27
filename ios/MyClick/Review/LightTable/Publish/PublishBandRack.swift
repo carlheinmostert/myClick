@@ -8,6 +8,17 @@ import SwiftUI
 // collapses and chips rewrap to full width. Drag-to-publish does NOT reflow during the drag; on publish start
 // the photo allocates a top lane and pushes the chip block down, same as a streaming flick.
 //
+// IT FITS ITS CONTENT (spec: docs/design/light-table-streams-panel-fit-to-content-spec.md). The panel no longer
+// has one height. It is anchored at the glass bottom and sizes its TOP edge to what it actually has to say: a
+// SMALL stop holding the live destinations plus this photo's candidates, and an EXPANDED stop holding the full
+// roster at the old height. ONE handle rides the top edge — the moving edge — and both taps and drags reach the
+// same two stops; the edge never rests between them. Expansion is NOT sticky: paging to the next photo returns
+// the panel to the small stop, which is safe because arming is durable (`ArmedClicksStore`) and the arming is
+// what the expansion was for. The whole height model — including the leak-boundary rule that no state may hide
+// an armed destination — lives in `StreamsPanelHeight`, pure and tested; this type measures the two inputs the
+// model cannot compute (the chip wrap's rendered height, and the height through the last armed row) and renders
+// what it resolves.
+//
 // FUNCTIONAL COLOUR (INV-2, approved). The two sanctioned functional colours ride ONLY on the per-chip coverage
 // count: GREEN when this photo has faces for that Click, RED when a chip is armed but this photo has zero faces
 // (advisory — it still publishes). Everything else is the grey-on-frosted-Material standard. Instructive, never
@@ -104,15 +115,60 @@ final class GlazeTuning: ObservableObject {
     private init() {}
 }
 
+// MARK: - StreamsPanelTuning — the fit-to-content panel's feel values, live-tunable on glass
+
+/// The three numbers that decide how the STREAMS panel's top edge MOVES, held in one shared observable so
+/// Settings > Developer > Feel can drive them on the real Light Table. Same shape and the same reasons as
+/// `GlazeTuning` above — read that comment for why an observable rather than init params or an environment key.
+///
+/// WHY THESE ARE FEEL VALUES AND NOT DECISIONS. The panel resizing as the photographer pages between photos is
+/// INTENDED — it is the surface saying *the options changed for this picture*. A reviewer meeting it cold reads
+/// it as instability, and the correct response is not to damp it but to make the motion LEGIBLE: the edge eases
+/// slowly and confidently (a fast snap reads as a glitch), and an arriving candidate chip fades in AFTER the
+/// edge has opened the space for it (simultaneous, the read is "the layout moved"; sequenced, the read is
+/// "a new option arrived"). Both are eye verdicts, and this surface has already burned two build-and-guess
+/// cycles on the glaze — see `GlazeTuning`.
+///
+/// THE DEFAULTS BELOW ARE STARTING POINTS, EXPLICITLY. The spec records them as "a starting point for tuning,
+/// not a settled number" and says neither should be quoted anywhere as decided. They are here so the first
+/// build has something to render.
+final class StreamsPanelTuning: ObservableObject {
+    static let shared = StreamsPanelTuning()
+
+    // THE DEFAULTS LIVE HERE, ONCE — `AppSettings`'s persisted seeds and the Feel screen's reset buttons all
+    // read these statics rather than restating the literal (AF73: a restated constant is how "Reset to default
+    // (2.0)" ended up resetting to 4.0).
+
+    /// How long the top edge takes to ease to its new stop. Deliberately SLOWER than the lane block's 0.22s, so
+    /// the edge reads as deliberate rather than reactive.
+    static let defaultEdgeDuration: Double = 0.28
+    /// How long an arriving chip takes to fade in.
+    static let defaultChipFade: Double = 0.18
+    /// How long the chip waits after the edge starts opening before it fades in — the space has to exist before
+    /// the chip lands in it.
+    static let defaultChipDelay: Double = 0.06
+
+    @Published var edgeDuration: Double = StreamsPanelTuning.defaultEdgeDuration
+    @Published var chipFade: Double = StreamsPanelTuning.defaultChipFade
+    @Published var chipDelay: Double = StreamsPanelTuning.defaultChipDelay
+
+    private init() {}
+}
+
 struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
     /// The frame the rack is armed for (the centred negative / loupe photo). nil → nothing on the table.
     let frame: LightTableFrame?
     /// Resolves a frame id when retrying a failed delivery (the photo may not be centred).
     let frameLookup: (UUID) -> LightTableFrame?
-    /// The height of the STREAMS UI band this rack fills (spec: light-table-layout-spec.md — ~38% of the glass).
-    /// The rack splits it into a top HEADER (`headerShare`) plus the unified panel below (lanes + wrap chips).
-    let bandHeight: CGFloat
+    /// THE CEILING — the EXPANDED stop's height, and the most the small stop is ever allowed to be. This is the
+    /// band the rack used to fill unconditionally (spec: light-table-layout-spec.md — ~33% of the glass),
+    /// computed by `PublishBandRackMount` from the filmstrip's RENDERED bottom down to the true glass bottom.
+    ///
+    /// RENAMED FROM `bandHeight` DELIBERATELY. It is no longer the height the rack renders at — the rack
+    /// composes that itself in `resolvedHeight` and is usually much shorter — and a parameter still called
+    /// `bandHeight` would have read as "this is how tall you are" at both call sites.
+    let bandCeiling: CGFloat
     /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
@@ -121,18 +177,57 @@ struct PublishBandRack: View {
     /// (`LightTableView`) derives this from the toolbar's branch open/close and passes it in; `body` spends it
     /// on a blur over the band content plus a shape-matched dim above it.
     var dimmed: Bool = false
+    /// THE RESIZE FREEZE'S FIRST TERM — true while the photographer is dragging the centred photo DOWN toward
+    /// the streams (the flick-to-publish gesture). The panel must not resize under a live publish drag: the drag
+    /// TARGET would move under the finger mid-gesture. The host owns the gesture, so the host owns this signal.
+    ///
+    /// ONE BOOL, NOT A STRUCT, on purpose. `LightTableView`'s body has twice blown the Swift type-checker's
+    /// budget (the single `dimmed:` argument above is what forced `streamsBandOverlayContent` to be extracted),
+    /// and a richer drag descriptor threaded through the same call site is a known way back into that failure.
+    /// The freeze's SECOND term — active stream lanes — is read straight off the model and never travels.
+    var publishDragging: Bool = false
+    /// The bottom safe-area (home indicator) inset the panel's CONTENT must clear. The band's ground still draws
+    /// through it to the glass edge — only the chips stop short. Zero is the correct value for any host that has
+    /// already had the inset taken out of its own bounds (the teleport rig).
+    ///
+    /// NEW WITH FIT-TO-CONTENT, and not cosmetic. The old panel was ~290pt with its chips packed at the top, so
+    /// the inset was absorbed by empty band. A content-sized panel pinned to the glass bottom drops the last chip
+    /// row straight into the home indicator.
+    var bottomInset: CGFloat = 0
 
     /// AF69 — the glaze's two feel values, read LIVE from the shared tuning object rather than held as
     /// constants here, so `-LightTableGlazeRepro` can move them on real glass. Defaults = the shipped values;
     /// production never mutates them, so this is inert outside the rig.
     @ObservedObject private var glaze = GlazeTuning.shared
+    /// The fit-to-content panel's three feel values (edge curve + chip arrival), read LIVE from the shared
+    /// tuning object so Settings > Developer > Feel moves them on the real Light Table.
+    @ObservedObject private var feel = StreamsPanelTuning.shared
 
     @State private var failureDragOffset: CGFloat = 0
     @State private var gateDragOffset: CGFloat = 0
 
-    /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
-    /// `1 - headerShare` is the unified panel (lanes + wrap chips over matrix rain).
-    private static let headerShare: CGFloat = 0.16
+    /// WHICH STOP IS ACTIVE. `false` = the small, fit-to-content stop; `true` = the full roster at `bandCeiling`.
+    /// NOT STICKY and deliberately un-persisted: it resets on every page (`onChange(of: frame?.id)`) and starts
+    /// false on every mount. Persisting it would drift the surface back to permanently-full-height for anyone
+    /// who expanded it once — undoing the change on the first use of the feature it introduces. What the user
+    /// went looking for when they expanded — an arm — IS durable, in `ArmedClicksStore`.
+    @State private var expanded = false
+    /// The panel height while a handle drag is live, or nil at rest. The edge follows the finger between the two
+    /// stops and SNAPS to the nearer one on release; it never rests here.
+    @State private var handleDragHeight: CGFloat?
+    /// MEASURED — the chip wrap's rendered geometry (its intrinsic height, and the height through the last ARMED
+    /// row). Measured rather than re-derived from chip widths so this can never disagree with what
+    /// `ExposurePillWrap` actually packed.
+    ///
+    /// BOTH TERMS ARE ZERO UNTIL THE FIRST LAYOUT PASS REPORTS, which resolves the panel to its bare chrome for
+    /// one frame at mount. That is safe rather than a hidden-armed-chip hole, because the two numbers come from
+    /// the SAME pass: on the frame where the chip area is zero, no chip has been laid out to hide.
+    @State private var chipGeometry = StreamChipGeometry()
+    /// The height the freeze is HOLDING, or nil when not frozen. Latched from `composedUnfrozenHeight` — which
+    /// excludes the lane term precisely so a lane block animating in cannot corrupt the value being held — and
+    /// cleared when the freeze lifts, at which point the model resolves once to the current content.
+    @State private var heldPanelHeight: CGFloat?
+
     /// The band's silhouette — ONLY the top corners are rounded (the threshold edge into the room). Shared by the
     /// content clip, the dark ground and the glaze dim so all three stay shape-matched.
     private static let bandShape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
@@ -154,23 +249,95 @@ struct PublishBandRack: View {
 
     init(model: LightTablePublishModel,
          frame: LightTableFrame?,
-         bandHeight: CGFloat,
+         bandCeiling: CGFloat,
          frameLookup: @escaping (UUID) -> LightTableFrame? = { _ in nil },
          thumbnail: @escaping (UUID) -> CGImage?,
-         dimmed: Bool = false) {
+         dimmed: Bool = false,
+         publishDragging: Bool = false,
+         bottomInset: CGFloat = 0) {
         self.model = model
         self.frame = frame
-        self.bandHeight = bandHeight
+        self.bandCeiling = bandCeiling
         self.frameLookup = frameLookup
         self.thumbnail = thumbnail
         self.dimmed = dimmed
+        self.publishDragging = publishDragging
+        self.bottomInset = bottomInset
+    }
+
+    // MARK: the height model — the two stops, the freeze, and the leak-boundary floor
+    //
+    // Every number below is fed to `StreamsPanelHeight`, which owns the arithmetic and is unit-tested. Nothing
+    // here decides anything; it measures, and it renders what the model resolves.
+
+    /// The full roster — the expanded stop's contents, and the source the default set is filtered from.
+    private var allBands: [LightTablePublishBand] { model.validBands(for: frame) }
+
+    /// The publish lane block's height right now (0 when no publish is in flight).
+    private var laneBlockHeight: CGFloat {
+        StreamsPanelHeight.laneBlockHeight(laneCount: model.activeVisualLanes.count,
+                                           laneHeight: PublishMetrics.laneHeight,
+                                           laneSpacing: PublishMetrics.laneSpacing,
+                                           padTop: PublishMetrics.lanePadTop,
+                                           padBottom: PublishMetrics.lanePadBottom)
+    }
+
+    /// The empty-state note row's height — nothing-live or zero-Click, never both, 0 when neither.
+    private var noteHeight: CGFloat { emptyStateNote == nil ? 0 : StreamsPanelMetrics.noteHeight }
+
+    /// THE RESIZE FREEZE. Two independent reasons the composed height must stop moving, unioned into one flag:
+    /// a live publish drag (the drag target would move under the finger) and active stream lanes (the lanes are
+    /// the second thing moving this edge, for a different reason). While either holds, the panel keeps its last
+    /// resolved height and does not replay the changes it missed.
+    private var frozen: Bool { publishDragging || !model.activeVisualLanes.isEmpty }
+
+    /// The panel height the freeze LATCHES when it begins. Deliberately excludes the lane term: a lane block
+    /// animating in must not be able to corrupt the value being held, and lanes appearing is itself one of the
+    /// two things that starts the freeze.
+    private var composedUnfrozenHeight: CGFloat {
+        StreamsPanelHeight.resolve(heightInput(lanes: 0, frozen: nil, expanded: false)).panel
+    }
+
+    private func heightInput(lanes: CGFloat, frozen: CGFloat?, expanded: Bool) -> StreamsPanelHeight.Input {
+        StreamsPanelHeight.Input(ceiling: bandCeiling,
+                                 note: noteHeight,
+                                 lanes: lanes,
+                                 chipContent: chipGeometry.contentHeight,
+                                 armedChipExtent: chipGeometry.armedExtent,
+                                 bottomInset: bottomInset,
+                                 expanded: expanded,
+                                 frozenPanelHeight: frozen)
+    }
+
+    /// What the panel actually renders at, and what its chip area gets. A live handle drag overrides the panel
+    /// height (the finger owns the edge for the length of the gesture) but never the chrome, so the chip area
+    /// still follows from the same subtraction.
+    private var resolvedHeight: StreamsPanelHeight.Resolved {
+        let resolved = StreamsPanelHeight.resolve(heightInput(lanes: laneBlockHeight,
+                                                              frozen: heldPanelHeight,
+                                                              expanded: expanded))
+        guard let dragged = handleDragHeight else { return resolved }
+        let chrome = StreamsPanelMetrics.handleHeight + StreamsPanelMetrics.headerHeight
+            + noteHeight + laneBlockHeight + bottomInset
+        return StreamsPanelHeight.Resolved(panel: dragged, chipArea: max(0, dragged - chrome))
+    }
+
+    /// The lower of the two stops — where a released drag snaps back to, and the floor the drag is clamped at.
+    private var smallStopHeight: CGFloat {
+        StreamsPanelHeight.smallStop(heightInput(lanes: laneBlockHeight, frozen: nil, expanded: false))
     }
 
     // The band is assembled from extracted pieces rather than one long chain: this body has twice blown the
     // Swift type-checker's budget (cee3a24f, 6e9cad1b), and each piece below type-checks as its own expression.
     var body: some View {
+        let panelH = resolvedHeight.panel
         bandContent
-            .frame(maxWidth: .infinity, minHeight: bandHeight, maxHeight: bandHeight, alignment: .top)
+            .frame(maxWidth: .infinity, minHeight: panelH, maxHeight: panelH, alignment: .top)
+            // THE EDGE EASES. Every route to a new height — paging, arming, a candidate arriving, the handle,
+            // the freeze lifting — lands on `panelH`, so one animation here carries all of them on the same
+            // curve. Feel value: see `StreamsPanelTuning`. Suppressed while a handle drag is live, because the
+            // edge is following a finger 1:1 there and an ease would make it lag.
+            .animation(handleDragHeight == nil ? .easeInOut(duration: feel.edgeDuration) : nil, value: panelH)
             // AF51 — the glaze's BLUR. It rides the CONTENT, inside the band's own clip: the ground, the top
             // hairline and the threshold edge are all applied AFTER it, so the band's silhouette stays crisp
             // while the rain and the chips go genuinely fuzzy. AF47 shipped the dim alone, on the belief that a
@@ -221,12 +388,29 @@ struct PublishBandRack: View {
             .onChange(of: model.presentedFailure?.glyphID) { _, _ in failureDragOffset = 0 }
             .overlay { videoCapGate }
             .onChange(of: model.presentedVideoCapGate?.frameID) { _, _ in gateDragOffset = 0 }
+            // NOT STICKY — paging to the next photo returns the panel to the small stop. The outcome of having
+            // expanded already survives (arming is durable), so the tall panel does not need to.
+            .onChange(of: frame?.id) { _, _ in
+                expanded = false
+                handleDragHeight = nil
+            }
+            // THE FREEZE LATCH. Captured on the edge into a freeze and cleared on the way out, rather than
+            // recomputed while frozen — the whole point is that the model holds a value the content has since
+            // moved away from. `composedUnfrozenHeight` excludes the lane term, so the fact that lanes appearing
+            // is itself a freeze trigger cannot race the capture.
+            .onChange(of: frozen) { _, isFrozen in
+                heldPanelHeight = isFrozen ? composedUnfrozenHeight : nil
+            }
     }
 
     @ViewBuilder private var bandContent: some View {
-        let headerH = max(0, bandHeight * Self.headerShare)
-        let panelH = max(0, bandHeight - headerH)
+        let resolved = resolvedHeight
+        let bands = allBands
+        let shown = model.defaultBands(from: bands, frame: frame)
+        // The chip area's own row block — everything below the handle, the header and the note.
+        let panelH = max(0, resolved.chipArea + laneBlockHeight)
         VStack(alignment: .leading, spacing: 0) {
+            handle(hidden: model.hiddenBandCount(from: bands, frame: frame))
             HStack {
                 Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
                     .foregroundStyle(StreamingTheme.Palette.ink)
@@ -239,38 +423,158 @@ struct PublishBandRack: View {
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 12)
-            .frame(height: headerH, alignment: .center)
+            // A FIXED POINT HEIGHT, not the old `headerShare` (16% of the band). A proportional header on a
+            // variable-height panel shrinks the STREAMS label exactly when the panel is small — the one moment
+            // the label is carrying the most weight, because there is almost nothing else on the panel to say
+            // what it is. 46pt is what 16% rendered at on the old ~288pt band, so a full-height panel is
+            // unchanged.
+            .frame(height: StreamsPanelMetrics.headerHeight, alignment: .center)
             .accessibilityIdentifier("lt-publish-band-header")
 
-            let noClickNoteH: CGFloat = model.isZeroClick(frame) ? 30 : 0
             ZStack(alignment: .topLeading) {
                 // Matrix rain behind the whole unified panel — always present, brighter when any stream is live.
                 UnifiedMatrixBackdrop(anyArmed: !model.armedClicks.isEmpty)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    if model.isZeroClick(frame) {
-                        HStack(spacing: 8) {
-                            Text("No Click to publish into")
-                                .font(StreamingTheme.Fonts.caption(12)).italic()
-                                .foregroundStyle(StreamingTheme.Palette.inkDim)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12).frame(height: noClickNoteH)
-                        .accessibilityIdentifier("lt-publish-band-noclick")
-                    }
+                    emptyStateNoteRow
 
                     UnifiedStreamsPanel(model: model,
                                         frame: frame,
+                                        bands: expanded ? bands : shown,
                                         frameLookup: frameLookup,
                                         thumbnail: thumbnail,
-                                        availableHeight: panelH - noClickNoteH)
-                        .frame(height: panelH - noClickNoteH, alignment: .top)
+                                        laneBlockHeight: laneBlockHeight,
+                                        chipAreaHeight: resolved.chipArea,
+                                        onChipGeometry: { chipGeometry = $0 })
+                        .frame(height: panelH, alignment: .top)
+                    // HOME-INDICATOR CLEARANCE. Inside the ZStack, so the matrix rain and the dark ground still
+                    // run all the way to the glass edge — it is the CHIPS that stop short, not the band.
+                    Color.clear.frame(height: bottomInset)
                 }
             }
-            .frame(height: panelH, alignment: .top)
+            .frame(height: max(0, panelH + noteHeight + bottomInset), alignment: .top)
             .clipped()
             .accessibilityIdentifier("lt-publish-unified-panel")
         }
+    }
+
+    // MARK: - the empty states — two of them, and they say different things
+
+    /// The note the panel shows when it has nothing live to show, or nowhere to publish at all. Nil when
+    /// neither applies. Zero-Click wins when both would be true: it says nothing about choosing a Click because
+    /// there is no Click to choose.
+    private var emptyStateNote: (text: String, identifier: String)? {
+        if model.isZeroClick(frame) {
+            return ("No Click to publish into", "lt-publish-band-noclick")
+        }
+        if model.isNothingLive(frame) {
+            // Founder-approved copy, not a placeholder: a nudge with the next action in it. Fit-to-content is
+            // what makes this state common — it is the state of every first run — and the panel had no words
+            // for it before.
+            return ("Nothing live yet — choose a Click to stream into", "lt-publish-band-nothinglive")
+        }
+        return nil
+    }
+
+    @ViewBuilder private var emptyStateNoteRow: some View {
+        if let note = emptyStateNote {
+            HStack(spacing: 8) {
+                Text(note.text)
+                    .font(StreamingTheme.Fonts.caption(12)).italic()
+                    .foregroundStyle(StreamingTheme.Palette.inkDim)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: StreamsPanelMetrics.noteHeight)
+            .accessibilityIdentifier(note.identifier)
+        }
+    }
+
+    // MARK: - the handle — ONE affordance on the moving edge, two inputs that mean the same thing
+
+    /// The handle rides the panel's TOP edge because that is the edge that MOVES: the panel is anchored at the
+    /// glass bottom, so a handle on a static edge would be describing motion happening somewhere else.
+    ///
+    /// TWO INPUTS, ONE MEANING. A tap toggles the stops; a drag moves the edge live and snaps to the nearer stop
+    /// on release. There is no state the drag can reach that the tap cannot, and the edge never rests between
+    /// stops — drag is a faster route to a stop, not a continuous resize.
+    ///
+    /// THE LABEL IS ASYMMETRIC ON PURPOSE and should not be "fixed" into a symmetric pair. Collapsed, the user's
+    /// question is *what am I missing?* and a count answers it. Expanded, they can already see everything and
+    /// their only remaining question is *how do I get out of this?* — where a count would be redundant.
+    ///
+    /// IT IS PRESENT IN EVERY STATE, including both empty states: a handle that disappears in one state and
+    /// reappears in another is a worse affordance than one that is always there. It GREYS OUT and goes inert in
+    /// the two states where it has nothing to do — nothing is hidden, or the resize is frozen — and looking
+    /// switched off is the point in both cases. A handle that looks live but silently defers its stop change
+    /// until a publish finishes is a control that lies about whether it heard you.
+    @ViewBuilder private func handle(hidden: Int) -> some View {
+        let inert = frozen || (!expanded && hidden == 0)
+        HStack(spacing: 6) {
+            Spacer(minLength: 0)
+            Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                .font(.system(size: 9, weight: .bold))
+            Text(handleLabel(hidden: hidden))
+                .font(StreamingTheme.Fonts.caption(11))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(inert ? StreamingTheme.Palette.inkFaint.opacity(0.45)
+                               : StreamingTheme.Palette.inkDim)
+        .frame(maxWidth: .infinity)
+        .frame(height: StreamsPanelMetrics.handleHeight)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !inert else { return }
+            Haptics.selectionTick()
+            expanded.toggle()
+        }
+        // A drag on the handle owns the edge for the length of the gesture — hence `.highPriorityGesture`: the
+        // Light Table's own table-wide drag sits under this surface and would otherwise starve a short pull
+        // (the same starvation the loupe's brush gestures hit).
+        .highPriorityGesture(handleDrag(inert: inert))
+        // Belt-and-braces on top of the `inert` guards inside both inputs, and the reason it is here rather than
+        // instead of them: this is what makes the inert state legible to VoiceOver, which cannot see the grey.
+        .disabled(inert)
+        .accessibilityIdentifier("lt-streams-handle")
+        .accessibilityLabel(handleLabel(hidden: hidden))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(expanded ? "expanded" : "collapsed")
+    }
+
+    private func handleLabel(hidden: Int) -> String {
+        if expanded { return "Show fewer" }
+        // NOT "0 more" — an inert control that reports a quantity of nothing reads as a bug. When the small stop
+        // already holds the whole roster the handle names that state instead, greyed (founder decision).
+        return hidden > 0 ? "\(hidden) more" : "All streams shown"
+    }
+
+    private func handleDrag(inert: Bool) -> some Gesture {
+        let small = smallStopHeight
+        let ceiling = bandCeiling
+        // The drag's ORIGIN is derived, not stashed in state at touch-down. The handle is inert during a freeze,
+        // so at the moment a drag can start the panel is resting at exactly one of the two stops and `expanded`
+        // says which — which removes a piece of gesture state whose staleness inside a re-created gesture
+        // closure would show up as the edge jumping on the first tick.
+        let base = expanded ? ceiling : small
+        return DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                guard !inert else { return }
+                handleDragHeight = StreamsPanelHeight.draggedHeight(base: base,
+                                                                    translation: value.translation.height,
+                                                                    smallStop: small, expandedStop: ceiling)
+            }
+            .onEnded { value in
+                handleDragHeight = nil
+                guard !inert else { return }
+                let live = StreamsPanelHeight.draggedHeight(base: base, translation: value.translation.height,
+                                                            smallStop: small, expandedStop: ceiling)
+                let toExpanded = StreamsPanelHeight.snapsToExpanded(liveHeight: live,
+                                                                    smallStop: small, expandedStop: ceiling)
+                if toExpanded != expanded { Haptics.selectionTick() }
+                expanded = toExpanded
+            }
     }
 
     @ViewBuilder private var failureSheet: some View {
@@ -316,6 +620,12 @@ private enum PublishMetrics {
     /// One reusable stream lane row height (1–2 photos ride horizontally inside).
     static let laneHeight: CGFloat = 38
     static let laneSpacing: CGFloat = 4
+    /// The lane block's own padding above and below the stack of lanes. NAMED rather than typed inline at the
+    /// `.padding` calls because the height model has to add exactly these two numbers: the old code subtracted
+    /// the lanes plus a bare `- 6` from the chip area while the block actually rendered 6 above and 4 below, so
+    /// the chip scroll view overflowed its parent by 4pt and was rescued only by the panel's `.clipped()`.
+    static let lanePadTop: CGFloat = 6
+    static let lanePadBottom: CGFloat = 4
     /// The sweeping glyph side (matches the teleport reconstitution glyph, 28).
     static let glyph: CGFloat = 28
     /// A selection chip's height + corner (two-section chip — mockup chip-two-section-2).
@@ -323,6 +633,33 @@ private enum PublishMetrics {
     static let chipCorner: CGFloat = 12
     /// Horizontal inset for lane content + the wrap grid.
     static let padH: CGFloat = 12
+    /// The chip wrap's vertical inset, top and bottom.
+    static let chipPadV: CGFloat = 6
+    /// The gap between wrapped chip rows.
+    static let chipRowSpacing: CGFloat = 6
+}
+
+// MARK: - StreamChipGeometry — the two measured terms in the panel's height model
+
+/// What the rendered chip wrap tells the height model. MEASURED rather than re-derived from chip widths,
+/// because the chips hug their content (`ExposurePillWrap` places every chip at its own
+/// `sizeThatFits(.unspecified)` width) and a second implementation of that packing would be a second thing to
+/// keep in step with the first.
+struct StreamChipGeometry: Equatable {
+    /// The wrap's full intrinsic height including its own vertical padding — the `chipContent` term.
+    var contentHeight: CGFloat = 0
+    /// The height through the LAST ARMED chip's row, including the wrap's top padding — the leak-boundary floor
+    /// the chip area may compress to but never below. 0 when nothing is armed.
+    var armedExtent: CGFloat = 0
+}
+
+private struct StreamChipGeometryKey: PreferenceKey {
+    static var defaultValue = StreamChipGeometry()
+    static func reduce(value: inout StreamChipGeometry, nextValue: () -> StreamChipGeometry) {
+        let next = nextValue()
+        value.contentHeight = max(value.contentHeight, next.contentHeight)
+        value.armedExtent = max(value.armedExtent, next.armedExtent)
+    }
 }
 
 // MARK: - UnifiedMatrixBackdrop — ambient rain behind the whole unified panel
@@ -357,18 +694,20 @@ private struct UnifiedMatrixBackdrop: View {
 private struct UnifiedStreamsPanel: View {
     @ObservedObject var model: LightTablePublishModel
     let frame: LightTableFrame?
+    /// The destinations to render: the DEFAULT SET at the small stop, the full roster at the expanded stop.
+    /// Passed in rather than derived here so both stops read one `validBands` call per render pass.
+    let bands: [LightTablePublishBand]
     let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
-    let availableHeight: CGFloat
+    /// The lane block's height, resolved by the ONE height model in `PublishBandRack` and handed down — the
+    /// lanes and the chips are two terms in one sum, so neither may size itself independently.
+    let laneBlockHeight: CGFloat
+    /// What the height model left for the chips after the chrome and the lanes took their rows.
+    let chipAreaHeight: CGFloat
+    let onChipGeometry: (StreamChipGeometry) -> Void
 
     private var sortedActiveLanes: [Int] {
         model.activeVisualLanes.sorted()
-    }
-
-    private var lanesBlockHeight: CGFloat {
-        guard !sortedActiveLanes.isEmpty else { return 0 }
-        return CGFloat(sortedActiveLanes.count) * PublishMetrics.laneHeight
-            + CGFloat(max(0, sortedActiveLanes.count - 1)) * PublishMetrics.laneSpacing
     }
 
     var body: some View {
@@ -383,17 +722,18 @@ private struct UnifiedStreamsPanel: View {
                     }
                 }
                 .padding(.horizontal, PublishMetrics.padH)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
+                .padding(.top, PublishMetrics.lanePadTop)
+                .padding(.bottom, PublishMetrics.lanePadBottom)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .animation(.easeInOut(duration: 0.22), value: sortedActiveLanes)
             }
 
-            StreamSelection(model: model, frame: frame,
-                            availableHeight: max(0, availableHeight - lanesBlockHeight - 6))
+            StreamSelection(model: model, frame: frame, bands: bands,
+                            availableHeight: chipAreaHeight,
+                            onGeometry: onChipGeometry)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .animation(.easeInOut(duration: 0.22), value: lanesBlockHeight)
+        .animation(.easeInOut(duration: 0.22), value: laneBlockHeight)
         // Teleport landing geometry: each armed/in-flight band maps to a point in its visual lane row.
         .background {
             GeometryReader { g in
@@ -419,7 +759,8 @@ private struct UnifiedStreamsPanel: View {
 
     private func landingPoint(for band: UUID, laneSlot: Int, laneCount: Int,
                               size: CGSize) -> CGPoint {
-        let laneTop = CGFloat(laneSlot) * (PublishMetrics.laneHeight + PublishMetrics.laneSpacing) + 6
+        let laneTop = CGFloat(laneSlot) * (PublishMetrics.laneHeight + PublishMetrics.laneSpacing)
+            + PublishMetrics.lanePadTop
         let y = laneTop + PublishMetrics.laneHeight / 2
         let targets = model.flowing.keys.filter { model.visualLane(for: $0) == model.visualLane(for: band) }
             .sorted { $0.uuidString < $1.uuidString }
@@ -501,31 +842,46 @@ private struct StreamLaneRow: View {
 
 // MARK: - StreamSelection — the compact, row-major-wrapping Live chip grid (ADR-0028 §2.3)
 //
-// One chip per the current photo's valid destination streams, in `validBands` order: Live destinations sit first,
-// non-live Click streams reorder by faces-in-this-photo, and non-live My Photos stays available after the Click
-// rows. Each chip has a leading Live switch; the separate manual Pin affordance is gone.
+// One chip per destination, in `validBands` order: Live destinations sit first, non-live Click streams reorder by
+// faces-in-this-photo, and non-live My Photos stays available after the Click rows. Each chip has a leading Live
+// switch; the separate manual Pin affordance is gone.
+//
+// WHICH DESTINATIONS is no longer decided here. The host passes `bands` — the DEFAULT SET (live + this photo's
+// candidates + My Photos) at the panel's small stop, the full roster at the expanded stop. The ordering is the
+// same at both stops; only the membership differs.
 //
 // LAYOUT (LT-2b): chips wrap ROW-MAJOR — left-to-right across the row, then onto a new row when the next chip
-// won't fit. The grid lives inside a VERTICAL ScrollView, so a large number of destinations adds rows that scroll
-// within the fixed polls half (the band-height contract is preserved: the rack still pins to `bandHeight` and the
-// half stays `halfH`). This replaces the earlier column-major packing (three rows per column, horizontal scroll
-// for more columns).
+// won't fit. The grid lives inside a VERTICAL ScrollView, so a set too large for `availableHeight` scrolls within
+// it — which is also the panel's OVERFLOW behaviour when the fit-to-content height hits its ceiling. Nothing new
+// was invented for overflow; this is it. This replaces the earlier column-major packing (three rows per column,
+// horizontal scroll for more columns).
+//
+// IT ALSO MEASURES ITSELF. The panel's height model needs two numbers this layout owns — the wrap's intrinsic
+// height, and the height through the last ARMED row — and reports them up through `onGeometry`. The measurement
+// cannot oscillate: the wrap's packing depends only on the available WIDTH, which the panel's height never
+// changes.
 private struct StreamSelection: View {
     @ObservedObject var model: LightTablePublishModel
     let frame: LightTableFrame?
-    /// The click-polls half height minus any no-Click note — chips wrap row-major and scroll vertically within it.
+    /// The destinations to show at the current stop — see the type comment.
+    let bands: [LightTablePublishBand]
+    /// The chip area the height model resolved — chips wrap row-major and scroll vertically within it.
     let availableHeight: CGFloat
+    /// Reports the measured wrap geometry up to the height model.
+    let onGeometry: (StreamChipGeometry) -> Void
 
-    private static let rowSpacing: CGFloat = 6
-    private static let padV: CGFloat = 6
+    /// The chip wrap's own coordinate space, so a chip's measured `maxY` is relative to the TOP OF THE PADDED
+    /// WRAP rather than to the scroll view's moving content offset — a scrolled chip block would otherwise
+    /// report a height that changes as the user scrolls it.
+    private static let wrapSpace = "lt-stream-chip-wrap"
 
-    private var bands: [LightTablePublishBand] { model.validBands(for: frame) }
+    @ObservedObject private var feel = StreamsPanelTuning.shared
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             // Intrinsic-width flow wrap (LT-2b) — NOT a column grid. Each chip sizes to its full Click name;
-            // chips pack left-to-right and wrap onto new rows; overflow scrolls vertically within the half.
-            ExposurePillWrap(spacing: Self.rowSpacing) {
+            // chips pack left-to-right and wrap onto new rows; overflow scrolls vertically within `availableHeight`.
+            ExposurePillWrap(spacing: PublishMetrics.chipRowSpacing) {
                 ForEach(bands) { band in
                     StreamChip(
                         band: band,
@@ -541,15 +897,35 @@ private struct StreamSelection: View {
                             withAnimation(.easeInOut(duration: 0.12)) { model.toggleViewing(band.id, for: frame) }
                         }
                     )
+                    .background { chipProbe(armed: band.armed) }
+                    // The arriving candidate FADES IN — it does not slide, and it does not arrive with the edge.
+                    // The edge opens the space first (see the delay below) and the chip settles into it, so the
+                    // read is "a new option arrived" rather than "the layout moved".
+                    .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, PublishMetrics.padH)
-            .padding(.vertical, Self.padV)
-            .animation(.easeInOut(duration: 0.22), value: bands.map(\.id))
+            .padding(.vertical, PublishMetrics.chipPadV)
+            .coordinateSpace(name: Self.wrapSpace)
+            .animation(.easeInOut(duration: feel.chipFade).delay(feel.chipDelay), value: bands.map(\.id))
         }
         .frame(height: availableHeight, alignment: .top)
+        .onPreferenceChange(StreamChipGeometryKey.self) { onGeometry($0) }
         .accessibilityIdentifier("lt-stream-selection")
+    }
+
+    /// One chip's contribution to the measured wrap geometry. Reports its own bottom edge in the wrap's space
+    /// (plus the wrap's bottom padding, which no chip covers) as the content height, and the same number as the
+    /// armed extent when this chip is armed. `StreamChipGeometryKey` reduces both with `max`, so the content
+    /// height is the last row's bottom and the armed extent is the last ARMED row's bottom.
+    private func chipProbe(armed: Bool) -> some View {
+        GeometryReader { g in
+            let bottom = g.frame(in: .named(Self.wrapSpace)).maxY + PublishMetrics.chipPadV
+            Color.clear.preference(key: StreamChipGeometryKey.self,
+                                   value: StreamChipGeometry(contentHeight: bottom,
+                                                             armedExtent: armed ? bottom : 0))
+        }
     }
 
     /// The chip's per-photo recognised-face count (shown beside the name). 0 for Apple Photos.
@@ -589,7 +965,9 @@ private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
     /// Fixed chip height — row-major wrap uses the standard `PublishMetrics.chipHeight`; extra rows scroll
-    /// vertically inside the polls half rather than each chip stretching to fill it.
+    /// vertically inside the panel's chip area rather than each chip stretching to fill it. Fixed is also what
+    /// makes the fit-to-content panel quantise to whole rows for free, so no text rewrap can produce a
+    /// half-row shimmy in the panel's height (`StreamsPanelHeight`, "No floor").
     var chipHeight: CGFloat = PublishMetrics.chipHeight
     /// True when streaming is off for this Click — the chip stays visible but the arm toggle is inert.
     let armDisabled: Bool
