@@ -571,8 +571,19 @@ struct FloatingToolPill: View {
             // top — neither of which an HStack pinned to the bar row's box can express without leaving a phantom
             // hit region over the photo. Placed in host coordinates like `chromeL2HangLayer`, so it is laid out
             // AND hit-tested where it paints (the X35 lesson).
-            chromeDragGripLayer
-                .zIndex(1)
+            // MUST stay conditional. The doc above says "expanded chrome only", but saying it is not enforcing
+            // it: mounted unconditionally, the collapsed state drew TWO handles — the correct one inside
+            // `toolsCapsuleWithGrip`, and a phantom offset by `l1CapsuleWidth` (the EXPANDED row's width,
+            // 250-350pt) rather than `collapsedCapsuleWidth` (108pt). That lands 100-250pt right of the
+            // collapsed pill, over the photo, and it is not merely dead space: `gripOutline` strokes it
+            // visibly, and it carries the drag gesture plus a 12pt hit slop and `floatingToolbarSwallowsTouches`
+            // — a touch-swallowing zone on the picture. Exactly the phantom hit region this layer was moved to
+            // host space to avoid. `PillGripSilhouetteTests` is pure geometry and cannot see a composition
+            // fault, which is why the suite stayed green.
+            if !isCollapsed {
+                chromeDragGripLayer
+                    .zIndex(1)
+            }
 
             // The L2/L3 hang panel — a real sibling layer above the scrim (X35-fix). Placed in host
             // coordinates via its own `.offset`, so it is hit-tested where it paints (no longer a dead
