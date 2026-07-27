@@ -2860,7 +2860,8 @@
             {
               "id": "B-T1",
               "text": "On a dev TestFlight build, have the other phone publish a photo to a Click you are in. When the banner arrives without a picture, it now ends with a short reason in square brackets (for example [decrypt failed] or [HTTP 403]). PASS = the bracket is there and names something. FAIL = the banner looks exactly as it did before.",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2225"
             },
             {
               "id": "B-T2",
@@ -2873,7 +2874,8 @@
             "building": 0
           },
           "notes": "AN39 merged to integ/post-2217-wave at d6a28039. Three commits: fe1a5bce instrumentation rider (NSE failure reasons readable on dev TestFlight), 0788ab9c crypto refactor (Stream envelope still core into NotificationCryptoKit, video split to app so the extension is structurally barred from video per PROTOCOL 12.2), 3521a967 the fix (sidecar-free open per ADR-0054, both dead BlobCrypto call sites replaced by one shared function, bounded CGImageSource decode at 360px replacing a ~1GB allocation, worldID added to NotifCacheEntry behind schemaVersion 2 with fail-closed on legacy entries). Merged wave verified: Debug + ReleaseDev BUILD SUCCEEDED, 3438/3438 tests passed, 0 restarts. PROTOCOL section 12 reconciled and published public at 1c04335. ADR-0054 at a7228a00. Known behaviour change: photos published before 2026-07-11 no longer thumbnail on the notification path. B-T1 and B-T2 pending device verification.",
-          "onDeviceBuild": null
+          "onDeviceBuild": null,
+          "build": "2225"
         },
         {
           "label": "C",
@@ -2980,7 +2982,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "31d2afdd",
+      "tip": "ca9354b1",
       "deviceBuild": null
     }
   ],
