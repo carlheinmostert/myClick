@@ -2777,6 +2777,11 @@
               "id": "AU-T5",
               "text": "Rename a Click, then tap the back chevron straight away without tapping anything else. The list shows the new name. [AU1]",
               "status": "Pending"
+            },
+            {
+              "id": "AU-T6",
+              "text": "Rename a Click, then swipe up to the home screen and come back into the app. Go to My Clicks — the new name is there. [AU1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3103,7 +3108,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "197b5666",
+      "tip": "16aded6d",
       "deviceBuild": null
     }
   ],
