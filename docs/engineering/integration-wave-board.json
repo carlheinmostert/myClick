@@ -2892,7 +2892,7 @@
               "id": "C-T2",
               "text": "Open a LIVE PHOTO on the filmstrip. Press and hold still plays it once. Nothing changed here. [C5]",
               "status": "Pending",
-              "notes": "build 2225"
+              "notes": "build 2227"
             },
             {
               "id": "C-T3",
@@ -2975,7 +2975,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "56127251",
+      "tip": "7b69e875",
       "deviceBuild": null
     }
   ],
