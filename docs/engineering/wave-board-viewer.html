@@ -2951,9 +2951,10 @@
             "count": 0,
             "building": 0
           },
-          "notes": "roster=0 root-caused + fixed. NOT a Mode-B scope bug: leave_click/remove_member cleared can_capture but left capture_request_state, so leave+rejoin returned wedged (can_capture=false, stamp='approved') -> Click dropped from the recognition union before decrypt -> every face a stranger, silently, with no repair path. DONE: account B repaired on staging via real RPCs; migration 0099 applied to staging as DIRECT SQL (not ledgered, branch unmerged - deploy re-applies idempotently on merge), verified byte-faithful vs canonical files (md5 match) + residue 0 + ACL/SECURITY DEFINER intact; docs landed on main (cafdabcc, ADR-0025 s6.6 + data-model s6.1/s7.4); PUBLIC protocol repo updated (main 36a558c s6.4 normative rule, branch 083d448 s6.2.1); 2 Swift comments corrected on this branch. UNCOMMITTED on branch: migration 0099 + 1253-line test + 2 canonical fn files + 2 Swift comment fixes (5 adversarial rounds, all mutations red). OPEN: device build to prove Objective 1 end to end (bench predicts lauren 0.624 vs 0.47 threshold) - Carl has NOT approved a device build. Pre-existing: duplicate ordinal 0095 makes the migration-hygiene CI gate red.",
+          "notes": "OBJECTIVE 1 DONE + DEVICE-PROVEN (build 2229, iPhone 12 mini). roster=0 was NOT a Mode-B scope bug: leave_click/remove_member cleared can_capture but left capture_request_state, so leave+rejoin returned wedged (can_capture=false, stamp='approved') -> Click filtered out of the recognition union before decrypt -> every face a stranger, silently, no repair path. Fix f6c08931 pushed (migration 0099 + 1253-line test + 2 canonical fn files + 2 Swift comments; 5 adversarial rounds, all mutations red). Applied to staging as DIRECT SQL (not ledgered - branch unmerged; deploy re-applies idempotently). Docs on main cafdabcc (ADR-0025 s6.6 + data-model). PUBLIC protocol repo: main 36a558c (s6.4 normative rule), branch 083d448 (s6.2.1). DEVICE MEASUREMENT: before roster=0/both strangers -> after roster=1, match 0.6078, stranger 0.2380 @0.47 threshold, eyesAligned=true; bench ref 0.624/0.254 so agreement within ~0.016. STILL DIRTY ON BRANCH (prior session, NOT mine, load-bearing for the device rig): ios/MyClick/Debug/ABRig/ABTestConfig.swift + ios/MyClick/MyClickApp.swift = the ADR-0053 amendment lifting the rig from simulator-only to DEBUG-on-device. Needs Carl's call to commit. RUNBOOK GAP FOUND: rig needs BOTH -ABTestAccount AND -ABTestTokenHash (mint-session.mjs) or ABTestConfig.fromLaunchArguments() returns nil and the whole rig block is a SILENT no-op. NEXT: Objective 2 (lighttable.json + rekey.json sequences, RUNBOOK updates).",
           "onDeviceBuild": "Not merged",
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_a-b-automated-testing.md"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_a-b-automated-testing.md",
+          "build": "2229"
         }
       ]
     },
@@ -3173,7 +3174,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4bb83714",
+      "tip": "31d2afdd",
       "deviceBuild": null
     }
   ],
