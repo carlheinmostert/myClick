@@ -7,11 +7,18 @@ import CoreGraphics   // `LoupeFitDragPolicy` routes on a CGSize translation
 /// DoF or removal brush is armed for the inspected photo, paging is OFF and the brush owns the drag.
 enum LoupeBrushGesturePolicy {
     /// True when a brush overlay is mounted for this photo and must own one-finger drags.
+    ///
+    /// `removalAllowed` is the STILLS-ONLY gate (founder decision 2026-07-26), supplied by
+    /// `PersonRemovalAvailability` — the one place that decides it. It arms the REMOVAL branch only: a Live
+    /// Photo or a video may still carry a DoF refine brush, so it must not ride on `editable` (which gates
+    /// both). Without it the filmstrip mounted the erase brush on motion media that removal can never treat.
+    /// Deliberately NOT defaulted: a new call site must state its answer rather than silently inherit "yes".
     static func brushArmed(editable: Bool,
                            dofBrushMode: Bool, dofOnThisPhoto: Bool,
-                           removeMode: Bool, removeBrushMode: Bool) -> Bool {
+                           removeMode: Bool, removeBrushMode: Bool,
+                           removalAllowed: Bool) -> Bool {
         guard editable else { return false }
-        return (dofBrushMode && dofOnThisPhoto) || (removeMode && removeBrushMode)
+        return (dofBrushMode && dofOnThisPhoto) || (removeMode && removeBrushMode && removalAllowed)
     }
 
     /// True when the fit-zoom loupe-slide (photo-to-photo paging) may claim a one-finger drag.

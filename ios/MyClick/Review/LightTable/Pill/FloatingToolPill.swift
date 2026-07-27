@@ -1006,6 +1006,10 @@ struct FloatingToolPill: View {
     private func handleChromeL1Tap(_ node: PillNode) {
         switch node.kind {
         case .branch:
+            // A DISABLED branch does not open — it explains itself instead (the stills-only person-removal gate
+            // is the first such branch; see `PersonRemovalAvailability`). Refusing here rather than hiding the
+            // chip is deliberate: the user should learn the limit, not wonder where the tool went.
+            guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             let next = PillComposition.exclusiveToggle(openID: openBranchID, tappedID: node.id)
             if let prev = openBranchID, prev != next {
                 // AF27 option (b) — leaving `prev` (closing it or switching to another L1 branch): tear down any
@@ -1030,6 +1034,9 @@ struct FloatingToolPill: View {
             disarm()
             Haptics.tap()
         case .toggle:
+            // Same refusal as the L2 toggle arm: a disabled toggle explains itself instead of flipping. Checked
+            // BEFORE `collapseChromeBranch()` so a refused tap does not also shut an open menu.
+            guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             // Any L1 toggle collapses an open L2/N first (not only branch re-tap).
             collapseChromeBranch()
             Haptics.tap()
@@ -1069,10 +1076,18 @@ struct FloatingToolPill: View {
             if openBranchL2Chrome == .formatClouds || node.id.contains(".format.") {
                 return
             }
+            // Same refusal as L1 (see `handleChromeL1Tap`): a disabled branch never drills, it explains. This is
+            // the arm that catches the Light Table's Remove tool, which sits at L2 under Edit.
+            guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             Haptics.tap()
             drillPath = PillComposition.drill(path: drillPath, into: node.id, kind: .branch)
             disarm()
         case .toggle:
+            // A DISABLED toggle must not flip. Before the stills-only person-removal gate, `isEnabled` was
+            // simply not consulted here, so a toggle could arm a mode its own tool had already refused — which
+            // is how the Erase brush stayed live under an open Remove menu when the photo underneath it changed
+            // to a Live Photo or a video. Refuse and explain, exactly like a disabled branch.
+            guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             Haptics.tap()
             node.activate()
             showBarTransientText(node.statusLine())
@@ -1145,6 +1160,16 @@ struct FloatingToolPill: View {
         } else {
             drillPath = PillComposition.drillBack(drillPath)
         }
+    }
+
+    /// A tap on a DISABLED chrome node (branch or toggle). Nothing opens, nothing flips — instead the node's
+    /// `disabledHint` floats in the SAME transient capsule a toggle's flip-time explanation uses (K38), so a
+    /// refused tool teaches its limit rather than reading as a broken control. No haptic: nothing happened, and
+    /// a confirming buzz on a refusal would say otherwise. A node with no hint refuses silently, which is what
+    /// the pre-existing disabled ACTIONS have always done (`ActionGate.tap` -> `.ignore`).
+    private func refuseDisabledChromeNode(_ node: PillNode) {
+        guard let hint = node.disabledHint else { return }
+        showBarTransientText(hint)
     }
 
     private func showBarTransientText(_ text: String) {

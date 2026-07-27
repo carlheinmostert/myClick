@@ -213,10 +213,15 @@ struct PillL2Tile: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
+        // A disabled ACTION stays SwiftUI-`disabled` (it is inert — `ActionGate` ignores it anyway). A disabled
+        // BRANCH or TOGGLE keeps its button live on purpose: the tap is refused in `FloatingToolPill`, which
+        // then floats the node's `disabledHint` — a control that swallows the touch silently could not teach
+        // the user why it is off. Both dim, so "off" reads before the finger lands.
         .disabled(!node.isEnabled() && node.kind == .action)
-        .opacity(node.isEnabled() || node.kind != .action ? 1 : 0.4)
+        .opacity(node.isEnabled() ? 1 : 0.4)
         .accessibilityIdentifier("toolbar.l2.\(node.id)")
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(node.disabledHint ?? "")
     }
 
     /// AK9 — an ARMED action speaks its CONSEQUENCE, not just "Tap again". VoiceOver users get exactly what

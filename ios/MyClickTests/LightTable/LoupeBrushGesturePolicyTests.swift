@@ -6,20 +6,21 @@ import XCTest
 final class LoupeBrushGesturePolicyTests: XCTestCase {
 
     func testBrushArmed_removalBrushOnEditablePhoto() {
+        // `removalAllowed: true` = the stills case. Motion media is covered by the stills-only tests below.
         XCTAssertTrue(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: false, dofOnThisPhoto: false,
-            removeMode: true, removeBrushMode: true))
+            removeMode: true, removeBrushMode: true, removalAllowed: true))
         XCTAssertFalse(LoupeBrushGesturePolicy.pagingEnabled(brushArmed: true))
     }
 
     func testBrushArmed_dofBrushOnlyWhenDoFOnThisPhoto() {
         XCTAssertTrue(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: true, dofOnThisPhoto: true,
-            removeMode: false, removeBrushMode: false))
+            removeMode: false, removeBrushMode: false, removalAllowed: true))
         // DoF brush mode on but this photo does not carry DoF — paging stays live.
         XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: true, dofOnThisPhoto: false,
-            removeMode: false, removeBrushMode: false))
+            removeMode: false, removeBrushMode: false, removalAllowed: true))
         XCTAssertTrue(LoupeBrushGesturePolicy.pagingEnabled(brushArmed: false))
     }
 
@@ -27,13 +28,33 @@ final class LoupeBrushGesturePolicyTests: XCTestCase {
         // Remove mode alone (brush not armed) must leave paging live — the sub-menu brush button arms it.
         XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: false, dofOnThisPhoto: false,
-            removeMode: true, removeBrushMode: false))
+            removeMode: true, removeBrushMode: false, removalAllowed: true))
     }
 
     func testBrushArmed_notEditableKeepsPaging() {
         XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
             editable: false, dofBrushMode: false, dofOnThisPhoto: false,
-            removeMode: true, removeBrushMode: true))
+            removeMode: true, removeBrushMode: true, removalAllowed: true))
+    }
+
+    // MARK: - stills-only person removal (founder decision 2026-07-26)
+
+    func testBrushArmed_removalRefusedByMediaKindNeverArms() {
+        // The filmstrip used to hardcode `editable: true` with no media test at all, so the erase brush mounted
+        // on a Live Photo / video plate. With the gate refused, the removal arm can never claim the drag —
+        // whatever the mode flags say — and paging stays live.
+        XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
+            editable: true, dofBrushMode: false, dofOnThisPhoto: false,
+            removeMode: true, removeBrushMode: true, removalAllowed: false))
+        XCTAssertTrue(LoupeBrushGesturePolicy.pagingEnabled(brushArmed: false))
+    }
+
+    func testBrushArmed_refusedRemovalDoesNotDisarmTheFocusBrush() {
+        // The gate is REMOVAL-only. A Live Photo may still carry a DoF refine brush, so `removalAllowed: false`
+        // must not ride on `editable` and switch the focus tool off with it.
+        XCTAssertTrue(LoupeBrushGesturePolicy.brushArmed(
+            editable: true, dofBrushMode: true, dofOnThisPhoto: true,
+            removeMode: true, removeBrushMode: true, removalAllowed: false))
     }
 
     // MARK: - C7 — the loupe's vertical decision swipe is switched OFF

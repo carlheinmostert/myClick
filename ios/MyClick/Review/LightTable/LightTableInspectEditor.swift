@@ -443,8 +443,20 @@ struct LightTableInspectEditor: View {
             dofBrushMode: session.dofBrushMode,
             dofOnThisPhoto: session.isDepthOfField(frame.id),
             removeMode: session.removeMode,
-            removeBrushMode: session.removeBrushMode)
+            removeBrushMode: session.removeBrushMode,
+            removalAllowed: removalAvailable)
     }
+
+    /// STILLS-ONLY PERSON REMOVAL for the INSPECTED photo (founder decision 2026-07-26), from the one predicate
+    /// every surface reads (`PersonRemovalAvailability`).
+    ///
+    /// A plain video already failed closed here by accident — a movie decrypts no still `original`, so
+    /// `editable` is false and nothing removal-related mounts. A LIVE PHOTO did not: `isEmbeddedVideo` excludes
+    /// it (`frame.isVideo && !frame.isLivePhoto && …`), so the loupe treats it as an ordinary editable still and
+    /// the erase brush, the arm-confirm ring and the erase itself all worked — on the STILL half only, while
+    /// develop pairs that erased still with the untreated render movie. This closes it explicitly rather than
+    /// leaning on a side effect of the decrypt path.
+    private var removalAvailable: Bool { PersonRemovalAvailability.allows(frame) }
 
     /// The loupe's photo render IDENTITY (redesign 2026-07-08 — item 4). The zoomed loupe holds its own drawn
     /// image (`displayedImage`), and SwiftUI's value diff of a nested `CGImage` did NOT detect a depth-of-field
@@ -824,7 +836,9 @@ struct LightTableInspectEditor: View {
                 // Present the removal chrome (hint / brush / confirm / undo) at ANY zoom (item 1 — brushing must
                 // work while zoomed in to reach one person). The brush SURFACE inside gates on `removeBrushMode`
                 // so pan/zoom stays free until the user arms it; the confirm card + undo ride any zoom.
-                if session.removeMode, let original {
+                // `removalAvailable` is the stills-only gate: on a Live Photo NONE of this chrome mounts, so the
+                // brush, the arm-confirm ring and the erase are all unreachable rather than half-correct.
+                if session.removeMode, removalAvailable, let original {
                     removalOverlay(screen: screen, region: region,
                                    imageSize: CGSize(width: original.width, height: original.height))
                         .frame(width: screen.width, height: screen.height)
@@ -1106,13 +1120,16 @@ struct LightTableInspectEditor: View {
                 onLivePressChanged: { pressing in
                     guard LivePhotoApertureChrome.loupePressEnabled(
                         isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering) else { return }
-                    // Don't steal Live press while a brush is painting.
+                    // Don't steal Live press while a brush is painting. `removalAvailable` is false on this
+                    // path by construction (it only runs for a Live Photo), so only a DoF refine brush can
+                    // claim the press here — the removal arm is gated off (stills only, 2026-07-26).
                     if pressing, LoupeBrushGesturePolicy.brushArmed(
                         editable: true,
                         dofBrushMode: session.dofBrushMode,
                         dofOnThisPhoto: session.isDepthOfField(frame.id),
                         removeMode: session.removeMode,
-                        removeBrushMode: session.removeBrushMode) { return }
+                        removeBrushMode: session.removeBrushMode,
+                        removalAllowed: removalAvailable) { return }
                     liveAperture.setPressing(pressing)
                 },
                 livePressEnabled: LivePhotoApertureChrome.loupePressEnabled(
@@ -1740,6 +1757,9 @@ struct LightTableInspectEditor: View {
     /// hard refuse; an undetected person becomes a `.trace` pending removal. Either way the ARM-CONFIRM RING
     /// (X54) appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
     private func resolveRemovalBrush(_ brush: PersonBrushMask) {
+        // Stills only (founder decision 2026-07-26) — the brush surface is not mounted on a Live Photo or a
+        // video at all, so this is defence in depth on the stroke seam. See `PersonRemovalAvailability`.
+        guard removalAvailable else { return }
         session.removalRejectionNotice = nil
         session.lastError = nil
         let candidates = session.removalCandidates(from: editFaces)

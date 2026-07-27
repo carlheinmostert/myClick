@@ -278,6 +278,13 @@ enum PillChromeBuilders {
         var pendingFocusRefinements: () -> Bool = { false }
         var applyFocusRefinements: () -> Void = {}
         var discardFocusRefinements: () -> Void = {}
+        /// STILLS-ONLY GATE (founder decision 2026-07-26). The live media verdict for the photo the Remove
+        /// tool would act on, from the one place that decides it (`PersonRemovalAvailability`). Anything but
+        /// `.available` DISABLES the Remove branch — dimmed and refusing to open, with its refusal copy floated
+        /// in the pill's transient hint — rather than hiding it, so the user learns the limit instead of
+        /// hunting for a tool that vanished. Defaults to `.available` so tests and non-Light-Table callers that
+        /// do not model media keep their existing shape.
+        var removalVerdict: () -> PersonRemovalAvailability.Verdict = { .available }
         var removeOn: () -> Bool
         var armRemovePerson: () -> Void
         var disarmRemovePerson: () -> Void
@@ -400,6 +407,16 @@ enum PillChromeBuilders {
 
         // X27 — L1 Remove = branch opener only. L2: Erase brush · Apply brush (Carl 1616 — drop Remove person;
         // erase brush is the only remove path).
+        //
+        // STILLS-ONLY (founder decision 2026-07-26). `removalVerdict` is read HERE, once, for the whole Remove
+        // sub-tree: the branch, the Erase brush toggle and the Apply brush action all gate on the same answer,
+        // so no child stays live behind a refused parent. The tools are DISABLED, never hidden — the branch
+        // still renders (dimmed), still names itself, and a tap floats its plain-English reason. See
+        // `PersonRemovalAvailability` for why motion media is refused (an erase would rewrite the still half of
+        // a Live Photo while develop ships the untreated movie alongside it).
+        let removalVerdict = i.removalVerdict()
+        let removalAllowed = { i.removalVerdict().isAvailable }
+        let removalRefusal = { i.removalVerdict().refusalHint ?? "" }
         var removeChildren: [PillNode] = [
             PillNode(
                 id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
@@ -407,7 +424,9 @@ enum PillChromeBuilders {
                 label: "Erase brush",
                 glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
                 statusKind: .onOff,
+                disabledHintText: removalRefusal,
                 isOn: i.removeBrushOn,
+                isEnabled: removalAllowed,
                 activate: i.toggleRemoveBrush
             ),
         ]
@@ -431,6 +450,8 @@ enum PillChromeBuilders {
                     confirmCueText: {
                         "This paints them out of the photo. Undo puts them back here, but not in a copy you already developed."
                     },
+                    disabledHintText: removalRefusal,
+                    isEnabled: removalAllowed,
                     activate: i.applyRemoveBrush
                 )
             )
@@ -441,9 +462,14 @@ enum PillChromeBuilders {
             label: "Remove",
             glyph: .sfSymbol(on: ToggleSpec.remove.onGlyph, off: ToggleSpec.remove.offGlyph),
             statusKind: .branch,
-            statusExample: "Erase",
+            // The tile's status line is `lineLimit(1)` in a grid cell, so a refused Remove shows the COMPACT
+            // reason here ("Photos only") and the full founder-voice sentence rides the transient hint capsule
+            // on the refused tap. Both come from the same verdict, so they cannot say different things.
+            statusExample: removalVerdict.statusWord ?? "Erase",
+            disabledHintText: removalRefusal,
             children: removeChildren,
             isOn: { i.removeOn() || i.hasAppliedRemovals() },
+            isEnabled: removalAllowed,
             onBranchClose: {
                 i.discardRemoveBrush()
                 if i.removeOn() || i.removeBrushOn() {

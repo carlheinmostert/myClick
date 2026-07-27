@@ -218,7 +218,11 @@ final class LightTableSession: ObservableObject {
     /// un-zoomed strip level paints instead of scrolling the film (memory `gotcha_swiftui_drag_starved_by_child
     /// _gestures` — a parent scroll starves a child drag). Manual-obscure is a TAP, not a drag, so it is excluded.
     /// Photo-scoped brush mount (`LoupeBrushGesturePolicy.brushArmed`) also requires `removeMode` for the
-    /// removal brush — `removeBrushMode` alone must not freeze the strip scroll without mounting a brush.
+    /// removal brush — `removeBrushMode` alone must not freeze the strip scroll without mounting a brush — AND,
+    /// since 2026-07-26, that the photo is a STILL (`PersonRemovalAvailability`). This coarse session flag stays
+    /// media-blind on purpose: the modes cannot be armed on a Live Photo or a video in the first place (every
+    /// surface gates before calling `toggleRemoveBrushMode`), so a stale `true` here would only ever cost a
+    /// frozen strip scroll, never an erase.
     var editToolArmed: Bool { (removeMode && removeBrushMode) || dofBrushMode }
 
     /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —

@@ -1921,14 +1921,21 @@ var body: some View {
             discardFocusRefinements: {
                 session.discardPendingFocusRefinements(for: styleTargetFrameID)
             },
+            // The pill reads this to DISABLE (never hide) the whole Remove sub-tree on a Live Photo, a video, or
+            // a still-rendering frame, and to carry the founder-voice reason on a refused tap.
+            removalVerdict: { removalVerdict },
             removeOn: { session.removeMode },
             armRemovePerson: {
+                // Belt-and-braces behind the pill's own gate: the seam into the session refuses too, so a
+                // surface that ever forgets to consult the verdict still cannot arm removal on motion media.
+                guard PersonRemovalAvailability.allows(styleTargetFrame) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.armRemovePerson()
             },
             disarmRemovePerson: { session.disarmRemovePerson() },
             removeBrushOn: { session.removeBrushMode },
             toggleRemoveBrush: {
+                guard PersonRemovalAvailability.allows(styleTargetFrame) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.toggleRemoveBrushMode()
             },
@@ -1940,7 +1947,10 @@ var body: some View {
                 // when nothing recognised-free is under it); a resolved target is executed immediately.
                 guard let brush = session.takePendingRemoveBrushForCommit(),
                       let id = styleTargetFrameID,
-                      let frame = session.frames.first(where: { $0.id == id }) else { return }
+                      let frame = session.frames.first(where: { $0.id == id }),
+                      // Stills only — the last host-side stop before the erase runs. `confirmStripRemoval`'s
+                      // decrypt failure stays the final backstop below it.
+                      PersonRemovalAvailability.allows(frame) else { return }
                 commitStripRemoveBrush(brush, on: frame)
                 if session.stripPendingRemoval != nil {
                     Task { @MainActor in await session.confirmStripRemoval() }
@@ -2825,12 +2835,19 @@ var body: some View {
             // aperture when a DoF/removal brush is armed for THIS photo. The strip pan is already gated on
             // `editToolArmed`; without this overlay the drag was a silent no-op. Uses strip fit-or-fill
             // projection so portrait centre-crops map correctly (loupe is always aspect-fit).
+            //
+            // STILLS-ONLY REMOVAL (founder decision 2026-07-26). `removalAllowed` used to be missing entirely
+            // and `editable` was hardcoded `true`, so the erase brush and its two-tap confirm mounted happily on
+            // a Live Photo or a plain video plate — the loupe failed closed there, the strip did not. It now
+            // reads the ONE predicate. Note this gates the REMOVAL arm only: a DoF refine brush on the same
+            // plate is untouched, which is why the answer rides `removalAllowed` and not `editable`.
             let brushOn = LoupeBrushGesturePolicy.brushArmed(
                 editable: true,
                 dofBrushMode: session.dofBrushMode,
                 dofOnThisPhoto: session.isDepthOfField(frame.id),
                 removeMode: session.removeMode,
-                removeBrushMode: session.removeBrushMode)
+                removeBrushMode: session.removeBrushMode,
+                removalAllowed: PersonRemovalAvailability.allows(frame))
             // Hide the brush while a confirm / erase owns the strip (same as the loupe).
             // Do NOT gate on edit-stack depth — Applied edits must not disable the brush.
             let brushIdle = session.stripPendingRemoval == nil
@@ -2893,7 +2910,10 @@ var body: some View {
             }
             return
         }
-        guard session.removeMode, session.removeBrushMode else { return }
+        // Stills only (founder decision 2026-07-26) — the brush overlay is not even mounted on motion media, so
+        // this is defence in depth rather than the gate itself. See `PersonRemovalAvailability`.
+        guard session.removeMode, session.removeBrushMode,
+              PersonRemovalAvailability.allows(frame) else { return }
         session.removalRejectionNotice = nil
         session.lastError = nil
         session.previewRemoveBrushStroke(brush)
@@ -3512,6 +3532,22 @@ var body: some View {
         return negatives[session.currentIndex].id
     }
 
+    /// The FRAME behind `styleTargetFrameID` — the photo the per-photo edit tools act on. Resolved once so
+    /// every media gate reads the same object rather than each re-looking-up the id.
+    private var styleTargetFrame: LightTableFrame? {
+        guard let id = styleTargetFrameID else { return nil }
+        return session.frames.first(where: { $0.id == id })
+    }
+
+    /// STILLS-ONLY PERSON REMOVAL (founder decision 2026-07-26) for the tool's current target photo. The single
+    /// place the Light Table host asks; the toolbar's Remove branch, the filmstrip brush mount and the loupe's
+    /// removal overlay all read it, so the rule cannot drift between surfaces. See `PersonRemovalAvailability`
+    /// for the leak this closes (an erase on a Live Photo rewrites the still while develop ships the untreated
+    /// render movie beside it).
+    private var removalVerdict: PersonRemovalAvailability.Verdict {
+        PersonRemovalAvailability.verdict(for: styleTargetFrame)
+    }
+
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
     /// breadcrumb, the single-press steps back one rung via the pure `PillOutRoute` routing, and the long-press
     /// goes straight to the camera from any depth. This is the single consistent back control at the loupe rungs.
@@ -3661,9 +3697,17 @@ var body: some View {
                 // EXCLUSIVE with Depth of field (item 2) — entering it tears DoF down for the inspected photo —
                 // enforced in `session.toggleRemoveMode`. Blue while the mode is on (accentWhenOn). The brush does
                 // NOT auto-arm; the user taps the sub-menu's brush button to arm it.
+                // STILLS ONLY (founder decision 2026-07-26): this legacy tool-card vendor is currently
+                // UNREFERENCED (the pill chrome tree in `lightTablePillChrome` replaced it), but if it is ever
+                // re-wired it must not become a second, ungated way into removal — so it consults the same
+                // predicate the live surfaces do. `PillTool.toggle` has no `isEnabled` seam, hence the guard
+                // inside `activate`.
                 PillTool.toggle(spec: .remove,
                                 isOn: { session.removeMode },
-                                activate: { session.toggleRemoveMode(currentPhotoID: styleTargetFrameID) }),
+                                activate: {
+                                    guard PersonRemovalAvailability.allows(styleTargetFrame) else { return }
+                                    session.toggleRemoveMode(currentPhotoID: styleTargetFrameID)
+                                }),
                 // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
                 // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
                 // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos
