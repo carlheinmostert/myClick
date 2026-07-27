@@ -2757,6 +2757,11 @@
               "id": "AU-T1",
               "text": "On a member's row in Members, the button reads 'Re-send their key'. Tap it — the confirmation talks about a key being sent, never about access being restored. [AU2]",
               "status": "Pending"
+            },
+            {
+              "id": "AU-T2",
+              "text": "When a Click can't be opened on this device, the viewfinder banner tells you to ask an admin to re-send your key — NOT to re-join or be re-admitted. [AU7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3083,7 +3088,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bd056368",
+      "tip": "031c25b7",
       "deviceBuild": null
     }
   ],
