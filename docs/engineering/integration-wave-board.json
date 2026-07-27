@@ -2922,7 +2922,7 @@
               "id": "C-T7",
               "text": "In the full-screen view on a Live Photo, press and hold to play; on a video, drag the scrubber; with a brush armed, paint on the photo. Each still works, and a slow vertical drag does not steal any of them. [C7]",
               "status": "Pending",
-              "notes": "build 2225"
+              "notes": "build 2227"
             },
             {
               "id": "C-T8",
@@ -2975,7 +2975,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c7e9e896",
+      "tip": "55d8e3ce",
       "deviceBuild": null
     }
   ],
