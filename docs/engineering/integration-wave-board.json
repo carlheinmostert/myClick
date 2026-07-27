@@ -2884,7 +2884,8 @@
             {
               "id": "B-T5",
               "text": "Open the Stream in-app after receiving notifications. Photos look exactly as they did before this change - the notification path did not disturb the in-app render.",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2225"
             }
           ],
           "stack": {
@@ -3000,7 +3001,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "245f0738",
+      "tip": "20921161",
       "deviceBuild": null
     }
   ],
