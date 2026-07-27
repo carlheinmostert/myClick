@@ -2750,7 +2750,7 @@
           "featureBranch": "feat/a-b-automated-testing",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Handover",
+          "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-a-b-automated-testing",
           "tests": [],
           "stack": {
@@ -3065,7 +3065,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1370448b",
+      "tip": "3e277ef6",
       "deviceBuild": null
     }
   ],
