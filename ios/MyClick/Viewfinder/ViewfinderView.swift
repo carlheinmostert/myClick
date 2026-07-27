@@ -1656,6 +1656,18 @@ struct ViewfinderView: View {
                 // so this only does real work after a true background teardown. This is the start side of
                 // the scene-driven lifecycle that replaced the disappear-driven `model.stop()`.
                 model.start()
+                // AN4 A18: re-claim the MICROPHONE too, not just the camera. Backgrounding runs `model.stop()`
+                // below, which drops the mic demand and hands the audio session back so the user's music resumes
+                // — correct, and the whole point of that fix. But the RAISE on the way back in was never written:
+                // `applyMicrophone` is reachable only from `onAppear` (which does not re-fire on a foreground
+                // return, because the view never unmounted) and from a tap on the toggle. So the mic tile kept
+                // reading ON from the persisted setting while the session sat at `.ambient`, and — exactly as
+                // `CameraSession.setMicrophoneEnabled` warns — an input attached to a still-`.ambient` session
+                // "connects happily and then never delivers a single buffer". Every recording made after an
+                // app-switch was silent; the capture-side empty-audio check is what caught it on device.
+                // `userInitiated: false` for the same reason `onAppear` uses it: returning to the foreground is
+                // not a tap, and must never pop a microphone prompt nobody asked for.
+                model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false)
                 Task { await model.refreshRoster() }
                 // Freshness §8 moment 1: refresh the owed-approval counts on foreground so the button
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
