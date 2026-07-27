@@ -2941,6 +2941,11 @@
               "id": "C-T11",
               "text": "Tap just off the edge of the Lens and Provenance words under the photo, and tap the photo counter. None of those should put a blur on your photo. Then tap a face in the very bottom of the picture, between those words - that SHOULD still work. [C3]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T12",
+              "text": "Turn the phone to LANDSCAPE in the full-screen view on a photo that does not fill the width. There must be no black bar running down either side of the photo. [C3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -2967,7 +2972,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5d553c82",
+      "tip": "f9a11f1f",
       "deviceBuild": null
     }
   ],
