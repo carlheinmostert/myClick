@@ -679,10 +679,14 @@ private struct ClickDetailMemberPrefsSections: View {
 /// surface must read fail-closed: the toggle shows what you *may do*, never what you have *asked* to do.
 ///
 /// The derivation is deliberately **total** — `off` is `!canCapture && state != .requested`, NOT an
-/// enumeration of `{none, declined}`. `!canCapture && state == .approved` is reachable in real data:
-/// `remove_member` clears `can_capture` without resetting `capture_request_state`, so a removed-then-
-/// rejoined member carries `approved` with no grant. Enumerating would leave that member unmapped and
-/// render nothing at all — a member who silently cannot find the control. Same for `.selfGranted`.
+/// enumeration of `{none, declined}`. `!canCapture && state == .approved` WAS reachable in real data:
+/// until migration 0099, `leave_click` and `remove_member` cleared `can_capture` without resetting
+/// `capture_request_state`, so a left-or-removed-then-rejoined member carried `approved` with no grant.
+/// 0099 fixed both exit RPCs and backfilled the rows already written, so that pair is no longer
+/// mintable. The derivation stays total anyway: `.declined` at `!canCapture` is an ordinary live shape,
+/// and any future value must land somewhere. Enumerating would leave such a member unmapped and render
+/// nothing at all — someone who silently cannot find the control. See `ClickMembersModel`
+/// `photographyState` for the full argument.
 ///
 /// **What each edge does.** Off → on shows the mandatory email disclosure first (never a silent opt-in),
 /// then: an **admin** self-grants in one atomic call and is a photographer immediately (no waiting state
