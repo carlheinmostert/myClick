@@ -270,15 +270,20 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
 }
 
-/// THE PHOTOGRAPHY THREE-STATE VISUAL RIG. Mounts the REAL `ClickDetailPhotographySection` four times over
-/// four seeded memberships, so the camera-less sim shows every state of the photographer toggle in one shot
+/// THE PHOTOGRAPHY THREE-STATE VISUAL RIG. Mounts the REAL `ClickDetailPhotographySection` five times over
+/// five seeded memberships, so the camera-less sim shows every state of the photographer toggle in one shot
 /// and the disabled-vs-enabled reading can be judged side by side rather than described.
 ///
-/// The four, in the order they render:
+/// The five, in the order they render — four states plus one that looks identical to a fifth:
 ///   1. **on** — `canCapture` true. Toggle on, enabled, permanent email-disclosure line.
 ///   2. **awaiting** — asked, no grant. Toggle **off** and DISABLED, "Waiting for an admin."
 ///   3. **off, declined** — an admin turned them down. Toggle off, enabled, and the decline is SAID.
 ///   4. **off, never asked** — the plain starting state. Toggle off, enabled, no line.
+///   5. **off, stale granted stamp** — no grant, but a stamp asserting one. Renders EXACTLY like 4, on
+///      purpose: the toggle stays enabled so the member can tap it and be TOLD, rather than being handed a
+///      greyed-out control with nothing to explain it. What the tap produces is an alert, not a state
+///      change — see `ClickMembersModel.requestCapture`'s reconcile. The shot exists so the identical
+///      rendering is a judged decision rather than an accident nobody looked at.
 ///
 /// The named risk this rig exists to judge: a disabled toggle greys out, and grey conventionally reads
 /// "not available to you" rather than "we are waiting on someone else" — so in state 2 the caption carries
@@ -302,7 +307,8 @@ struct PhotographyRig: View {
         Case(label: "1 — on", canCapture: true, requestState: .approved),
         Case(label: "2 — awaiting", canCapture: false, requestState: .requested),
         Case(label: "3 — off, declined", canCapture: false, requestState: .declined),
-        Case(label: "4 — off, never asked", canCapture: false, requestState: .none)
+        Case(label: "4 — off, never asked", canCapture: false, requestState: .none),
+        Case(label: "5 — off, stale granted stamp", canCapture: false, requestState: .approved)
     ]
 
     var body: some View {
@@ -341,8 +347,10 @@ struct PhotographyRig: View {
 }
 
 /// A deterministic fake for the photography rig: exactly one member — the viewer — in whichever
-/// `(canCapture, captureRequestState)` pair the case seeds. Every write is a no-op; the rig is for reading
-/// the four states, not for driving transitions.
+/// `(canCapture, captureRequestState)` pair the case seeds. Every write is a no-op, and that is the
+/// point: the rig is for READING the five seeded shapes as they render, never for driving a transition.
+/// Case 5's tap is answered by an alert rather than a state change (see `ClickMembersModel.requestCapture`),
+/// and that alert comes from a re-read this fake deliberately cannot move.
 private final class FakePhotographyApi: ClickMembersApi, @unchecked Sendable {
     let selfID: UUID
     let canCapture: Bool

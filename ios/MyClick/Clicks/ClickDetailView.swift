@@ -688,6 +688,16 @@ private struct ClickDetailMemberPrefsSections: View {
 /// nothing at all — someone who silently cannot find the control. See `ClickMembersModel`
 /// `photographyState` for the full argument.
 ///
+/// **Rendering it was never the whole answer, and the toggle stays ENABLED for those shapes on purpose.**
+/// `off` leaves the control live, and the write it routes to (`request_capture`) is a state-stamped
+/// conditional UPDATE that can refuse SILENTLY — so the member tapped, the call landed, and this section
+/// then showed "Waiting for an admin", disabled the toggle and offered Cancel request, all of it fiction.
+/// Disabling the toggle for those shapes would HIDE the control instead of answering, which is precisely
+/// the failure mode the total derivation exists to prevent: the member must be able to tap and be TOLD.
+/// The telling lives in `ClickMembersModel.requestCapture()`, which re-reads after the write and picks
+/// its copy from the settled state — including a `requestNotice` when the screen was simply stale and the
+/// role was already held.
+///
 /// **What each edge does.** Off → on shows the mandatory email disclosure first (never a silent opt-in),
 /// then: an **admin** self-grants in one atomic call and is a photographer immediately (no waiting state
 /// — the two-party rule protects a member from an admin, and here they are one principal); anyone else
@@ -696,8 +706,9 @@ private struct ClickDetailMemberPrefsSections: View {
 /// the Click's **only** photographer they are warned first, always, that nobody will be able to take
 /// photos under it — a warning, never a block.
 ///
-/// Not `private` so `PhotographyRig` can mount the REAL section over four seeded memberships and show all
-/// four states in one camera-less shot.
+/// Not `private` so `PhotographyRig` can mount the REAL section over five seeded memberships and show
+/// every state in one camera-less shot — four states across five seeds, because the stale-granted-stamp
+/// seed renders identically to the never-asked one on purpose (see `PhotographyRig`).
 struct ClickDetailPhotographySection: View {
     @ObservedObject var model: ClickMembersModel
 
@@ -777,13 +788,27 @@ struct ClickDetailPhotographySection: View {
         } message: {
             Text("If you stop, no one will be able to take photos under this Click until an admin makes someone a photographer. Photos already taken stay where they are.")
         }
-        // A failed role write fails loud; the model has already reverted the optimistic flip.
-        .alert("Couldn't do that",
-               isPresented: Binding(get: { model.requestFailure != nil },
-                                    set: { if !$0 { model.requestFailure = nil } })) {
-            Button("OK", role: .cancel) {}
+        // ONE alert surface for both outcomes of a photographer-role write — the failure (the model
+        // has already reverted the optimistic flip) and the NOT-a-failure notice (the tap found a
+        // truth instead: they already hold the role, or an admin decided mid-tap). The two keep their
+        // distinct titles, because "Couldn't do that" over "you already have it" would be one more
+        // untruth on this surface.
+        //
+        // WHY ONE MODIFIER AND NOT TWO. This was two stacked `.alert(isPresented:)` on the same view.
+        // SwiftUI presents at most one of those, and it never touches the loser's binding — so the
+        // loser stayed `true` with no dismissal path anywhere on screen, and every later alert from
+        // this section was swallowed by a flag the viewer could not clear. `ClickMembersModel.roleAlert`
+        // collapses the two into one value and `dismissRoleAlert()` is the single clearing path, so
+        // the double-present is unrepresentable rather than merely unlikely.
+        // Shape copied verbatim from the house's existing one-alert-many-outcomes pattern
+        // (`ReviewView`, `LightTableView`, `LightTableInspectEditor` all use it): a derived title, a
+        // derived `isPresented`, and one clearing path in the setter.
+        .alert(model.roleAlert?.title ?? "",
+               isPresented: Binding(get: { model.roleAlert != nil },
+                                    set: { if !$0 { model.dismissRoleAlert() } })) {
+            Button("OK", role: .cancel) { model.dismissRoleAlert() }
         } message: {
-            Text(model.requestFailure ?? "")
+            Text(model.roleAlert?.message ?? "")
         }
     }
 

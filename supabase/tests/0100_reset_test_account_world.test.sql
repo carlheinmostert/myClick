@@ -1,7 +1,7 @@
--- 0095_reset_test_account_world.test.sql
+-- 0100_reset_test_account_world.test.sql
 --
 -- Transactional contract test for the A-B rig reset primitive. Canonical function:
--- supabase/schema/functions/reset_test_account_world.sql; DDL: supabase/migrations/0095_test_rig_account_flag.sql.
+-- supabase/schema/functions/reset_test_account_world.sql; DDL: supabase/migrations/0100_test_rig_account_flag.sql.
 --
 -- PINS DOWN TWO THINGS:
 --   (A) The HARD BOUNDARY: reset_test_account_world RAISES for an account whose is_test_rig is not
@@ -11,7 +11,7 @@
 --       and is idempotent on a second run.
 --
 -- Run from the REPOSITORY ROOT against a throwaway/local database with migrations applied:
---   psql "$LOCAL_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0095_reset_test_account_world.test.sql
+--   psql "$LOCAL_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/0100_reset_test_account_world.test.sql
 --
 -- TEST-RIG CHOICES (mirroring 0094's test): the migration + canonical function are applied INSIDE
 -- this transaction (both idempotent) so the test asserts the canonical text; the closing ROLLBACK
@@ -20,7 +20,7 @@
 
 begin;
 
-\i supabase/migrations/0095_test_rig_account_flag.sql
+\i supabase/migrations/0100_test_rig_account_flag.sql
 \i supabase/schema/functions/reset_test_account_world.sql
 
 do $$
@@ -66,13 +66,13 @@ begin
         v_msg := sqlerrm;
     end;
     assert v_raised,
-        '0095 FAILED: reset_test_account_world did NOT raise for an unflagged (is_test_rig=false) '
+        '0100 FAILED: reset_test_account_world did NOT raise for an unflagged (is_test_rig=false) '
         'account — the destructive reset must refuse any non-test account';
     assert v_msg like '%not a test-rig account%',
-        '0095 FAILED: reset raised but not with the expected refusal message; got: ' || coalesce(v_msg, '<null>');
+        '0100 FAILED: reset raised but not with the expected refusal message; got: ' || coalesce(v_msg, '<null>');
     select count(*) into v_rows from public.person where id = v_person;
     assert v_rows = 1,
-        '0095 FAILED: a refused reset must not delete anything (the flagged account''s person vanished)';
+        '0100 FAILED: a refused reset must not delete anything (the flagged account''s person vanished)';
 
     -- =====================================================================
     -- (B) RESET the flagged account: its whole world is torn down.
@@ -82,34 +82,34 @@ begin
     -- (B1) The guarded person is PURGED (delete_person); person + guardianship gone.
     select count(*) into v_rows from public.person where id = v_person;
     assert v_rows = 0,
-        '0095 FAILED: the guarded person survived reset — delete_person was not orchestrated';
+        '0100 FAILED: the guarded person survived reset — delete_person was not orchestrated';
     select count(*) into v_rows from public.guardianship where account_id = v_flagged;
     assert v_rows = 0,
-        '0095 FAILED: the guardianship survived reset — the person purge is incomplete';
+        '0100 FAILED: the guardianship survived reset — the person purge is incomplete';
 
     -- (B2) The admin'd Click is DELETED (delete_click); its membership cascaded away.
     select count(*) into v_rows from public.click where id = v_click_admin;
     assert v_rows = 0,
-        '0095 FAILED: the admin''d Click survived reset — delete_click was not orchestrated';
+        '0100 FAILED: the admin''d Click survived reset — delete_click was not orchestrated';
     select count(*) into v_rows from public.membership where click_id = v_click_admin;
     assert v_rows = 0,
-        '0095 FAILED: the admin''d Click''s membership was not cascaded by delete_click';
+        '0100 FAILED: the admin''d Click''s membership was not cascaded by delete_click';
 
     -- (B3) The Click the account merely JOINED is LEFT, not deleted; membership state 'left'.
     select count(*) into v_rows from public.click where id = v_click_member;
     assert v_rows = 1,
-        '0095 FAILED: reset deleted a Click the account did not admin — it must only LEAVE it';
+        '0100 FAILED: reset deleted a Click the account did not admin — it must only LEAVE it';
     select m.state into v_state
       from public.membership m
      where m.account_id = v_flagged and m.click_id = v_click_member;
     assert v_state = 'left',
-        '0095 FAILED: the non-admin membership was not left (state=' || coalesce(v_state::text, '<null>')
+        '0100 FAILED: the non-admin membership was not left (state=' || coalesce(v_state::text, '<null>')
         || ') — leave_click was not orchestrated';
 
     -- (B4) IDEMPOTENT: a second reset of the now-empty flagged account is a no-op success (no raise).
     perform public.reset_test_account_world(v_flagged);
 
-    raise notice 'PASS 0095: reset_test_account_world refuses unflagged, tears down the flagged '
+    raise notice 'PASS 0100: reset_test_account_world refuses unflagged, tears down the flagged '
                  'account''s world (delete_person + delete_click + leave_click), and is idempotent';
 end $$;
 

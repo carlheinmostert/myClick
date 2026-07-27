@@ -84,7 +84,7 @@
 --      Applying it here is safe, and applying it twice is the point: section 3 of the migration
 --      states the backfill is idempotent by construction (pure UPDATEs with self-limiting predicates,
 --      no guard flag, no DO block), and the second \i is that claim under test on the real artifact.
---      Sibling tests \i their own migrations the same way — 0095's test line 23, 0094's line 27.
+--      Sibling tests \i their own migrations the same way — 0100's test line 23, 0094's line 27.
 --   2. ONE FRESH PRINCIPAL PER CASE, and each case ASSERTS ITS PRECONDITION before exercising the
 --      function under test. This is 0064's hard-won lesson: capture_request_state accumulating from
 --      one case into the next hid two broken cases for three weeks, precisely because request_capture

@@ -41,31 +41,98 @@ private func makeEngine(recorder: MatchTierRecorder) -> RecognitionEngine {
         recorder: recorder))
 }
 
+/// Why a run has no roster to recognise against. Fail-loud by design: a bench that quietly ran
+/// with an empty roster would label every face a stranger — which reads as a broken pipeline in
+/// batch mode, and would PASS an all-stranger ground-truth set in `--ci` for entirely the wrong
+/// reason.
+enum RosterLoadError: Error, CustomStringConvertible {
+    /// Neither `fixtures/roster.json` nor the legacy `fixtures/embedding.json` could supply one.
+    case noSource(rosterPath: String, rosterProblem: String?,
+                  embeddingPath: String, embeddingProblem: String)
+
+    var description: String {
+        switch self {
+        case let .noSource(rosterPath, rosterProblem, embeddingPath, embeddingProblem):
+            return """
+            no recognition roster to run against.
+              \(rosterPath) — \(rosterProblem ?? "not found")
+              \(embeddingPath) — \(embeddingProblem)
+            Export a roster from the device (Settings -> Developer -> Export roster) into \
+            ios/testbench/fixtures/, or copy fixtures/embedding.json.example to \
+            fixtures/embedding.json and paste in a real dev-account embedding.
+            """
+        }
+    }
+}
+
 /// Loads the recognition roster for a run.
 ///
 /// Preferred source is `fixtures/roster.json` — the app's REAL device roster,
 /// a JSON array of `EnrolledPerson` (each with `id`, `name`, and multi-pose
-/// `templates`). RecognitionKit's `EnrolledPerson`/`Embedding` decode it
+/// `captures`). RecognitionKit's `EnrolledPerson`/`Embedding` decode it
 /// directly; `Embedding.init(from:)` re-normalises, which is fine.
 ///
-/// If `roster.json` is absent, fall back to the single-person dev roster built
-/// from `fixtures/embedding.json` (so the bench still runs without a sync).
-func loadRoster(testbenchRoot: URL, devEmbedding: DevEmbedding) -> [EnrolledPerson] {
-    let rosterURL = testbenchRoot
-        .appendingPathComponent("fixtures")
-        .appendingPathComponent("roster.json")
+/// `fixtures/embedding.json` is the LEGACY single-person fallback, from before the device could
+/// export a roster at all. It is loaded LAZILY — only when `roster.json` is absent, empty, or
+/// malformed. It used to be loaded EAGERLY by both callers, which turned a file the modern roster
+/// path never reads into a hard precondition for every run: a roster-only fixture set could not run
+/// `--ci` at all, and the standing workaround was to drop a zero-filled copy of
+/// `embedding.json.example` next to a perfectly good roster. A fallback must not gate the path it
+/// is a fallback for.
+///
+/// Throws when NEITHER source can supply a roster — see `RosterLoadError`.
+func loadRoster(testbenchRoot: URL) throws -> [EnrolledPerson] {
+    let fixtures = testbenchRoot.appendingPathComponent("fixtures")
+    let rosterURL = fixtures.appendingPathComponent("roster.json")
+    let embeddingURL = fixtures.appendingPathComponent("embedding.json")
+
+    // Remembered so the fail-loud message can say WHY roster.json didn't serve, rather than
+    // implying it was simply absent when it was actually present and unreadable.
+    var rosterProblem: String?
+
+    // Held rather than returned from inside the `do`, so the ambiguity check below sits OUTSIDE the
+    // catch. Inside it, a thrown `RosterNameError` would have been caught as "could not be decoded"
+    // and quietly demoted to the legacy fallback — an ambiguous roster is a BROKEN fixture, not an
+    // absent one, and falling back would hide exactly what the check exists to surface.
+    var decodedRoster: [EnrolledPerson]?
+
     if FileManager.default.fileExists(atPath: rosterURL.path) {
         do {
             let data = try Data(contentsOf: rosterURL)
             let roster = try JSONDecoder().decode([EnrolledPerson].self, from: data)
-            if !roster.isEmpty {
-                return roster
+            if roster.isEmpty {
+                rosterProblem = "decoded to an empty roster"
+                fputs("[TestBench] WARN: fixtures/roster.json decoded to an empty roster — trying the legacy fixtures/embedding.json fallback.\n", stderr)
+            } else {
+                decodedRoster = roster
             }
-            fputs("[TestBench] WARN: fixtures/roster.json decoded to an empty roster — falling back to dev roster.\n", stderr)
         } catch {
-            // Fail loud about the malformed sync, but still fall back so the bench runs.
-            fputs("[TestBench] WARN: could not decode fixtures/roster.json (\(error)) — falling back to dev roster.\n", stderr)
+            // Fail loud about the malformed sync, then TRY the legacy fallback. It is a try and not a
+            // promise: when embedding.json is absent too, the throw below is the end of the run. Saying
+            // "falling back to dev roster" here was a message the very next statement could contradict.
+            rosterProblem = "could not be decoded: \(error)"
+            fputs("[TestBench] WARN: could not decode fixtures/roster.json (\(error)) — trying the legacy fixtures/embedding.json fallback.\n", stderr)
         }
+    }
+
+    if let decodedRoster {
+        // The precondition the case-insensitive ground-truth name compare rests on, checked at the one
+        // place a real roster enters the bench — so a roster that cannot support the comparison stops
+        // the run instead of quietly scoring the wrong person's face as expected.
+        try assertRosterNamesAreUnambiguous(decodedRoster.map(\.name))
+        return decodedRoster
+    }
+
+    // Legacy fallback — reached ONLY when roster.json could not serve, so its absence is not an
+    // error on its own. One person named "dev", so it cannot collide with itself.
+    let devEmbedding: DevEmbedding
+    do {
+        devEmbedding = try DevEmbedding(testbenchRoot: testbenchRoot)
+    } catch {
+        throw RosterLoadError.noSource(rosterPath: rosterURL.path,
+                                       rosterProblem: rosterProblem,
+                                       embeddingPath: embeddingURL.path,
+                                       embeddingProblem: "\(error)")
     }
     // Wrap the dev embeddings as "legacy" QualityCaptures: the bench fixture carries only the math
     // vectors (no pose label/score/angle), and recognition reads the embeddings, never the score.

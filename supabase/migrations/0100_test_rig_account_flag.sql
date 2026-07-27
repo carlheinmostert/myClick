@@ -1,4 +1,4 @@
--- 0095_test_rig_account_flag.sql
+-- 0100_test_rig_account_flag.sql
 --
 -- The A-B automated testing rig needs a HARD, data-driven boundary so reset_test_account_world()
 -- can tear down a test account's world while making it structurally impossible to run against a
@@ -21,7 +21,7 @@ alter table public.account
   add column if not exists is_test_rig boolean not null default false;
 
 comment on column public.account.is_test_rig is
-  'A-B testing rig — TRUE only for the two throwaway automated-test accounts. reset_test_account_world() raises for any account where this is not TRUE, so the destructive reset can never touch a real account. Set by migration 0095''s email backfill; default FALSE for every real account.';
+  'A-B testing rig — TRUE only for the two throwaway automated-test accounts. reset_test_account_world() raises for any account where this is not TRUE, so the destructive reset can never touch a real account. Set by migration 0100''s email backfill; default FALSE for every real account.';
 
 -- ===========================================================================
 -- 2. Flag the two rig accounts by email (one-shot backfill; a historical event,

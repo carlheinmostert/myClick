@@ -3,7 +3,7 @@
 -- CANONICAL DEFINITION (ADR-0050). Edit this file in place; do NOT add a migration to change it.
 --
 -- HAND-AUTHORED, like _stream_notification_recipient_eligible: no migration defines this body as
--- literal text (the DDL it depends on — account.is_test_rig — lands in migration 0095; the body
+-- literal text (the DDL it depends on — account.is_test_rig — lands in migration 0100; the body
 -- lives only here). `scripts/sql_functions.py apply-order` reads the DIRECTORY, so this file is
 -- deployed on every db reset / staging apply; `verify --live` reports it UNRESOLVED rather than
 -- green, exactly as it does for the one other hand-authored file (schema/README.md "Known gaps").
