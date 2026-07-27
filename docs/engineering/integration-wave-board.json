@@ -2928,7 +2928,7 @@
               "id": "C-T8",
               "text": "THE RESIZE FIX. On the filmstrip, scroll back and forth across a mix of stills, videos and Live Photos. The photo must stay exactly the same size the whole way - no jump, no shrink, whatever the media type. (The full-screen view still jumps on video; that is C3, not built.) [C5]",
               "status": "Pending",
-              "notes": "build 2225"
+              "notes": "build 2227"
             },
             {
               "id": "C-T9",
@@ -2975,7 +2975,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "55d8e3ce",
+      "tip": "65b1d50f",
       "deviceBuild": null
     }
   ],
