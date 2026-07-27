@@ -142,11 +142,16 @@ struct FakeClickNames: ClickNameDecrypting {
 /// `.family`: a `.family` Click resolves its chip name to the fixed `familyClickDisplayName`, which would
 /// swallow the seeded name and break the chip-name assertions ("My family"/"Greenfield 3B"/"Good"/"Bad").
 /// `.peer` exercises the decrypt seam so the seeded name actually flows through.
+///
+/// `category` and `streamingEnabled` are defaulted so every pre-existing call site keeps compiling; the C29
+/// publish-destination tests pass them to build a `.family` row, or a streaming-on row.
 func clickRow(_ id: UUID, name: String = "Click",
-              canCapture: Bool = true, state: MembershipState = .active) -> MyClickRow {
+              canCapture: Bool = true, state: MembershipState = .active,
+              category: ClickCategory = .peer, streamingEnabled: Bool = false) -> MyClickRow {
     MyClickRow(clickID: id, nameCiphertextBase64: Data(name.utf8).base64EncodedString(),
-               nameNeedsBackfill: false, category: .peer,
-               canCapture: canCapture, isAdmin: true, state: state, memberCount: 1)
+               nameNeedsBackfill: false, category: category,
+               canCapture: canCapture, isAdmin: true, state: state, memberCount: 1,
+               streamingEnabled: streamingEnabled)
 }
 
 /// A unit square polygon from (0,0) to (10,10) in lon/lat, exterior ring closed.
@@ -1140,5 +1145,107 @@ final class BackendRosterProviderTests: XCTestCase {
         let result = placement(for: click, premises: [unnamedPremises(click)], coordinate: nil)
         XCTAssertFalse(result.isHere)
         XCTAssertEqual(result.reason, .locationUnavailable)
+    }
+
+    // MARK: - (5) C29 publish destinations: `streamingClickIDs` requires the PHOTOGRAPHER right
+    //
+    // `streamingClickIDs` is the Light Table's Publish band rack — the destinations a downward flick can send
+    // a photo into. Both server gates (`authorize_stream_upload`, `publish_stream_blob`) refuse a publish
+    // into a Click the account has no `can_capture` for, so a band without it is a DEAD DESTINATION: armable,
+    // aimable, and refused every time. These pin the client-side filter that stops offering it — and pin that
+    // the family suppression set stays correct whichever way `can_capture` falls, since the two sets are read
+    // against each other by id at render time.
+
+    /// A provider over exactly these membership rows, with no premises (⇒ every entitled Click applies) and
+    /// every Click decrypting to one person, so the pass reaches `.ready` and carries the publish destinations.
+    private func destinationProvider(_ rows: [MyClickRow]) -> BackendRosterProvider {
+        let perClick = Dictionary(uniqueKeysWithValues: rows.map {
+            ($0.clickID, Result<[UUID: [Data]], Error>.success([UUID(): [blob(seed: 1)]]))
+        })
+        return BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: perClick),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships(rows),
+            premises: FakePremises([]),               // unrestricted ⇒ every entitled Click applies
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+    }
+
+    /// THE DEFECT (Carl, 2026-07-27: "if I disable photographer rights on a Click for myself, the Click still
+    /// shows up as a publish target"). A streaming-enabled Click the account is an active member of but has
+    /// NO `can_capture` in is not a destination; the otherwise-identical Click it CAN capture in is.
+    func test_publishDestinations_excludeStreamingClickWithoutCaptureRight() async {
+        let capturable = UUID(), revoked = UUID()
+        let snapshot = await destinationProvider([
+            clickRow(capturable, name: "Class 3B", canCapture: true, streamingEnabled: true),
+            clickRow(revoked, name: "Swim squad", canCapture: false, streamingEnabled: true),
+        ]).currentRoster()
+        XCTAssertEqual(snapshot.streamingClickIDs, [capturable],
+                       "a Click without can_capture is a dead destination — the server refuses every publish")
+        XCTAssertEqual(snapshot.streamingClickRefs.map(\.clickID), [capturable],
+                       "the band labels track the destination list exactly")
+    }
+
+    /// The same Click, with the right restored, IS a destination — the filter gates on `can_capture` and
+    /// nothing else about the row changed.
+    func test_publishDestinations_includeStreamingClickWithCaptureRight() async {
+        let click = UUID()
+        let snapshot = await destinationProvider([
+            clickRow(click, name: "Swim squad", canCapture: true, streamingEnabled: true),
+        ]).currentRoster()
+        XCTAssertEqual(snapshot.streamingClickIDs, [click])
+    }
+
+    /// Streaming OFF still hides the Click even with the capture right — the two predicates are independent
+    /// and both required (this is the pre-C29 rule, pinned so the added conjunct didn't displace it).
+    func test_publishDestinations_excludeNonStreamingClickWithCaptureRight() async {
+        let streaming = UUID(), quiet = UUID()
+        let snapshot = await destinationProvider([
+            clickRow(streaming, name: "Class 3B", canCapture: true, streamingEnabled: true),
+            clickRow(quiet, name: "Book club", canCapture: true, streamingEnabled: false),
+        ]).currentRoster()
+        XCTAssertEqual(snapshot.streamingClickIDs, [streaming])
+    }
+
+    /// FAMILY SUPPRESSION, capture right INTACT: the family Click never becomes a destination even when it
+    /// is streaming-enabled and capturable, and it IS in `familyClickIDs` so the rack suppresses it by id.
+    func test_publishDestinations_familyClickSuppressed_withCaptureRight() async {
+        let family = UUID(), peer = UUID()
+        let snapshot = await destinationProvider([
+            clickRow(family, name: "My family", canCapture: true, category: .family, streamingEnabled: true),
+            clickRow(peer, name: "Class 3B", canCapture: true, streamingEnabled: true),
+        ]).currentRoster()
+        XCTAssertEqual(snapshot.streamingClickIDs, [peer])
+        XCTAssertEqual(snapshot.familyClickIDs, [family])
+    }
+
+    /// FAMILY SUPPRESSION, capture right GONE: `familyClickIDs` used to derive from the `can_capture`-filtered
+    /// entitled set, so an account that relinquished capture on its own family Click emptied the suppression
+    /// set and `isFamilyClick` stopped hiding the family band. Deriving it over every ACTIVE membership keeps
+    /// the suppression correct whichever way `can_capture` falls.
+    func test_publishDestinations_familySuppressionSurvivesLostCaptureRight() async {
+        let family = UUID(), peer = UUID()
+        let snapshot = await destinationProvider([
+            clickRow(family, name: "My family", canCapture: false, category: .family, streamingEnabled: true),
+            clickRow(peer, name: "Class 3B", canCapture: true, streamingEnabled: true),
+        ]).currentRoster()
+        XCTAssertEqual(snapshot.familyClickIDs, [family],
+                       "family-ness is a property of the Click, not of my rights in it")
+        XCTAssertEqual(snapshot.streamingClickIDs, [peer])
+    }
+
+    /// An account with streaming Clicks but NO capture right ANYWHERE has no publish destinations at all —
+    /// it never reaches the decrypt (the `.noCaptureClick` early return) and the rack is empty, not stocked
+    /// with Clicks that would refuse every flick.
+    func test_publishDestinations_emptyWhenNoCaptureRightAnywhere() async {
+        let a = UUID(), b = UUID()
+        let snapshot = await destinationProvider([
+            clickRow(a, name: "Class 3B", canCapture: false, streamingEnabled: true),
+            clickRow(b, name: "Swim squad", canCapture: false, streamingEnabled: true),
+        ]).currentRoster()
+        XCTAssertEqual(snapshot.outcome, .noCaptureClick)
+        XCTAssertTrue(snapshot.streamingClickIDs.isEmpty)
     }
 }

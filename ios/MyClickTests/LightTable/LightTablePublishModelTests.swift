@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import RecognitionKit
 @testable import MyClick
 
 @MainActor
@@ -406,6 +407,154 @@ final class LightTablePublishModelTests: XCTestCase {
                                                               myPhotosSaveFailed: true)
         XCTAssertEqual(copy.title, "Couldn't save to My Photos")
         XCTAssertTrue(copy.message.contains("Nothing was saved"))
+    }
+
+    // MARK: - C29: the bands the rack draws, end to end from one roster pass
+    //
+    // The two inputs `validBands` composes — `streamingClickIDs` (the destinations) and `isFamilyClick` (the
+    // suppression) — are both filled from ONE `BackendRosterProvider` snapshot in production. Wiring them the
+    // same way here is what catches a filter that is right in isolation and wrong in combination: the
+    // provider's own tests pin each field, and these pin what the rack does with the pair.
+
+    /// A 2048-byte template blob. The provider must reach `.ready` for the snapshot to carry BOTH
+    /// `streamingClickIDs` and `familyClickIDs`, and `.ready` needs at least one reconstructable person.
+    private func templateBlob() -> Data {
+        try! Embedding(values: (0..<Embedding.dimension).map { Float($0 % 5) + 1 }).blob
+    }
+
+    /// The publish model wired as the app wires it: destinations AND family suppression both read off one
+    /// roster pass over `rows`. No premises, so every entitled Click applies.
+    private func modelFromRoster(_ rows: [MyClickRow]) async -> LightTablePublishModel {
+        let perClick = Dictionary(uniqueKeysWithValues: rows.map {
+            ($0.clickID, Result<[UUID: [Data]], Error>.success([UUID(): [templateBlob()]]))
+        })
+        let snapshot = await BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: UUID()),
+            crypto: FakeDecrypt(perClick: perClick),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships(rows),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:])).currentRoster()
+        let familyIDs = snapshot.familyClickIDs
+        return LightTablePublishModel(
+            relay: NonPublishingRelay(),
+            clickName: { id in "Click-\(id.uuidString.prefix(4))" },
+            isFamilyClick: { familyIDs.contains($0) },
+            streamingClickIDs: snapshot.streamingClickIDs,
+            saveToMyPhotos: { _ in true },
+            armedStore: isolatedArmedStore())
+    }
+
+    private func clickBandIDs(_ m: LightTablePublishModel) -> Set<UUID> {
+        Set(m.validBands(for: nil).filter { !$0.isMyPhotos }.map(\.id))
+    }
+
+    /// THE DEFECT: a streaming Click the account has no `can_capture` in never becomes a band. The server
+    /// refuses every publish into it, so offering it could only ever end in a failed flick.
+    func test_validBands_excludesStreamingClickWithoutCaptureRight() async {
+        let capturable = UUID(), revoked = UUID()
+        let m = await modelFromRoster([
+            clickRow(capturable, name: "Class 3B", canCapture: true, streamingEnabled: true),
+            clickRow(revoked, name: "Swim squad", canCapture: false, streamingEnabled: true),
+        ])
+        XCTAssertEqual(clickBandIDs(m), [capturable])
+        XCTAssertFalse(m.isZeroClick(nil))
+    }
+
+    /// The same Click WITH the capture right is a band — the exclusion above is the `can_capture` predicate
+    /// doing its job, not the row being unreachable for some other reason.
+    func test_validBands_includesStreamingClickWithCaptureRight() async {
+        let capturable = UUID(), other = UUID()
+        let m = await modelFromRoster([
+            clickRow(capturable, name: "Class 3B", canCapture: true, streamingEnabled: true),
+            clickRow(other, name: "Swim squad", canCapture: true, streamingEnabled: true),
+        ])
+        XCTAssertEqual(clickBandIDs(m), [capturable, other])
+    }
+
+    /// FAMILY SUPPRESSION HOLDS BOTH WAYS. The family Click is never a band, whether or not the account still
+    /// holds capture in it — `familyClickIDs` is derived over every active membership, so losing the capture
+    /// right cannot quietly un-suppress the family band.
+    func test_validBands_familySuppressed_regardlessOfCaptureRight() async {
+        let family = UUID(), peer = UUID()
+        for familyCanCapture in [true, false] {
+            let m = await modelFromRoster([
+                clickRow(family, name: "My family", canCapture: familyCanCapture,
+                         category: .family, streamingEnabled: true),
+                clickRow(peer, name: "Class 3B", canCapture: true, streamingEnabled: true),
+            ])
+            XCTAssertEqual(clickBandIDs(m), [peer],
+                           "family suppressed with canCapture == \(familyCanCapture)")
+        }
+    }
+
+    /// No capture right ANYWHERE ⇒ no destinations ⇒ the rack's honest zero-Click state, not a rack full of
+    /// bands that would each refuse a flick.
+    func test_validBands_zeroClickWhenNoCaptureRightAnywhere() async {
+        let m = await modelFromRoster([
+            clickRow(UUID(), name: "Class 3B", canCapture: false, streamingEnabled: true),
+            clickRow(UUID(), name: "Swim squad", canCapture: false, streamingEnabled: true),
+        ])
+        XCTAssertTrue(clickBandIDs(m).isEmpty)
+        XCTAssertTrue(m.isZeroClick(nil))
+    }
+
+    // MARK: - C29: the publish-rejection classification + the copy it drives
+
+    /// The publish RPC's `can_capture` raise is NOT "not a member" — the caller is still an active member and
+    /// has only lost the photographer right. It classifies `.forbidden`, whose copy resolves the honest
+    /// per-Click cause. Pinned because the previous `.notAMember` mapping produced a card that contradicted
+    /// itself ("Not a member" over a body about photographer rights).
+    func test_classifyPublishError_lacksCanCapture_isForbiddenNotNotAMember() {
+        let classified = SupabaseStreamRelayApiClient.classifyPublishError(
+            sqlState: .insufficientPrivilege,
+            text: "publish_stream_blob: caller lacks can_capture in click 0000")
+        XCTAssertEqual(classified, .forbidden)
+    }
+
+    /// Streaming-off classifies `.forbidden` too, matching what the sibling upload gate already delivers for
+    /// the identical condition (its bare boolean becomes a 403 → `.forbidden`).
+    func test_classifyPublishError_streamingDisabled_isForbidden() {
+        let classified = SupabaseStreamRelayApiClient.classifyPublishError(
+            sqlState: .insufficientPrivilege,
+            text: "publish_stream_blob: streaming is not enabled for click 0000")
+        XCTAssertEqual(classified, .forbidden)
+    }
+
+    /// Genuine non-membership still classifies `.notAMember` — the case whose copy now says only that.
+    func test_classifyPublishError_notAnActiveMember_staysNotAMember() {
+        let classified = SupabaseStreamRelayApiClient.classifyPublishError(
+            sqlState: .insufficientPrivilege,
+            text: "publish_stream_blob: caller is not an active member of click 0000")
+        XCTAssertEqual(classified, .notAMember)
+    }
+
+    /// The stale-group-key race outranks the authz checks — a retryable key rotation must not be reported as
+    /// an authorization problem just because its message happens to travel with one.
+    func test_classifyPublishError_staleGroupKeyWinsOverAuthz() {
+        let classified = SupabaseStreamRelayApiClient.classifyPublishError(
+            sqlState: .serializationFailure,
+            text: "publish_stream_blob: expected group key version is not current; re-sync")
+        XCTAssertEqual(classified, .staleGroupKeyVersion)
+    }
+
+    /// An unrecognised error is NOT classified — it rethrows verbatim (fail loud, never a wrong map).
+    func test_classifyPublishError_unrecognised_isNil() {
+        XCTAssertNil(SupabaseStreamRelayApiClient.classifyPublishError(
+            sqlState: nil, text: "the network went away"))
+    }
+
+    /// `.notAMember`'s copy is about MEMBERSHIP only. It used to claim "You're no longer a photographer",
+    /// which was the wrong cause for every error that still maps here.
+    func test_failurePresentation_notAMember_saysMembershipNotPhotographer() {
+        let copy = LightTablePublishModel.failurePresentation(for: StreamRelayError.notAMember,
+                                                              destination: "Class 3B",
+                                                              isMyPhotos: false,
+                                                              clickID: UUID())
+        XCTAssertEqual(copy.title, "Not a member")
+        XCTAssertTrue(copy.message.contains("not an active member of Class 3B"), copy.message)
+        XCTAssertFalse(copy.message.lowercased().contains("photographer"), copy.message)
     }
 }
 

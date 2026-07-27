@@ -573,16 +573,27 @@ struct BackendRosterProvider {
         /// case. UUIDs only (no key/template bytes).
         let orphanedClickIDs: Set<UUID>
 
-        /// #480 (corrected, build 892): the entitled Clicks that are the FAMILY Click (`category ==
-        /// .family`). The Publish bands hide ONLY the family Click — the SAME signal the Clicks list uses to
-        /// hide My Family. A peer/school Click ALWAYS shows, even single-member (the earlier member_count<=1
+        /// #480 (corrected, build 892): the ACTIVE Clicks that are the FAMILY Click (`category == .family`).
+        /// The Publish bands hide ONLY the family Click — the SAME signal the Clicks list uses to hide My
+        /// Family. A peer/school Click ALWAYS shows, even single-member (the earlier member_count<=1
         /// rule wrongly hid a solo tester's every Click). Carried here so the on-device Publish band rack can
         /// filter without a second round-trip. Empty on every fail-closed path. UUIDs only.
+        ///
+        /// C29: this is a property of the CLICK, so it is derived over every ACTIVE membership — NOT over the
+        /// `can_capture`-filtered entitled set. It is a SUPPRESSION signal, and an id missing from it stops
+        /// being suppressed, so it must cover every id `streamingClickIDs` can hold.
         let familyClickIDs: Set<UUID>
 
-        /// Active non-family Clicks with `streaming_enabled == true` from `list_my_clicks()`, in server list
-        /// order. The Light Table Publish band rack reads this (not `contributingClickIDs`) so every streaming
-        /// destination is reachable regardless of premises-scoped recognition. Empty on every fail-closed path.
+        /// The account's PUBLISH DESTINATIONS: active, non-family, `streaming_enabled == true` Clicks it also
+        /// holds `can_capture` in, from `list_my_clicks()`, in server list order. The Light Table Publish band
+        /// rack reads this (not `contributingClickIDs`) so every streaming destination is reachable regardless
+        /// of premises-scoped recognition. Empty on every fail-closed path.
+        ///
+        /// C29 — `can_capture` is part of the predicate. Without it the rack offered a band for every
+        /// streaming Click the account merely BELONGS to, and the server refused every flick into one
+        /// (`authorize_stream_upload` / `publish_stream_blob` both gate on it). Those RPCs remain the actual
+        /// authorisation — relinquishing `can_capture` leaves the group key intact, so only the server can
+        /// stop the publish; this list exists so a refused destination is never OFFERED in the first place.
         let streamingClickIDs: [UUID]
 
         /// Display names for `streamingClickIDs` (same order). On degraded paths the neutral chip label stands
@@ -692,11 +703,38 @@ struct BackendRosterProvider {
         // single-member Click. Carl's real ask was "don't show My Family"; the earlier member_count<=1 rule
         // was too broad (a solo tester's peer/school Clicks all have 1 member and were wrongly hidden too).
         // Use the SAME family signal the Clicks list uses to hide My Family (`category == .family`); a peer
-        // or school Click ALWAYS shows, even single-member. Archived Clicks are already excluded by the
-        // `state == .active` entitlement filter above. Carried on the snapshot so the rack filters with no
-        // second round-trip.
-        let familyClickIDs = Set(entitled.filter { $0.category == .family }.map(\.clickID))
-        let streamingRows = myClicks.filter { $0.streamingEnabled && $0.category != .family && $0.state == .active }
+        // or school Click ALWAYS shows, even single-member. Carried on the snapshot so the rack filters with
+        // no second round-trip.
+        //
+        // C29 — DERIVED FROM `myClicks`, NOT FROM `entitled`. "Is this the family Click?" is a property of the
+        // CLICK, not of my rights in it, and the consumer (`isFamilyClick`) is a SUPPRESSION signal — so a
+        // family Click MISSING from this set stops being suppressed. Keyed off `entitled` (`canCapture &&
+        // active`), an account that relinquished `can_capture` on its own family Click emptied
+        // `familyClickIDs` and the family band stopped being hidden. That was inert (a family Click can never
+        // reach the rack — `streamingRows` below excludes `.family` outright), but the two sets are read
+        // against each other BY ID at render time, so they must be derived over the same population or the
+        // pairing is only accidentally correct. `state == .active` is kept deliberately: that is exactly the
+        // population `streamingRows` can draw from, so the suppression set covers every id the rack can hold.
+        let familyClickIDs = Set(myClicks.filter { $0.category == .family && $0.state == .active }
+            .map(\.clickID))
+        // C29 — A PUBLISH DESTINATION REQUIRES THE PHOTOGRAPHER RIGHT (`can_capture`), the same predicate
+        // `entitled` (the recognition universe) applies two lines up. Without it the Light Table offered a
+        // band for every streaming-enabled Click the account merely BELONGS to, and a flick into one was
+        // refused by the server every single time — a DEAD DESTINATION the user could arm, aim at, and never
+        // publish to (Carl, 2026-07-27: "if I disable photographer rights on a Click for myself, the Click
+        // still shows up as a publish target").
+        //
+        // NOT REDUNDANT WITH THE SERVER GATE, and neither one may lean on the other. Relinquishing
+        // `can_capture` is cryptographically INERT: the account keeps the Click's group key and can still
+        // seal a perfectly valid blob, so nothing in the crypto stops the publish. The RPCs are the only
+        // thing that does — `authorize_stream_upload` refuses the pre-signed upload slot and
+        // `publish_stream_blob` refuses the row, both on a direct `membership.can_capture` read for an
+        // active member. Those gates are the actual AUTHORISATION and must never be weakened on the strength
+        // of this filter; this filter is a UX guard, and its only job is to stop OFFERING a destination we
+        // already know will be refused.
+        let streamingRows = myClicks.filter {
+            $0.canCapture && $0.streamingEnabled && $0.category != .family && $0.state == .active
+        }
         let streamingClickIDs = streamingRows.map(\.clickID)
         let streamingClickRefsNeutral = streamingRows.map {
             ClickRef(clickID: $0.clickID, name: Self.neutralChipName)
@@ -769,6 +807,9 @@ struct BackendRosterProvider {
         //      applies. Nothing decrypted, so there is no contributing/orphaned signal to refine with.
         //      `streamingClickIDs`/`streamingClickRefs` stay EMPTY deliberately: those drive the Light
         //      Table's publish bands, which only exist behind a capture right this account does not have.
+        //      Since C29 that is also structurally true — `streamingRows` filters on `can_capture`, so an
+        //      account with an empty `entitled` set computes an empty destination list anyway. The explicit
+        //      omission stays as the second belt.
         guard !entitled.isEmpty else {
             return RosterSnapshot(roster: [], outcome: .noCaptureClick, locationNeeded: locationNeeded,
                                   clickPlacements: placements([], []))

@@ -9,10 +9,13 @@ import Combine
 // Apple Photos is the irreversible step — feedback_develop_is_the_leak_boundary). It encodes the §13 rules
 // AS REVISED BY THE STREAMING-PUBLISH WAVE:
 //
-//   - Bands are ALL current non-family Clicks with streaming enabled (`streamingClickIDs` from
-//     `list_my_clicks()`, refreshed on every roster pass) + a synthetic My Photos band — NOT limited to this
-//     photo's `LightTableFrame.contributingClickIDs` (the ADR-0014 provenance set still drives recognition;
-//     publish destinations follow the membership streaming flag).
+//   - Bands are ALL current non-family Clicks with streaming enabled that this account can also CAPTURE in
+//     (`streamingClickIDs` from `list_my_clicks()`, refreshed on every roster pass) + a synthetic My Photos
+//     band — NOT limited to this photo's `LightTableFrame.contributingClickIDs` (the ADR-0014 provenance set
+//     still drives recognition; publish destinations follow the membership streaming flag + `can_capture`).
+//     The `can_capture` half is C29: without it the rack listed destinations the server refuses on every
+//     flick. The server (`authorize_stream_upload` / `publish_stream_blob`) is still the authorisation —
+//     giving up `can_capture` is cryptographically inert, so only the RPC can actually stop a publish.
 //   - ARMING IS STICKY ACROSS PHOTOS (INV-1). A freshly-centred photo arms NOTHING by itself; humans
 //     publish in BATCHES, so an armed Click ("Class 3B") stays armed as the user pages to the next photo.
 //     The armed set is keyed by Click IDENTITY, never reset per frame. Disarming is sticky too: once a band
@@ -64,9 +67,11 @@ final class LightTablePublishModel: ObservableObject {
     /// Photos still stands. Resolved by id at render time (the host reads the camera model's live
     /// `familyClickIDs`), so it stays correct without a relaunch.
     private let isFamilyClick: (UUID) -> Bool
-    /// Active non-family Clicks with `streaming_enabled == true` from `list_my_clicks()`, in server list
-    /// order. Destination bands are drawn from this list — not from `frame.contributingClickIDs`. Live-updated
-    /// when the hub toggles streaming or `refreshRoster()` lands (build 1137 fix — was frozen at configure).
+    /// The account's PUBLISH DESTINATIONS: active, non-family, `streaming_enabled == true` Clicks it also
+    /// holds `can_capture` in, from `list_my_clicks()`, in server list order (C29 — the roster provider owns
+    /// the predicate). Destination bands are drawn from this list — not from `frame.contributingClickIDs`.
+    /// Live-updated when the hub toggles streaming, the photographer right changes, or `refreshRoster()`
+    /// lands (build 1137 fix — was frozen at configure).
     @Published private(set) var streamingClickIDs: [UUID]
     /// The My Photos save — the leak boundary. The host wires this to `session.saveToMyPhotos(_:using:)` — the
     /// per-frame leak-boundary save — so the My Photos band inherits the table's irreversible-write gate; the
@@ -382,9 +387,11 @@ final class LightTablePublishModel: ObservableObject {
     /// promotes with the same Live signal as a Click once armed.
     /// There is deliberately no separate manual pin state: Live is the sole promotion signal.
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
-        // Only streaming-on destinations appear — the roster snapshot already filters `streaming_enabled`.
-        // Non-streaming Clicks are hidden entirely (not shown disabled). An empty light table (nil frame)
-        // still lists every streaming Click + My Photos — never Apple Photos alone.
+        // Only PUBLISHABLE destinations appear — the roster snapshot already filters `streaming_enabled` AND
+        // `can_capture` (C29). A non-streaming Click, and a Click this account has no photographer right in,
+        // are hidden entirely (not shown disabled): both would be refused by the server on every flick, and a
+        // band you can arm but never publish through is worse than no band. An empty light table (nil frame)
+        // still lists every such Click + My Photos — never Apple Photos alone.
         let destinations = streamingClickIDs.filter { !isFamilyClick($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
@@ -1399,9 +1406,15 @@ final class LightTablePublishModel: ObservableObject {
                         message: "myClick couldn't unlock the encryption key for \(destination). Make sure you're still a member, then try again.",
                         technicalDetail: nil,
                         shortSummary: "couldn't get this Click's key")
+            // C29: MEMBERSHIP ONLY. This used to read "You're no longer a photographer for X" while the title
+            // said "Not a member" — two different causes in one card, and the wrong one shown to a user who is
+            // still very much a member and has only lost `can_capture`. That case now classifies as
+            // `.forbidden` (see `SupabaseStreamRelayApiClient.classifyPublishError`), which resolves the honest
+            // per-Click cause below. What is left here is the genuine article: no valid session, or no active
+            // membership at all. Say that and nothing else.
             case .notAMember:
                 return (title: "Not a member",
-                        message: "You're no longer a photographer for \(destination), so this photo can't be published there.",
+                        message: "You're not an active member of \(destination), so this photo can't be published there.",
                         technicalDetail: nil,
                         shortSummary: "not a member")
             case .streamingDisabled:
@@ -1409,6 +1422,14 @@ final class LightTablePublishModel: ObservableObject {
                         message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",
                         technicalDetail: nil,
                         shortSummary: "streaming is off for this Click")
+            // THE SERVER REFUSED, and the cause is resolved per Click on-device. Two paths land here, and
+            // since C29 they agree: `authorize_stream_upload` folds `can_capture = false` and
+            // `streaming_enabled = false` into one boolean the edge fn turns into a 403 (this is the branch a
+            // revoked photographer normally hits — the upload slot is requested BEFORE the publish RPC on the
+            // real byte path), and `publish_stream_blob`'s own can_capture / streaming-off raises now classify
+            // here too rather than as `.notAMember`. `ClickNameCache` holds the account's live `list_my_clicks`
+            // rows, so it can name the real reason. A stale or missing row falls through to the generic
+            // "Not allowed" — vague, but never a false claim about the user's membership.
             case .forbidden:
                 if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
                     if !row.streamingEnabled {
