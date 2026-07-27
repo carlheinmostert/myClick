@@ -3081,6 +3081,11 @@
               "text": "If ANY render fails, the tile must say 'Couldnt finish this video / Nothing was saved to Photos. Your clip is still here.' with a Retry button. PASS: a failure is visible and retryable. FAIL: a frozen bar with no message. [A13]",
               "status": "Pass",
               "notes": "build 2229. Failed tile shows the message + Retry exactly as designed - the observability fix took."
+            },
+            {
+              "id": "A-T21",
+              "text": "Mic ON, record ~5s AFTER switching away from myClick and back. PASS: no 'no sound was recorded' alert, the clip renders, and the DEVELOPED version plays with sound in Photos. [A18+A12]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3259,7 +3264,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f6a1acf1",
+      "tip": "38b4e760",
       "deviceBuild": null
     }
   ],
