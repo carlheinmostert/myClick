@@ -24,7 +24,7 @@ Interactive specification of the shared **Floating Tool Pill** — surfaces, con
 | [`floating-toolbar-l2-mockup.html`](./floating-toolbar-l2-mockup.html) | L2 captionStatus mock (ToolCard-style tiles; L1 stays icon-only) |
 | [`floating-toolbar-clicks-pills-mockup.html`](./floating-toolbar-clicks-pills-mockup.html) | L2 multiSelectCloud mock (wrapping Click filter chips; All slot 0; contrast-only On/Off) |
 | [`floating-toolbar-styles-effects-mockup.html`](./floating-toolbar-styles-effects-mockup.html) | Styles L2 family/variant effect-preview mock (`SyntheticFace.swatch` language; no ellipsis) |
-| [`floating-toolbar-collapse-mockup.html`](./floating-toolbar-collapse-mockup.html) | Collapse/expand mock — expanded L1 (Misc + tools + collapse handle); Tools Capsule locked as collapsed affordance (glass, no grip, full-surface drag + tap); other options kept in compare for history; per-surface memory demo |
+| [`floating-toolbar-collapse-mockup.html`](./floating-toolbar-collapse-mockup.html) | Collapse/expand mock — expanded L1 (Misc + tools + collapse handle); Tools Capsule locked as collapsed affordance (glass, full-surface drag + tap, **drag handle restored 2026-07-27**); other options kept in compare for history; per-surface memory demo |
 | [`floating-toolbar-icons/`](./floating-toolbar-icons/) | Real SF Symbol PNGs exported from the Mac catalog (`NSImage(systemSymbolName:)`) — same names the iOS bar uses |
 
 Open the viewer from the same folder (or via the local docs server) so it can `fetch` the JSON and icon PNGs.
@@ -149,7 +149,9 @@ Seeded: `#9` Microphone — always under Viewfinder Misc L2; promotes to L1 when
 - **Durable spine (v14):** myClick + Settings move under Misc — **not** L1 durable anchors. Trailing slot = collapse/expand only (`settings-to-misc`, `handle-collapse`).
 - **Collapse memory:** remembered per surface (Viewfinder / Light Table / Stream).
 - **Collapse discards L2:** expand returns to L1 only.
-- **Collapsed visual:** Tools Capsule (`collapsed-affordance-tools-capsule`) — frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand. Mock: [`floating-toolbar-collapse-mockup.html`](./floating-toolbar-collapse-mockup.html).
+- **Collapsed visual:** Tools Capsule (`collapsed-affordance-tools-capsule`) — frosted glass, full-surface drag, full-surface tap-to-expand, **plus a drag handle** (amendment 2026-07-27, below). Mock: [`floating-toolbar-collapse-mockup.html`](./floating-toolbar-collapse-mockup.html).
+  - *Amendment 2026-07-27 (Carl).* The 10 July decision removed the handle ("no grip dots"). It comes back. Full-surface drag and full-surface tap-to-expand are **unchanged** and remain the primary interaction — the handle is **additive**, and carries the same gesture, so a tap on it expands and a drag on it repositions exactly as anywhere else on the pill. The collapsed pill grows ~14pt wider to reserve the handle's band. Everything else in the 10 July decision stands as written.
+- **Drag handle traces the toolbar** (`grip-traces-silhouette`, 2026-07-27): the handle is an offset outline of whatever silhouette the toolbar's trailing side presents, at two fixed clearances — never a fixed pair of arcs. Bar alone → the cap-hug. Bar + card below → over the cap, straight down the shared trailing edge, round the card's bottom outer corner. Card above → the mirror. The seam corner is squared to match, so the handle never curves back inward across the card. Every state that shows a handle reserves the handle's band in its own width.
 - **Misc far left:** ellipsis Misc is L1 slot 0 on every surface (`misc-far-left`).
 - **No duplication:** L1 tools never reappear under Misc — except placement-promoted chips.
 - **Misc** = true orphans only, plus myClick + Settings (navigate). **Undo** is L1 + stack badge when relevant — not Misc.

@@ -453,13 +453,20 @@
       stroke-linecap: round; stroke-linejoin: round;
     }
 
-    /* 2 · Tools Capsule (Carl's pick — refined) */
+    /* 2 · Tools Capsule (Carl's pick — refined; drag handle restored 2026-07-27) */
     .aff-capsule {
+      /* Containing block for the drag handle, which hangs OFF the right cap. */
+      position: relative;
+      overflow: visible;
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 10px 16px;
-      border-radius: 22px;
+      /* 40 tall / 20 radius — the app's collapsed capsule, stated explicitly so the handle's arcs
+         (concentric with this cap) can be drawn against real numbers. */
+      height: 40px;
+      box-sizing: border-box;
+      padding: 0 16px;
+      border-radius: 20px;
       /* Clear frosted glass — visible over content without heavy chrome */
       background:
         linear-gradient(165deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 42%, rgba(18, 22, 28, 0.28) 100%);
@@ -492,6 +499,26 @@
       stroke: rgba(255, 255, 255, 0.88);
       fill: none; stroke-width: 2.2;
       stroke-linecap: round; stroke-linejoin: round;
+      filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+    }
+    /* THE DRAG HANDLE — restored to the collapsed pill on 2026-07-27 (amendment to
+       collapsed-affordance-tools-capsule). Two outlines of the capsule's own trailing silhouette, pushed out
+       3.5 and 7 past its edge; on a bare capsule that silhouette is the right cap, so they read as the cap-hug
+       the expanded bar has always drawn (grip-traces-silhouette). Purely a visual cue: whole-surface drag and
+       whole-surface tap-to-expand are unchanged, so the handle takes no pointer events of its own. The box
+       spans one cap-radius INSIDE the capsule so the arcs can be centred on the cap. */
+    .aff-capsule .grip {
+      position: absolute;
+      top: 0;
+      right: -14px;
+      width: 34px;
+      height: 40px;
+      overflow: visible;
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.62);
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      pointer-events: none;
       filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
     }
     button.opt.pick,
@@ -808,7 +835,7 @@
 <body>
   <header>
     <h1>Floating toolbar — collapse / expand</h1>
-    <p class="meta">Interactive mock for Carl’s pick. Expanded L1 has no durable nav — Misc (ellipsis) holds myClick + Settings; trailing slot is collapse only. Collapsed affordance locked: <strong>Tools Capsule</strong> (glass, no grip, full-surface drag + tap-to-expand). Other options remain in compare for history.</p>
+    <p class="meta">Interactive mock for Carl’s pick. Expanded L1 has no durable nav — Misc (ellipsis) holds myClick + Settings; trailing slot is collapse only. Collapsed affordance locked: <strong>Tools Capsule</strong> (glass, full-surface drag + tap-to-expand). <strong>Amended 2026-07-27:</strong> the drag handle is back on the collapsed pill — additive only, the whole surface still drags and still taps to expand. Other options remain in compare for history.</p>
   </header>
 
   <div class="layout">
@@ -859,7 +886,8 @@
             <li><strong>Handle = collapse only.</strong> Trailing / premium slot is solely collapse ↔ expand. Maximum glass when collapsed.</li>
             <li><strong>Memory per surface.</strong> Collapsed/expanded is remembered separately for Viewfinder, Light Table, and Stream. Switch surfaces in this mock to demo.</li>
             <li><strong>L2 discarded on collapse.</strong> Any open L2 / drill is always discarded. Expand returns to L1 only.</li>
-            <li><strong>Collapsed = Tools Capsule.</strong> Carl’s pick (refined): frosted glass capsule, no grip dots, whole surface draggable, whole surface taps to expand.</li>
+            <li><strong>Collapsed = Tools Capsule.</strong> Carl’s pick (refined 2026-07-10): frosted glass capsule, whole surface draggable, whole surface taps to expand.
+              <br><em>Amendment 2026-07-27 (Carl):</em> the drag handle comes back — it reverses “no grip dots” only. Whole-surface drag and whole-surface tap-to-expand are unchanged; the handle is additive and carries the same gesture. The pill grows ~14px wider to make room.</li>
           </ol>
         </div>
       </section>
@@ -877,7 +905,7 @@
       <section>
         <h2>Try it</h2>
         <div class="callout">
-          Tap the trailing collapse control on the expanded bar, or tap anywhere on the collapsed Tools Capsule to expand (drag the capsule to reposition). Open Misc (or Faces on Light Table) to show L2, then collapse — L2 is discarded.
+          Tap the trailing collapse control on the expanded bar, or tap anywhere on the collapsed Tools Capsule — including its drag handle — to expand (drag anywhere on it to reposition). Open Misc (or Faces on Light Table) to show L2, then collapse — L2 is discarded.
         </div>
       </section>
     </aside>
@@ -892,7 +920,7 @@
       {
         id: "tools-capsule",
         name: "Tools Capsule",
-        hint: "Glass capsule · no grip · full-surface drag + tap",
+        hint: "Glass capsule · drag handle · full-surface drag + tap",
         pick: true,
       },
       {
@@ -1032,9 +1060,16 @@
         case "edge-chevron":
           return `<${tag}${typeAttr} class="aff-edge"${tap}${title}>${chevronUp}</${tag}>`;
         case "tools-capsule":
+          // The grip's two arcs are concentric with the capsule's right cap (centre x = -20 in this viewBox,
+          // y = 20), at radii 20+3.5 and 20+7, each clamped 2 inside the capsule's flat top / bottom so the
+          // round line caps never poke past them. Amendment 2026-07-27 — see grip-traces-silhouette.
           return `<${tag}${typeAttr} class="aff-capsule${interactive ? " draggable" : ""}"${tap}${title} data-drag="capsule">
             <span class="label">Tools</span>
             ${chevronSvg("chev")}
+            <svg class="grip" viewBox="-20 0 34 40" aria-hidden="true">
+              <path d="M -4.892 2 A 23.5 23.5 0 0 1 -4.892 38" />
+              <path d="M 0.125 2 A 27 27 0 0 1 0.125 38" />
+            </svg>
           </${tag}>`;
         case "arc-notch":
           return `<${tag}${typeAttr} class="aff-arc"${tap}${title}>

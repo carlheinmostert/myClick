@@ -40,9 +40,11 @@
 //     MOVES the bar (same free-float reposition as the grip, AH24): the shared `dragGesture` rides the button
 //     via `.highPriorityGesture`, so a stationary tap falls through to the open-card action while a finger past
 //     the threshold repositions the bar.
-//   - DRAG GRIP (far right): two short bowed bars echoing the round tool button's curve — the dedicated drag
-//     handle. Dragging the toggles / nav handle never moves the bar (they're tap-only); the grip AND the tool
-//     button both reposition it.
+//   - DRAG GRIP (far right): two lines tracing the toolbar's own trailing silhouette, pushed out a fixed
+//     clearance — the dedicated drag handle. On a lone capsule that trace IS the old cap-hug; with an L2/L3
+//     card butted below or above, it follows the whole joined shape (C8, `PillGripSilhouette`). It shows in
+//     EVERY state including collapsed. Dragging the toggles / nav handle never moves the bar (they're
+//     tap-only); the grip AND the tool button both reposition it.
 //
 // FREE FLOAT (Carl): the bar drops wherever you leave it — it does NOT edge-snap any more — clamped only so it
 // stays fully on-screen, and kept clear of the shutter / power bands by the host's `safeFrame` (already inset).
@@ -198,8 +200,16 @@ struct FloatingToolPill: View {
     private let barHeight: CGFloat = 46
     private let toggleChip: CGFloat = 34
     private let toolButtonSize: CGFloat = 40
-    private let gripReach: CGFloat = 13     // how far the grip arcs extend past the capsule's right cap (AH12)
-    private let gripGap: CGFloat = 1        // the grip butts against the capsule, hugging the cap
+    private let gripReach: CGFloat = 13     // how far the grip's outlines may extend past the toolbar's edge (AH12)
+    private let gripGap: CGFloat = 1        // the grip butts against the toolbar, hugging its silhouette
+    /// The two grip outlines' CLEARANCE from the toolbar's own trailing silhouette (C8). Formerly written as
+    /// `capR + 2.5` / `capR + 6` about a circle centred from a frame that already began `gripGap` past the cap;
+    /// the same two lines land in the same place, now measured against the silhouette itself rather than against
+    /// a frame edge — which is what makes them traceable around a shape that is not a bare capsule.
+    private let gripOutlineOffsets: [CGFloat] = [3.5, 7]
+    /// How far both ends of the grip's trace stop short of the toolbar's flat top / bottom edges, so the stroke's
+    /// round line caps never poke past them.
+    private let gripEndInset: CGFloat = 2
     private let cornerTuck: CGFloat = 3     // tight trailing pad so the tool button nestles in the right cap (AH13)
     private let barSpacing: CGFloat = 7
     private let l1LineSpacing: CGFloat = 6
@@ -349,7 +359,7 @@ struct FloatingToolPill: View {
             spacing: barSpacing,
             leadingInset: hPad,
             trailingInset: cornerTuck,
-            gripWidth: gripGap + gripReach,
+            gripWidth: gripBandWidth,
             outerMargin: dropMargin
         )
     }
@@ -407,21 +417,33 @@ struct FloatingToolPill: View {
         return isRecording || (openFormatBranch?.statusExample?.contains("locked") == true)
     }
 
-    /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically.
-    /// Collapsed chrome → Tools Capsule only (no grip).
+    /// The bar's on-screen size — width locked to L1; height grows when L2 wraps vertically. EVERY state,
+    /// collapsed included, reserves the drag handle's band on top of its capsule (C8, `PillGripBand`).
     /// Collapsed Tools Capsule width — fixed when unconstrained; grow-to-fit when Filtered (X20 Option C).
     private var collapsedCapsuleWidth: CGFloat {
         streamViewConstrained() ? max(toolsCapsuleMinWidth, 168) : toolsCapsuleWidth
     }
 
+    /// The width the DRAG HANDLE reserves beside the toolbar, on EVERY state that shows one: its clearance from
+    /// the toolbar's edge plus how far its outlines reach out. The handle's own frame is exactly this wide and
+    /// starts exactly at the toolbar's trailing edge, so the reserved width and the drawn width are one number —
+    /// which is what the collapsed state was missing (its `barSize` reserved none, so no handle could be drawn).
+    private var gripBandWidth: CGFloat { gripGap + gripReach }
+
     private var barSize: CGSize {
         if usesChrome {
             if isCollapsed {
-                return CGSize(width: collapsedCapsuleWidth, height: toolsCapsuleHeight)
+                // C8 — the collapsed Tools Capsule carries a drag handle again (founder reversal 2026-07-27 of
+                // `collapsed-affordance-tools-capsule`), so it reserves the handle's band like every other state.
+                // Whole-surface drag and whole-surface tap-to-expand are unchanged; the handle is additive.
+                return CGSize(
+                    width: PillGripBand.footprintWidth(capsuleWidth: collapsedCapsuleWidth,
+                                                      bandWidth: gripBandWidth),
+                    height: toolsCapsuleHeight)
             }
             // X35 — layout footprint is L1 only. L2/L3 hangs as a sibling layer (see chromeL2HangLayer) so
             // opening Styles (Watercolor/Dots) cannot grow restingFrame and shove Streams/strip down.
-            let w = l1CapsuleWidth + gripGap + gripReach
+            let w = PillGripBand.footprintWidth(capsuleWidth: l1CapsuleWidth, bandWidth: gripBandWidth)
             let h = chromeL1Height
             return CGSize(width: w, height: h)
         }
@@ -434,7 +456,9 @@ struct FloatingToolPill: View {
             if showsSystemControls { children += 2 }
             let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
             let capsuleW = hPad + chipsW + sysW + interChildSpacing + toolButtonSize + cornerTuck
-            return CGSize(width: capsuleW + gripGap + gripReach, height: barHeight)
+            return CGSize(
+                width: PillGripBand.footprintWidth(capsuleWidth: capsuleW, bandWidth: gripBandWidth),
+                height: barHeight)
         }
         let n = CGFloat(toggleTools.count)
         let togglesW = n * toggleChip
@@ -452,7 +476,7 @@ struct FloatingToolPill: View {
 
         let capsuleW = hPad + sysW + togglesW + undoW + dividerW + navW + toolButtonSize
                      + interChildSpacing + cornerTuck
-        let w = capsuleW + gripGap + gripReach
+        let w = PillGripBand.footprintWidth(capsuleWidth: capsuleW, bandWidth: gripBandWidth)
         return CGSize(width: w, height: barHeight)
     }
 
@@ -478,7 +502,7 @@ struct FloatingToolPill: View {
     /// L1-only frame used to start an X26 expand session (centre-anchored rest at L1 height).
     private var l1OnlyRestingFrame: CGRect {
         let l1Size = CGSize(
-            width: l1CapsuleWidth + gripGap + gripReach,
+            width: PillGripBand.footprintWidth(capsuleWidth: l1CapsuleWidth, bandWidth: gripBandWidth),
             height: chromeL1Height
         )
         if let dc = dragCentre {
@@ -531,14 +555,24 @@ struct FloatingToolPill: View {
 
             Group {
                 if isCollapsed {
-                    toolsCapsule
+                    toolsCapsuleWithGrip
                 } else {
-                    chromeBarWithGrip
+                    chromeBarCapsule
                 }
             }
             .offset(x: barTopLeading.x, y: barTopLeading.y)
             // Above the L2 scrim in paint + hit order so toolbar chrome always owns its real estate.
             .zIndex(1)
+
+            // C8 — THE DRAG HANDLE, for the EXPANDED chrome only (the collapsed capsule carries its own inside
+            // `toolsCapsuleWithGrip`, where no card can hang and an HStack sibling is enough). It is a sibling
+            // layer rather than an HStack sibling of the bar because it now traces the WHOLE toolbar silhouette:
+            // with a card open south it runs BELOW the bar row, and with one open north it starts ABOVE the bar's
+            // top — neither of which an HStack pinned to the bar row's box can express without leaving a phantom
+            // hit region over the photo. Placed in host coordinates like `chromeL2HangLayer`, so it is laid out
+            // AND hit-tested where it paints (the X35 lesson).
+            chromeDragGripLayer
+                .zIndex(1)
 
             // The L2/L3 hang panel — a real sibling layer above the scrim (X35-fix). Placed in host
             // coordinates via its own `.offset`, so it is hit-tested where it paints (no longer a dead
@@ -658,8 +692,34 @@ struct FloatingToolPill: View {
         )
     }
 
-    /// Collapsed affordance — Tools Capsule (v15 lock): frosted glass, "Tools" + chevron, no grip dots.
-    /// Whole surface draggable; whole surface tap-to-expand.
+    /// THE COLLAPSED AFFORDANCE — the Tools Capsule plus its drag handle.
+    ///
+    /// C8 / founder reversal 2026-07-27: the collapsed pill gets a handle back. `collapsed-affordance-tools-capsule`
+    /// (Carl pick, refined 2026-07-10) had removed it — "no grip dots, whole capsule surface draggable, whole
+    /// capsule surface taps to expand". Those two behaviours are UNCHANGED and stay the primary interaction; the
+    /// handle is ADDITIVE, a visual cue that this thing moves, and it carries the same gesture as the capsule so a
+    /// tap on it expands and a drag on it repositions exactly as anywhere else on the pill. The collapsed pill is
+    /// `gripBandWidth` (~14pt) wider to make room, reserved in `barSize` — which is what was actually missing: the
+    /// collapsed branch of `barSize` returned a size with no handle band at all, so no width existed to draw into.
+    ///
+    /// No card can hang off a collapsed pill, so the handle is a plain HStack sibling here (the expanded chrome
+    /// needs `chromeDragGripLayer` because its trace can run past the bar row in either direction).
+    private var toolsCapsuleWithGrip: some View {
+        HStack(spacing: 0) {
+            toolsCapsule
+            gripOutline(for: collapsedGripSilhouette)
+                .highPriorityGesture(toolsCapsuleGesture)
+        }
+        .fixedSize()
+    }
+
+    /// The collapsed pill's silhouette — a bare capsule, so the trace is the cap-hug and nothing else.
+    private var collapsedGripSilhouette: PillGripSilhouette {
+        PillGripSilhouette(barHeight: toolsCapsuleHeight, barCornerRadius: toolsCapsuleHeight / 2)
+    }
+
+    /// Collapsed affordance — Tools Capsule (v15 lock): frosted glass, "Tools" + chevron. Whole surface
+    /// draggable; whole surface tap-to-expand. The drag handle beside it is added by `toolsCapsuleWithGrip`.
     /// X20 Option C: when Stream filters/Clicks constrain the view, show `TOOLS › Filtered` and grow-to-fit.
     private var toolsCapsule: some View {
         let constrained = streamViewConstrained()
@@ -723,8 +783,12 @@ struct FloatingToolPill: View {
             }
     }
 
-    private var chromeBarWithGrip: some View {
-        HStack(alignment: .top, spacing: gripGap) {
+    /// The expanded chrome's L1 capsule. C8 — the drag handle is NO LONGER an HStack sibling here; it became
+    /// `chromeDragGripLayer`, its own host-space layer, because its trace follows the whole toolbar silhouette
+    /// and can run above or below this row. This container is therefore the L1 capsule alone; the handle's
+    /// 14pt band is still reserved in `barSize`, so nothing about placement or clamping moved.
+    private var chromeBarCapsule: some View {
+        Group {
             // L1 is the only layout participant. L2/L3 (Styles Watercolor/Dots, Faces, etc.) hang as an
             // overlay so opening a branch cannot insert vertical space above Streams / strip content (X35).
             chromeL1Row
@@ -743,12 +807,57 @@ struct FloatingToolPill: View {
                 .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: openBranchID)
                 .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: drillPath)
                 .accessibilityIdentifier("toolpill.\(surface.rawValue)")
-
-            dragGrip
         }
         .fixedSize()
         .floatingToolbarSwallowsTouches()
     }
+
+    /// C8 — THE EXPANDED TOOLBAR'S DRAG HANDLE, traced from `chromeGripSilhouette` and placed in host
+    /// coordinates. Its layer starts exactly at the L1 capsule's trailing edge and at the silhouette's own top
+    /// (which is the bar's top with no card or a card hung south, and the CARD's top when one hangs north), so
+    /// the trace's origin and the toolbar's trailing-top corner are the same point by construction.
+    @ViewBuilder
+    private var chromeDragGripLayer: some View {
+        let silhouette = chromeGripSilhouette
+        // Same container shape the grip sat in as an HStack sibling (`.fixedSize()` + the swallow on the
+        // container, the hit slop on the grip itself), so its touch behaviour is unchanged — only where the
+        // container is placed, and how tall it is, moved.
+        HStack(spacing: 0) {
+            gripOutline(for: silhouette)
+                .highPriorityGesture(dragGesture)
+        }
+        .fixedSize()
+        .floatingToolbarSwallowsTouches()
+        .offset(x: barTopLeading.x + l1CapsuleWidth,
+                y: barTopLeading.y + silhouette.topY)
+    }
+
+    /// The EXPANDED toolbar's trailing silhouette, as the handle traces it: the L1 bar row (its real height, so a
+    /// wrapped two-row bar is traced as the taller shape it is), rounded at the pill radius on the corners L1
+    /// still rounds — plus the open L2/L3 card when there is one. Every number here is the same one the toolbar
+    /// itself draws with, so the handle can never disagree with the shape it is hugging: the bar's height is
+    /// `chromeL1Height` (what `chromeBarCapsule` frames and what `l2HangY` measures from), the pill radius is
+    /// `barHeight / 2` (what `chromeL1Shape` and `chromeL2HangLayer` round with), the card's height is
+    /// `l2HangHeight` (the measured `ChromeL2PanelHeightKey` value, the estimate until it has laid out), its
+    /// width is `l2PanelWidth`, and the hang side is the frozen `l2ExpandsNorth`.
+    private var chromeGripSilhouette: PillGripSilhouette {
+        let radius = barHeight / 2
+        var card: PillGripSilhouette.Card?
+        if chromeL2 != nil, openBranchID != nil, !isCollapsed {
+            card = PillGripSilhouette.Card(
+                height: l2HangHeight,
+                cornerRadius: radius,
+                trailingOverhang: l2PanelWidth - l1CapsuleWidth,
+                hangsNorth: l2ExpandsNorth
+            )
+        }
+        return PillGripSilhouette(barHeight: chromeL1Height, barCornerRadius: radius, card: card)
+    }
+
+    /// The open L2/L3 panel's WIDTH. Pinned to the L1 capsule today (`l2-no-widen`, and `chromeL2HangLayer`
+    /// frames the panel with exactly this). Read as a value rather than assumed, so a panel that ever differed
+    /// is simply traced as it is — with a jog at the seam — instead of the handle drawing a shape that is not there.
+    private var l2PanelWidth: CGFloat { l1CapsuleWidth }
 
     /// Which way the open L2/L3 panel hangs off L1 (X26 froze the choice for the life of one open).
     private var l2ExpandsNorth: Bool { l2ExpandSession?.direction == .north }
@@ -1229,7 +1338,7 @@ struct FloatingToolPill: View {
     /// `toolbarBar`'s capsule + grip composition (same paddings, background, drag attach), so the stream pill
     /// looks and drags exactly like the camera / Light Table pill.
     private var streamToolbarBar: some View {
-        HStack(spacing: gripGap) {
+        HStack(spacing: 0) {
             HStack(spacing: barSpacing) {
                 if let chrome = streamChrome {
                     // DIRECTION (item 5) — the tri-state button, icon only on the bar. One tap cycles
@@ -1278,7 +1387,8 @@ struct FloatingToolPill: View {
                     .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
             )
 
-            dragGrip
+            gripOutline(for: legacyBarGripSilhouette)
+                .highPriorityGesture(dragGesture)
         }
         .fixedSize()
         .floatingToolbarSwallowsTouches()
@@ -1425,12 +1535,14 @@ struct FloatingToolPill: View {
     /// (`barTopLeading`) pins its top-leading corner. When the cascade is nil the container is exactly the plain
     /// pill (one row) + grip — indistinguishable from the old closed pill.
     private var barWithCascade: some View {
-        HStack(alignment: .top, spacing: gripGap) {
+        HStack(alignment: .top, spacing: 0) {
             unifiedContainer
-            // THE GRIP — OUTSIDE the container, transparent (no fill behind it), its two arcs concentric with the
-            // bar row's rounded right cap (AH12). Top-aligned (its own frame is `barHeight` tall) so it always
-            // wraps the bar row's cap and never stretches down the taller cascade body.
-            dragGrip
+            // THE GRIP — OUTSIDE the container, transparent (no fill behind it), tracing the bar ROW's capsule
+            // silhouette (AH12). Top-aligned, and given only the bar row's own silhouette, so it always wraps the
+            // bar row's cap and never stretches down the taller cascade body. (The cascade is the RETIRED legacy
+            // UX; the chrome path's card gets a full silhouette trace instead — see `chromeDragGripLayer`.)
+            gripOutline(for: legacyBarGripSilhouette)
+                .highPriorityGesture(dragGesture)
         }
         .fixedSize()
         .floatingToolbarSwallowsTouches()
@@ -1525,14 +1637,28 @@ struct FloatingToolPill: View {
         .accessibilityLabel("Open tools")
     }
 
-    /// The drag grip — two concentric arcs hugging the capsule's right cap (AH12), transparent. The dedicated
-    /// drag handle (the tool button also drags, AH24); a generous hit slop makes it easy to grab.
-    private var dragGrip: some View {
-        GripBars(barHeight: barHeight)
+    /// The legacy (non-chrome) bars' silhouette — one plain capsule bar row. The Stream bar has nothing hung off
+    /// it, and the cascade under `barWithCascade` is the retired UX whose grip has always belonged to the bar row
+    /// alone, so neither traces anything but the capsule.
+    private var legacyBarGripSilhouette: PillGripSilhouette {
+        PillGripSilhouette(barHeight: barHeight, barCornerRadius: barHeight / 2)
+    }
+
+    /// THE DRAG HANDLE — two transparent outlines of the toolbar's own trailing silhouette, pushed out by
+    /// `gripOutlineOffsets` (C8; AH12 drew the same two lines but only ever as arcs about a bar row's right cap).
+    /// The dedicated drag handle (the tool button also drags, AH24); a generous hit slop makes it easy to grab.
+    ///
+    /// NO GESTURE IS ATTACHED HERE — each caller attaches its own, because they differ: the expanded chrome and
+    /// the legacy bars reposition with `dragGesture`, while the collapsed pill hands the handle the very same
+    /// `toolsCapsuleGesture` its capsule carries, so tapping the handle expands exactly like tapping the capsule.
+    ///
+    /// The frame starts at the toolbar's trailing edge (callers place it with zero spacing) and is `gripBandWidth`
+    /// wide — the identical band `barSize` reserves — plus any width a wider card contributes.
+    private func gripOutline(for silhouette: PillGripSilhouette) -> some View {
+        PillGripOutline(silhouette: silhouette, offsets: gripOutlineOffsets, endInset: gripEndInset)
             .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            .frame(width: gripReach, height: barHeight)
+            .frame(width: gripBandWidth + silhouette.trailingOverhang, height: silhouette.height)
             .contentShape(Rectangle().inset(by: -12))
-            .highPriorityGesture(dragGesture)
             .accessibilityLabel("Drag toolbar")
     }
 
@@ -1940,29 +2066,39 @@ private struct SettingsBarButton: View {
     }
 }
 
-/// The drag grip — two arcs CONCENTRIC with the capsule's rounded right cap (AH12). The cap's centre sits one
-/// cap-radius (`barHeight/2`) to the LEFT of this grip's frame (the grip butts against the capsule), so both
-/// arcs share that centre and curve the same way as the cap, hugging it. They run from the flat top to the flat
-/// bottom, clamped just inside so the round line-caps never poke past the capsule's horizontal edges.
-private struct GripBars: Shape {
-    let barHeight: CGFloat
+/// THE DRAG HANDLE'S SHAPE — one stroked outline per entry in `offsets`, each an offset trace of the toolbar's
+/// trailing silhouette (`PillGripSilhouette`). The silhouette's own origin — the BAR row's trailing-top corner —
+/// is mapped to this shape's `(minX, minY)`, which is why every caller places the handle's frame flush against
+/// the toolbar's trailing edge and at the silhouette's own top. All the geometry lives in the pure struct so the
+/// per-state outlines can be pinned in tests; this is only the Path transcription.
+private struct PillGripOutline: Shape {
+    let silhouette: PillGripSilhouette
+    let offsets: [CGFloat]
+    let endInset: CGFloat
+
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        let capR = barHeight / 2
-        let centre = CGPoint(x: rect.minX - capR, y: rect.midY)
-        let topY = rect.minY + 2
-        let botY = rect.maxY - 2
-        let dy = rect.midY - topY                    // symmetric magnitude for the top and bottom endpoints
-        for dr in [2.5, 6.0] as [CGFloat] {
-            let r = capR + dr
-            guard r > dy else { continue }
-            let dx = (r * r - dy * dy).squareRoot()
-            let sx = centre.x + dx
-            p.move(to: CGPoint(x: sx, y: topY))
-            p.addArc(center: centre, radius: r,
-                     startAngle: .radians(atan2(Double(topY - centre.y), Double(dx))),
-                     endAngle: .radians(atan2(Double(botY - centre.y), Double(dx))),
-                     clockwise: false)
+        let origin = CGPoint(x: rect.minX, y: rect.minY - silhouette.topY)
+        for offset in offsets {
+            var started = false
+            for element in silhouette.outline(offset: offset, endInset: endInset) {
+                switch element {
+                case let .line(from, to):
+                    let a = CGPoint(x: origin.x + from.x, y: origin.y + from.y)
+                    let b = CGPoint(x: origin.x + to.x, y: origin.y + to.y)
+                    if !started { p.move(to: a); started = true }
+                    p.addLine(to: b)
+                case let .arc(centre, radius, start, end):
+                    let c = CGPoint(x: origin.x + centre.x, y: origin.y + centre.y)
+                    if !started {
+                        p.move(to: CGPoint(x: c.x + radius * cos(start), y: c.y + radius * sin(start)))
+                        started = true
+                    }
+                    p.addArc(center: c, radius: radius,
+                             startAngle: .radians(Double(start)), endAngle: .radians(Double(end)),
+                             clockwise: false)
+                }
+            }
         }
         return p
     }
