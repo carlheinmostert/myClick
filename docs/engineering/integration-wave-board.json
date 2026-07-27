@@ -2752,7 +2752,13 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-a-b-automated-testing",
-          "tests": [],
+          "tests": [
+            {
+              "id": "AU-T1",
+              "text": "On a member's row in Members, the button reads 'Re-send their key'. Tap it — the confirmation talks about a key being sent, never about access being restored. [AU2]",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -3077,7 +3083,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c3f1dad8",
+      "tip": "bd056368",
       "deviceBuild": null
     }
   ],
