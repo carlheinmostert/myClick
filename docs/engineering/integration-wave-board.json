@@ -3039,7 +3039,23 @@
       "kind": "lane",
       "integrationBranch": "staging",
       "waveStatus": "Standing lane",
-      "rows": [],
+      "rows": [
+        {
+          "label": "A",
+          "featureBranch": "feat/org-portal",
+          "base": "staging",
+          "mergeTarget": "staging",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-org-portal",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
+        }
+      ],
       "tip": "a6835a63",
       "deviceBuild": null
     },
@@ -3049,7 +3065,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "542727de",
+      "tip": "faf20719",
       "deviceBuild": null
     }
   ],
