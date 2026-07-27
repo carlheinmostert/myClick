@@ -19,6 +19,13 @@ import UIKit
 ///      simply mounted where it should not have been. Walking the rendered tree sees composition; arithmetic
 ///      about constants does not.
 ///
+/// C24b ADDS THE SURFACE SCOPE, and it is tested at all three layers for the same reason. The regression it
+/// closes was invisible to geometry twice over: the camera's toolbar had the RIGHT rect, was NOT hidden, was NOT
+/// transparent and was NOT detached — it was merely buried under the Light Table, mounted forever because
+/// `RingNavShell` keeps `ViewfinderView` alive as its base layer. So the tests here pin the ROUTING decision (a
+/// camera claim must not answer a Light Table tap), the MOUNT decision (`ViewfinderChromeMount` — the camera's
+/// toolbar must not exist while another surface is on screen), and the two together in a rendered tree.
+///
 /// NOTE ON WHY THE CLAIM IS HIT-TRANSPARENT, which is also why this suite can exist where its predecessor could
 /// not: the retired `FloatingToolPillHitTests` plate probe asserted through `hitTest`, and a representable's real
 /// UIView always wins UIKit hit-testing over pure-SwiftUI content above it, so the test could never validly pass.
@@ -176,6 +183,185 @@ final class ChromeTouchClaimTests: XCTestCase {
         host.isHidden = false
         host.alpha = 0
         XCTAssertNil(ChromeTouchClaimRegistry.claim(at: CGPoint(x: 10, y: 10), in: window))
+    }
+
+    /// The claim's own view is the one hidden, not an ancestor — the same refusal, stated separately because the
+    /// walk starts AT the claim and an off-by-one that skipped the first link would still pass the test above.
+    @MainActor
+    func test_registry_ignoresAClaimWhoseOwnViewIsHidden() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.makeKeyAndVisible()
+        let claim = ChromeTouchClaimView(label: "self.hidden")
+        claim.frame = CGRect(x: 0, y: 0, width: 120, height: 44)
+        window.addSubview(claim)
+        XCTAssertNotNil(ChromeTouchClaimRegistry.claim(at: CGPoint(x: 10, y: 10), in: window))
+
+        claim.isHidden = true
+        XCTAssertNil(ChromeTouchClaimRegistry.claim(at: CGPoint(x: 10, y: 10), in: window),
+                     "a hidden plate draws nothing, so it owns nothing")
+        claim.isHidden = false
+        claim.alpha = 0
+        XCTAssertNil(ChromeTouchClaimRegistry.claim(at: CGPoint(x: 10, y: 10), in: window),
+                     "a fully transparent plate draws nothing either")
+    }
+
+    /// DETACHED IS NOT DRAWN, and deregistration must PROPAGATE DOWN. The test above removes the claim view
+    /// itself; here an ANCESTOR is lifted out of the window and the claim — un-hidden, opaque, laid out, and
+    /// blissfully unaware — must stop claiming too. That is the promise "mounting IS registration" makes about
+    /// subtrees, and it is the one that carries the real chrome, where a claim is always several layers below the
+    /// thing SwiftUI actually unmounts.
+    @MainActor
+    func test_registry_ignoresAClaimInADetachedSubtree() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.makeKeyAndVisible()
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.addSubview(host)
+        let claim = ChromeTouchClaimView(label: "detached")
+        claim.frame = CGRect(x: 0, y: 0, width: 120, height: 44)
+        host.addSubview(claim)
+        XCTAssertNotNil(ChromeTouchClaimRegistry.claim(at: CGPoint(x: 10, y: 10), in: window))
+
+        host.removeFromSuperview()
+        XCTAssertNil(ChromeTouchClaimRegistry.claim(at: CGPoint(x: 10, y: 10), in: window),
+                     "a subtree lifted out of the window is not drawn, so it claims nothing")
+        XCTAssertTrue(ChromeTouchClaimRegistry.claims(in: window).isEmpty,
+                      "and it is absent from the census entirely, not merely un-honoured")
+    }
+
+    // MARK: - 3b. The surface scope (C24b — drawn is not the same as ON SCREEN)
+
+    /// THE C24b DEFECT, AS A ROUTING TEST. Two toolbars are mounted in one window because `RingNavShell` keeps
+    /// `ViewfinderView` alive underneath the Light Table. The camera's claim is real, live, un-hidden and exactly
+    /// where the user's finger landed — it is simply buried. A Light Table tap must not respect it.
+    func test_surfaceScope_aCameraClaimDoesNotBindALightTableTap() {
+        let claims = [
+            ChromeTouchClaim(label: "floatingToolsGlass.expandedToolbar", // the CAMERA pill, buried but claiming
+                             rect: CGRect(x: 0, y: 600, width: 402, height: 64),
+                             surface: .camera),
+        ]
+        XCTAssertNil(ChromeTouchClaims.claim(at: CGPoint(x: 200, y: 630), in: claims, askedBy: .lightTable),
+                     "the camera's toolbar is not on screen — its claim must not swallow the picture")
+        XCTAssertNotNil(ChromeTouchClaims.claim(at: CGPoint(x: 200, y: 630), in: claims, askedBy: .camera),
+                        "and on the camera itself the very same claim is still owed the tap")
+    }
+
+    /// The Light Table's own chrome still binds, which is the half that must survive: this is C24 working.
+    func test_surfaceScope_theLightTablesOwnChromeStillBinds() {
+        let claims = [ChromeTouchClaim(label: "loupe.transport.video",
+                                       rect: CGRect(x: 40, y: 700, width: 320, height: 54),
+                                       surface: .lightTable)]
+        XCTAssertEqual(ChromeTouchClaims.claim(at: CGPoint(x: 200, y: 720), in: claims, askedBy: .lightTable)?.label,
+                       "loupe.transport.video")
+    }
+
+    /// `.anySurface` is the wildcard on BOTH sides, and both directions matter. Chrome drawn ABOVE every room —
+    /// the ring's edge beans float over the camera, the Stream and the Light Table — binds every asker; and an
+    /// asker that has not declared a surface (an unstamped loupe rig) respects every claim, which is the fail-open
+    /// direction that keeps C24b from ever making the picture MORE tappable than C24 left it.
+    func test_surfaceScope_theWildcardBindsInBothDirections() {
+        let bean = [ChromeTouchClaim(label: "floatingToolsGlass.ringBean",
+                                     rect: CGRect(x: 360, y: 400, width: 42, height: 90),
+                                     surface: .anySurface)]
+        XCTAssertNotNil(ChromeTouchClaims.claim(at: CGPoint(x: 380, y: 440), in: bean, askedBy: .lightTable),
+                        "a bean drawn over the Light Table owns its own tap")
+
+        let camera = [ChromeTouchClaim(label: "camera.pill", rect: CGRect(x: 0, y: 0, width: 402, height: 64),
+                                       surface: .camera)]
+        XCTAssertNotNil(ChromeTouchClaims.claim(at: CGPoint(x: 200, y: 30), in: camera, askedBy: .anySurface),
+                        "an unstamped asker respects everything — C24b can only ever refuse, never over-swallow")
+    }
+
+    /// The scope is a filter on TOP of the geometry, never a substitute for it: a matching surface still has to be
+    /// under the finger. Stated because a scope check written in the wrong place would happily claim the whole
+    /// screen for the right room.
+    func test_surfaceScope_doesNotWidenAClaimBeyondItsRect() {
+        let claims = [ChromeTouchClaim(label: "loupe.brushSize",
+                                       rect: CGRect(x: 100, y: 700, width: 200, height: 44),
+                                       surface: .lightTable)]
+        XCTAssertNil(ChromeTouchClaims.claim(at: CGPoint(x: 200, y: 400), in: claims, askedBy: .lightTable),
+                     "where nothing is drawn the tap is still the photo's — the corollary outlives the scope")
+    }
+
+    /// THE STAMP, THROUGH REAL SWIFTUI. `View.chromeTouchSurface(_:)` must reach the plate a shared modifier
+    /// plants several layers down, or the whole scope is decorative. Asserted on the rendered tree rather than on
+    /// the environment value, because the value being right and the plate reading it are different facts.
+    @MainActor
+    func test_chromeTouchSurface_stampsThePlatesPlantedBeneathIt() {
+        let (window, claims, centre) = hostedClaims(
+            Color.clear
+                .frame(width: 220, height: 46)
+                .floatingToolsGlassChrome(Capsule(), surface: .expandedToolbar)
+                .chromeTouchSurface(.camera)
+        )
+        defer { _ = window }
+        XCTAssertEqual(claims.first(where: { $0.rect.contains(centre) })?.surface, .camera,
+                       "a plate inherits the surface stamped above it")
+    }
+
+    /// THE COMPOSITION CENSUS FOR C24b — the real camera pill and a real Light Table plate, mounted in ONE window
+    /// exactly as `RingNavShell` mounts them, overlapping on purpose.
+    ///
+    /// This is the C8 lesson applied to the surface scope: the pure tests above prove the routing rule, but only a
+    /// rendered tree can prove that the real pill's claims actually carry `.camera` all the way down through
+    /// `floatingToolsGlassChrome`, `floatingToolbarSwallowsTouches` and every nested cluster. A Light Table ask
+    /// must see the table's plate and NOT one claim of the camera's.
+    @MainActor
+    func test_composition_aMountedCameraPillClaimsNothingOnTheLightTable() {
+        let host = UIHostingController(rootView: ZStack {
+            // The camera, stamped as it stamps itself — mounted but covered, exactly the ring's arrangement.
+            makeChromePill(collapsed: false)
+                .chromeTouchSurface(.camera)
+            // The Light Table over it, with a real claiming plate of its own.
+            Color.clear
+                .frame(width: 300, height: 60)
+                .floatingToolsGlassChrome(Capsule(), surface: .expandedToolbar)
+                .chromeTouchSurface(.lightTable)
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer { _ = window }
+
+        let census = ChromeTouchClaimRegistry.claims(in: window)
+        let cameraClaims = census.filter { $0.surface == .camera }
+        let tableClaims = census.filter { $0.surface == .lightTable }
+        XCTAssertFalse(cameraClaims.isEmpty,
+                       "the camera pill really is mounted and claiming — otherwise this test proves nothing")
+        XCTAssertFalse(tableClaims.isEmpty, "and so is the Light Table's own chrome")
+
+        for claim in cameraClaims {
+            let inside = CGPoint(x: claim.rect.midX, y: claim.rect.midY)
+            let answered = ChromeTouchClaimRegistry.claim(at: inside, in: window, askedBy: .lightTable)
+            XCTAssertNotEqual(answered?.surface, .camera,
+                              "a Light Table tap must never be answered by a camera claim (\(claim.label))")
+        }
+        for claim in tableClaims {
+            let inside = CGPoint(x: claim.rect.midX, y: claim.rect.midY)
+            XCTAssertEqual(ChromeTouchClaimRegistry.claim(at: inside, in: window, askedBy: .lightTable)?.surface,
+                           .lightTable,
+                           "and the table's own chrome must still own its taps — C24 unbroken")
+        }
+    }
+
+    // MARK: - 3c. The mount decision (the camera's chrome must not exist while another surface is up)
+
+    /// LAYER 1, AS A TEST. Geometry cannot see this — the pill was in the right place, with the right rect, for
+    /// the wrong surface — so what is pinned is the MOUNT decision itself.
+    func test_viewfinderChrome_isMountedOnlyWhenTheCameraIsTheSurfaceOnScreen() {
+        XCTAssertTrue(ViewfinderChromeMount.showsFloatingChrome(isTheSurfaceOnScreen: true,
+                                                                showsInPlaceReview: false),
+                      "the camera is up and reviewing nothing — its toolbar belongs on screen")
+        XCTAssertFalse(ViewfinderChromeMount.showsFloatingChrome(isTheSurfaceOnScreen: false,
+                                                                 showsInPlaceReview: false),
+                       "THE DEFECT: the ring is showing another surface and never sets showReview, so this is the "
+                       + "case that left a claiming toolbar mounted under the Light Table")
+        XCTAssertFalse(ViewfinderChromeMount.showsFloatingChrome(isTheSurfaceOnScreen: true,
+                                                                 showsInPlaceReview: true),
+                       "the in-place Light Table still hides the camera's toolbar (the -LoupeDiagnostic path)")
+        XCTAssertFalse(ViewfinderChromeMount.showsFloatingChrome(isTheSurfaceOnScreen: false,
+                                                                 showsInPlaceReview: true))
     }
 
     // MARK: - 4. The structural guarantees (the two shared modifiers PLANT the claim)
@@ -385,6 +571,24 @@ final class ChromeTouchClaimTests: XCTestCase {
         let centre = host.view.convert(CGPoint(x: safe.midX, y: safe.midY), to: window)
         let claims = ChromeTouchClaimRegistry.claims(in: window).map(\.rect)
         return (window, claims, centre)
+    }
+
+    /// Same host, but returning the FULL claims (surface included) rather than bare rects — used by the C24b
+    /// stamp test, which is about which surface a plate claims as, not about where it lands.
+    @MainActor
+    private func hostedClaims<V: View>(
+        _ root: V,
+        size: CGSize = CGSize(width: 390, height: 844)
+    ) -> (window: UIWindow, claims: [ChromeTouchClaim], contentCentre: CGPoint) {
+        let host = UIHostingController(rootView: root)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let safe = host.view.safeAreaLayoutGuide.layoutFrame
+        let centre = host.view.convert(CGPoint(x: safe.midX, y: safe.midY), to: window)
+        return (window, ChromeTouchClaimRegistry.claims(in: window), centre)
     }
 
     private func covers(_ claims: [CGRect], _ point: CGPoint) -> Bool {

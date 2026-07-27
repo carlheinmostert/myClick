@@ -35,6 +35,14 @@ import UIKit
 /// part of painting itself (`ChromeTouchClaim`); `gestureRecognizerShouldBegin` reads the live claims and refuses.
 /// Nothing downstream of the gate participates.
 ///
+/// AND IT ASKS AS ITS OWN SURFACE (C24b). Observing the WINDOW also means observing chrome that belongs to
+/// somebody else's screen: `RingNavShell` keeps `ViewfinderView` mounted under the Light Table, so the CAMERA's
+/// floating toolbar — a second pill, at its own persisted rest — was claiming a full-width band over the picture
+/// that no user could see, and dragging the camera pill dragged the dead band with it. So this catcher reads
+/// `\.chromeTouchSurface` from where it is mounted (the Light Table) and asks the registry as that surface; a
+/// claim drawn on the camera or the Stream no longer binds it. Unstamped hosts (the loupe rigs) read
+/// `.anySurface` and behave exactly as they did at C24.
+///
 /// SINGLE vs DOUBLE. Both recognizers live on the window; the single `require(toFail:)`s the double so a
 /// double-tap never leaks a single. This require-to-fail is safe HERE (unlike the fourth fix) because neither
 /// recognizer competes with SwiftUI for the touch — they observe simultaneously — so there is no cross-graph
@@ -49,6 +57,10 @@ struct LoupeTapCatcher: UIViewRepresentable {
     var onLivePressChanged: ((Bool) -> Void)? = nil
     /// When false, the long-press recognizer is disabled (stills / plain video).
     var livePressEnabled: Bool = false
+    /// C24b — the surface this observer lives on, read from where it is mounted rather than hardcoded, so the
+    /// admission gate only respects chrome drawn on the SAME surface. `.anySurface` (an unstamped host) respects
+    /// everything, which is the C24 behaviour.
+    @Environment(\.chromeTouchSurface) private var chromeSurface
 
     func makeUIView(context: Context) -> PassThroughView {
         let view = PassThroughView()
@@ -64,12 +76,14 @@ struct LoupeTapCatcher: UIViewRepresentable {
         context.coordinator.onDoubleTap = onDoubleTap
         context.coordinator.onLivePressChanged = onLivePressChanged
         context.coordinator.livePressEnabled = livePressEnabled
+        context.coordinator.chromeSurface = chromeSurface
         context.coordinator.longPress?.isEnabled = livePressEnabled && onLivePressChanged != nil
     }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onTap: onTap, onDoubleTap: onDoubleTap,
-                    onLivePressChanged: onLivePressChanged, livePressEnabled: livePressEnabled)
+                    onLivePressChanged: onLivePressChanged, livePressEnabled: livePressEnabled,
+                    chromeSurface: chromeSurface)
     }
 
     /// A fully hit-transparent view: `hitTest` always returns nil, so it NEVER intercepts a touch — the SwiftUI
@@ -89,6 +103,8 @@ struct LoupeTapCatcher: UIViewRepresentable {
         var onDoubleTap: (CGPoint) -> Void
         var onLivePressChanged: ((Bool) -> Void)?
         var livePressEnabled: Bool
+        /// C24b — the surface this observer asks the claim registry as. See the type comment.
+        var chromeSurface: ChromeTouchSurface
         weak var trackedView: PassThroughView?
         private weak var attachedWindow: UIWindow?
         private var singleTap: UITapGestureRecognizer?
@@ -98,11 +114,13 @@ struct LoupeTapCatcher: UIViewRepresentable {
         init(onTap: @escaping (CGPoint) -> Void,
              onDoubleTap: @escaping (CGPoint) -> Void,
              onLivePressChanged: ((Bool) -> Void)?,
-             livePressEnabled: Bool) {
+             livePressEnabled: Bool,
+             chromeSurface: ChromeTouchSurface) {
             self.onTap = onTap
             self.onDoubleTap = onDoubleTap
             self.onLivePressChanged = onLivePressChanged
             self.livePressEnabled = livePressEnabled
+            self.chromeSurface = chromeSurface
         }
 
         /// Attach the observer recognizers to the window once (idempotent). Detach from a previous window if the
@@ -183,7 +201,9 @@ struct LoupeTapCatcher: UIViewRepresentable {
         ///     scrim, the loupe's own transport row and prompts all plant a claim as part of painting themselves,
         ///     and this gate reads them live. Without it a SwiftUI button ON TOP of the loupe still let the same
         ///     touch through to the photo, because this recogniser observes the window and never hit-tests —
-        ///     device-proven ("Apply focus" fired the face marker underneath it).
+        ///     device-proven ("Apply focus" fired the face marker underneath it). C24b scopes the ask to
+        ///     `chromeSurface`, so chrome belonging to a surface that is NOT on screen (the camera's own pill,
+        ///     mounted forever under the ring's Light Table) cannot claim a pixel of the picture.
         ///   - The touch landed outside the tracked view (off-glass). Checked LAST: the tracked view fills the
         ///     whole glass, so it is the weakest of the three tests, not the strongest.
         func gestureRecognizerShouldBegin(_ gr: UIGestureRecognizer) -> Bool {
@@ -193,7 +213,8 @@ struct LoupeTapCatcher: UIViewRepresentable {
                 point: gr.location(in: v),
                 bounds: v.bounds,
                 modalPresented: LightTableOverlayHitGate.windowHasPresentedModal(window),
-                chromeClaim: ChromeTouchClaimRegistry.claim(at: gr.location(in: nil), in: window))
+                chromeClaim: ChromeTouchClaimRegistry.claim(at: gr.location(in: nil), in: window,
+                                                            askedBy: chromeSurface))
             if case .refuseChrome(let label) = verdict {
                 LoupeTapDiag.log("chrome-claim refuse label=\(label) loc=\(LoupeTapDiag.p(gr.location(in: v)))")
             }

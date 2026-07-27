@@ -1897,6 +1897,12 @@ var body: some View {
             .animation(.easeOut(duration: 0.2), value: session.removeMode)
             .animation(.easeOut(duration: 0.2), value: session.dofPhotos)
         }
+        // C24b — THE SURFACE STAMP. Every chrome plate below this point claims AS the Light Table, and the
+        // loupe's window-level tap observer asks AS the Light Table, so a claim planted by another surface's
+        // toolbar cannot swallow a tap on this picture. It lives HERE, on the table's own body, rather than on
+        // whichever shell mounts it: the ring mounts this as its right-hand surface and `ViewfinderView` mounts
+        // it in place for the `-LoupeDiagnostic` dump, and both must stamp the same way. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.lightTable)
     }
 
     /// Compose-env context string for Light Table surfaces (model: strip / loupeAtFit / loupeZoomed).

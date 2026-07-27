@@ -289,10 +289,12 @@ extension View {
 /// (`ChromeTouchClaim`: a drawn surface plants a live claim, and `LoupeTapCatcher` refuses any touch inside one),
 /// and every floating-toolbar surface plus the loupe's own transport rows now use it. The band does NOT, for one
 /// specific reason: it is the only chrome with TWO SIMULTANEOUS COPIES on screen. The filmstrip draws a band on
-/// the centred plate and the loupe draws its own; the claim registry is window-scoped, not surface-scoped, so the
-/// STRIP's copy would register claims at the strip's screen position and swallow loupe taps there. Surface-scoping
-/// the claim would mean passing a flag down into the shared band — i.e. going back to the thing someone has to
-/// remember, which is what C24 removed. Reported rects, plumbed by the loupe alone, stay the honest answer here.
+/// the centred plate and the loupe draws its own, so the STRIP's copy would register claims at the strip's screen
+/// position and swallow loupe taps there. C24b's surface scope does NOT help: it is per-ROOM (camera / Stream /
+/// Light Table), which is what makes it a stamp applied once at a surface's root instead of a flag every plate
+/// has to carry — and both copies of this band are in the same room. Distinguishing them would mean passing a
+/// flag down into the shared band, i.e. going back to the thing someone has to remember, which is what C24
+/// removed. Reported rects, plumbed by the loupe alone, stay the honest answer here.
 ///
 /// The two mechanisms are the same rule stated twice, and the band's version is the device-proven one; if the band
 /// ever stops being drawn on both surfaces at once, it should move to `claimsChromeTouches` and this can go.

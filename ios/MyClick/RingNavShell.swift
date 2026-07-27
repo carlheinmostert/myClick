@@ -362,7 +362,15 @@ struct RingNavShell: View {
         // ~265pt column on device. A plain overlay conforms to the camera's own frame and never imposes geometry
         // on it. The overlay surfaces park off-screen using the live `UIScreen` width (re-read per render, so it
         // tracks rotation) and the whole layer is clipped so a parked surface can never peek over the camera.
-        ViewfinderView(model: model, queue: queue, settings: settings)
+        // C24b — TELL THE CAMERA WHETHER IT IS THE SURFACE ON SCREEN. This view stays mounted under the Stream /
+        // Light Table overlays on purpose (camera warm-up), so "mounted" is not "showing" and only the shell
+        // knows the difference. `surface` is the SAME state that drives `OrientationGate`'s mask below, so there
+        // is one signal for which room is up, not two. Without it the camera's floating toolbar stayed mounted
+        // under the Light Table and its `ChromeTouchClaim` swallowed a full-width band of the picture at its
+        // persisted rest position — a band that MOVED when the camera pill was dragged. See
+        // `ViewfinderChromeMount`.
+        ViewfinderView(model: model, queue: queue, settings: settings,
+                       isActiveSurface: surface == .camera)
             .overlay {
                 // At REST on the camera, the overlay is ONLY the small edge handles — nothing full-bleed composites
                 // with the camera, so it stays byte-identical to the clean bare-body full-bleed (build 946). The
