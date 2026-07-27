@@ -3058,8 +3058,8 @@
             {
               "id": "A-T16",
               "text": "Music playing. Open the camera (mic muted, music continues), mic ON (music stops), mic OFF, then CLOSE the camera. PASS: your music comes back. [A10]",
-              "status": "Fail",
-              "notes": "build 2229. Hand-back WORKS (music autoplays on return). But arriving at myClick with the mic already ON leaves the music PLAYING - the session is not applied at open. Toggling off then on does stop it. Risk: mic UI reads ON while the hardware is unclaimed."
+              "status": "Pass",
+              "notes": "build 2232. Music stops on return to myClick with the mic on - the foreground reclaim (A18) works."
             },
             {
               "id": "A-T17",
@@ -3259,7 +3259,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "45278e1e",
+      "tip": "63bb0aa0",
       "deviceBuild": null
     }
   ],
