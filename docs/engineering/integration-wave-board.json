@@ -2893,6 +2893,11 @@
               "text": "Mic ON, record ~5s AFTER switching away from myClick and back. PASS: no 'no sound was recorded' alert, the clip renders, and the DEVELOPED version plays with sound in Photos. [A18+A12]",
               "status": "Pass",
               "notes": "build 2232. Full end-to-end - capture after app-switch, render, develop, sound in Photos. First build where both halves work."
+            },
+            {
+              "id": "A-T22",
+              "text": "On the Light Table FILM STRIP, play a mic-on clip that has already rendered. PASS: you hear the sound and the control offers mute. FAIL: silent, with the crossed-out waveform glyph, while the same clip plays with sound in Photos. [stale render asset]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3071,7 +3076,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bf0074ce",
+      "tip": "7a8070ab",
       "deviceBuild": null
     }
   ],
