@@ -2798,7 +2798,7 @@
               "id": "A-T3",
               "text": "Mic ON, record 5 seconds while someone talks. Wait for the tile to finish rendering, develop it, play it in Photos: you hear the talking, in sync, on the OBSCURED video - not just the raw capture. [A1]",
               "status": "Fail",
-              "notes": "build 2229. Still stalls but FURTHER - P2 reached 109/131 frames (was 24). Device diag: audioSamples=9 then video writer stalled 10s. Audio pump starved."
+              "notes": "build 2230 instrumented. Device diag KILLS both hypotheses - VTR/ATR both start 0.000 (no origin mismatch) and notReady=0 with audio fed AHEAD of video (4.011s vs vpts 3.670). At the stall the AUDIO input was READY. The VIDEO input is what refuses, at frame 109, writer still .writing."
             },
             {
               "id": "A-T4",
@@ -3065,7 +3065,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "faf20719",
+      "tip": "9b734a56",
       "deviceBuild": null
     }
   ],
