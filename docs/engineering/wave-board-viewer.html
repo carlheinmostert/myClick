@@ -3362,6 +3362,11 @@
               "text": "Erase someone in the full-screen view. The Undo button must now appear on the toolbar, and tapping it must put them back. If it still does not appear, try the same on the filmstrip WITHOUT opening full-screen - a strip-only failure is a different bug. [C18]",
               "status": "Fail",
               "notes": "build 2237"
+            },
+            {
+              "id": "C-T23",
+              "text": "THE C-T22 RETEST. In the full-screen view, erase somebody, then tap Undo on the toolbar. They must come back RIGHT THERE, on the photo you are looking at. You should NOT have to swipe away and back to see them. That swipe-away-and-back is exactly how you proved the undo itself was fine on 2237 - the loupe simply never re-read it. [C18/C44]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3444,7 +3449,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "507a5d30",
+      "tip": "bbd0f70c",
       "deviceBuild": null
     }
   ],
