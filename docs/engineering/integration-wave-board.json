@@ -3395,6 +3395,11 @@
               "id": "A-T3",
               "text": "No generated companion documents remain anywhere in the repo, the Library still renders all three source documents with their download buttons gone, and a second rebuild is byte-identical with no warning [A5]",
               "status": "Pass"
+            },
+            {
+              "id": "A-T4",
+              "text": "Organisation slice 1 runs green against the real staging project — 39 of 39 checks pass including D2 (withdrawing school sponsorship restores the parent to their prior state, never lapsed, no trial burnt), and the rolled-back run leaves every table at its pre-run count [A3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3430,7 +3435,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0067a31c",
+      "tip": "b95d34ab",
       "deviceBuild": null
     }
   ],
