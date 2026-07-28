@@ -17,9 +17,13 @@
   invites (the `applinks` block, see §2). Without this file served correctly, the OS refuses to
   create or use passkeys, and tapped `https://myclick.camera/join?code=…` invite links open the
   website instead of the app.
-- `index.html` — a deliberately minimal, brand-neutral placeholder holding page (adapts to
-  light/dark; commits to no accent colour, which is pending the brand sprint). To be replaced
-  by the real marketing splash after brand identity is decided. Links to `/help/`.
+- `index.html` — **the marketing splash.** No longer a placeholder. Carries the signature blue
+  (`#2F6BFF`) in a hero and in a second field lower down for the organisations pitch, with a
+  monochrome body between them, per the treatment the founder chose from
+  `docs/engineering/org-portal-mockup.html`. Follows the system light/dark preference with a
+  switch to override. **Makes no external request of any kind** — the app icon is inlined as a
+  data URI and the type is system fonts, because the front page of a privacy product should not
+  be phoning a CDN. No framework and no build step. Links to `/help/` and `/join`.
 - `join/index.html` — the universal-link invite landing page, served at the clean path `/join`
   (see §5). When the app is NOT installed, a tapped invite link lands here.
 - `help/` — product Help UI + versioned content pack (ADR-0036). **Authored in `myclick-help`**,
