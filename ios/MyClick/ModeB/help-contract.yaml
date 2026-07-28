@@ -44,6 +44,23 @@ implemented:
       - ios/MyClick/ModeB/ModeBImporter.swift
       tests:
       - ios/MyClickTests/ModeB/ModeBImporterTests.swift
+  - id: historical-stray-cleanup
+    statement: The first launch after an update clears away image copies that older versions of myClick could
+      strand in the app's temporary area when a Files import was interrupted. It runs once rather than on every
+      launch, and it reaches only temporary sub-folders, only image files, and only ones old enough to belong to
+      an import that has already finished.
+    load_bearing: true
+    roles:
+    - photographer
+    - school-staff
+    screens:
+    - import
+    evidence:
+      code:
+      - ios/MyClick/ModeB/HistoricalImportTempSweep.swift
+      - ios/MyClick/ModeB/ImagePickers.swift
+      tests:
+      - ios/MyClickTests/ModeB/HistoricalImportTempSweepTests.swift
   honest_limits:
   - The source picker cannot be resumed after process death; already sealed items remain in the Light Table.
   failures:

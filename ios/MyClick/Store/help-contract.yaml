@@ -40,6 +40,24 @@ implemented:
       tests:
       - ios/MyClickTests/Pocket/PocketReconcileTests.swift
       - ios/MyClickTests/Pocket/PocketCommitTests.swift
+  - id: discard-is-all-or-nothing
+    statement: Removing a pocket item either finishes or leaves the item exactly as it was. There is no in-between
+      state where a photo counts as discarded while its sealed original is still on the phone, so a surface can
+      always trust what it is showing. An item whose key material has already gone counts as removed rather than
+      as a fault, because its content can no longer be opened whatever is left on disk.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
+      - ios/MyClick/Store/Pocket/PocketJournal.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionTests.swift
+      - ios/MyClickTests/Pocket/PocketCommitTests.swift
   - id: diagnostic-files-carry-the-scratch-posture
     statement: The diagnostic files myClick writes on your device are treated like working photos — encrypted at
       rest and kept out of iCloud and iTunes backups — so switching a diagnostic on never leaves an unprotected
