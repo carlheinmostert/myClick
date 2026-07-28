@@ -3101,6 +3101,11 @@
               "text": "Turn the phone to LANDSCAPE in the full-screen view on a photo that does not fill the width. There must be no black bar running down either side of the photo. [C3]",
               "status": "N/A",
               "notes": "build 2227"
+            },
+            {
+              "id": "C-T13",
+              "text": "In the full-screen view with blur armed, tap toolbar buttons sitting over the photo, tap the dimmed area while a menu is open, and tap the play/scrub bar on a Live Photo. NONE of them may put a blur on the picture. [C24]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3143,7 +3148,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "81b113c8",
+      "tip": "a700f7df",
       "deviceBuild": null
     }
   ],
