@@ -432,6 +432,33 @@ final class CameraSession: NSObject {
     /// write them out with the recorder's own totals. Camera-`queue`-confined. Nil before the first recording.
     private var captureAudioDiagStart: CaptureAudioDiagStart?
 
+    /// DROPPED VIDEO FRAMES, and WHY (AN4 A21 phase 3b). `alwaysDiscardsLateVideoFrames` is left at its default
+    /// `true`, so when the delegate cannot keep up AVFoundation throws frames away for us. Until A21
+    /// `captureOutput(_:didDrop:from:)` was not implemented at all, so those frames left NO record anywhere: the
+    /// only evidence was `videoFrames / videoSpan` coming out below the target and the loss being INFERRED from
+    /// it. Inference is what made build 2234's investigation take three builds. Now the drops are counted, and
+    /// counted BY REASON, because the reasons point in opposite directions:
+    ///
+    ///   * `OutOfBuffers`   — the pool is exhausted because WE are holding buffers too long. Downstream is too
+    ///                        slow: this is the starvation signature, and the number A21 is meant to drive to 0.
+    ///   * `Discontinuity`  — the CAPTURE side stalled and the stream broke. Not our delegate's fault; look at
+    ///                        the session, the format, or an interruption.
+    ///   * `FrameWasLate`   — a frame arrived too late to be delivered. Reported when the delegate is slow but
+    ///                        the pool is not yet exhausted; the milder cousin of `OutOfBuffers`.
+    ///   * `other`          — the attachment was absent or is a reason AVFoundation added later. Bucketed rather
+    ///                        than dropped, so an unrecognised reason can never make the total disagree with the
+    ///                        breakdown. (Never instrument one arm of a branch — the A12 scar.)
+    ///
+    /// ALL FIVE ARE CAMERA-`queue`-CONFINED, and stay lock-free: `didDrop` is delivered on the same queue as
+    /// `didOutput` for the SAME output, and `videoOutput` still uses `queue`. Only the AUDIO output moved to its
+    /// own queue in A21, and `AVCaptureAudioDataOutputSampleBufferDelegate` declares no drop callback at all —
+    /// which is precisely why the audio side has to account for its losses by hand.
+    private var videoFramesDropped = 0
+    private var videoDropsLate = 0
+    private var videoDropsOutOfBuffers = 0
+    private var videoDropsDiscontinuity = 0
+    private var videoDropsOther = 0
+
     // MARK: - Camera Format (aspect + quality)
 
     /// Frozen Format snapshot applied to photo prioritization / video preset / recording crop.
@@ -2008,6 +2035,13 @@ final class CameraSession: NSObject {
             self.lastAudioArrival = 0
             self.maxAudioArrivalGap = 0
             self.audioDiagLock.unlock()
+            // The video drop counters (A21 phase 3b) reset with them, so a clip's drops are ITS drops. No lock:
+            // `didDrop` is delivered on THIS queue, the same one `didOutput` uses for `videoOutput`.
+            self.videoFramesDropped = 0
+            self.videoDropsLate = 0
+            self.videoDropsOutOfBuffers = 0
+            self.videoDropsDiscontinuity = 0
+            self.videoDropsOther = 0
             // AUDIO SETTINGS COME FROM AVFOUNDATION, NEVER FROM US (workline AN4). The stranded prototype
             // hand-derived 44.1 kHz against a built-in mic delivering 48 kHz and sealed a silent track;
             // `recommendedAudioSettingsForAssetWriter` already matches whatever hardware is attached, and follows a
@@ -2033,7 +2067,7 @@ final class CameraSession: NSObject {
                         category=\(avSession.category.rawValue, privacy: .public) \
                         route=\(diagStart.route.rawValue, privacy: .public)) — not recording
                         """)
-                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
                                                 track: .none, outcome: "refused-session-not-record-capable")
                     self.announceMicrophoneFailure(Self.microphoneSessionNotRecordCapableMessage)
                     return
@@ -2043,7 +2077,7 @@ final class CameraSession: NSObject {
                     // must never be silently mute, and a recording that never started must never look like one
                     // that did.
                     self.log.error("camera: mic is ON but no audio input is attached — not recording")
-                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
                                                 track: .none, outcome: "refused-no-audio-input")
                     self.announceMicrophoneFailure(
                         "myClick couldn't start recording with the microphone on. Nothing was recorded — switch the mic off to record without sound.")
@@ -2054,7 +2088,7 @@ final class CameraSession: NSObject {
                     // Same fail-loud shape as the "no active video connection" guard above: log, tell the user, and
                     // record NOTHING rather than guess an encoder configuration the hardware never agreed to.
                     self.log.error("camera: no recommended audio settings for the attached microphone — not recording")
-                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
                                                 track: .none, outcome: "refused-no-audio-settings")
                     self.announceMicrophoneFailure(
                         "myClick couldn't work out how to record from this microphone. Nothing was recorded — switch the mic off to record without sound.")
@@ -2116,10 +2150,17 @@ final class CameraSession: NSObject {
             let maxGap = self.maxAudioArrivalGap
             self.audioDiagLock.unlock()
             let delivery = CaptureAudioDelivery(delivered: delivered, maxGapMs: maxGap * 1000)
+            // The video drops ARE exact to the frame here (A21 phase 3b), unlike the audio delivery above:
+            // `didDrop` is delivered on this very queue, so none can be recorded while this block holds it.
+            let videoDrops = CaptureVideoDropTotals(dropped: self.videoFramesDropped,
+                                                    late: self.videoDropsLate,
+                                                    outOfBuffers: self.videoDropsOutOfBuffers,
+                                                    discontinuity: self.videoDropsDiscontinuity,
+                                                    other: self.videoDropsOther)
             self.recorder.finish { [weak self] url, error, audioWarning, track in
                 guard let self else { return }
                 if let diagStart {
-                    self.appendCaptureAudioDiag(start: diagStart, delivery: delivery,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: delivery, videoDrops: videoDrops,
                                                 track: track, outcome: "sealed")
                 }
                 if let audioWarning { self.announceMicrophoneFailure(audioWarning) }
@@ -2146,13 +2187,20 @@ final class CameraSession: NSObject {
         let avCategory: String
         let avMode: String
         let otherAudioPlaying: Bool
-        /// Was a BACKGROUND VIDEO RENDER of an earlier clip running when this one started (AN4 A20)? Supplied by
-        /// the caller, since the render worker belongs to the viewfinder and this class cannot see it.
+        /// Was a BACKGROUND VIDEO RENDER of an earlier clip OUTSTANDING when this one started (AN4 A20)? Supplied
+        /// by the caller, since the render worker belongs to the viewfinder and this class cannot see it.
         ///
         /// Both mic-loss runs on build 2234 happened immediately after a camera stop/start, which is the moment a
-        /// render of the PREVIOUS clip is most likely still in flight — and `VideoRenderWorker.setRecording(true)`
-        /// only blocks the next render, it does not pause one already running. Purely observational: nothing on
-        /// the capture path reads it, and the shutter behaves identically either way.
+        /// render of the PREVIOUS clip is most likely still in flight — and at the time
+        /// `VideoRenderWorker.setRecording(true)` only blocked the NEXT render, leaving one already running to
+        /// compete for the whole clip.
+        ///
+        /// READ IT DIFFERENTLY FROM A21 ONWARD. `setRecording(true)` now also PARKS a running render at its next
+        /// frame boundary, so a `1` here means a render was outstanding, not that the phone was rendering during
+        /// the clip. It is taken at the shutter, before the parked render has necessarily reached that boundary,
+        /// so a `1` with a healthy frame rate beside it is now the expected reading rather than a contradiction.
+        /// Still purely observational: nothing on the capture path reads it, and the shutter behaves identically
+        /// either way.
         let renderInFlight: Bool
     }
 
@@ -2172,6 +2220,58 @@ final class CameraSession: NSObject {
         let maxGapMs: Double
         /// The all-zero delivery for a recording that never started (a refused shutter).
         static let none = CaptureAudioDelivery(delivered: 0, maxGapMs: 0)
+    }
+
+    /// Which bucket a `kCMSampleBufferDroppedFrameReason` attachment falls into (AN4 A21 phase 3b).
+    enum VideoDropReason: Equatable {
+        /// `FrameWasLate` — delivered too late to be useful; the delegate is slow but the pool has not run dry.
+        case late
+        /// `OutOfBuffers` — the pool is exhausted because WE held buffers too long. Downstream too slow.
+        case outOfBuffers
+        /// `Discontinuity` — the capture side stalled and the stream broke.
+        case discontinuity
+        /// Attachment absent, or a reason a later iOS added. Never discarded — see `videoFramesDropped`.
+        case other
+    }
+
+    /// Classify a raw dropped-frame reason. PURE, and separated from the delegate for exactly the reason the diag
+    /// line's formatter is: the delegate cannot be reached from a unit test (no camera, no session), so a
+    /// classification living inside it would be a load-bearing branch that nothing could exercise. The A12 note in
+    /// `VideoRenderWorker` puts the general form of the mistake plainly — never instrument one arm of a branch.
+    static func videoDropReason(_ raw: String?) -> VideoDropReason {
+        guard let raw else { return .other }
+        if raw == kCMSampleBufferDroppedFrameReason_OutOfBuffers as String { return .outOfBuffers }
+        if raw == kCMSampleBufferDroppedFrameReason_Discontinuity as String { return .discontinuity }
+        if raw == kCMSampleBufferDroppedFrameReason_FrameWasLate as String { return .late }
+        return .other
+    }
+
+    /// VIDEO FRAMES AVFOUNDATION THREW AWAY before the delegate saw them, and why (AN4 A21 phase 3b). The video
+    /// counterpart of `CaptureAudioDelivery`: both describe what happened at the DELEGATE, upstream of anything
+    /// the recorder did or did not manage to write.
+    ///
+    /// It exists because until A21 there was no such record at all. `alwaysDiscardsLateVideoFrames` is at its
+    /// default `true` and `captureOutput(_:didDrop:from:)` was not implemented, so `videoFrames` against
+    /// `videoSpan` was the only evidence a frame had ever been lost — an inference, and one the 2234
+    /// investigation had to make repeatedly. These are the direct measurement.
+    struct CaptureVideoDropTotals {
+        /// Every `didDrop` for the video output during this recording. The headline number: zero is healthy.
+        let dropped: Int
+        /// `FrameWasLate` — delivered too late to be useful. The delegate is slow; the pool has not run dry yet.
+        let late: Int
+        /// `OutOfBuffers` — the pool is exhausted because we held buffers too long. DOWNSTREAM TOO SLOW: this is
+        /// the starvation signature, and the one A21 exists to drive to zero.
+        let outOfBuffers: Int
+        /// `Discontinuity` — the CAPTURE stalled and the stream broke. A different problem with a different
+        /// owner: the session, the format, or an interruption, not the delegate queue.
+        let discontinuity: Int
+        /// The attachment was absent, or names a reason a later iOS added. Bucketed so the breakdown always sums
+        /// to `dropped`; a line whose parts do not add up cannot be diffed between two device runs.
+        let other: Int
+        /// The all-zero totals for a recording that never started (a refused shutter), spelled out for the same
+        /// reason `CaptureAudioTrackTotals.none` is.
+        static let none = CaptureVideoDropTotals(dropped: 0, late: 0, outOfBuffers: 0,
+                                                 discontinuity: 0, other: 0)
     }
 
     /// What the recorder actually put through the audio track. Mirrored out of `VideoSampleRecorder` so the diag
@@ -2200,11 +2300,11 @@ final class CameraSession: NSObject {
         let audioPTSSpan: Double
         let videoSpan: Double
         /// Video frames actually APPENDED. Divided by `videoSpan` it gives the effective frame rate against the
-        /// `.good` target of 30 — and it is the field that separates the two hypotheses outright, because
-        /// `alwaysDiscardsLateVideoFrames` is left at its default `true` and `captureOutput(_:didDrop:from:)` is
-        /// not implemented, so a starved queue drops video frames with no record either. Video holding ~30 while
-        /// audio loses 40% means the queue kept up and something stopped the microphone. Video losing the SAME
-        /// fraction as audio means one shared cause, and the shared serial queue is what they share.
+        /// `.good` target of 30. It used to be the ONLY evidence that frames had been lost at all, because
+        /// `alwaysDiscardsLateVideoFrames` is at its default `true` and `captureOutput(_:didDrop:from:)` was not
+        /// implemented — so the loss had to be inferred from a rate below target. A21 phase 3b implements that
+        /// callback, and `CaptureVideoDropTotals` beside this field is now the direct measurement: this says how
+        /// many frames landed, that says how many were thrown away and why.
         let videoFrames: Int
         /// The all-zero totals for a recording that never started (a refused shutter). Spelled out rather than
         /// defaulted per-field: a diagnostic ledger whose producer can forget a field is how `audioDropped=0`
@@ -2235,12 +2335,22 @@ final class CameraSession: NSObject {
     ///   audioDelivered=<n> maxAudioGapMs=<n>
     ///   audioDropped=<n> audioDropPreSession=<n> audioDropDataNotReady=<n> audioDropAppendFailed=<n>
     ///   audioSpan=<s.ss> audioPTSSpan=<s.ss> videoSpan=<s.ss> videoFrames=<n>
+    ///   videoDropped=<n> videoDropLate=<n> videoDropOutOfBuffers=<n> videoDropDiscontinuity=<n>
+    ///   videoDropOther=<n>
     ///   OUTCOME=<sealed|refused-session-not-record-capable|refused-no-audio-input|refused-no-audio-settings>
     ///
+    /// WHAT A HEALTHY A21 CLIP LOOKS LIKE, so a device run can be read at a glance:
+    ///   * `videoFrames / videoSpan` at or near 30 (a `.good` clip's target);
+    ///   * `maxAudioGapMs` in the TENS, not the hundreds;
+    ///   * `audioSpan` ≈ `audioPTSSpan` ≈ `videoSpan`;
+    ///   * every `videoDrop*` at ZERO, and the four `audioDrop*` at zero bar one or two on `preSession`.
+    /// Build 2235's failing line, for contrast: `videoFrames=212 videoSpan=11.60` (18.3 fps) with
+    /// `maxAudioGapMs=871`.
+    ///
     /// HOW TO READ THE A20 FIELDS (build 2234 lost ~40% of its mic buffers with `audioDropped=0`, two runs):
-    ///   * `videoFrames / videoSpan` against 30 is the decisive one. Near 30 means the shared sample-buffer queue
-    ///     kept up and something STOPPED the microphone — look to `maxAudioGapMs` and the audio session. Near 18,
-    ///     losing the same fraction the audio lost, means both streams were starved by the one queue they share.
+    ///   * `videoFrames / videoSpan` against 30 is the decisive one. Near 30 means the sample-buffer queue kept
+    ///     up and something STOPPED the microphone — look to `maxAudioGapMs` and the audio session. Well below,
+    ///     losing the same fraction the audio lost, was the shared-queue starvation A21 fixed.
     ///   * `audioPTSSpan` ≈ `audioSpan`, both short of `videoSpan`, means the sound is contiguous and ends early.
     ///     `audioPTSSpan` ≈ `videoSpan` with `audioSpan` far below means it was thinned across the whole clip.
     ///   * The four `audioDrop*` counters must be read together. A19 emitted only the first, so `audioDropped=0`
@@ -2250,10 +2360,24 @@ final class CameraSession: NSObject {
     ///     stops dead and never resumes leaves this near the healthy ~21 ms — the trailing silence is never
     ///     bracketed. Small here with `audioPTSSpan` ≈ `audioSpan` well short of `videoSpan` is therefore the
     ///     signature of delivery CEASING, not of a healthy clip. A large value means delivery faltered and came
-    ///     back, which is the starved-queue shape, and a value near 250 ms names the 4 Hz pass specifically.
+    ///     back. Since A21 the microphone has its own queue, so a large value can no longer be blamed on the
+    ///     preview lane — the ~250 ms reading that used to name the 4 Hz pass now points at the audio session.
+    ///
+    /// HOW TO READ THE A21 FIELDS (they are what says whether the fix worked, rather than implying it):
+    ///   * `videoDropOutOfBuffers` > 0 means DOWNSTREAM WAS TOO SLOW — the pool ran dry because we held buffers.
+    ///     That is the starvation this workline removed, so a non-zero value here is a regression, not noise.
+    ///   * `videoDropDiscontinuity` > 0 means THE CAPTURE STALLED and the stream broke: the session, the format,
+    ///     or an interruption. A different problem with a different owner; do not read it as delegate slowness.
+    ///   * `videoDropLate` is the milder cousin of `OutOfBuffers` — late delivery before the pool is exhausted.
+    ///   * `videoDropped` is the total and always equals the four beside it. Before A21 there was no callback at
+    ///     all, so every one of these frames vanished and the loss could only be inferred from the frame rate.
+    ///   * `renderInFlight=1` NO LONGER MEANS THE PHONE WAS RENDERING through the clip — since A21 a render is
+    ///     PARKED at its next frame boundary. Read it as "a render was outstanding" and judge the contention
+    ///     from the frame rate and the drop counters instead.
     private func appendCaptureAudioDiag(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
+                                        videoDrops: CaptureVideoDropTotals,
                                         track: CaptureAudioTrackTotals, outcome: String) {
-        let line = Self.captureAudioDiagLine(start: start, delivery: delivery,
+        let line = Self.captureAudioDiagLine(start: start, delivery: delivery, videoDrops: videoDrops,
                                              track: track, outcome: outcome)
         log.error("capture-audio-diag: \(line, privacy: .public)")
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
@@ -2277,6 +2401,7 @@ final class CameraSession: NSObject {
     /// `inf`. A field that can silently become unparseable garbage defeats the one purpose of the file, so a
     /// non-finite value prints the fixed token `n/a` and says outright that the measurement is missing.
     static func captureAudioDiagLine(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
+                                     videoDrops: CaptureVideoDropTotals,
                                      track: CaptureAudioTrackTotals, outcome: String) -> String {
         func flag(_ b: Bool) -> String { b ? "1" : "0" }
         func secs(_ s: Double) -> String { s.isFinite ? String(format: "%.2f", s) : "n/a" }
@@ -2293,6 +2418,12 @@ final class CameraSession: NSObject {
             + "audioDropAppendFailed=\(track.droppedAppendFailed) "
             + "audioSpan=\(secs(track.audioSpan)) audioPTSSpan=\(secs(track.audioPTSSpan)) "
             + "videoSpan=\(secs(track.videoSpan)) videoFrames=\(track.videoFrames) "
+            // A21 phase 3b, appended AFTER every A19/A20 field and BEFORE `OUTCOME`, so a line from build 2235
+            // still diffs field-for-field against a new one up to this point and the terminator stays where
+            // readers expect it.
+            + "videoDropped=\(videoDrops.dropped) videoDropLate=\(videoDrops.late) "
+            + "videoDropOutOfBuffers=\(videoDrops.outOfBuffers) "
+            + "videoDropDiscontinuity=\(videoDrops.discontinuity) videoDropOther=\(videoDrops.other) "
             + "OUTCOME=\(outcome)\n"
     }
 
@@ -2676,6 +2807,7 @@ extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
             recorder.appendAudio(buffer)
             return
         }
+        // VIDEO from here down. Anything that is neither output is not ours to interpret.
         // VIDEO SPINE (Stage B): feed the recorder the FULL-RATE sample buffers, BEFORE the ~18fps preview
         // throttle, so a recording is smooth rather than capped to the preview cadence. A no-op unless a recording
         // is active (guarded inside `append`). This runs on the sample-buffer `queue`, the same queue
@@ -2687,6 +2819,40 @@ extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
         guard now - lastFrameTime >= minFrameInterval else { return }
         lastFrameTime = now
         if let img = cgImage(from: buffer) { delegate?.cameraSession(self, didOutput: img) }
+    }
+
+    /// A VIDEO FRAME WAS DISCARDED BEFORE IT REACHED US (AN4 A21 phase 3b). This method did not exist before
+    /// A21, and its absence is why the starvation took three builds to name: `alwaysDiscardsLateVideoFrames` is
+    /// at its default `true`, so a delegate that cannot keep up simply loses frames, silently, with the only
+    /// trace being an effective frame rate below target that had to be INFERRED from `videoFrames / videoSpan`.
+    ///
+    /// THIS IS THE MEASUREMENT THAT PROVES THE FIX. `OutOfBuffers` means downstream — us — was too slow and the
+    /// pool ran dry; `Discontinuity` means the capture side stalled and the stream broke, which is a different
+    /// problem with a different owner. A healthy clip after A21 should report zero of both. See
+    /// `videoFramesDropped` for the full reading.
+    ///
+    /// Delivered on the SAME queue as `didOutput` for the same output — the camera sample-buffer `queue` — so
+    /// the counters need no lock. Cheap on purpose: four integer compares and one increment, no allocation
+    /// beyond the attachment read, because a badly starved session can fire this at capture rate.
+    func captureOutput(_ o: AVCaptureOutput, didDrop buffer: CMSampleBuffer,
+                       from c: AVCaptureConnection) {
+        // Identity, not media type — the same rule `didOutput` follows. `AVCaptureAudioDataOutput` declares no
+        // drop callback, so in practice only `videoOutput` can land here; the guard says so rather than
+        // assuming it, and keeps a future third output from being silently counted as video.
+        guard o === videoOutput else { return }
+        videoFramesDropped += 1
+        // `kCMSampleBufferDroppedFrameReason` is the WHOLE point of implementing this. A bare count would say
+        // frames were lost without saying whether we were too slow or the capture broke, and those two have
+        // opposite fixes.
+        let raw = CMGetAttachment(buffer,
+                                  key: kCMSampleBufferAttachmentKey_DroppedFrameReason,
+                                  attachmentModeOut: nil) as? String
+        switch Self.videoDropReason(raw) {
+        case .late:          videoDropsLate += 1
+        case .outOfBuffers:  videoDropsOutOfBuffers += 1
+        case .discontinuity: videoDropsDiscontinuity += 1
+        case .other:         videoDropsOther += 1
+        }
     }
 }
 
@@ -2872,9 +3038,9 @@ private final class VideoSampleRecorder {
     private var firstAudioPTS: CMTime?
     private var lastAudioPTS: CMTime?
     /// Video frames actually APPENDED (AN4 A20). Against `videoSpan` it gives the clip's effective frame rate,
-    /// which is the one measurement that says whether the shared sample-buffer queue kept up at all — and there is
-    /// no other record of it, because `alwaysDiscardsLateVideoFrames` is left at its default `true` and
-    /// `captureOutput(_:didDrop:from:)` is not implemented, so a starved queue drops video as silently as audio.
+    /// which is the measurement that says whether the sample-buffer queue kept up at all. It was the ONLY such
+    /// measurement until A21 phase 3b implemented `captureOutput(_:didDrop:from:)`; the drop counters over in
+    /// `CameraSession` now say directly what this could only imply.
     private var appendedVideoFrames = 0
     /// Mic buffers dropped because the audio input was not ready. Counted rather than logged per buffer — the mic
     /// delivers roughly 48 buffers a second, so a per-buffer log line would flood the console exactly when it is

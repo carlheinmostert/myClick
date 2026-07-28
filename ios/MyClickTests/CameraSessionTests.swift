@@ -296,7 +296,7 @@ final class CameraSessionTests: XCTestCase {
             otherAudioPlaying: true,
             renderInFlight: false)
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivery: .none, track: .none,
+            start: start, delivery: .none, videoDrops: .none, track: .none,
             outcome: "refused-session-not-record-capable")
 
         XCTAssertEqual(line,
@@ -307,6 +307,8 @@ final class CameraSessionTests: XCTestCase {
                        + "audioDelivered=0 maxAudioGapMs=0 "
                        + "audioDropped=0 audioDropPreSession=0 audioDropDataNotReady=0 audioDropAppendFailed=0 "
                        + "audioSpan=0.00 audioPTSSpan=0.00 videoSpan=0.00 videoFrames=0 "
+                       + "videoDropped=0 videoDropLate=0 videoDropOutOfBuffers=0 "
+                       + "videoDropDiscontinuity=0 videoDropOther=0 "
                        + "OUTCOME=refused-session-not-record-capable\n")
     }
 
@@ -334,16 +336,57 @@ final class CameraSessionTests: XCTestCase {
             dropped: 0, droppedPreSession: 2, droppedDataNotReady: 0, droppedAppendFailed: 0,
             audioSpan: 3.104, audioPTSSpan: 5.402, videoSpan: 5.431, videoFrames: 96)
         let delivery = CameraSession.CaptureAudioDelivery(delivered: 147, maxGapMs: 248.6)
+        // Build 2234 had no drop callback at all, so its 174-odd lost frames left no record anywhere and the
+        // only trace was 96 frames over 5.43 s. A21 implements `didDrop`, and this is what that run WOULD have
+        // reported: the pool exhausted because the delegate held buffers while the 4 Hz pass ran.
+        let videoDrops = CameraSession.CaptureVideoDropTotals(
+            dropped: 67, late: 4, outOfBuffers: 63, discontinuity: 0, other: 0)
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivery: delivery, track: totals, outcome: "sealed")
+            start: start, delivery: delivery, videoDrops: videoDrops, track: totals, outcome: "sealed")
 
         XCTAssertTrue(line.hasSuffix("renderInFlight=1 "
                                      + "audioDelivered=147 maxAudioGapMs=249 "
                                      + "audioDropped=0 audioDropPreSession=2 audioDropDataNotReady=0 "
                                      + "audioDropAppendFailed=0 "
                                      + "audioSpan=3.10 audioPTSSpan=5.40 videoSpan=5.43 videoFrames=96 "
+                                     + "videoDropped=67 videoDropLate=4 videoDropOutOfBuffers=63 "
+                                     + "videoDropDiscontinuity=0 videoDropOther=0 "
                                      + "OUTCOME=sealed\n"), line)
         XCTAssertTrue(line.hasPrefix("micEnabled=1 route=toggle "), line)
+    }
+
+    /// THE A19/A20 PREFIX MUST NOT MOVE. The whole use of the file is diffing device runs, and build 2235's
+    /// lines were written before the video-drop fields existed. So the new fields go AFTER every old one and
+    /// BEFORE `OUTCOME`: a 2235 line and a post-A21 line still line up field-for-field up to `videoFrames`, and
+    /// `OUTCOME` stays the terminator. This pins that placement rather than trusting it.
+    func test_captureAudioDiagLine_appendsTheVideoDropFields_afterTheA20Fields_beforeOutcome() {
+        let start = CameraSession.CaptureAudioDiagStart(
+            micEnabled: true, route: .toggle, inputBeforeSync: true, inputAfterSync: true,
+            demandRaised: true, recordCapable: true,
+            avCategory: AVAudioSession.Category.playAndRecord.rawValue,
+            avMode: AVAudioSession.Mode.videoRecording.rawValue,
+            otherAudioPlaying: false, renderInFlight: false)
+        let totals = CameraSession.CaptureAudioTrackTotals(
+            dropped: 0, droppedPreSession: 2, droppedDataNotReady: 0, droppedAppendFailed: 0,
+            audioSpan: 11.59, audioPTSSpan: 11.59, videoSpan: 11.60, videoFrames: 348)
+        let videoDrops = CameraSession.CaptureVideoDropTotals(
+            dropped: 3, late: 1, outOfBuffers: 0, discontinuity: 1, other: 1)
+        let line = CameraSession.captureAudioDiagLine(
+            start: start, delivery: CameraSession.CaptureAudioDelivery(delivered: 548, maxGapMs: 24.0),
+            videoDrops: videoDrops, track: totals, outcome: "sealed")
+
+        guard let framesAt = line.range(of: "videoFrames=348"),
+              let dropsAt = line.range(of: "videoDropped=3"),
+              let outcomeAt = line.range(of: "OUTCOME=") else {
+            return XCTFail("the line lost a field it must always carry: \(line)")
+        }
+        XCTAssertLessThan(framesAt.lowerBound, dropsAt.lowerBound,
+                          "the A21 fields must follow the A20 fields, or old device lines stop diffing")
+        XCTAssertLessThan(dropsAt.lowerBound, outcomeAt.lowerBound,
+                          "OUTCOME must stay the terminator")
+        // And the breakdown must always sum to the total — a line whose parts do not add up is unreadable.
+        XCTAssertTrue(line.contains("videoDropped=3 videoDropLate=1 videoDropOutOfBuffers=0 "
+                                    + "videoDropDiscontinuity=1 videoDropOther=1 "), line)
     }
 
     /// A `CMTime` read past the end of a track comes back invalid or indefinite, and `CMTimeGetSeconds` turns
@@ -362,12 +405,37 @@ final class CameraSessionTests: XCTestCase {
             audioSpan: .nan, audioPTSSpan: .infinity, videoSpan: -.infinity, videoFrames: 0)
         let delivery = CameraSession.CaptureAudioDelivery(delivered: 4, maxGapMs: .nan)
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivery: delivery, track: totals, outcome: "sealed")
+            start: start, delivery: delivery, videoDrops: .none, track: totals, outcome: "sealed")
 
         XCTAssertFalse(line.contains("nan"), line)
         XCTAssertFalse(line.contains("inf"), line)
         XCTAssertTrue(line.contains("maxAudioGapMs=n/a"), line)
         XCTAssertTrue(line.contains("audioSpan=n/a audioPTSSpan=n/a videoSpan=n/a"), line)
+    }
+
+    // MARK: AN4 A21 phase 3b — classifying a dropped video frame
+
+    /// THE THREE REASONS ARE NOT INTERCHANGEABLE, which is the entire reason the drop callback records the
+    /// attachment rather than a bare count. `OutOfBuffers` means downstream — us — was too slow and the pool ran
+    /// dry, which is the starvation A21 removed. `Discontinuity` means the CAPTURE stalled and the stream broke,
+    /// a different problem with a different owner. Reading one as the other sends the next investigation to the
+    /// wrong place, which is exactly what the previous three builds did.
+    func test_videoDropReason_separatesDownstreamSlownessFromACaptureStall() {
+        XCTAssertEqual(CameraSession.videoDropReason(kCMSampleBufferDroppedFrameReason_OutOfBuffers as String),
+                       .outOfBuffers)
+        XCTAssertEqual(CameraSession.videoDropReason(kCMSampleBufferDroppedFrameReason_Discontinuity as String),
+                       .discontinuity)
+        XCTAssertEqual(CameraSession.videoDropReason(kCMSampleBufferDroppedFrameReason_FrameWasLate as String),
+                       .late)
+    }
+
+    /// AN ABSENT OR UNKNOWN REASON IS BUCKETED, NEVER DISCARDED. The diag line's total must always equal the sum
+    /// of its four buckets — a line whose parts do not add up cannot be diffed between two device runs, and a
+    /// reason a later iOS adds must not silently make frames disappear from the breakdown.
+    func test_videoDropReason_bucketsTheUnknownAndTheAbsent_ratherThanLosingThem() {
+        XCTAssertEqual(CameraSession.videoDropReason(nil), .other)
+        XCTAssertEqual(CameraSession.videoDropReason(""), .other)
+        XCTAssertEqual(CameraSession.videoDropReason("SomeReasonAppleAddsIniOS27"), .other)
     }
 
     // MARK: AN4 A20 — the mic-on shortfall bands

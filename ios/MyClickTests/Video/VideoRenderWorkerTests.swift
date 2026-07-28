@@ -292,6 +292,86 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
     }
 
+    // MARK: - AN4 A21 phase 3a: setRecording actually PAUSES an in-flight render
+
+    /// An open gate must not cost a render anything. This is the per-frame path — it runs once for every frame of
+    /// every pass — so "returns immediately when not paused" is a correctness property, not a nicety.
+    func test_pauseGate_openGate_doesNotBlock() {
+        let gate = RenderPauseGate()
+        XCTAssertFalse(gate.isPaused)
+        gate.waitWhilePaused()   // must return; a hang here fails the suite by timeout, which is the assertion
+        gate.setPaused(true)
+        gate.setPaused(false)
+        XCTAssertFalse(gate.isPaused)
+        gate.waitWhilePaused()
+    }
+
+    /// THE WHOLE POINT OF PHASE 3a. A closed gate parks the calling thread and keeps it parked — `setRecording(true)`
+    /// used only to block the NEXT render, so a render already turning over competed with the capture for the
+    /// entire clip (build 2235 recorded `renderInFlight=1` against a clip that came out at 18.3 fps).
+    ///
+    /// The "still parked" half is load-safe: if the gate is correct the flag stays false no matter how starved the
+    /// machine is, so a heavily loaded CI box cannot turn this red spuriously. Only a gate that wrongly RELEASED
+    /// could fail it.
+    func test_pauseGate_closedGate_parksTheThread_untilItReopens() {
+        let gate = RenderPauseGate()
+        gate.setPaused(true)
+        XCTAssertTrue(gate.isPaused)
+
+        let entered = XCTestExpectation(description: "the render thread reached the gate")
+        let released = XCTestExpectation(description: "the render thread was released")
+        let releasedFlag = NSLock()
+        var didRelease = false
+        Thread.detachNewThread {
+            entered.fulfill()
+            gate.waitWhilePaused()
+            releasedFlag.lock(); didRelease = true; releasedFlag.unlock()
+            released.fulfill()
+        }
+        wait(for: [entered], timeout: 10)
+
+        // Give it a real chance to wrongly pass through before asserting it did not.
+        Thread.sleep(forTimeInterval: 0.25)
+        releasedFlag.lock(); let escapedEarly = didRelease; releasedFlag.unlock()
+        XCTAssertFalse(escapedEarly, "a closed gate let a render through — 3a is not pausing anything")
+
+        gate.setPaused(false)
+        wait(for: [released], timeout: 10)
+        XCTAssertFalse(gate.isPaused)
+    }
+
+    /// The worker drives the gate from `setRecording`, which is the ONE signal the viewfinder sends on both the
+    /// start and the end of a clip. Pins the wiring, not just the gate: a gate nobody closes is no fix.
+    func test_renderWorker_setRecording_drivesThePauseGate() throws {
+        let worker = VideoRenderWorker(store: try makeStore())
+        XCTAssertFalse(worker.isRenderPaused, "a fresh worker must not be paused")
+        worker.setRecording(true)
+        XCTAssertTrue(worker.isRenderPaused, "a recording must park an in-flight render")
+        worker.setRecording(false)
+        XCTAssertFalse(worker.isRenderPaused, "the end of a recording must release it")
+    }
+
+    /// A worker whose gate is CLOSED must still render correctly once released — the pause is a delay, never a
+    /// truncation. The render is enqueued while "recording", so it cannot start; the recording then ends, and the
+    /// clip must come out whole and sealed exactly as an unpaused one does.
+    func test_renderWorker_renderHeldByARecording_stillCompletesWhole_onceReleased() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
+                                             placeholderThumbnail: solid(16, 128))
+        let done = DispatchSemaphore(value: 0)
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
+        worker.setRecording(true)
+        worker.enqueue(id)
+        XCTAssertEqual(done.wait(timeout: .now() + 2), .timedOut,
+                       "a render must not complete while a clip is recording")
+        worker.setRecording(false)
+        XCTAssertEqual(done.wait(timeout: .now() + 60), .success,
+                       "the render did not complete after the recording ended")
+        XCTAssertEqual(try store.loadAll().first?.state, .undecided)
+        XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
+    }
+
     // MARK: - Wire-cap guarantee: the published re-render pins its average bitrate
 
     /// The Pass-2 render's video output settings MUST pin `AVVideoAverageBitRateKey` (mirroring the capture pin),

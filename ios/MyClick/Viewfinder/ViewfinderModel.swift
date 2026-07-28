@@ -1649,9 +1649,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         if recordingUsesAudioCues { Self.playRecordingCue(starting: true) }
         videoRenderWorker?.setRecording(true)   // never render while the camera is recording
         // READ THE RENDER STATE AFTER THE LINE ABOVE, not before — and it is not a mistake that the answer can
-        // still be `true` (AN4 A20 diagnostic). `setRecording(true)` blocks the NEXT render; it does not pause one
-        // already turning over. So the honest reading of "was this clip recorded while the phone was also
-        // rendering the previous one" is taken here, at the shutter, with the lock already set.
+        // still be `true` (AN4 A20 diagnostic). Since A21 `setRecording(true)` does two things: it blocks the
+        // NEXT render AND parks a render already turning over at its next frame boundary. A parked render still
+        // OWNS the single-flight slot, so `isRenderInFlight` stays true for it — and it is read here, at the
+        // shutter, before that render has necessarily reached the boundary. So `renderInFlight=1` now means "a
+        // render was outstanding", not "the phone was rendering through this clip", which is the reading it
+        // carried on build 2234/2235.
         camera.startVideoRecording(to: url,
                                    renderInFlight: videoRenderWorker?.isRenderInFlight ?? false)
     }

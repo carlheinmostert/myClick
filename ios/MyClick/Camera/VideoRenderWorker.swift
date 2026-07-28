@@ -5,6 +5,84 @@ import Foundation
 import RecognitionKit
 import os
 
+/// A FRAME-BOUNDARY PAUSE for a render that is ALREADY RUNNING (AN4 A21 phase 3a).
+///
+/// WHY IT EXISTS. `VideoRenderWorker.setRecording(true)` was never a pause. It set `recordingInProgress`, which
+/// `kick()` consults when deciding whether to START the next render — so a render already turning over kept
+/// running for the whole of the clip being recorded, competing for CPU, GPU and the Neural Engine with the
+/// capture pipeline, with the recording flag having no say over it. Build 2235 recorded `renderInFlight=1`
+/// against a clip that came out at 18.3 fps and lost 871 ms of microphone delivery in one stretch. The moment
+/// this is most likely is exactly the moment it hurts most: the previous clip's render is enqueued on the way
+/// out of a recording, so the NEXT recording starts on top of it.
+///
+/// WHY A PAUSE AND NOT A CANCEL. The render's two streaming passes are already structured around a per-frame
+/// closure, and the reader and writer are both happy to sit idle between frames (`expectsMediaDataInRealTime`
+/// is false on the render writer, and an `AVAssetReader` that is not read from simply waits). So the frame
+/// boundary is a checkpoint that already exists, and blocking on it is the whole mechanism — no cancellation
+/// token, no partial-output cleanup, no new failure mode. An abandon-and-requeue would have thrown away
+/// minutes of completed Pass-1 analysis every time the photographer took a second clip.
+///
+/// WHERE IT IS SAFE TO WAIT, precisely: at the TOP of `streamFrames`' loop, before the next sample is copied.
+/// That is ahead of Pass 2's ready-wait, so the 10 s `writerReadyStallTimeout` clock never runs across a
+/// pause and a paused render cannot be mistaken for a wedged one.
+///
+/// THE LEAK BOUNDARY IS UNCHANGED, and this is the part to check before touching it. A paused render is still
+/// inside `renderOne`, so its `defer` — which deletes BOTH the decrypted unobscured original
+/// (`videorender-in-*`) and the obscured output — still runs on every exit, normal or thrown. What a pause
+/// does change is how LONG that cleartext original sits on disk: for the length of the recording rather than
+/// the length of the render. It is written `NSFileProtectionComplete` and backup-excluded either way, and the
+/// launch reaper (`LightTablePlaybackTemp.sweptPrefixes`) remains the crash / force-quit backstop, so a longer
+/// window is a longer window and not a new exposure.
+///
+/// THE WAIT IS UNBOUNDED, deliberately. A bound would mean resuming into the contention this exists to avoid,
+/// which is a silent fallback. The resume signal is `setRecording(false)`, and `ViewfinderModel` emits it from
+/// BOTH paths that can end a recording — `stopVideoRecording()` and the `didFinishRecordingTo` delegate — so
+/// there is no transition of `isRecordingVideo` to false that leaves this closed. Pauses are logged with their
+/// duration on the way out, so a device run says how long renders were actually held.
+///
+/// `@unchecked Sendable`: all state is guarded by the one `NSCondition`.
+final class RenderPauseGate: @unchecked Sendable {
+    private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
+    private let condition = NSCondition()
+    private var paused = false
+
+    /// Close (`true`) or open (`false`) the gate. Called from the main thread by `setRecording`. Broadcasting
+    /// on the open is what releases a render parked in `waitWhilePaused()`; broadcasting on the close costs
+    /// nothing and keeps the two directions symmetrical.
+    func setPaused(_ p: Bool) {
+        condition.lock()
+        paused = p
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// Diagnostics / tests: is the gate closed right now? Never used to decide anything on the render path —
+    /// `waitWhilePaused()` is the only correct way to observe it there, because anything else is a check with a
+    /// race after it.
+    var isPaused: Bool {
+        condition.lock(); defer { condition.unlock() }; return paused
+    }
+
+    /// BLOCK the calling render thread while the gate is closed. Call ONLY at a frame boundary — see the type
+    /// note for why that particular point and no other.
+    ///
+    /// The `while` around `wait()` is not decoration: `NSCondition` permits spurious wakeups, and a resume that
+    /// re-closed before this thread was scheduled must park it again rather than let it through.
+    ///
+    /// The fast path — by far the common one, since this runs once per frame of every render — takes the lock,
+    /// reads one `Bool`, and returns. No clock is read and nothing is logged unless a pause actually happens.
+    func waitWhilePaused() {
+        condition.lock()
+        guard paused else { condition.unlock(); return }
+        let start = CFAbsoluteTimeGetCurrent()
+        Self.log.info("video render: pausing at a frame boundary — a clip is recording")
+        while paused { condition.wait() }
+        let held = CFAbsoluteTimeGetCurrent() - start
+        condition.unlock()
+        Self.log.info("video render: resuming after \(held, format: .fixed(precision: 2))s paused for a recording")
+    }
+}
+
 /// The background render worker for video / Live Photo (PROTOCOL §8.14–8.15, issue #665).
 ///
 /// Turns a `.rendering` video pocket item — whose UNOBSCURED original movie is sealed in the pocket — into an
@@ -19,8 +97,11 @@ import os
 /// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
 /// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
 ///
-/// GOVERNANCE: SINGLE-FLIGHT + SUSPEND-WHILE-RECORDING. Full thermal / charging / memory governance (D13) is
-/// a marked TODO in `kick()`.
+/// GOVERNANCE: SINGLE-FLIGHT + SUSPEND-WHILE-RECORDING. The suspension has TWO halves (A21): `kick()` will not
+/// START a render while a clip is recording, and `pauseGate` PARKS one already running at its next frame
+/// boundary. Only the first existed until A21, so a render that began before the shutter competed with the
+/// capture pipeline for the whole clip. Full thermal / charging / memory governance (D13) is a marked TODO in
+/// `kick()`.
 ///
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
@@ -190,6 +271,12 @@ final class VideoRenderWorker: @unchecked Sendable {
     private var pending: [UUID] = []
     private var isRendering = false
     private var recordingInProgress = false
+    /// Closes while a clip is recording, so a render ALREADY in flight parks at its next frame boundary instead
+    /// of grinding on through the capture (AN4 A21 phase 3a). `recordingInProgress` beside it still governs
+    /// whether the NEXT render may start; the two are driven together from `setRecording` and answer the two
+    /// halves of the same question. Its own `NSCondition` — never taken while `lock` is held, and `lock` is never
+    /// taken while a thread is parked on it.
+    private let pauseGate = RenderPauseGate()
 
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
 
@@ -352,26 +439,39 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     // MARK: - Scheduling
 
+    /// Tell the worker a recording started (`true`) or ended (`false`). BOTH halves of the suspension are driven
+    /// from here, and they are different questions:
+    ///
+    ///   * `recordingInProgress` stops `kick()` from STARTING the next render;
+    ///   * `pauseGate` parks a render ALREADY RUNNING at its next frame boundary (AN4 A21 phase 3a).
+    ///
+    /// Only the first existed until A21, which is why build 2235 could record `renderInFlight=1` against a clip
+    /// that lost 39% of its frames: the flag was set, and the render carried on regardless.
+    ///
+    /// Ordering matters on the way out. Open the gate FIRST so a parked render resumes, and only then `kick()` —
+    /// which will find `isRendering` still true and correctly decline to start a second one alongside it.
     func setRecording(_ recording: Bool) {
         lock.lock(); recordingInProgress = recording; lock.unlock()
+        pauseGate.setPaused(recording)
         if !recording { kick() }
     }
 
     /// IS A RENDER RUNNING RIGHT NOW? Read-only, diagnostics-only (AN4 A20 — the capture-audio diagnostic records
     /// it at the shutter as `renderInFlight`).
     ///
-    /// It exists because `setRecording(true)` is NOT a pause. It sets `recordingInProgress`, which `kick()` reads
-    /// when deciding whether to START the next render — so a render already turning over inside the `queue.async`
-    /// below keeps running for its whole duration, competing with the capture pipeline for CPU and GPU, with the
-    /// recording flag having no say over it. A clip started moments after a camera stop/start is the likeliest
-    /// moment for that to be true, because the previous clip's render was enqueued on the way out.
-    ///
-    /// Whether that competition actually starves the capture queue is exactly what is being MEASURED, so this is a
-    /// plain reading and nothing acts on it.
+    /// TRUE INCLUDES PARKED (A21). A render held at a frame boundary by `pauseGate` is still "in flight" as far as
+    /// this reads — it owns the single-flight slot and its decrypted temp original is still staged — it is simply
+    /// not consuming anything while it waits. So `renderInFlight=1` in a capture diag line no longer means the
+    /// phone was rendering during the clip; it means a render was OUTSTANDING, and A21 is the reason those two
+    /// stopped being the same statement. Read it against the frame rate rather than instead of it.
     var isRenderInFlight: Bool {
         lock.lock(); defer { lock.unlock() }
         return isRendering
     }
+
+    /// Diagnostics / tests: is an in-flight render currently parked for a recording? Nothing on the render path
+    /// reads it — `waitWhilePaused()` is the only correct observation there.
+    var isRenderPaused: Bool { pauseGate.isPaused }
 
     func enqueue(_ id: UUID) {
         lock.lock()
@@ -451,6 +551,11 @@ final class VideoRenderWorker: @unchecked Sendable {
         // a jetsam / force-quit mid-render outlives any in-process `defer` — the crash backstop is the launch
         // reaper: both prefixes are registered in `LightTablePlaybackTemp.sweptPrefixes` (see the prefix
         // constants above), so a stranded cleartext original never survives past the next launch.
+        //
+        // A PAUSED RENDER IS STILL INSIDE THIS SCOPE (A21 phase 3a), so the `defer` still runs on every exit —
+        // normal return, thrown render error, or a throw raised after a pause. What the pause lengthens is the
+        // window in which this cleartext file exists, not the set of paths that delete it. Both facts above
+        // (file protection, launch reaper) hold for that longer window unchanged.
         let tmpDir = FileManager.default.temporaryDirectory
         let inURL = tmpDir.appendingPathComponent("\(Self.tempInputFilenamePrefix)\(id).mov")
         let outURL = tmpDir.appendingPathComponent("\(Self.tempOutputFilenamePrefix)\(id).mov")
@@ -476,7 +581,11 @@ final class VideoRenderWorker: @unchecked Sendable {
             style: style,
             timelineOverride: timelineOverride,
             shutterStill: shutterStill,
-            onProgress: onFrameProgress)
+            onProgress: onFrameProgress,
+            // The worker's own gate (A21 phase 3a) — this is the ONE call site that supplies one. The Stream
+            // recipient re-mask path deliberately does not: it is not racing the camera, so parking it for a
+            // recording would delay a publish for no gain.
+            pauseGate: pauseGate)
         let renderData = try Data(contentsOf: outURL)
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
                                  faces: faces, videoTracks: timeline, styleToken: style.token)
@@ -497,13 +606,18 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// disagree — the same "read once" guarantee the still path documents at `ViewfinderModel.persistCapture`.
     /// Before UI2S-3 this was read internally with no way for the caller to learn which style was used, so the
     /// video record's `styleToken` stayed nil and provenance mislabelled every clip as "Blur (legacy)".
+    ///
+    /// `pauseGate` (A21 phase 3a) parks both passes at a frame boundary while a clip is recording. Optional and
+    /// nil-by-default, and LAST in the list, so the Stream re-mask path and every test call site read exactly as
+    /// they did — only the capture worker, which is the one that races the camera, supplies one.
     static func renderMovie(at inURL: URL, to outURL: URL,
                             engine: RecognitionEngine, obscurer: ImageObscuring,
                             roster: [EnrolledPerson],
                             style: ObscureStyle = AppSettings.storedObscureStyle(),
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
-                            onProgress: ((Double, Int, Int) -> Void)? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+                            onProgress: ((Double, Int, Int) -> Void)? = nil,
+                            pauseGate: RenderPauseGate? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         // MEASURE ON BOTH PATHS. The diagnostic line is written from a `defer`, so a render that THROWS leaves a
         // line describing the failure instead of leaving nothing — the file exists to explain the bad renders,
         // and until this it only ever recorded the good ones.
@@ -513,7 +627,8 @@ final class VideoRenderWorker: @unchecked Sendable {
             return try renderMovieMeasured(at: inURL, to: outURL,
                                            engine: engine, obscurer: obscurer, roster: roster,
                                            style: style, timelineOverride: timelineOverride,
-                                           shutterStill: shutterStill, onProgress: onProgress, diag: diag)
+                                           shutterStill: shutterStill, onProgress: onProgress,
+                                           pauseGate: pauseGate, diag: diag)
         } catch {
             diag.error = String(describing: error)
             throw error
@@ -529,6 +644,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                                             timelineOverride: VideoTrackTimeline?,
                                             shutterStill: CGImage?,
                                             onProgress: ((Double, Int, Int) -> Void)?,
+                                            pauseGate: RenderPauseGate?,
                                             diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
@@ -575,7 +691,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         } else {
             var analyser = VideoTrackAnalyser(engine: engine)
             let _p1s = CFAbsoluteTimeGetCurrent()
-            try streamFrames(asset: asset, track: track) { frame, _ in
+            try streamFrames(asset: asset, track: track, pauseGate: pauseGate) { frame, _ in
                 let _r0 = CFAbsoluteTimeGetCurrent()
                 analyser.ingest(frame: frame.image, roster: roster)
                 diag.p1Recognize += CFAbsoluteTimeGetCurrent() - _r0
@@ -823,7 +939,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         // render matches the fill actually rendered here (UI2S-3).
         var wroteAny = false
         let _p2s = CFAbsoluteTimeGetCurrent()
-        try streamFrames(asset: asset, track: track) { frame, pts in
+        try streamFrames(asset: asset, track: track, pauseGate: pauseGate) { frame, pts in
             // Interleave point 1 (A12): place every audio sample due at or before this frame BEFORE asking the
             // writer for the frame, so the writer never sees video get ahead of an unfed sibling input.
             try pumpAudio(upTo: pts)
@@ -1094,7 +1210,18 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     /// Decode every video sample as 32BGRA, convert via the shared CIContext, and invoke `body` once per
     /// frame inside an autoreleasepool. Re-opens a fresh reader each call so Pass 1 and Pass 2 are independent.
+    ///
+    /// THIS LOOP IS THE RENDER'S ONLY CHECKPOINT (AN4 A21 phase 3a). Both passes go through it, so parking here
+    /// parks the whole render, and it is the one place in the render where nothing is half-done: the previous
+    /// frame has been fully analysed or fully written, and the next sample has not been copied yet. Everything
+    /// downstream of `copyNextSampleBuffer` — the decode, the obscure, Pass 2's audio interleave and its bounded
+    /// ready-wait — is mid-frame work and none of it may be interrupted. In particular the wait sits AHEAD of
+    /// Pass 2's `writerReadyStallTimeout` clock, so a paused render can never be mistaken for a wedged one.
+    ///
+    /// `pauseGate` is nil for every caller except the capture worker, which is the only one racing the camera.
+    /// A nil gate costs one optional test per frame.
     private static func streamFrames(asset: AVURLAsset, track: AVAssetTrack,
+                                     pauseGate: RenderPauseGate? = nil,
                                      body: (FrameRef, CMTime) throws -> Void) throws {
         let reader = try AVAssetReader(asset: asset)
         let readerOutput = AVAssetReaderTrackOutput(
@@ -1108,7 +1235,12 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
 
         var frameIndex = 0
-        while reader.status == .reading, let sample = readerOutput.copyNextSampleBuffer() {
+        while true {
+            // THE CHECKPOINT. Before the next sample is copied, and therefore before anything is half-done. The
+            // reader's status is re-read AFTER the wait rather than before it, because an arbitrary amount of
+            // wall-clock time can pass in here and a status read from before the pause would be stale.
+            pauseGate?.waitWhilePaused()
+            guard reader.status == .reading, let sample = readerOutput.copyNextSampleBuffer() else { break }
             try autoreleasepoolThrowing {
                 defer { CMSampleBufferInvalidate(sample) }
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
