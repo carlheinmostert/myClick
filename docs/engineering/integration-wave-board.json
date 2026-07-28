@@ -3003,6 +3003,11 @@
               "id": "A-T29",
               "text": "Flip to the selfie camera and record ~10s of your own face. PASS: upright, and the blur sits on the faces - not mirrored onto the wrong side of a face. [A26]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T30",
+              "text": "Format > Live. Take a Live Photo of a person. PASS: the Light Table tile shows a SHARP full-resolution key photo (not a soft video-grade frame), press-and-hold plays the little movie, movie and key photo show the SAME framing, and any blur sits on the same faces in both. [A26]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3395,7 +3400,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "bbc307a9",
+      "tip": "0ebf8d89",
       "deviceBuild": null
     }
   ],
