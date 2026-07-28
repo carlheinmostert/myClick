@@ -1701,8 +1701,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// launch's reconciliation instead of leaving an unobscured movie nobody is looking for. It is the delete,
     /// not a substitute for it: the file still goes away on the normal path exactly as before. (Platform
     /// UNLINK, never a crypto-shred — the clear handoff has no app-held key; PROTOCOL §8.4/§8.5.)
+    ///
+    /// `geometry` RIDES IN FROM THE DELEGATE AND IS NOT RE-DERIVED HERE (A24). Capture stopped baking the upright
+    /// + aspect crop + quality scale into the recorded pixels — the per-frame CoreImage pass cost about a quarter
+    /// of every clip's frames — so the render applies them instead and this is the value it reads. The camera
+    /// froze it at the shutter, on the queue a rotation and a lens swap also run on. This method runs about a
+    /// second later on the main actor, so reading `storedAspect` or the orientation HERE would seal whatever the
+    /// phone happened to be doing at seal time and render a clip rotated mid-recording sideways. Carry it, do not
+    /// re-read it.
     @MainActor
-    private func processVideoCapture(url: URL) async {
+    private func processVideoCapture(url: URL, geometry: CaptureGeometry) async {
         defer { destroyScratchRecording(at: url) }
         guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else {
             armLiveShutterStill()
@@ -1735,7 +1743,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                          placeholderThumbnail: placeholder,
                                                          mode: ProvenanceStamp.Mode.capture.rawValue,
                                                          clickRefs: clickIDs,
-                                                         isLivePhoto: asLivePhoto)
+                                                         isLivePhoto: asLivePhoto,
+                                                         captureGeometry: geometry)
                 if asLivePhoto, let shutterFrame {
                     // NO MIRROR TERM HERE, BY CONSTRUCTION. `CapturedFrame.decode()` applies the orientation the
                     // photo delegate stamped — `CameraSession.captureUprightOrientation()`, which resolves through
@@ -3105,7 +3114,8 @@ extension ViewfinderModel: CameraSessionDelegate {
     /// A video recording finished (video/Live-Photo spine, Stage B). Delivered on AVFoundation's background queue.
     /// On a clean finish, seal + enqueue the clip; on an error with no usable file, drop it (fail-loud in the log,
     /// never a leak — nothing unobscured is ever developed).
-    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?) {
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?,
+                       geometry: CaptureGeometry) {
         // A non-nil error can still leave a usable file (a max-duration stop), but a hard failure may not — guard
         // on the file existing before sealing it. Either way, hop to the main actor for the pocket / Light Table.
         let usable = FileManager.default.fileExists(atPath: url.path)
@@ -3126,7 +3136,7 @@ extension ViewfinderModel: CameraSessionDelegate {
                 if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
                 return
             }
-            await self.processVideoCapture(url: url)
+            await self.processVideoCapture(url: url, geometry: geometry)
         }
     }
 }

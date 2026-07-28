@@ -33,7 +33,14 @@ protocol CameraSessionDelegate: AnyObject {
     /// AVFoundation's background queue. `error` is non-nil on a failed/interrupted recording — the owner
     /// then discards the (unusable) file rather than sealing it. Default no-op so non-video callers are
     /// unchanged. On the simulator this never fires (recording is a device-only no-op).
-    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?)
+    ///
+    /// `geometry` is the upright + crop + quality ceiling the RENDER owes this movie (A24) — capture stopped
+    /// baking those into the pixels because the per-frame CoreImage pass did not fit the frame budget. It is
+    /// frozen at the shutter and CARRIED here rather than re-read at seal time: the owner seals about a second
+    /// later, on a different actor, and re-reading the orientation there would re-open the mid-rotation race
+    /// `captureUprightOrientation()` exists to close.
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?,
+                       geometry: CaptureGeometry)
 }
 
 extension CameraSessionDelegate {
@@ -44,7 +51,8 @@ extension CameraSessionDelegate {
         cameraSessionDidFailInput(s)
     }
     func cameraSessionDidFailInput(_ s: CameraSession) {}
-    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?) {}
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?,
+                       geometry: CaptureGeometry) {}
 }
 
 /// True when the process is hosting an XCTest bundle. The unit-test target uses the app as its
@@ -108,9 +116,11 @@ final class CameraSession: NSObject {
     /// IT HAS ITS OWN SERIAL QUEUE (`audioQueue`), and that is the AN4 A21 fix rather than a tidy-up. It used to
     /// share `queue` with `videoOutput` on the argument that `append` and `appendAudio` would then land on the ONE
     /// serial queue the recorder's writer state was confined to, so the two tracks needed no locking between them.
-    /// The argument was sound; the price was the sound. A serial queue serves one callback at a time, and that queue
-    /// also runs a per-frame CoreImage render and a 4 Hz Vision detect -> embed -> match, so a mic buffer arriving
-    /// mid-pass waited behind it. Build 2235 measured an 871 ms block of the delegate queue in one 11.6 s clip;
+    /// The argument was sound; the price was the sound. A serial queue serves one callback at a time, and at the
+    /// time that queue also ran a CoreImage render for EVERY recorded frame plus a throttled preview render and a
+    /// 4 Hz Vision detect -> embed -> match, so a mic buffer arriving mid-pass waited behind it. (A24 removed the
+    /// recording render — see `VideoSampleRecorder.append` — leaving the ~18 fps preview render and the Vision
+    /// pass. Less to wait behind, and still not nothing.) Build 2235 measured an 871 ms block in one 11.6 s clip;
     /// build 2234 lost ~40% of its mic buffers outright. Raising QoS would not have helped — a serial queue is still
     /// serial, and the number would have moved without the mechanism changing.
     ///
@@ -154,8 +164,9 @@ final class CameraSession: NSObject {
     /// THE AUDIO QUEUE (AN4 A21 — the microphone starvation fix). A SEPARATE serial queue carrying ONLY the
     /// `AVCaptureAudioDataOutput` delegate callback. It exists for the same reason `captureQueue` does, one lane
     /// further along: the mic delivers ~48 buffers a second and every one of them used to queue behind whatever
-    /// preview work `queue` happened to be doing — a CoreImage render per frame, and a 4 Hz Vision detect -> embed
-    /// -> match. Measured on a real phone (build 2235, one 11.6 s clip): the delegate queue was blocked for 871 ms
+    /// work `queue` happened to be doing — at the time a CoreImage render for every recorded frame as well as the
+    /// throttled preview one, and a 4 Hz Vision detect -> embed -> match (A24 has since taken the recording render
+    /// off this queue). Measured on a real phone (build 2235, one 11.6 s clip): the queue was blocked for 871 ms
     /// in a single stretch, and build 2234 lost roughly two of every five mic buffers to the same contention.
     ///
     /// A DEDICATED QUEUE, NOT A HIGHER QoS. Raising `queue`'s priority would have made the blocking work finish
@@ -2110,10 +2121,16 @@ final class CameraSession: NSObject {
     /// display transform, so a portrait recording is not stored sideways. The sample buffers arrive in the camera's
     /// native landscape orientation; instead of re-rendering each frame we set the writer input's `transform` to the
     /// rotation that makes the movie upright on playback. Portrait -> `.right` -> 90deg CW; the two landscapes map to
-    /// `.up`/`.down` (0deg / 180deg). Its only caller feeds it `captureUprightOrientation()`, which resolves
-    /// through `captureOrientation(for:position:)` and therefore never yields a `...Mirrored` value — so no
-    /// mirrored case arises AT THIS CALL SITE. That is a property of the caller, not a pipeline-wide guarantee;
-    /// the `default` below stays as the fail-safe for any future caller that hands one in.
+    /// `.up`/`.down` (0deg / 180deg). Its only caller (`VideoSampleRecorder.append`) feeds it the orientation
+    /// `startVideoRecording` froze from `captureUprightOrientation()`, which resolves through
+    /// `captureOrientation(for:position:)` and therefore never yields a `...Mirrored` value — so no mirrored case
+    /// arises AT THIS CALL SITE. That is a property of the caller, not a pipeline-wide guarantee; the `default`
+    /// below stays as the fail-safe for any future caller that hands one in.
+    ///
+    /// IT IS NOT WHAT THE RENDER READS (A24). The transform makes the scratch movie self-describing to any player
+    /// that opens it, and that is all it is for. A transform carries ROTATION and nothing else — not the aspect
+    /// crop, not the quality downscale — so the render takes all three from the sealed `CaptureGeometry` instead
+    /// and never consults `preferredTransform` on a clip that has one.
     ///
     /// The Live Photo shutter still shares that property rather than contradicting it: it comes off
     /// `photoOutput` stamped with the SAME `captureUprightOrientation()`, so poster and movie are un-mirrored
@@ -2264,8 +2281,12 @@ final class CameraSession: NSObject {
             let upright = self.captureUprightOrientation()
             let recordingFormat = VideoRecordingFormat.make(
                 aspect: fmt.aspect, quality: fmt.recordingVideoQuality)
-            // Bake upright + aspect crop into pixels (identity transform) so still + movie share
-            // CaptureAspectCrop math. Legacy path used `recordingTransform` without crop.
+            // NEITHER VALUE IS BAKED INTO PIXELS HERE ANY MORE (A24). Both are frozen at this instant — which is
+            // the point of reading them on this queue, the one a rotation and a lens swap also run on — and then
+            // carried to the render as a `CaptureGeometry` on the finish callback. The recorder writes the frames
+            // untouched and puts `recordingTransform(for:)` on the file for players; the render does the upright,
+            // the `CaptureAspectCrop` crop and the quality scale inside the decode it was already paying for. The
+            // still and the movie still share the same `CaptureAspectCrop` math — it simply runs later.
             if !self.recorder.start(to: url, uprightOrientation: upright, format: recordingFormat,
                                     audioSettings: audioSettings) {
                 // Fail LOUD (project rule: no silent fallbacks). The recorder logs the specific reason; we do not
@@ -2314,14 +2335,15 @@ final class CameraSession: NSObject {
                                                     outOfBuffers: self.videoDropsOutOfBuffers,
                                                     discontinuity: self.videoDropsDiscontinuity,
                                                     other: self.videoDropsOther)
-            self.recorder.finish { [weak self] url, error, audioWarning, track in
+            self.recorder.finish { [weak self] url, error, audioWarning, track, geometry in
                 guard let self else { return }
                 if let diagStart {
                     self.appendCaptureAudioDiag(start: diagStart, delivery: delivery, videoDrops: videoDrops,
                                                 track: track, outcome: "sealed")
                 }
                 if let audioWarning { self.announceMicrophoneFailure(audioWarning) }
-                self.delegate?.cameraSession(self, didFinishRecordingTo: url, error: error)
+                self.delegate?.cameraSession(self, didFinishRecordingTo: url, error: error,
+                                             geometry: geometry)
             }
         }
     }
@@ -3119,15 +3141,17 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 /// It used to say: every method here is called on the camera sample-buffer `queue`, the ONE queue both sample-buffer
 /// delegates fire on, so the writer and both its inputs are only ever touched from a single queue and need no
 /// internal locking. That was true, and it was the reason the microphone lost buffers — a serial queue serves one
-/// callback at a time, and the queue in question also ran a per-frame CoreImage render and a 4 Hz Vision pass. A21
-/// gave `AVCaptureAudioDataOutput` its own queue, which means the single-queue argument is GONE and something
-/// explicit has to stand in its place. That something is `audioLock`, and it is deliberately small.
+/// callback at a time, and at the time the queue in question ALSO ran a per-frame CoreImage render and a 4 Hz
+/// Vision pass. A21 gave `AVCaptureAudioDataOutput` its own queue, which means the single-queue argument is GONE
+/// and something explicit has to stand in its place. That something is `audioLock`, and it is deliberately small.
+/// (A24 then took the per-frame render off that queue entirely — see `append` — so the video lane is now a
+/// format read and a writer append. The lock stays: the two queues are still two queues.)
 ///
 /// TWO QUEUES, AND EXACTLY WHERE THE LINE FALLS:
 ///
 ///   * VIDEO LANE — `start`, `append`, `finish`, `reset` and `audioTrackTotals` run on the camera sample-buffer
-///     `queue`. `writer`, `input`, `adaptor`, `outputURL`, `uprightOrientation`, `format`, `outputWidth/Height`,
-///     `firstVideoPTS`, `lastVideoPTS` and `appendedVideoFrames` are confined to it and stay lock-free.
+///     `queue`. `writer`, `input`, `outputURL`, `uprightOrientation`, `format`, `firstVideoPTS`, `lastVideoPTS`
+///     and `appendedVideoFrames` are confined to it and stay lock-free.
 ///     (`reset` is additionally reached from the writer's own completion queue — see its note.)
 ///   * AUDIO LANE — `appendAudio` runs on `CameraSession.audioQueue`, concurrently with anything on the video
 ///     lane. Everything it touches that the video lane also touches is guarded by `audioLock`: `audioWriterInput`,
@@ -3161,10 +3185,8 @@ private final class VideoSampleRecorder {
     /// when the free-tier wire cap applies; clip LENGTH is never capped here.
     private static let pinnedVideoBitrate = 10_000_000
 
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
-    private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     /// The microphone track's writer input, present only for a mic-on recording. Created in `start` (it cannot be
     /// created later — see the class note) and nil for a muted, video-only clip. GUARDED BY `audioLock` (A21):
     /// written on the video queue by `start`/`finish`/`reset`, read on the audio queue by `appendAudio`. `finish`
@@ -3177,10 +3199,11 @@ private final class VideoSampleRecorder {
     /// introduces one.
     private var audioWriterRef: AVAssetWriter?
     private var outputURL: URL?
+    /// The upright orientation and the Format ceiling FROZEN AT THE SHUTTER. Since A24 they no longer drive a
+    /// per-frame render here — they are handed back by `finish` as a `CaptureGeometry` for the render pass to
+    /// apply. `uprightOrientation` additionally sets the scratch file's display transform (see `append`).
     private var uprightOrientation: CGImagePropertyOrientation = .right
     private var format = VideoRecordingFormat.make(aspect: .sixteenByNine, quality: .good)
-    private var outputWidth = 0
-    private var outputHeight = 0
     /// Whether the writer session has been started (at the first VIDEO buffer's PTS). The video input is lazily
     /// configured from the first sample buffer, so the session start is deferred to that first `append` — and mic
     /// buffers that arrive before it are dropped (see `appendAudio`).
@@ -3253,7 +3276,8 @@ private final class VideoSampleRecorder {
     /// AVFoundation documents as safe per-input, and which is the very call that must not overlap `markAsFinished`.
     private let audioLock = NSLock()
 
-    /// Begin a recording to `url`. Frames will be upright-baked + aspect-cropped per `format`. Returns `false`
+    /// Begin a recording to `url`. Frames are written UNTOUCHED; `uprightOrientation` + `format` are frozen here
+    /// and handed back by `finish` as the `CaptureGeometry` the render applies (A24). Returns `false`
     /// (and stays not-recording) if a writer is already live or the writer cannot be created — the caller then
     /// fails LOUD (no silent fallback). Call on the sample-buffer queue.
     ///
@@ -3290,12 +3314,9 @@ private final class VideoSampleRecorder {
             self.uprightOrientation = uprightOrientation
             self.format = format
             input = nil
-            adaptor = nil
             firstVideoPTS = nil
             lastVideoPTS = nil
             appendedVideoFrames = 0
-            outputWidth = 0
-            outputHeight = 0
             // THE AUDIO LANE, UNDER ITS LOCK (A21). No append can be in flight here — `isRecording` is still false
             // and `appendAudio` gates on it first — so this is about memory visibility across the two queues
             // rather than about mutual exclusion. Taking the lock anyway is the cheap half of the contract.
@@ -3321,42 +3342,52 @@ private final class VideoSampleRecorder {
         }
     }
 
-    /// Append a video sample buffer (video track only). Lazily configures the writer from the first rendered
-    /// (upright + cropped) frame. Drops when the writer is not ready rather than blocking preview.
+    /// Append a video sample buffer (video track only). Lazily configures the writer from the first buffer's
+    /// FORMAT DESCRIPTION. Drops when the writer is not ready rather than blocking preview.
+    ///
+    /// NOTHING IS RENDERED HERE ANY MORE, AND THAT IS THE WHOLE POINT (AN4 A24). This method used to run a full
+    /// CoreImage pass on every frame — `.oriented(uprightOrientation)`, `CaptureAspectCrop.crop`, a scale onto
+    /// `fittedEvenDimensions`, a render into a pooled pixel buffer, an append through a pixel-buffer adaptor — on
+    /// the camera's sample-buffer queue, inside a 33 ms budget it did not fit. The hardware delivered about 30 fps
+    /// and about 22 fps reached the file; the rest arrived stamped `FrameWasLate`. The frame now goes to the
+    /// writer input UNTOUCHED, and the identical three operations happen in `VideoRenderWorker.streamFrames`,
+    /// which already decodes and re-encodes every frame to obscure faces and can therefore do them for nothing.
+    /// The geometry travels to it as `CaptureGeometry` in the pocket sidecar — see `capturedGeometry`.
+    ///
+    /// The scratch original is consequently the camera's own raw framing, slightly softer than the quality
+    /// ceiling would have made it. That is accepted: it lives in the encrypted pocket, is never developed, and
+    /// the movie the photographer actually gets comes out of the render at the same dimensions as before.
     func append(_ sampleBuffer: CMSampleBuffer) {
         guard isRecording, let writer else { return }
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
-        let upright = CIImage(cvPixelBuffer: pixelBuffer).oriented(uprightOrientation)
-        let cropped = CaptureAspectCrop.crop(upright, to: format.aspect)
-
         if input == nil {
-            let fitted = CaptureAspectCrop.fittedEvenDimensions(
-                size: cropped.extent.size,
-                maxLongEdge: format.maxLongEdge,
-                maxShortEdge: format.maxShortEdge)
-            outputWidth = fitted.width
-            outputHeight = fitted.height
+            // THE ENCODE SIZE IS THE SOURCE'S OWN, read from the format description rather than from a cropped
+            // CIImage extent — there is no longer a cropped extent to read. Asking the buffer means the writer's
+            // stated dimensions and the frames it is fed cannot disagree.
+            guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer) else {
+                log.error("recorder: first video buffer has no format description — aborting recording")
+                setRecording(false)
+                return
+            }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(formatDescription)
             let settings: [String: Any] = [
                 AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: fitted.width,
-                AVVideoHeightKey: fitted.height,
+                AVVideoWidthKey: Int(dimensions.width),
+                AVVideoHeightKey: Int(dimensions.height),
                 AVVideoCompressionPropertiesKey: [
                     AVVideoAverageBitRateKey: Self.pinnedVideoBitrate,
                 ],
             ]
             let inp = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             inp.expectsMediaDataInRealTime = true
-            inp.transform = .identity   // upright + crop already baked into pixels
-            let pixelAdaptor = AVAssetWriterInputPixelBufferAdaptor(
-                assetWriterInput: inp,
-                sourcePixelBufferAttributes: [
-                    kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
-                    kCVPixelBufferWidthKey as String: fitted.width,
-                    kCVPixelBufferHeightKey as String: fitted.height,
-                ])
+            // BOTH CARRIERS, AND THE SIDECAR IS THE AUTHORITY. The rotation goes on the input so the scratch file
+            // is self-describing to any player that opens it — but the render must not read it back, because a
+            // transform expresses rotation ONLY: it says nothing about the aspect crop or the quality downscale,
+            // which travel together with it in `CaptureGeometry`. Two carriers for one geometry is how a
+            // 90-degree bug is born; this one is a courtesy to the file, not an input to the render.
+            inp.transform = CameraSession.recordingTransform(for: uprightOrientation)
             guard writer.canAdd(inp) else {
                 log.error("recorder: writer refused the video input — aborting recording")
                 setRecording(false)
@@ -3364,7 +3395,6 @@ private final class VideoSampleRecorder {
             }
             writer.add(inp)
             input = inp
-            adaptor = pixelAdaptor
             guard writer.startWriting() else {
                 log.error("recorder: startWriting failed: \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
                 setRecording(false)
@@ -3375,20 +3405,20 @@ private final class VideoSampleRecorder {
             // whether the writer session exists yet, and until it does an audio append is illegal rather than
             // merely early. One bool write under the lock, once per clip — the video lane never contends here in
             // any measurable sense.
+            //
+            // ITS POSITION IS LOAD-BEARING AND MUST NOT MOVE. `startWriting()` -> `startSession(atSourceTime:)` ->
+            // this flag, in this order, in this block: the mic handshake is built on the session existing before
+            // the flag is visible on the audio queue. A24 changed what the settings above are derived FROM and
+            // nothing about the sequence below.
             audioLock.lock()
             sessionStarted = true
             audioLock.unlock()
             firstVideoPTS = pts
         }
 
-        guard let input, input.isReadyForMoreMediaData, let adaptor else { return }
-        guard let outPB = makePixelBuffer(from: cropped, width: outputWidth, height: outputHeight,
-                                          pool: adaptor.pixelBufferPool) else {
-            log.error("recorder: could not render Format frame into pixel buffer — dropping frame")
-            return
-        }
-        if !adaptor.append(outPB, withPresentationTime: pts) {
-            log.error("recorder: adaptor.append failed — \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+        guard let input, input.isReadyForMoreMediaData else { return }
+        if !input.append(sampleBuffer) {
+            log.error("recorder: video append failed — \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
         } else {
             // Track the LAST SUCCESSFULLY APPENDED frame, not merely the last frame seen, so the video span the
             // audio shortfall is measured against is the span that is actually in the file.
@@ -3464,28 +3494,21 @@ private final class VideoSampleRecorder {
         }
     }
 
-    /// Render `image` into a BGRA pixel buffer of `width`×`height` (scaled to fill). Prefers the adaptor pool.
-    private func makePixelBuffer(from image: CIImage, width: Int, height: Int,
-                                 pool: CVPixelBufferPool?) -> CVPixelBuffer? {
-        var pb: CVPixelBuffer?
-        if let pool {
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-        }
-        if pb == nil {
-            let attrs: [String: Any] = [
-                kCVPixelBufferCGImageCompatibilityKey as String: true,
-                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-            ]
-            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
-                                attrs as CFDictionary, &pb)
-        }
-        guard let pb else { return nil }
-        let target = CGRect(x: 0, y: 0, width: width, height: height)
-        let sx = CGFloat(width) / image.extent.width
-        let sy = CGFloat(height) / image.extent.height
-        let scaled = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-        ciContext.render(scaled, to: pb, bounds: target, colorSpace: CGColorSpaceCreateDeviceRGB())
-        return pb
+    /// THE GEOMETRY THIS CLIP'S RENDER OWES IT — the upright orientation and the Format ceiling frozen at the
+    /// shutter, in the form the pocket sidecar seals and `VideoRenderWorker` reads back.
+    ///
+    /// It is built from the values `start` stored, and it is handed out by `finish` rather than re-read by the
+    /// caller, deliberately. `CameraSession.startVideoRecording` freezes the Format and calls
+    /// `captureUprightOrientation()` on the camera queue — the one queue a lens swap or a rotation also runs on —
+    /// so those two reads are race-free at that instant and only at that instant. The seal happens about a second
+    /// later on the main actor; asking the settings and the orientation again there would re-open exactly the
+    /// mid-rotation race `captureUprightOrientation()` exists to close, and a clip rotated mid-recording would
+    /// render sideways. The values ride the callback instead.
+    private var capturedGeometry: CaptureGeometry {
+        .deferred(upright: uprightOrientation,
+                  aspect: format.aspect,
+                  maxLongEdge: format.maxLongEdge,
+                  maxShortEdge: format.maxShortEdge)
     }
 
     /// Finalise the recording and deliver the url, any writer error, and any AUDIO WARNING to `completion` (fired on
@@ -3500,9 +3523,17 @@ private final class VideoSampleRecorder {
     ///
     /// The fourth carries the RAW TOTALS behind that verdict (AN4 A19) so the capture-side diagnostic can record
     /// the numbers, not just the sentence they resolved to. Resolved before `reset()` clears the counters.
-    func finish(completion: @escaping (URL, Error?, String?, CameraSession.CaptureAudioTrackTotals) -> Void) {
+    ///
+    /// The fifth is the CAPTURE GEOMETRY (A24) — the upright + crop + quality ceiling the render owes this movie,
+    /// which capture no longer bakes into the pixels. It is READ HERE AND CARRIED, never re-read downstream: see
+    /// `capturedGeometry` for why a second read at seal time is a read across a device rotation.
+    func finish(completion: @escaping (URL, Error?, String?, CameraSession.CaptureAudioTrackTotals,
+                                       CaptureGeometry) -> Void) {
         setRecording(false)
         guard let writer, let url = outputURL else { return }
+        // Resolved BEFORE any exit path, because both of them fire the completion and `reset()` sits between the
+        // late one and its call.
+        let geometry = capturedGeometry
 
         // DETACH THE AUDIO LANE BEFORE ANYTHING FINISHES IT (A21 — the race the queue split created).
         // `appendAudio` now runs on `CameraSession.audioQueue` and can be mid-`append` at this instant; calling
@@ -3527,7 +3558,7 @@ private final class VideoSampleRecorder {
             log.error("recorder: finish with no started session — reporting error")
             let totals = audioTrackTotals()
             reset()
-            completion(url, err, nil, totals)
+            completion(url, err, nil, totals, geometry)
             return
         }
 
@@ -3545,7 +3576,7 @@ private final class VideoSampleRecorder {
         writer.finishWriting { [weak self] in
             let err = writer.error
             self?.reset()
-            completion(url, err, audioWarning, totals)
+            completion(url, err, audioWarning, totals, geometry)
         }
     }
 
@@ -3638,13 +3669,10 @@ private final class VideoSampleRecorder {
     private func reset() {
         writer = nil
         input = nil
-        adaptor = nil
         outputURL = nil
         firstVideoPTS = nil
         lastVideoPTS = nil
         appendedVideoFrames = 0
-        outputWidth = 0
-        outputHeight = 0
         audioLock.lock()
         audioWriterInput = nil
         audioWriterRef = nil

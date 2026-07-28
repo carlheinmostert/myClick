@@ -127,7 +127,8 @@ final class CaptureScratchJournalWiringTests: XCTestCase {
 
         // Drive the same finish callback the camera delivers. Under XCTest start was a no-op, so we
         // synthesise the finished URL ourselves — the wiring under test is the model's destroy path.
-        model.cameraSession(model.camera, didFinishRecordingTo: url, error: nil)
+        model.cameraSession(model.camera, didFinishRecordingTo: url, error: nil,
+                            geometry: .legacyPreBaked)
 
         await waitUntil {
             !FileManager.default.fileExists(atPath: url.path) && journal.outstanding().isEmpty
