@@ -204,7 +204,24 @@ final class ViewfinderModel: NSObject, ObservableObject {
     let videoRenderWorker: VideoRenderWorker?
     /// True while a Video or Live movie is recording. Mirrored into the worker so background rendering
     /// cannot contend with camera capture. Main-thread only.
-    @Published private(set) var isRecordingVideo = false
+    @Published private(set) var isRecordingVideo = false {
+        // Mirror the recording window into the lock-guarded suspend controller the camera queue reads
+        // (AN4 A21 — the shared-queue starvation fix). The 4 Hz live detect -> embed -> match runs
+        // synchronously on the sample-buffer queue that also feeds the recorder, and build 2235 measured it
+        // costing 39% of the picture (18.3 fps against 30) plus an 871 ms block of the delegate queue on one
+        // real 11.6 s clip. So the overlay pass stands down for the length of a recording.
+        //
+        // DRIVEN FROM THE didSet, exactly as `processingCount` drives `setBurstInFlight` above, and for the
+        // same reason: three call sites set this flag (`recordVideo`, `stopVideoRecording`, and the
+        // `didFinishRecordingTo` delegate), a refused shutter takes only one of them, and a hand-placed call
+        // at each is a fourth path away from being wrong. The property is main-thread only (every writer is
+        // `@MainActor`), so this `didSet` is always main-thread; the controller's own lock makes the
+        // camera-queue read safe.
+        //
+        // The obscuring guarantee is untouched — the live preview is never saved and the recorded original
+        // is fully re-analysed by `VideoRenderWorker` Pass 1 at develop time. See `LiveDetectionSuspend`.
+        didSet { liveDetectionSuspend.setRecordingInFlight(isRecordingVideo) }
+    }
     /// Wall-clock start for Video's elapsed timer. Deliberately nil during Live auto-capture.
     @Published private(set) var recordingStartedAt: Date? = nil
     /// Latched at recording start so changing mode mid-roll cannot add/drop the matching end cue.
@@ -2905,18 +2922,32 @@ extension ViewfinderModel: CameraSessionDelegate {
             liveCadence = LiveDetectionCadence(minInterval: liveDetectionInterval)
         }
 
-        // BURST SUSPEND (wave-suspend-detect — the rapid-fire MEMORY / Jetsam fix). While a capture burst is
-        // being obscured AND the lever is on, SKIP the live overlay detect -> embed -> match entirely: run NO
-        // Vision request and NO embedding on this frame, so the live overlay's Vision + MobileFaceNet working
-        // set is freed for the obscure pass that is tipping the process over. This is LIVE PREVIEW ONLY — the
-        // shutter path's `CapturePipeline` still runs the FULL detection + obscure on every captured still, so
-        // a photo captured during this window is still fully obscured (fail-closed; untouched here).
+        // SUSPEND, FOR EITHER OF TWO REASONS — a burst being obscured, or a clip recording. Both skip the
+        // live overlay detect -> embed -> match entirely: NO Vision request and NO embedding on this frame.
+        // `LiveDetectionSuspend` owns the decision and the reasoning for both arms; the short version is:
+        //
+        //   * BURST (wave-suspend-detect — the rapid-fire MEMORY / Jetsam fix). While a capture burst is
+        //     being obscured AND the lever is on, the live overlay's Vision + MobileFaceNet working set is
+        //     freed for the obscure pass that is tipping the process over.
+        //   * RECORDING (AN4 A21 — the shared-queue STARVATION fix). This whole callback runs SYNCHRONOUSLY
+        //     on the camera's sample-buffer queue, the same queue that feeds the recorder's video track. The
+        //     4 Hz pass is the heaviest thing on it, and on a real phone (build 2235) it cost 39% of the
+        //     picture — 212 frames over 11.60 s, 18.3 fps against a 30 fps target — and blocked the delegate
+        //     queue for 871 ms in one stretch, which is where the missing sound went. So it stands down for
+        //     the length of a clip. Unlike the burst arm this one answers to no toggle.
+        //
+        // This is LIVE PREVIEW ONLY — the shutter path's `CapturePipeline` still runs the FULL detection +
+        // obscure on every captured still, so a photo captured during this window is still fully obscured
+        // (fail-closed; untouched here), and a RECORDED clip is fully re-analysed frame by frame by
+        // `VideoRenderWorker` Pass 1 at develop time. The live feed is never saved, so nothing a viewer ever
+        // sees is decided by the pass being skipped here.
         //
         // The preview IMAGE still draws (framing is unaffected): we composite the LAST cached stranger blur
         // boxes onto the frame via `obscureOnly` — a pure CoreImage composite that runs NO ML — so strangers
-        // stay blurred in the viewfinder using the pre-burst boxes. We CLEAR the recognised-face overlay on
+        // stay blurred in the viewfinder using the pre-suspend boxes. We CLEAR the recognised-face overlay on
         // the suspend transition so no stale box floats over the moving scene, and on RESUME we force a fresh
-        // detection (the cached boxes are now up to a whole burst stale).
+        // detection (the cached boxes are now up to a whole burst — or a whole clip — stale). That staleness
+        // is the accepted, and only, user-visible cost of the recording arm.
         let suspended = liveDetectionSuspend.shouldRunLiveDetection() == false
         if suspended {
             if !lastFrameWasSuspended {
