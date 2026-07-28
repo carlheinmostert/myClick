@@ -3342,7 +3342,7 @@
             {
               "branch": "feat/portal-landing",
               "role": "spawn",
-              "mergeTarget": "feat/org-portal",
+              "mergeTarget": "staging",
               "status": "open",
               "stackId": "A2"
             }
@@ -3359,7 +3359,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "303c69e6",
+      "tip": "dfe300db",
       "deviceBuild": null
     }
   ],
