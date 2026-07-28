@@ -3117,7 +3117,7 @@
             {
               "id": "C-T15",
               "text": "Park the CAMERA toolbar somewhere on screen, cross to the Light Table, and tap the photo where that toolbar used to sit. The tap must reach the photo - no dead patch. Move the camera toolbar and repeat for both old and new positions. [C24b]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2236"
             },
             {
@@ -3185,7 +3185,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ecf99b04",
+      "tip": "6ade648b",
       "deviceBuild": null
     }
   ],
