@@ -296,7 +296,7 @@ final class CameraSessionTests: XCTestCase {
             otherAudioPlaying: true,
             renderInFlight: false)
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivery: .none, videoDrops: .none, track: .none,
+            start: start, delivery: .none, videoDrops: .none, timings: .none, track: .none,
             outcome: "refused-session-not-record-capable")
 
         XCTAssertEqual(line,
@@ -309,6 +309,12 @@ final class CameraSessionTests: XCTestCase {
                        + "audioSpan=0.00 audioPTSSpan=0.00 videoSpan=0.00 videoFrames=0 "
                        + "videoDropped=0 videoDropLate=0 videoDropOutOfBuffers=0 "
                        + "videoDropDiscontinuity=0 videoDropOther=0 "
+                       // A22: a refused shutter never rendered a frame, so the budget reads as zeroes and
+                       // `queueMsPerFrame` says `n/a` rather than claiming each frame was free.
+                       + "appendFrames=0 appendTotalMs=0.0 appendRenderMs=0.0 appendPoolMs=0.0 "
+                       + "previewFrames=0 previewRenderMs=0.0 previewDeliverMs=0.0 "
+                       + "queueMsPerFrame=n/a "
+                       + "srcFmt=0 srcSize=0x0 outSize=0x0 cropIdentity=0 fitIdentity=0 "
                        + "OUTCOME=refused-session-not-record-capable\n")
     }
 
@@ -342,7 +348,8 @@ final class CameraSessionTests: XCTestCase {
         let videoDrops = CameraSession.CaptureVideoDropTotals(
             dropped: 67, late: 4, outOfBuffers: 63, discontinuity: 0, other: 0)
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivery: delivery, videoDrops: videoDrops, track: totals, outcome: "sealed")
+            start: start, delivery: delivery, videoDrops: videoDrops, timings: .none, track: totals,
+            outcome: "sealed")
 
         XCTAssertTrue(line.hasSuffix("renderInFlight=1 "
                                      + "audioDelivered=147 maxAudioGapMs=249 "
@@ -351,15 +358,121 @@ final class CameraSessionTests: XCTestCase {
                                      + "audioSpan=3.10 audioPTSSpan=5.40 videoSpan=5.43 videoFrames=96 "
                                      + "videoDropped=67 videoDropLate=4 videoDropOutOfBuffers=63 "
                                      + "videoDropDiscontinuity=0 videoDropOther=0 "
+                                     + "appendFrames=0 appendTotalMs=0.0 appendRenderMs=0.0 appendPoolMs=0.0 "
+                                     + "previewFrames=0 previewRenderMs=0.0 previewDeliverMs=0.0 "
+                                     + "queueMsPerFrame=n/a "
+                                     + "srcFmt=0 srcSize=0x0 outSize=0x0 cropIdentity=0 fitIdentity=0 "
                                      + "OUTCOME=sealed\n"), line)
         XCTAssertTrue(line.hasPrefix("micEnabled=1 route=toggle "), line)
     }
 
-    /// THE A19/A20 PREFIX MUST NOT MOVE. The whole use of the file is diffing device runs, and build 2235's
-    /// lines were written before the video-drop fields existed. So the new fields go AFTER every old one and
-    /// BEFORE `OUTCOME`: a 2235 line and a post-A21 line still line up field-for-field up to `videoFrames`, and
-    /// `OUTCOME` stays the terminator. This pins that placement rather than trusting it.
-    func test_captureAudioDiagLine_appendsTheVideoDropFields_afterTheA20Fields_beforeOutcome() {
+    // MARK: AN4 A22 — the per-frame budget fields
+
+    /// THE WORKED EXAMPLE FOR THE FRAME BUDGET, written out so the next device run can be read against it rather
+    /// than interpreted from scratch.
+    ///
+    /// The counts are build 2238's real ones: 159 frames appended and 57 dropped late over a 7.17 s clip, which is
+    /// 216 arrivals — a flawless 30.1 fps out of the hardware, 26% of it discarded because our per-frame work
+    /// overran the ~33.3 ms slot. What 2238 could NOT say is by how much, because a 1 ms overrun and a 30 ms
+    /// overrun produce the identical drop count. These are the fields that say it, and the numbers here are the
+    /// shape of the answer that would indict THE RECORDER'S RENDER:
+    ///
+    ///   * `queueMsPerFrame=39.38` — over 33.3, so the MEAN frame does not fit. Not a jitter tail; the lane is
+    ///     structurally over budget.
+    ///   * `appendTotalMs=5410.2` against `previewRenderMs + previewDeliverMs = 851.2` — the recorder owns 86% of
+    ///     the budget and the preview is a rounding error. Compared as whole-clip TOTALS, which is the only fair
+    ///     comparison: the two lanes run at different rates.
+    ///   * `appendRenderMs=4980.6` with `appendPoolMs=120.4` — the pool is fine; `ciContext.render` is 4860 ms of
+    ///     the 5410, or ~30.6 ms per frame on its own.
+    ///   * `srcFmt=420v` with `cropIdentity=1 fitIdentity=1` — the render is doing NO geometry whatsoever. Every
+    ///     one of those 30.6 ms is a YUV-to-BGRA colour conversion of a full frame.
+    func test_captureAudioDiagLine_printsTheFrameBudget_thatTheDropCountersCannotSupply() {
+        let start = CameraSession.CaptureAudioDiagStart(
+            micEnabled: true, route: .toggle, inputBeforeSync: true, inputAfterSync: true,
+            demandRaised: true, recordCapable: true,
+            avCategory: AVAudioSession.Category.playAndRecord.rawValue,
+            avMode: AVAudioSession.Mode.videoRecording.rawValue,
+            otherAudioPlaying: false, renderInFlight: false)
+        let totals = CameraSession.CaptureAudioTrackTotals(
+            dropped: 0, droppedPreSession: 2, droppedDataNotReady: 0, droppedAppendFailed: 0,
+            audioSpan: 7.15, audioPTSSpan: 7.16, videoSpan: 7.17, videoFrames: 159)
+        let videoDrops = CameraSession.CaptureVideoDropTotals(
+            dropped: 57, late: 57, outOfBuffers: 0, discontinuity: 0, other: 0)
+        let timings = CameraSession.CaptureFrameTimings(
+            appendFrames: 159, appendTotalMs: 5410.2, appendRenderMs: 4980.6, appendPoolMs: 120.4,
+            previewFrames: 103, previewRenderMs: 610.3, previewDeliverMs: 240.9,
+            srcPixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            srcWidth: 1920, srcHeight: 1080, outWidth: 1080, outHeight: 1920,
+            cropIdentity: true, fitIdentity: true)
+        let line = CameraSession.captureAudioDiagLine(
+            start: start, delivery: CameraSession.CaptureAudioDelivery(delivered: 336, maxGapMs: 23.0),
+            videoDrops: videoDrops, timings: timings, track: totals, outcome: "sealed")
+
+        XCTAssertTrue(line.hasSuffix(
+            "appendFrames=159 appendTotalMs=5410.2 appendRenderMs=4980.6 appendPoolMs=120.4 "
+            + "previewFrames=103 previewRenderMs=610.3 previewDeliverMs=240.9 "
+            + "queueMsPerFrame=39.38 "
+            + "srcFmt=420v srcSize=1920x1080 outSize=1080x1920 cropIdentity=1 fitIdentity=1 "
+            + "OUTCOME=sealed\n"), line)
+    }
+
+    /// THE MEAN IS PER ARRIVAL, NOT PER PREVIEW FRAME, and it must sum all three segments. `append` runs to
+    /// completion before the preview work starts, on the same serial queue in the same delegate callback, so the
+    /// three add up without double-counting — and dividing by `appendFrames` is what makes the result comparable
+    /// against the 33.3 ms a 30 fps camera allows per delivered frame.
+    func test_captureFrameTimings_meanIsThePerArrivalCostOfEveryLane() {
+        let timings = CameraSession.CaptureFrameTimings(
+            appendFrames: 100, appendTotalMs: 2000, appendRenderMs: 1800, appendPoolMs: 100,
+            previewFrames: 60, previewRenderMs: 600, previewDeliverMs: 400,
+            srcPixelFormat: kCVPixelFormatType_32BGRA, srcWidth: 1920, srcHeight: 1080,
+            outWidth: 1920, outHeight: 1080, cropIdentity: true, fitIdentity: true)
+        // (2000 + 600 + 400) / 100 — the render segments nest INSIDE appendTotalMs and must not be added again.
+        XCTAssertEqual(timings.queueMsPerFrame, 30.0, accuracy: 0.0001)
+    }
+
+    /// A CLIP THAT NEVER GOT A FRAME MUST NOT CLAIM EACH FRAME WAS FREE. Dividing by a zero frame count is the
+    /// one arithmetic trap in these fields, and a `0.00` would read as a perfectly cheap capture — the exact
+    /// class of quiet-wrong that let `audioDropped=0` mean two different things. NaN prints as `n/a`.
+    func test_captureFrameTimings_meanGuardsAgainstZeroFrames_ratherThanReportingZeroCost() {
+        XCTAssertTrue(CameraSession.CaptureFrameTimings.none.queueMsPerFrame.isNaN)
+        let neverAppended = CameraSession.CaptureFrameTimings(
+            appendFrames: 0, appendTotalMs: 0, appendRenderMs: 0, appendPoolMs: 0,
+            previewFrames: 12, previewRenderMs: 84.0, previewDeliverMs: 31.0,
+            srcPixelFormat: 0, srcWidth: 0, srcHeight: 0, outWidth: 0, outHeight: 0,
+            cropIdentity: false, fitIdentity: false)
+        XCTAssertTrue(neverAppended.queueMsPerFrame.isNaN,
+                      "preview work without a single append still has no per-arrival cost to report")
+    }
+
+    /// THE SOURCE FORMAT IS THE FIELD THAT SAYS WHAT THE RENDER IS PAYING FOR, so it has to be legible: a YUV
+    /// source makes `ciContext.render` do a colour conversion on every frame that a BGRA source would not.
+    /// Printed as the FourCC AVFoundation names it by.
+    func test_fourCCString_namesTheCaptureFormats_theRenderCostDependsOn() {
+        XCTAssertEqual(CameraSession.fourCCString(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange), "420v")
+        XCTAssertEqual(CameraSession.fourCCString(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange), "420f")
+        XCTAssertEqual(CameraSession.fourCCString(kCVPixelFormatType_32BGRA), "BGRA")
+    }
+
+    /// A FORMAT CODE THAT IS NOT FOUR PRINTABLE CHARACTERS MUST NOT CORRUPT THE LINE. Several CoreVideo codes are
+    /// small integers rather than packed characters, and some are space-padded — and the diag line is
+    /// SPACE-DELIMITED, so one space would split a field in two and make everything after it unparseable. That
+    /// would defeat the only purpose the file has. Both fall back to the raw decimal.
+    func test_fourCCString_fallsBackToTheRawCode_ratherThanEmittingAnUnparseableField() {
+        XCTAssertEqual(CameraSession.fourCCString(kCVPixelFormatType_32ARGB), "32")
+        XCTAssertEqual(CameraSession.fourCCString(0), "0")
+        // 'y4 ' — a trailing space, which would silently break the field split.
+        let spacePadded: OSType = (0x79 << 24) | (0x34 << 16) | (0x20 << 8) | 0x20
+        XCTAssertFalse(CameraSession.fourCCString(spacePadded).contains(" "),
+                       "a space in a field value splits the line")
+    }
+
+    /// THE A19/A20 PREFIX MUST NOT MOVE, AND NEITHER MAY THE A21 ONE. The whole use of the file is diffing device
+    /// runs, and build 2235's lines were written before the video-drop fields existed, build 2238's before the
+    /// frame-budget fields did. So each generation of fields goes AFTER every older one and BEFORE `OUTCOME`: a
+    /// 2235 line lines up field-for-field with a 2238 line up to `videoFrames`, a 2238 line lines up with a
+    /// post-A22 line up to `videoDropOther`, and `OUTCOME` stays the terminator throughout. This pins that
+    /// placement rather than trusting it.
+    func test_captureAudioDiagLine_appendsEachGenerationOfFields_beforeOutcome() {
         let start = CameraSession.CaptureAudioDiagStart(
             micEnabled: true, route: .toggle, inputBeforeSync: true, inputAfterSync: true,
             demandRaised: true, recordCapable: true,
@@ -371,22 +484,37 @@ final class CameraSessionTests: XCTestCase {
             audioSpan: 11.59, audioPTSSpan: 11.59, videoSpan: 11.60, videoFrames: 348)
         let videoDrops = CameraSession.CaptureVideoDropTotals(
             dropped: 3, late: 1, outOfBuffers: 0, discontinuity: 1, other: 1)
+        let timings = CameraSession.CaptureFrameTimings(
+            appendFrames: 351, appendTotalMs: 2103.7, appendRenderMs: 1880.2, appendPoolMs: 44.1,
+            previewFrames: 209, previewRenderMs: 940.6, previewDeliverMs: 502.3,
+            srcPixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            srcWidth: 1920, srcHeight: 1080, outWidth: 1080, outHeight: 1920,
+            cropIdentity: false, fitIdentity: true)
         let line = CameraSession.captureAudioDiagLine(
             start: start, delivery: CameraSession.CaptureAudioDelivery(delivered: 548, maxGapMs: 24.0),
-            videoDrops: videoDrops, track: totals, outcome: "sealed")
+            videoDrops: videoDrops, timings: timings, track: totals, outcome: "sealed")
 
         guard let framesAt = line.range(of: "videoFrames=348"),
               let dropsAt = line.range(of: "videoDropped=3"),
+              let budgetAt = line.range(of: "appendFrames=351"),
               let outcomeAt = line.range(of: "OUTCOME=") else {
             return XCTFail("the line lost a field it must always carry: \(line)")
         }
         XCTAssertLessThan(framesAt.lowerBound, dropsAt.lowerBound,
                           "the A21 fields must follow the A20 fields, or old device lines stop diffing")
-        XCTAssertLessThan(dropsAt.lowerBound, outcomeAt.lowerBound,
+        XCTAssertLessThan(dropsAt.lowerBound, budgetAt.lowerBound,
+                          "the A22 fields must follow the A21 fields, or 2238's lines stop diffing")
+        XCTAssertLessThan(budgetAt.lowerBound, outcomeAt.lowerBound,
                           "OUTCOME must stay the terminator")
         // And the breakdown must always sum to the total — a line whose parts do not add up is unreadable.
         XCTAssertTrue(line.contains("videoDropped=3 videoDropLate=1 videoDropOutOfBuffers=0 "
                                     + "videoDropDiscontinuity=1 videoDropOther=1 "), line)
+        // The A22 block, whole, in its fixed order.
+        XCTAssertTrue(line.contains(
+            "appendFrames=351 appendTotalMs=2103.7 appendRenderMs=1880.2 appendPoolMs=44.1 "
+            + "previewFrames=209 previewRenderMs=940.6 previewDeliverMs=502.3 "
+            + "queueMsPerFrame=10.10 "
+            + "srcFmt=420f srcSize=1920x1080 outSize=1080x1920 cropIdentity=0 fitIdentity=1 "), line)
     }
 
     /// A `CMTime` read past the end of a track comes back invalid or indefinite, and `CMTimeGetSeconds` turns
@@ -404,13 +532,17 @@ final class CameraSessionTests: XCTestCase {
             dropped: 0, droppedPreSession: 0, droppedDataNotReady: 0, droppedAppendFailed: 0,
             audioSpan: .nan, audioPTSSpan: .infinity, videoSpan: -.infinity, videoFrames: 0)
         let delivery = CameraSession.CaptureAudioDelivery(delivered: 4, maxGapMs: .nan)
+        // The A22 fields carry the same hazard by a different route: an empty clip divides by zero frames, so
+        // the per-frame mean is NaN by construction and must print the same fixed token.
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivery: delivery, videoDrops: .none, track: totals, outcome: "sealed")
+            start: start, delivery: delivery, videoDrops: .none, timings: .none, track: totals,
+            outcome: "sealed")
 
         XCTAssertFalse(line.contains("nan"), line)
         XCTAssertFalse(line.contains("inf"), line)
         XCTAssertTrue(line.contains("maxAudioGapMs=n/a"), line)
         XCTAssertTrue(line.contains("audioSpan=n/a audioPTSSpan=n/a videoSpan=n/a"), line)
+        XCTAssertTrue(line.contains("queueMsPerFrame=n/a"), line)
     }
 
     // MARK: AN4 A21 phase 3b — classifying a dropped video frame

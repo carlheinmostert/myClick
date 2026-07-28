@@ -459,6 +459,27 @@ final class CameraSession: NSObject {
     private var videoDropsDiscontinuity = 0
     private var videoDropsOther = 0
 
+    /// WHERE THE PREVIEW LANE'S SHARE OF THE FRAME BUDGET GOES (AN4 A22). The drop counters above bound how OFTEN
+    /// we overrun the ~33.3 ms slot a 30 fps camera gives us — build 2238 lost 57 of 216 arrivals, 26% — but a
+    /// 1 ms overrun and a 30 ms overrun produce the identical drop count, so they say nothing about how BADLY.
+    /// These say how badly, for the half of the work that belongs to the preview:
+    ///
+    ///   * `previewFramesTimed`   — frames that cleared the ~18 fps gate and therefore did any preview work at all.
+    ///   * `previewRenderSeconds` — total time inside `cgImage(from:)` (the CoreImage decode + orient + rasterise).
+    ///   * `previewDeliverSeconds`— total time inside the delegate call, which is where the viewfinder's
+    ///                              obscure/recognition work runs. Split from the render because the two have
+    ///                              entirely different owners and entirely different fixes.
+    ///
+    /// ACCUMULATED UNCONDITIONALLY, not gated on `isRecording`. They are zeroed at the shutter and snapshotted at
+    /// the stop, both on THIS queue, so the window they describe is already exactly the clip — and a new
+    /// `isRecording` branch in the hottest path in the app would be a capture-path change to buy nothing.
+    ///
+    /// CAMERA-`queue`-CONFINED and lock-free, for the same reason the five drop counters above are: the video
+    /// `didOutput` branch, the shutter and the stop all run on `queue`. Only the AUDIO output moved off it in A21.
+    private var previewFramesTimed = 0
+    private var previewRenderSeconds: CFTimeInterval = 0
+    private var previewDeliverSeconds: CFTimeInterval = 0
+
     // MARK: - Camera Format (aspect + quality)
 
     /// Frozen Format snapshot applied to photo prioritization / video preset / recording crop.
@@ -2042,6 +2063,12 @@ final class CameraSession: NSObject {
             self.videoDropsOutOfBuffers = 0
             self.videoDropsDiscontinuity = 0
             self.videoDropsOther = 0
+            // The preview-lane frame-budget accumulators (A22) reset with them, and for the same reason: a clip's
+            // per-frame cost must be ITS cost. They accumulate whenever the preview runs, so without this the
+            // stretch between two recordings would be folded into the next clip's average. Same queue, no lock.
+            self.previewFramesTimed = 0
+            self.previewRenderSeconds = 0
+            self.previewDeliverSeconds = 0
             // AUDIO SETTINGS COME FROM AVFOUNDATION, NEVER FROM US (workline AN4). The stranded prototype
             // hand-derived 44.1 kHz against a built-in mic delivering 48 kHz and sealed a silent track;
             // `recommendedAudioSettingsForAssetWriter` already matches whatever hardware is attached, and follows a
@@ -2068,7 +2095,8 @@ final class CameraSession: NSObject {
                         route=\(diagStart.route.rawValue, privacy: .public)) — not recording
                         """)
                     self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
-                                                track: .none, outcome: "refused-session-not-record-capable")
+                                                timings: .none, track: .none,
+                                                outcome: "refused-session-not-record-capable")
                     self.announceMicrophoneFailure(Self.microphoneSessionNotRecordCapableMessage)
                     return
                 }
@@ -2078,7 +2106,7 @@ final class CameraSession: NSObject {
                     // that did.
                     self.log.error("camera: mic is ON but no audio input is attached — not recording")
                     self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
-                                                track: .none, outcome: "refused-no-audio-input")
+                                                timings: .none, track: .none, outcome: "refused-no-audio-input")
                     self.announceMicrophoneFailure(
                         "myClick couldn't start recording with the microphone on. Nothing was recorded — switch the mic off to record without sound.")
                     return
@@ -2089,7 +2117,7 @@ final class CameraSession: NSObject {
                     // record NOTHING rather than guess an encoder configuration the hardware never agreed to.
                     self.log.error("camera: no recommended audio settings for the attached microphone — not recording")
                     self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
-                                                track: .none, outcome: "refused-no-audio-settings")
+                                                timings: .none, track: .none, outcome: "refused-no-audio-settings")
                     self.announceMicrophoneFailure(
                         "myClick couldn't work out how to record from this microphone. Nothing was recorded — switch the mic off to record without sound.")
                     return
@@ -2157,11 +2185,19 @@ final class CameraSession: NSObject {
                                                     outOfBuffers: self.videoDropsOutOfBuffers,
                                                     discontinuity: self.videoDropsDiscontinuity,
                                                     other: self.videoDropsOther)
+            // THE FRAME BUDGET (A22), and it must be read HERE rather than from inside the completion. Both halves
+            // are camera-`queue`-confined — the recorder's append accumulators and this class's preview ones — and
+            // this block owns that queue, so the read is exact to the frame and races nothing. `recorder.finish`
+            // ends in `reset()`, which zeroes the recorder's half, and `reset()` fires on the writer's own queue;
+            // taking the numbers after that would be a lottery.
+            let timings = self.recorder.frameTimings(previewFrames: self.previewFramesTimed,
+                                                     previewRenderSeconds: self.previewRenderSeconds,
+                                                     previewDeliverSeconds: self.previewDeliverSeconds)
             self.recorder.finish { [weak self] url, error, audioWarning, track in
                 guard let self else { return }
                 if let diagStart {
                     self.appendCaptureAudioDiag(start: diagStart, delivery: delivery, videoDrops: videoDrops,
-                                                track: track, outcome: "sealed")
+                                                timings: timings, track: track, outcome: "sealed")
                 }
                 if let audioWarning { self.announceMicrophoneFailure(audioWarning) }
                 self.delegate?.cameraSession(self, didFinishRecordingTo: url, error: error)
@@ -2274,6 +2310,111 @@ final class CameraSession: NSObject {
                                                  discontinuity: 0, other: 0)
     }
 
+    /// WHAT ONE FRAME ACTUALLY COSTS US, and what the render was asked to do (AN4 A22).
+    ///
+    /// `CaptureVideoDropTotals` beside this bounds the FREQUENCY of an overrun and can never bound its SIZE: build
+    /// 2238 recorded 159 appended and 57 late-dropped frames — 216 arrivals, a flawless 30.1 fps out of the
+    /// hardware — but a 1 ms overrun of the ~33.3 ms slot and a 30 ms overrun produce exactly the same drop count.
+    /// The two want completely different fixes (shave a little vs. restructure the lane), and NO amount of code
+    /// reading supplies the split. This is the measurement that does.
+    ///
+    /// EVERY MILLISECOND FIELD IS A TOTAL FOR THE WHOLE CLIP, never a per-frame log line — the path fires 30 times
+    /// a second and a per-frame line would cost more than the thing it measures. Divide by the count beside it.
+    ///
+    /// THE THREE APPEND FIELDS NEST, and reading them as siblings is the one way to misread this struct:
+    /// `appendPoolMs` ⊆ `appendRenderMs` ⊆ `appendTotalMs`. So
+    ///   * `appendRenderMs - appendPoolMs`  is the GPU/CoreImage rasterise — `ciContext.render`;
+    ///   * `appendPoolMs`                   is the pixel-buffer pool fetch alone, which is what stalls when the
+    ///                                      pool is exhausted rather than when the GPU is busy;
+    ///   * `appendTotalMs - appendRenderMs` is everything else in `append` — the `CIImage` construction, the
+    ///                                      orient, the crop, and `adaptor.append` handing the frame to H.264.
+    struct CaptureFrameTimings {
+        /// `append` calls made while a recording was live — one per video buffer AVFoundation delivered. The
+        /// denominator for the three fields below. Deliberately NOT `CaptureAudioTrackTotals.videoFrames`, which
+        /// counts only frames that were successfully APPENDED: a clip where the writer input went not-ready would
+        /// make those two disagree, and a diagnostic whose numerator and denominator can silently describe
+        /// different sets of frames is worse than no diagnostic.
+        let appendFrames: Int
+        /// Total time inside `VideoSampleRecorder.append`, measured from just after the `isRecording` gate so idle
+        /// no-op calls between clips contribute nothing.
+        let appendTotalMs: Double
+        /// Total time inside `makePixelBuffer` — the pool fetch plus `ciContext.render`. A subset of the above.
+        let appendRenderMs: Double
+        /// Total time inside `CVPixelBufferPoolCreatePixelBuffer` alone. A subset of `appendRenderMs`, and the
+        /// field that makes a POOL stall separable from a GPU stall instead of a guess between them.
+        let appendPoolMs: Double
+        /// Frames that cleared the preview gate and therefore did preview work. Fewer than `appendFrames` by
+        /// design: the recorder is fed at the full capture rate, the preview behind a 1/18 s MINIMUM SPACING.
+        /// That is a floor on the interval, not a target rate — against an even 30 fps it admits every OTHER
+        /// frame, so expect roughly half of `appendFrames` rather than 18/30 of it, and rather more than half
+        /// once dropped frames make delivery irregular enough to open the gate on consecutive arrivals.
+        let previewFrames: Int
+        /// Total time inside `cgImage(from:)`: the CoreImage decode, orient and rasterise for the viewfinder.
+        let previewRenderMs: Double
+        /// Total time inside the `delegate?.cameraSession(_:didOutput:)` call — which is where the viewfinder's
+        /// obscure/recognition work runs. Separated from the render because they have different owners.
+        let previewDeliverMs: Double
+        /// The SOURCE pixel format, as `CVPixelBufferGetPixelFormatType` reported it at the first append. Settles
+        /// whether the camera hands us YUV (`420v` / `420f`) or BGRA, which materially changes what the render
+        /// costs — a YUV source makes `ciContext.render` do a colour conversion on every frame that a BGRA source
+        /// would not need. Printed as a FourCC by `fourCCString`.
+        let srcPixelFormat: OSType
+        let srcWidth: Int
+        let srcHeight: Int
+        let outWidth: Int
+        let outHeight: Int
+        /// Would `CaptureAspectCrop.crop` leave the upright frame untouched in this configuration?
+        let cropIdentity: Bool
+        /// Would `fittedEvenDimensions` leave the cropped frame's dimensions untouched — no scale at all?
+        ///
+        /// TOGETHER WITH `cropIdentity` AND `srcPixelFormat` these three decide whether a zero-copy fast path is
+        /// even AVAILABLE, and they are recorded rather than derived on purpose. The availability of that path has
+        /// been argued from the format settings before; measuring it turns the argument into a fact the next
+        /// device run either confirms or refutes.
+        let fitIdentity: Bool
+
+        /// MEAN CAMERA-QUEUE MILLISECONDS PER DELIVERED VIDEO FRAME — the headline number, and the one the whole
+        /// round exists to produce. Against the ~33.3 ms a 30 fps camera allows, this says directly whether we
+        /// overrun by a hair or by an order of magnitude.
+        ///
+        /// The three parts sum honestly: `append` runs to completion before the preview work starts, on the same
+        /// serial queue, in the same delegate callback, so nothing is double-counted. Divided by `appendFrames`
+        /// rather than `previewFrames` because the budget is per ARRIVAL — every delivered frame costs us an
+        /// `append`, and only some of them additionally cost a preview pass.
+        ///
+        /// A recording with no frames returns NaN, which the diag line's formatter prints as `n/a`. Returning a
+        /// zero would read as "each frame was free", which is the opposite of "we never measured one".
+        var queueMsPerFrame: Double {
+            guard appendFrames > 0 else { return .nan }
+            return (appendTotalMs + previewRenderMs + previewDeliverMs) / Double(appendFrames)
+        }
+
+        /// The all-zero timings for a recording that never started (a refused shutter). Spelled out per field for
+        /// the same reason `CaptureAudioTrackTotals.none` is: a diagnostic ledger whose producer can forget a
+        /// field is how `audioDropped=0` came to mean two different things.
+        static let none = CaptureFrameTimings(
+            appendFrames: 0, appendTotalMs: 0, appendRenderMs: 0, appendPoolMs: 0,
+            previewFrames: 0, previewRenderMs: 0, previewDeliverMs: 0,
+            srcPixelFormat: 0, srcWidth: 0, srcHeight: 0, outWidth: 0, outHeight: 0,
+            cropIdentity: false, fitIdentity: false)
+    }
+
+    /// Render a `CVPixelBufferGetPixelFormatType` as its FourCC (`420v`, `420f`, `BGRA`), falling back to the raw
+    /// decimal when the four bytes are not all printable. PURE, and separated from the frame path for the same
+    /// reason the diag line's formatter and `videoDropReason` are: neither the recorder nor the delegate can be
+    /// reached from a unit test, so a formatter living inside one would be unexercisable.
+    ///
+    /// SPACE IS EXCLUDED FROM "PRINTABLE" DELIBERATELY. Several CoreVideo format codes are space-padded, the diag
+    /// line is space-delimited, and one such format would silently split a field in two and make every line after
+    /// it unparseable — the exact failure the whole file exists to avoid. Non-FourCC formats (some are small
+    /// integers, not packed characters) fall out through the same door.
+    static func fourCCString(_ code: OSType) -> String {
+        let bytes = [UInt8((code >> 24) & 0xFF), UInt8((code >> 16) & 0xFF),
+                     UInt8((code >> 8) & 0xFF), UInt8(code & 0xFF)]
+        guard bytes.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) else { return String(code) }
+        return String(bytes: bytes, encoding: .ascii) ?? String(code)
+    }
+
     /// What the recorder actually put through the audio track. Mirrored out of `VideoSampleRecorder` so the diag
     /// line can carry it without the recorder knowing anything about diagnostics.
     struct CaptureAudioTrackTotals {
@@ -2337,6 +2478,9 @@ final class CameraSession: NSObject {
     ///   audioSpan=<s.ss> audioPTSSpan=<s.ss> videoSpan=<s.ss> videoFrames=<n>
     ///   videoDropped=<n> videoDropLate=<n> videoDropOutOfBuffers=<n> videoDropDiscontinuity=<n>
     ///   videoDropOther=<n>
+    ///   appendFrames=<n> appendTotalMs=<n.n> appendRenderMs=<n.n> appendPoolMs=<n.n>
+    ///   previewFrames=<n> previewRenderMs=<n.n> previewDeliverMs=<n.n> queueMsPerFrame=<n.nn>
+    ///   srcFmt=<FourCC> srcSize=<WxH> outSize=<WxH> cropIdentity=<0|1> fitIdentity=<0|1>
     ///   OUTCOME=<sealed|refused-session-not-record-capable|refused-no-audio-input|refused-no-audio-settings>
     ///
     /// WHAT A HEALTHY A21 CLIP LOOKS LIKE, so a device run can be read at a glance:
@@ -2374,11 +2518,30 @@ final class CameraSession: NSObject {
     ///   * `renderInFlight=1` NO LONGER MEANS THE PHONE WAS RENDERING through the clip — since A21 a render is
     ///     PARKED at its next frame boundary. Read it as "a render was outstanding" and judge the contention
     ///     from the frame rate and the drop counters instead.
+    ///
+    /// HOW TO READ THE A22 FIELDS. The drop counters above say how OFTEN we blew the ~33.3 ms slot; these say by
+    /// HOW MUCH, which is the split no code reading can supply and the only thing that names the next fix.
+    ///   * `queueMsPerFrame` IS THE HEADLINE. Under ~33 with drops on the line means the mean frame fits and the
+    ///     losses are a tail — a jitter/burst problem. Well over ~33 means the mean frame does not fit at all and
+    ///     the lane needs restructuring, not shaving.
+    ///   * THEN ATTRIBUTE IT. `appendTotalMs` against `previewRenderMs + previewDeliverMs` says which lane owns
+    ///     the budget. COMPARE THE TOTALS, never the two per-frame averages: `minFrameInterval` is a 1/18 s
+    ///     MINIMUM SPACING, not a rate, so against 30 fps arrivals it passes every OTHER frame — `previewFrames`
+    ///     lands near half of `appendFrames` rather than 18/30 of it, and the exact ratio moves with the arrival
+    ///     cadence. Both totals are whole-clip sums over the same clip, so they compare directly.
+    ///   * INSIDE THE RECORDER, the three append fields NEST: `appendPoolMs` ⊆ `appendRenderMs` ⊆ `appendTotalMs`.
+    ///     `appendRenderMs - appendPoolMs` is the GPU rasterise; `appendPoolMs` on its own is a pool stall;
+    ///     `appendTotalMs - appendRenderMs` is the CIImage/orient/crop setup plus `adaptor.append`.
+    ///   * INSIDE THE PREVIEW, `previewDeliverMs` is the viewfinder's obscure/recognition work and
+    ///     `previewRenderMs` is ours. They have different owners, so never report them as one number.
+    ///   * `srcFmt`, `cropIdentity` and `fitIdentity` say whether a zero-copy fast path is even AVAILABLE. A YUV
+    ///     `srcFmt` means every frame pays a colour conversion a BGRA source would not; `cropIdentity=1` with
+    ///     `fitIdentity=1` means the render is doing no geometry at all and is therefore pure format cost.
     private func appendCaptureAudioDiag(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
-                                        videoDrops: CaptureVideoDropTotals,
+                                        videoDrops: CaptureVideoDropTotals, timings: CaptureFrameTimings,
                                         track: CaptureAudioTrackTotals, outcome: String) {
         let line = Self.captureAudioDiagLine(start: start, delivery: delivery, videoDrops: videoDrops,
-                                             track: track, outcome: outcome)
+                                             timings: timings, track: track, outcome: outcome)
         log.error("capture-audio-diag: \(line, privacy: .public)")
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2401,11 +2564,16 @@ final class CameraSession: NSObject {
     /// `inf`. A field that can silently become unparseable garbage defeats the one purpose of the file, so a
     /// non-finite value prints the fixed token `n/a` and says outright that the measurement is missing.
     static func captureAudioDiagLine(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
-                                     videoDrops: CaptureVideoDropTotals,
+                                     videoDrops: CaptureVideoDropTotals, timings: CaptureFrameTimings,
                                      track: CaptureAudioTrackTotals, outcome: String) -> String {
         func flag(_ b: Bool) -> String { b ? "1" : "0" }
         func secs(_ s: Double) -> String { s.isFinite ? String(format: "%.2f", s) : "n/a" }
         func millis(_ m: Double) -> String { m.isFinite ? String(format: "%.0f", m) : "n/a" }
+        // A22's millisecond fields are CLIP TOTALS that can run to thousands, and a per-frame mean that lives in
+        // the single digits. One decimal on the totals and two on the mean keeps both readable without either
+        // becoming noise. Same non-finite discipline as every other number here.
+        func msTotal(_ m: Double) -> String { m.isFinite ? String(format: "%.1f", m) : "n/a" }
+        func msMean(_ m: Double) -> String { m.isFinite ? String(format: "%.2f", m) : "n/a" }
         return "micEnabled=\(flag(start.micEnabled)) route=\(start.route.rawValue) "
             + "inputBeforeSync=\(flag(start.inputBeforeSync)) inputAfterSync=\(flag(start.inputAfterSync)) "
             + "demandRaised=\(flag(start.demandRaised)) recordCapable=\(flag(start.recordCapable)) "
@@ -2424,6 +2592,20 @@ final class CameraSession: NSObject {
             + "videoDropped=\(videoDrops.dropped) videoDropLate=\(videoDrops.late) "
             + "videoDropOutOfBuffers=\(videoDrops.outOfBuffers) "
             + "videoDropDiscontinuity=\(videoDrops.discontinuity) videoDropOther=\(videoDrops.other) "
+            // A22, appended AFTER every A19/A20/A21 field and BEFORE `OUTCOME` — the same placement rule the video
+            // drop fields follow, and for the same reason: a build 2238 line still diffs field-for-field against a
+            // new one up to `videoDropOther`, and `OUTCOME` stays the terminator. A test pins it.
+            + "appendFrames=\(timings.appendFrames) appendTotalMs=\(msTotal(timings.appendTotalMs)) "
+            + "appendRenderMs=\(msTotal(timings.appendRenderMs)) "
+            + "appendPoolMs=\(msTotal(timings.appendPoolMs)) "
+            + "previewFrames=\(timings.previewFrames) "
+            + "previewRenderMs=\(msTotal(timings.previewRenderMs)) "
+            + "previewDeliverMs=\(msTotal(timings.previewDeliverMs)) "
+            + "queueMsPerFrame=\(msMean(timings.queueMsPerFrame)) "
+            + "srcFmt=\(fourCCString(timings.srcPixelFormat)) "
+            + "srcSize=\(timings.srcWidth)x\(timings.srcHeight) "
+            + "outSize=\(timings.outWidth)x\(timings.outHeight) "
+            + "cropIdentity=\(flag(timings.cropIdentity)) fitIdentity=\(flag(timings.fitIdentity)) "
             + "OUTCOME=\(outcome)\n"
     }
 
@@ -2818,7 +3000,21 @@ extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
         let now = CACurrentMediaTime()
         guard now - lastFrameTime >= minFrameInterval else { return }
         lastFrameTime = now
-        if let img = cgImage(from: buffer) { delegate?.cameraSession(self, didOutput: img) }
+        // FRAME-BUDGET INSTRUMENTATION (AN4 A22) — measurement only, nothing below is gated on it. `now` doubles
+        // as the render's start instant rather than taking a third clock reading: it was sampled two stores ago
+        // and the difference is tens of nanoseconds against a budget of 33.3 MILLISECONDS, so a fresh read would
+        // add noise and buy nothing. Two `CACurrentMediaTime()` calls per preview frame, ~40 ns.
+        previewFramesTimed += 1
+        // Split out of the `if let` it used to be so the render and the delivery can be timed separately — the
+        // delegate call is where the viewfinder's obscure/recognition work runs, and folding it into the render
+        // would hide the one attribution this round exists to make. Identical behaviour: same call, same order,
+        // same nil handling.
+        let img = cgImage(from: buffer)
+        let delivering = CACurrentMediaTime()
+        previewRenderSeconds += delivering - now
+        if let img { delegate?.cameraSession(self, didOutput: img) }
+        // A nil image contributes ~0 here, which is honest — no delegate call happened on that frame.
+        previewDeliverSeconds += CACurrentMediaTime() - delivering
     }
 
     /// A VIDEO FRAME WAS DISCARDED BEFORE IT REACHED US (AN4 A21 phase 3b). This method did not exist before
@@ -2953,9 +3149,11 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 ///
 /// TWO QUEUES, AND EXACTLY WHERE THE LINE FALLS:
 ///
-///   * VIDEO LANE — `start`, `append`, `finish`, `reset` and `audioTrackTotals` run on the camera sample-buffer
-///     `queue`. `writer`, `input`, `adaptor`, `outputURL`, `uprightOrientation`, `format`, `outputWidth/Height`,
-///     `firstVideoPTS`, `lastVideoPTS` and `appendedVideoFrames` are confined to it and stay lock-free.
+///   * VIDEO LANE — `start`, `append`, `finish`, `reset`, `audioTrackTotals` and `frameTimings` run on the camera
+///     sample-buffer `queue`. `writer`, `input`, `adaptor`, `outputURL`, `uprightOrientation`, `format`,
+///     `outputWidth/Height`, `firstVideoPTS`, `lastVideoPTS`, `appendedVideoFrames` and the A22 frame-budget
+///     accumulators (`appendCalls`, the three `append*Seconds`, and the five `src*`/`*IsIdentity` source facts)
+///     are confined to it and stay lock-free.
 ///     (`reset` is additionally reached from the writer's own completion queue — see its note.)
 ///   * AUDIO LANE — `appendAudio` runs on `CameraSession.audioQueue`, concurrently with anything on the video
 ///     lane. Everything it touches that the video lane also touches is guarded by `audioLock`: `audioWriterInput`,
@@ -3042,6 +3240,40 @@ private final class VideoSampleRecorder {
     /// measurement until A21 phase 3b implemented `captureOutput(_:didDrop:from:)`; the drop counters over in
     /// `CameraSession` now say directly what this could only imply.
     private var appendedVideoFrames = 0
+
+    // MARK: frame-budget accounting (AN4 A22) — what one frame costs, not just how many were lost
+
+    /// WHERE THE VIDEO LANE'S SHARE OF THE ~33.3 ms SLOT GOES. `CameraSession`'s drop counters bound how OFTEN we
+    /// overrun it; until A22 nothing anywhere bounded by HOW MUCH, and the two overruns that matter — a hair over
+    /// and an order of magnitude over — want opposite fixes. Accumulated in SECONDS (`CACurrentMediaTime`'s own
+    /// unit) and converted once, at `frameTimings()`: a per-frame multiply would be arithmetic in the hottest
+    /// path in the app for no gain.
+    ///
+    /// THEY NEST: `appendPoolSeconds` ⊆ `appendRenderSeconds` ⊆ `appendTotalSeconds`. Subtracting one from the
+    /// next is what separates a POOL stall from a GPU stall from the CIImage setup around both — see
+    /// `CameraSession.CaptureFrameTimings`, which is where the reading is documented.
+    ///
+    /// VIDEO-LANE, camera-`queue`-confined, lock-free, exactly like `appendedVideoFrames` above. Zeroed in
+    /// `start` and `reset` with everything else in the lane.
+    private var appendCalls = 0
+    private var appendTotalSeconds: CFTimeInterval = 0
+    private var appendRenderSeconds: CFTimeInterval = 0
+    private var appendPoolSeconds: CFTimeInterval = 0
+
+    /// WHAT THE RENDER WAS ASKED TO DO, sampled ONCE at the first append of a clip (AN4 A22). Constant for the
+    /// whole clip — `format` is frozen at the shutter and the source format cannot change mid-session — so
+    /// sampling it per frame would measure the same thing thirty times a second.
+    ///
+    /// `srcPixelFormat` is the one that decides how much `ciContext.render` has to do: a YUV source (`420v` /
+    /// `420f`) pays a colour conversion on every frame that a BGRA source does not. The two identity flags say
+    /// whether the crop and the fit are no-ops in THIS configuration, which is what makes the availability of a
+    /// zero-copy fast path a measured fact rather than something argued from the Format settings.
+    private var srcPixelFormat: OSType = 0
+    private var srcPixelWidth = 0
+    private var srcPixelHeight = 0
+    private var cropIsIdentity = false
+    private var fitIsIdentity = false
+
     /// Mic buffers dropped because the audio input was not ready. Counted rather than logged per buffer — the mic
     /// delivers roughly 48 buffers a second, so a per-buffer log line would flood the console exactly when it is
     /// least useful. Reported once, at `finish`.
@@ -3124,6 +3356,19 @@ private final class VideoSampleRecorder {
             appendedVideoFrames = 0
             outputWidth = 0
             outputHeight = 0
+            // The A22 frame-budget accumulators reset with the rest of the video lane, so a clip's per-frame cost
+            // is ITS cost and never inherits the previous clip's. The source facts are re-sampled at this clip's
+            // first append; zeroing them means a clip that never got a frame reports zeroes rather than the last
+            // clip's answers.
+            appendCalls = 0
+            appendTotalSeconds = 0
+            appendRenderSeconds = 0
+            appendPoolSeconds = 0
+            srcPixelFormat = 0
+            srcPixelWidth = 0
+            srcPixelHeight = 0
+            cropIsIdentity = false
+            fitIsIdentity = false
             // THE AUDIO LANE, UNDER ITS LOCK (A21). No append can be in flight here — `isRecording` is still false
             // and `appendAudio` gates on it first — so this is about memory visibility across the two queues
             // rather than about mutual exclusion. Taking the lock anyway is the cheap half of the contract.
@@ -3153,6 +3398,14 @@ private final class VideoSampleRecorder {
     /// (upright + cropped) frame. Drops when the writer is not ready rather than blocking preview.
     func append(_ sampleBuffer: CMSampleBuffer) {
         guard isRecording, let writer else { return }
+        // FRAME-BUDGET INSTRUMENTATION (AN4 A22) — measurement only, no capture behaviour below depends on it.
+        // The clock starts AFTER the `isRecording` gate on purpose: this method is called for every preview frame
+        // whether or not a clip is running, and folding those idle no-ops in would dilute the very average the
+        // round exists to read. `defer` so every early return below is still accounted for — an unmeasured exit
+        // path would understate the cost of exactly the frames that went wrong.
+        let appendStart = CACurrentMediaTime()
+        appendCalls += 1
+        defer { appendTotalSeconds += CACurrentMediaTime() - appendStart }
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
@@ -3167,6 +3420,20 @@ private final class VideoSampleRecorder {
                 maxShortEdge: format.maxShortEdge)
             outputWidth = fitted.width
             outputHeight = fitted.height
+            // WHAT THE RENDER IS ACTUALLY BEING ASKED TO DO (AN4 A22), sampled once, here, because this is the one
+            // place in the clip where the source buffer, the upright extent, the cropped extent and the fitted
+            // output are all in hand at the same time. Observational: nothing below reads any of it.
+            //
+            // `fitIsIdentity` is compared against the FLOORED cropped extent because that is the number
+            // `fittedEvenDimensions` itself works from — and it deliberately answers "no scale at all", not "close
+            // enough". A one-pixel even-floor shave still makes the render resample, so calling that a no-op would
+            // report a zero-copy fast path as available when it is not.
+            srcPixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+            srcPixelWidth = CVPixelBufferGetWidth(pixelBuffer)
+            srcPixelHeight = CVPixelBufferGetHeight(pixelBuffer)
+            cropIsIdentity = CaptureAspectCrop.isIdentity(size: upright.extent.size, aspect: format.aspect)
+            fitIsIdentity = fitted.width == Int(cropped.extent.width.rounded(.down))
+                && fitted.height == Int(cropped.extent.height.rounded(.down))
             let settings: [String: Any] = [
                 AVVideoCodecKey: AVVideoCodecType.h264,
                 AVVideoWidthKey: fitted.width,
@@ -3210,8 +3477,15 @@ private final class VideoSampleRecorder {
         }
 
         guard let input, input.isReadyForMoreMediaData, let adaptor else { return }
-        guard let outPB = makePixelBuffer(from: cropped, width: outputWidth, height: outputHeight,
-                                          pool: adaptor.pixelBufferPool) else {
+        // Timed as its own segment (A22): the pool fetch plus `ciContext.render` is the single biggest suspect in
+        // the per-frame budget, and it has to be separable from the CIImage/orient/crop setup above it and the
+        // H.264 hand-off below it. The `guard let` was unrolled into a `let` + `guard` ONLY so the clock can close
+        // before the failure branch logs — same call, same arguments, same drop-and-return on nil.
+        let renderStart = CACurrentMediaTime()
+        let rendered = makePixelBuffer(from: cropped, width: outputWidth, height: outputHeight,
+                                       pool: adaptor.pixelBufferPool)
+        appendRenderSeconds += CACurrentMediaTime() - renderStart
+        guard let outPB = rendered else {
             log.error("recorder: could not render Format frame into pixel buffer — dropping frame")
             return
         }
@@ -3293,11 +3567,19 @@ private final class VideoSampleRecorder {
     }
 
     /// Render `image` into a BGRA pixel buffer of `width`×`height` (scaled to fill). Prefers the adaptor pool.
+    ///
+    /// THE POOL FETCH IS TIMED SEPARATELY (AN4 A22). An exhausted pool blocks here, and a busy GPU blocks in
+    /// `ciContext.render` below — the two look identical from outside this method and want completely different
+    /// fixes, so the caller's `appendRenderMs` minus the `appendPoolMs` this accumulates is the GPU's share.
+    /// Only the POOL path is timed: the `CVPixelBufferCreate` fallback allocates fresh rather than waiting on
+    /// anything, so timing it would measure a path that by construction cannot stall.
     private func makePixelBuffer(from image: CIImage, width: Int, height: Int,
                                  pool: CVPixelBufferPool?) -> CVPixelBuffer? {
         var pb: CVPixelBuffer?
         if let pool {
+            let poolStart = CACurrentMediaTime()
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+            appendPoolSeconds += CACurrentMediaTime() - poolStart
         }
         if pb == nil {
             let attrs: [String: Any] = [
@@ -3416,6 +3698,38 @@ private final class VideoSampleRecorder {
             videoFrames: appendedVideoFrames)
     }
 
+    /// THE FRAME BUDGET for the recording just ending (AN4 A22) — the video lane's four accumulators plus the
+    /// once-per-clip source facts, converted from seconds to milliseconds here so the per-frame path never does
+    /// the arithmetic.
+    ///
+    /// CALL ON THE SAMPLE-BUFFER QUEUE, and call it BEFORE `finish`. Everything it reads is video-lane,
+    /// camera-`queue`-confined state, and `finish` ends in `reset()` — which fires on the writer's OWN queue and
+    /// zeroes all of it. Taking the numbers afterwards would be a race with a stopwatch.
+    ///
+    /// THE PREVIEW HALF IS PASSED IN rather than read, because the preview lane belongs to `CameraSession` and
+    /// this class cannot see it — the same reason `renderInFlight` is supplied by the caller. Both halves are
+    /// confined to the one queue the caller is standing on, so the pair is a consistent snapshot of one clip.
+    /// Seconds in, milliseconds out: the caller accumulates in `CACurrentMediaTime`'s unit for the same reason
+    /// this class does.
+    func frameTimings(previewFrames: Int, previewRenderSeconds: CFTimeInterval,
+                      previewDeliverSeconds: CFTimeInterval) -> CameraSession.CaptureFrameTimings {
+        CameraSession.CaptureFrameTimings(
+            appendFrames: appendCalls,
+            appendTotalMs: appendTotalSeconds * 1000,
+            appendRenderMs: appendRenderSeconds * 1000,
+            appendPoolMs: appendPoolSeconds * 1000,
+            previewFrames: previewFrames,
+            previewRenderMs: previewRenderSeconds * 1000,
+            previewDeliverMs: previewDeliverSeconds * 1000,
+            srcPixelFormat: srcPixelFormat,
+            srcWidth: srcPixelWidth,
+            srcHeight: srcPixelHeight,
+            outWidth: outputWidth,
+            outHeight: outputHeight,
+            cropIdentity: cropIsIdentity,
+            fitIdentity: fitIsIdentity)
+    }
+
     /// The plain-English warning for a mic-on recording whose audio did not come out, or nil when there is nothing
     /// to say. Also emits the diagnostic log line with the real numbers behind the verdict.
     ///
@@ -3473,6 +3787,18 @@ private final class VideoSampleRecorder {
         appendedVideoFrames = 0
         outputWidth = 0
         outputHeight = 0
+        // The A22 accumulators clear with the rest of the video lane. `stopVideoRecording` reads them via
+        // `frameTimings()` on the camera queue BEFORE it calls `finish`, so this can never erase a reading that
+        // has not been taken — and leaving them set would carry one clip's cost into the next.
+        appendCalls = 0
+        appendTotalSeconds = 0
+        appendRenderSeconds = 0
+        appendPoolSeconds = 0
+        srcPixelFormat = 0
+        srcPixelWidth = 0
+        srcPixelHeight = 0
+        cropIsIdentity = false
+        fitIsIdentity = false
         audioLock.lock()
         audioWriterInput = nil
         audioWriterRef = nil
