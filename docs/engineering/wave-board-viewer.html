@@ -3172,7 +3172,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Parts 1+2 built and pushed (12a1d51c). Merged the wave tip d6a28039 clean; regenerated the project against AN39's relocated NotificationCryptoKit and rebuilt: 0 errors, 68 tests 0 failures across all 6 overlapping suites. 3 commits ahead of the wave, 0 behind. NOT on a device. Applying the AppAudioSession plan is device-only by construction (hardware calls gated off under the test host).",
+          "notes": "Build 2238 installed on Phone B, NOT launched (launching over a running app caused two transient camera failures). AN4 A21 lands in three revertable commits: ac078c2f recognition stands down while recording, f3433909 mic on its own serial queue with the recorder's locking rewritten, 3e48fe99 in-flight renders park at a checkpoint plus the didDrop callback that never existed. Device-proven cause was the shared serial queue: 2235 read videoFrames 212/11.60s = 18.3fps against 30, maxAudioGapMs=871. Awaiting A-T23.",
           "onDeviceBuild": "Not merged",
           "build": "2238"
         },
@@ -3386,7 +3386,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0713c0e2",
+      "tip": "7b054c5d",
       "deviceBuild": null
     }
   ],
