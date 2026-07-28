@@ -357,6 +357,22 @@ final class VideoRenderWorker: @unchecked Sendable {
         if !recording { kick() }
     }
 
+    /// IS A RENDER RUNNING RIGHT NOW? Read-only, diagnostics-only (AN4 A20 — the capture-audio diagnostic records
+    /// it at the shutter as `renderInFlight`).
+    ///
+    /// It exists because `setRecording(true)` is NOT a pause. It sets `recordingInProgress`, which `kick()` reads
+    /// when deciding whether to START the next render — so a render already turning over inside the `queue.async`
+    /// below keeps running for its whole duration, competing with the capture pipeline for CPU and GPU, with the
+    /// recording flag having no say over it. A clip started moments after a camera stop/start is the likeliest
+    /// moment for that to be true, because the previous clip's render was enqueued on the way out.
+    ///
+    /// Whether that competition actually starves the capture queue is exactly what is being MEASURED, so this is a
+    /// plain reading and nothing acts on it.
+    var isRenderInFlight: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return isRendering
+    }
+
     func enqueue(_ id: UUID) {
         lock.lock()
         if !pending.contains(id) { pending.append(id) }

@@ -277,7 +277,7 @@ final class CameraSessionTests: XCTestCase {
         }
     }
 
-    // MARK: AN4 A19 — the capture-side diagnostic line
+    // MARK: AN4 A19 / A20 — the capture-side diagnostic line
 
     /// PIN THE FORMAT. The whole use of `capture-audio-diag.txt` is diffing two device runs field by field, and
     /// a line whose fields come and go cannot be diffed. This is the failing case as it would print: the mic
@@ -293,21 +293,31 @@ final class CameraSessionTests: XCTestCase {
             recordCapable: false,
             avCategory: AVAudioSession.Category.ambient.rawValue,
             avMode: AVAudioSession.Mode.default.rawValue,
-            otherAudioPlaying: true)
+            otherAudioPlaying: true,
+            renderInFlight: false)
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivered: 0, track: .none,
+            start: start, delivery: .none, track: .none,
             outcome: "refused-session-not-record-capable")
 
         XCTAssertEqual(line,
                        "micEnabled=1 route=lightTable inputBeforeSync=0 inputAfterSync=1 "
                        + "demandRaised=0 recordCapable=0 "
                        + "avCategory=AVAudioSessionCategoryAmbient avMode=AVAudioSessionModeDefault "
-                       + "otherAudioPlaying=1 audioDelivered=0 audioDropped=0 "
-                       + "audioSpan=0.00 videoSpan=0.00 OUTCOME=refused-session-not-record-capable\n")
+                       + "otherAudioPlaying=1 renderInFlight=0 "
+                       + "audioDelivered=0 maxAudioGapMs=0 "
+                       + "audioDropped=0 audioDropPreSession=0 audioDropDataNotReady=0 audioDropAppendFailed=0 "
+                       + "audioSpan=0.00 audioPTSSpan=0.00 videoSpan=0.00 videoFrames=0 "
+                       + "OUTCOME=refused-session-not-record-capable\n")
     }
 
-    /// The SEALED case, with the two counters that separate "no mic buffers ever arrived" from "they arrived
-    /// and the writer refused them" — the one distinction the sealed-clip warning cannot make.
+    /// The SEALED case, with the counters that separate "no mic buffers ever arrived" from "they arrived and the
+    /// writer refused them" — the distinction the sealed-clip warning cannot make.
+    ///
+    /// The numbers are build 2234's second real run: 147 mic buffers arrived over a 5.43 s clip, every one of
+    /// them appended (`audioSpan / (delivered - 2)` = 21.4 ms, one 1024-frame buffer at 48 kHz), and roughly two
+    /// in five never reached the delegate at all. `videoFrames` is the field that settles why — 96 frames over
+    /// 5.43 s is 17.7 fps against a target of 30, the SAME 58% the audio lost, which is one starved queue rather
+    /// than two coincidences. Written out as a worked example so the next device run can be read against it.
     func test_captureAudioDiagLine_printsASealedClipsTotals() {
         let start = CameraSession.CaptureAudioDiagStart(
             micEnabled: true,
@@ -318,14 +328,101 @@ final class CameraSessionTests: XCTestCase {
             recordCapable: true,
             avCategory: AVAudioSession.Category.playAndRecord.rawValue,
             avMode: AVAudioSession.Mode.videoRecording.rawValue,
-            otherAudioPlaying: false)
-        let totals = CameraSession.CaptureAudioTrackTotals(dropped: 3, audioSpan: 4.913, videoSpan: 5.002)
+            otherAudioPlaying: false,
+            renderInFlight: true)
+        let totals = CameraSession.CaptureAudioTrackTotals(
+            dropped: 0, droppedPreSession: 2, droppedDataNotReady: 0, droppedAppendFailed: 0,
+            audioSpan: 3.104, audioPTSSpan: 5.402, videoSpan: 5.431, videoFrames: 96)
+        let delivery = CameraSession.CaptureAudioDelivery(delivered: 147, maxGapMs: 248.6)
         let line = CameraSession.captureAudioDiagLine(
-            start: start, delivered: 236, track: totals, outcome: "sealed")
+            start: start, delivery: delivery, track: totals, outcome: "sealed")
 
-        XCTAssertTrue(line.hasSuffix("audioDelivered=236 audioDropped=3 "
-                                     + "audioSpan=4.91 videoSpan=5.00 OUTCOME=sealed\n"), line)
+        XCTAssertTrue(line.hasSuffix("renderInFlight=1 "
+                                     + "audioDelivered=147 maxAudioGapMs=249 "
+                                     + "audioDropped=0 audioDropPreSession=2 audioDropDataNotReady=0 "
+                                     + "audioDropAppendFailed=0 "
+                                     + "audioSpan=3.10 audioPTSSpan=5.40 videoSpan=5.43 videoFrames=96 "
+                                     + "OUTCOME=sealed\n"), line)
         XCTAssertTrue(line.hasPrefix("micEnabled=1 route=toggle "), line)
+    }
+
+    /// A `CMTime` read past the end of a track comes back invalid or indefinite, and `CMTimeGetSeconds` turns
+    /// those into NaN and infinity — which `%.2f` happily prints as `nan` and `inf`. A field that can silently
+    /// become unparseable defeats the only purpose the file has, so a non-finite value must print a fixed token
+    /// that says the measurement is missing.
+    func test_captureAudioDiagLine_printsNotAvailable_ratherThanNaNOrInfinity() {
+        let start = CameraSession.CaptureAudioDiagStart(
+            micEnabled: true, route: .unattributed, inputBeforeSync: true, inputAfterSync: true,
+            demandRaised: true, recordCapable: true,
+            avCategory: AVAudioSession.Category.playAndRecord.rawValue,
+            avMode: AVAudioSession.Mode.videoRecording.rawValue,
+            otherAudioPlaying: false, renderInFlight: false)
+        let totals = CameraSession.CaptureAudioTrackTotals(
+            dropped: 0, droppedPreSession: 0, droppedDataNotReady: 0, droppedAppendFailed: 0,
+            audioSpan: .nan, audioPTSSpan: .infinity, videoSpan: -.infinity, videoFrames: 0)
+        let delivery = CameraSession.CaptureAudioDelivery(delivered: 4, maxGapMs: .nan)
+        let line = CameraSession.captureAudioDiagLine(
+            start: start, delivery: delivery, track: totals, outcome: "sealed")
+
+        XCTAssertFalse(line.contains("nan"), line)
+        XCTAssertFalse(line.contains("inf"), line)
+        XCTAssertTrue(line.contains("maxAudioGapMs=n/a"), line)
+        XCTAssertTrue(line.contains("audioSpan=n/a audioPTSSpan=n/a videoSpan=n/a"), line)
+    }
+
+    // MARK: AN4 A20 — the mic-on shortfall bands
+
+    /// THE DEFECT THAT LIVED IN THE BLIND BAND. Build 2234 sealed two mic-on clips holding 61.9% and 57.1% of
+    /// their sound, and the A19 threshold — half the video's span — let both through without a word to the
+    /// photographer. These are the real numbers off the phone, and they must now be reported.
+    func test_audioShortfallMessage_reportsTheBuild2234Clips_thatTheOldThresholdMissed() {
+        XCTAssertEqual(CameraSession.audioShortfallMessage(audioSpan: 2.23, videoSpan: 3.60),
+                       CameraSession.microphoneRecordedShortSoundMessage,
+                       "61.9% of the picture's span is materially short and must be reported")
+        XCTAssertEqual(CameraSession.audioShortfallMessage(audioSpan: 3.10, videoSpan: 5.43),
+                       CameraSession.microphoneRecordedShortSoundMessage,
+                       "57.1% of the picture's span is materially short and must be reported")
+    }
+
+    /// The bands, at their edges. Below half is still "most of the sound"; between half and the floor is the
+    /// gentler sentence; at or above the floor there is nothing to say.
+    func test_audioShortfallMessage_bandsAtTheirEdges() {
+        // Nothing at all — reported however short the clip, so the zero case is checked before the length gate.
+        XCTAssertEqual(CameraSession.audioShortfallMessage(audioSpan: 0, videoSpan: 0.2),
+                       CameraSession.microphoneRecordedNoSoundMessage)
+        // Under half.
+        XCTAssertEqual(CameraSession.audioShortfallMessage(audioSpan: 4.99, videoSpan: 10),
+                       CameraSession.microphoneRecordedLittleSoundMessage)
+        // Half or more, but under the floor.
+        XCTAssertEqual(CameraSession.audioShortfallMessage(audioSpan: 5.0, videoSpan: 10),
+                       CameraSession.microphoneRecordedShortSoundMessage)
+        XCTAssertEqual(CameraSession.audioShortfallMessage(audioSpan: 7.99, videoSpan: 10),
+                       CameraSession.microphoneRecordedShortSoundMessage)
+        // At the floor and above — silence.
+        XCTAssertNil(CameraSession.audioShortfallMessage(audioSpan: 8.0, videoSpan: 10))
+        XCTAssertNil(CameraSession.audioShortfallMessage(audioSpan: 10.0, videoSpan: 10))
+    }
+
+    /// THE FLOOR MUST NOT BE SO TIGHT IT CRIES WOLF. `appendAudio` drops a buffer or two by design before the
+    /// writer session opens (~21 ms each), and a false alarm about sound that is actually fine teaches the
+    /// photographer to disregard the warning that matters. Checked on the SHORTEST clip that clears the length
+    /// gate, where that fixed head-drop is the largest fraction it can ever be.
+    func test_audioShortfallMessage_staysQuietForTheDeliberateHeadDrop() {
+        let shortestReportableClip = 0.6
+        let twoBuffersOfHeadDrop = 2 * 0.02133
+        XCTAssertNil(CameraSession.audioShortfallMessage(
+            audioSpan: shortestReportableClip - twoBuffersOfHeadDrop,
+            videoSpan: shortestReportableClip),
+                     "the documented head-drop must never trip the warning")
+        // And a clip too short for the ratio to mean anything says nothing at all.
+        XCTAssertNil(CameraSession.audioShortfallMessage(audioSpan: 0.2, videoSpan: 0.5))
+    }
+
+    /// A broken measurement is not a verdict about the footage. A NaN span must not accuse a clip.
+    func test_audioShortfallMessage_saysNothingOnANonFiniteSpan() {
+        XCTAssertNil(CameraSession.audioShortfallMessage(audioSpan: .nan, videoSpan: 5))
+        XCTAssertNil(CameraSession.audioShortfallMessage(audioSpan: 5, videoSpan: .nan))
+        XCTAssertNil(CameraSession.audioShortfallMessage(audioSpan: 2, videoSpan: .infinity))
     }
 
     /// The route is diagnostics-only, but it is what turns "a clip came out silent" into "a clip came out

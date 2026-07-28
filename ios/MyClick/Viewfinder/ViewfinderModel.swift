@@ -1631,7 +1631,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
             modeRawValue: captureMode.rawValue) && !camera.microphoneEnabled
         if recordingUsesAudioCues { Self.playRecordingCue(starting: true) }
         videoRenderWorker?.setRecording(true)   // never render while the camera is recording
-        camera.startVideoRecording(to: url)
+        // READ THE RENDER STATE AFTER THE LINE ABOVE, not before — and it is not a mistake that the answer can
+        // still be `true` (AN4 A20 diagnostic). `setRecording(true)` blocks the NEXT render; it does not pause one
+        // already turning over. So the honest reading of "was this clip recorded while the phone was also
+        // rendering the previous one" is taken here, at the shutter, with the lock already set.
+        camera.startVideoRecording(to: url,
+                                   renderInFlight: videoRenderWorker?.isRenderInFlight ?? false)
     }
 
     /// Stop the in-flight recording. The finished file arrives via

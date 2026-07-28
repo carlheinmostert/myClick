@@ -381,6 +381,19 @@ final class CameraSession: NSObject {
     /// writer input was not ready, or they landed before the writer session opened).
     private var audioBuffersDelivered = 0
 
+    /// WALL-CLOCK ARRIVAL SPACING of the mic buffers (AN4 A20): the previous buffer's arrival time, and the widest
+    /// gap ever seen between two consecutive arrivals during the current recording. Camera-`queue`-confined,
+    /// alongside `audioBuffersDelivered` and reset with it at the shutter. `lastAudioArrival == 0` is the
+    /// "nothing has arrived yet" sentinel, so the first buffer of a clip never invents a gap out of the idle time
+    /// before it.
+    ///
+    /// It answers the question `audioDelivered` cannot: buffers that never arrived were lost SOMEWHERE, and a
+    /// starved delegate and a stopped microphone lose them with the same silence. A mic delivering normally spaces
+    /// arrivals ~21 ms apart. A single wide gap says delivery STOPPED and restarted; a gap near 250 ms says the
+    /// 4 Hz detect/embed/match pass on this same serial queue held it, and names that pass rather than arguing it.
+    private var lastAudioArrival: CFTimeInterval = 0
+    private var maxAudioArrivalGap: CFTimeInterval = 0
+
     /// The audio-side facts captured at the instant a recording started, held until `stopVideoRecording` can
     /// write them out with the recorder's own totals. Camera-`queue`-confined. Nil before the first recording.
     private var captureAudioDiagStart: CaptureAudioDiagStart?
@@ -745,6 +758,59 @@ final class CameraSession: NSObject {
                                               recordCapable: Bool) -> Bool {
         guard microphoneEnabled else { return false }
         return !(demandRaised && recordCapable)
+    }
+
+    // MARK: - The mic-on shortfall verdict
+
+    /// "The microphone was on, but no sound was recorded." Nothing at all came through.
+    static let microphoneRecordedNoSoundMessage =
+        "The microphone was on, but no sound was recorded. The video was saved without audio."
+
+    /// Under HALF the clip has sound. "Most" is literally true in this band and nowhere else.
+    static let microphoneRecordedLittleSoundMessage =
+        "The microphone was on, but most of the sound didn't record. The video was saved with only part of its audio."
+
+    /// The band A19 could not report (AN4 A20): materially short, but more than half there. Founder voice, and
+    /// deliberately NOT the "most of the sound" sentence — a clip that kept two-thirds of its audio has not lost
+    /// most of it, and a warning that overstates what happened teaches the photographer to disregard the next one.
+    static let microphoneRecordedShortSoundMessage =
+        "The microphone was on, but some of the sound didn't record. The video was saved with a shorter soundtrack than its picture."
+
+    /// HOW SHORT OF THE PICTURE THE SOUND MAY FALL before myClick says so, as a fraction of the video's span.
+    ///
+    /// A19 set this at 0.5 and build 2234 proved the blind band real: two clips came back at 61.9% and 57.1% —
+    /// missing roughly two of every five mic buffers — and both sat just ABOVE the line, so the photographer was
+    /// told nothing about footage whose sound dies well before the picture does. A threshold that a real,
+    /// reproducible, 40%-loss defect passes cleanly is not a threshold.
+    ///
+    /// WHY 0.8 AND NOT TIGHTER. The floor has to clear every shortfall a HEALTHY clip can show, because a false
+    /// alarm about sound that is actually fine is its own harm — it trains the photographer to ignore the warning
+    /// that matters. On the shortest clip that gets this far (the `videoSpan > 0.5` gate below), the known-healthy
+    /// losses are the deliberate head-drop of one or two buffers before the writer session opens (~43 ms, see
+    /// `appendAudio`) plus about one buffer of tail rounding — near 10% of a 0.6 s clip, and proportionally less on
+    /// anything longer. 0.8 sits at twice that worst case while still catching both 2234 runs with room to spare,
+    /// and would catch a milder future variant of the same defect that 0.5 would wave through.
+    static let audioShortfallReportingFloor = 0.8
+
+    /// The photographer-facing sentence for a mic-on clip whose audio did not come out, or nil when there is
+    /// nothing to say. Pure, so the BANDS can be pinned by a test — which is the point: the defect above lived
+    /// precisely in the band nothing asserted on.
+    ///
+    /// - Parameters:
+    ///   - audioSpan: seconds of sound actually appended (the SUM of the appended buffers' durations).
+    ///   - videoSpan: seconds of picture actually appended.
+    static func audioShortfallMessage(audioSpan: Double, videoSpan: Double) -> String? {
+        // A non-finite span is a broken measurement, not a verdict about the clip. Say nothing rather than accuse
+        // the photographer's footage on the strength of a NaN.
+        guard audioSpan.isFinite, videoSpan.isFinite else { return nil }
+        // Checked BEFORE the short-clip gate: no sound at all is worth saying however brief the clip was.
+        if audioSpan <= 0 { return microphoneRecordedNoSoundMessage }
+        // Below half a second there is not enough clip for the ratio to mean anything — the head-drop alone is a
+        // large fraction of it.
+        guard videoSpan > 0.5 else { return nil }
+        if audioSpan < videoSpan * 0.5 { return microphoneRecordedLittleSoundMessage }
+        if audioSpan < videoSpan * audioShortfallReportingFloor { return microphoneRecordedShortSoundMessage }
+        return nil
     }
 
     /// Attach or detach the mic INPUT so the capture graph matches `microphoneEnabled`. The audio *output* stays in
@@ -1857,7 +1923,11 @@ final class CameraSession: NSObject {
     /// sample-buffer `queue` so
     /// the recorder's writer state is only ever touched from the one queue that also appends the buffers, and the
     /// orientation read (`captureUprightOrientation()`) is race-free with a concurrent flip (which also runs there).
-    func startVideoRecording(to url: URL) {
+    ///
+    /// `renderInFlight` is a DIAGNOSTIC the caller has to supply, because the background render worker is the
+    /// viewfinder's, not the camera's, and nothing here can see it. Nothing is decided from it — see
+    /// `CaptureAudioDiagStart.renderInFlight`.
+    func startVideoRecording(to url: URL, renderInFlight: Bool) {
         if SimRig.active || CameraSession.isHostedTest { return }   // camera-less host — no-op, like still capture
         queue.async {
             guard !self.recorder.isRecording else { return }
@@ -1889,9 +1959,14 @@ final class CameraSession: NSObject {
                 recordCapable: posture.recordCapable,
                 avCategory: avSession.category.rawValue,
                 avMode: avSession.mode.rawValue,
-                otherAudioPlaying: avSession.isOtherAudioPlaying)
+                otherAudioPlaying: avSession.isOtherAudioPlaying,
+                renderInFlight: renderInFlight)
             self.captureAudioDiagStart = diagStart
             self.audioBuffersDelivered = 0
+            // The arrival-spacing pair resets with the counter it belongs to, so a clip's widest gap is measured
+            // from ITS first buffer and never inherits the idle stretch between two recordings.
+            self.lastAudioArrival = 0
+            self.maxAudioArrivalGap = 0
             // AUDIO SETTINGS COME FROM AVFOUNDATION, NEVER FROM US (workline AN4). The stranded prototype
             // hand-derived 44.1 kHz against a built-in mic delivering 48 kHz and sealed a silent track;
             // `recommendedAudioSettingsForAssetWriter` already matches whatever hardware is attached, and follows a
@@ -1917,7 +1992,7 @@ final class CameraSession: NSObject {
                         category=\(avSession.category.rawValue, privacy: .public) \
                         route=\(diagStart.route.rawValue, privacy: .public)) — not recording
                         """)
-                    self.appendCaptureAudioDiag(start: diagStart, delivered: 0,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none,
                                                 track: .none, outcome: "refused-session-not-record-capable")
                     self.announceMicrophoneFailure(Self.microphoneSessionNotRecordCapableMessage)
                     return
@@ -1927,7 +2002,7 @@ final class CameraSession: NSObject {
                     // must never be silently mute, and a recording that never started must never look like one
                     // that did.
                     self.log.error("camera: mic is ON but no audio input is attached — not recording")
-                    self.appendCaptureAudioDiag(start: diagStart, delivered: 0,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none,
                                                 track: .none, outcome: "refused-no-audio-input")
                     self.announceMicrophoneFailure(
                         "myClick couldn't start recording with the microphone on. Nothing was recorded — switch the mic off to record without sound.")
@@ -1938,7 +2013,7 @@ final class CameraSession: NSObject {
                     // Same fail-loud shape as the "no active video connection" guard above: log, tell the user, and
                     // record NOTHING rather than guess an encoder configuration the hardware never agreed to.
                     self.log.error("camera: no recommended audio settings for the attached microphone — not recording")
-                    self.appendCaptureAudioDiag(start: diagStart, delivered: 0,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: .none,
                                                 track: .none, outcome: "refused-no-audio-settings")
                     self.announceMicrophoneFailure(
                         "myClick couldn't work out how to record from this microphone. Nothing was recorded — switch the mic off to record without sound.")
@@ -1983,16 +2058,19 @@ final class CameraSession: NSObject {
         if SimRig.active || CameraSession.isHostedTest { return }
         queue.async {
             guard self.recorder.isRecording else { return }
-            // Read the two camera-`queue`-confined diagnostics HERE, on the queue that owns them, and capture
-            // them into the completion — which fires on the writer's own queue. `audioBuffersDelivered` is
-            // final at this point for the same reason: the audio delegate callback also runs on this queue, so
-            // no buffer can be counted while this block holds it.
+            // Read the camera-`queue`-confined diagnostics HERE, on the queue that owns them, and capture them
+            // into the completion — which fires on the writer's own queue. `audioBuffersDelivered` and the
+            // arrival-gap pair are final at this point for the same reason: the audio delegate callback also runs
+            // on this queue, so no buffer can be counted or timed while this block holds it. That is also what
+            // makes the accounting window exact — it opens at the shutter's reset and closes on this line, and
+            // `isRecording` is true for every buffer in between.
             let diagStart = self.captureAudioDiagStart
-            let delivered = self.audioBuffersDelivered
+            let delivery = CaptureAudioDelivery(delivered: self.audioBuffersDelivered,
+                                                maxGapMs: self.maxAudioArrivalGap * 1000)
             self.recorder.finish { [weak self] url, error, audioWarning, track in
                 guard let self else { return }
                 if let diagStart {
-                    self.appendCaptureAudioDiag(start: diagStart, delivered: delivered,
+                    self.appendCaptureAudioDiag(start: diagStart, delivery: delivery,
                                                 track: track, outcome: "sealed")
                 }
                 if let audioWarning { self.announceMicrophoneFailure(audioWarning) }
@@ -2001,7 +2079,7 @@ final class CameraSession: NSObject {
         }
     }
 
-    // MARK: - Capture-side audio diagnostic (AN4 A19)
+    // MARK: - Capture-side audio diagnostic (AN4 A19, extended A20)
 
     /// The audio-side facts as they stood at the instant a recording STARTED. Assembled on the camera `queue` in
     /// `startVideoRecording` and held until the clip finishes, because the two halves of the picture are taken at
@@ -2019,16 +2097,67 @@ final class CameraSession: NSObject {
         let avCategory: String
         let avMode: String
         let otherAudioPlaying: Bool
+        /// Was a BACKGROUND VIDEO RENDER of an earlier clip running when this one started (AN4 A20)? Supplied by
+        /// the caller, since the render worker belongs to the viewfinder and this class cannot see it.
+        ///
+        /// Both mic-loss runs on build 2234 happened immediately after a camera stop/start, which is the moment a
+        /// render of the PREVIOUS clip is most likely still in flight — and `VideoRenderWorker.setRecording(true)`
+        /// only blocks the next render, it does not pause one already running. Purely observational: nothing on
+        /// the capture path reads it, and the shutter behaves identically either way.
+        let renderInFlight: Bool
+    }
+
+    /// What ARRIVED at the audio delegate, before the recorder had any say (AN4 A20). Distinct from
+    /// `CaptureAudioTrackTotals`, which is what the recorder then managed to put in the file — the gap between the
+    /// two structs is precisely the gap this whole diagnostic exists to locate.
+    struct CaptureAudioDelivery {
+        let delivered: Int
+        /// The widest wall-clock gap between two consecutive arrivals, in milliseconds. A mic delivering normally
+        /// spaces them ~21 ms apart, so anything much larger names the moment delivery faltered — and a value near
+        /// 250 ms points at the 4 Hz recognition pass that shares this serial queue.
+        let maxGapMs: Double
+        /// The all-zero delivery for a recording that never started (a refused shutter).
+        static let none = CaptureAudioDelivery(delivered: 0, maxGapMs: 0)
     }
 
     /// What the recorder actually put through the audio track. Mirrored out of `VideoSampleRecorder` so the diag
     /// line can carry it without the recorder knowing anything about diagnostics.
     struct CaptureAudioTrackTotals {
+        /// Mic buffers refused because the writer input was not ready. NAMED `dropped`, and emitted as
+        /// `audioDropped`, unchanged from A19 so lines from build 2234 still diff field-for-field against new ones
+        /// — the three counters beside it are the paths A19 was silently not counting, not a redefinition of this.
         let dropped: Int
+        /// Refused because the writer session had not opened yet — the deliberate head-drop of a buffer or two
+        /// documented on `appendAudio`. Expected to be small and non-zero; alarming only if it is large.
+        let droppedPreSession: Int
+        /// Refused because `CMSampleBufferDataIsReady` was false.
+        let droppedDataNotReady: Int
+        /// Handed to `AVAssetWriterInput.append` and REFUSED by it. A19 logged this and counted nothing, so a
+        /// writer rejecting every sample still reported `audioDropped=0`.
+        let droppedAppendFailed: Int
+        /// The SUM of the appended buffers' durations — how much sound is actually in the file.
         let audioSpan: Double
+        /// FIRST-TO-LAST APPENDED audio presentation timestamp (AN4 A20), against `audioSpan`, which is the SUM of
+        /// the appended buffers' durations. Equal-ish means the sound is contiguous and merely ends early —
+        /// delivery CEASED. `audioPTSSpan` near `videoSpan` while `audioSpan` falls far short means the buffers
+        /// were spread across the whole clip and roughly two in five never arrived — delivery THINNED, and the
+        /// sealed track is time-compressed and DESYNCED rather than simply truncated, which is a different and
+        /// worse user-facing bug than a clip whose sound stops.
+        let audioPTSSpan: Double
         let videoSpan: Double
-        /// The all-zero totals for a recording that never started (a refused shutter).
-        static let none = CaptureAudioTrackTotals(dropped: 0, audioSpan: 0, videoSpan: 0)
+        /// Video frames actually APPENDED. Divided by `videoSpan` it gives the effective frame rate against the
+        /// `.good` target of 30 — and it is the field that separates the two hypotheses outright, because
+        /// `alwaysDiscardsLateVideoFrames` is left at its default `true` and `captureOutput(_:didDrop:from:)` is
+        /// not implemented, so a starved queue drops video frames with no record either. Video holding ~30 while
+        /// audio loses 40% means the queue kept up and something stopped the microphone. Video losing the SAME
+        /// fraction as audio means one shared cause, and the shared serial queue is what they share.
+        let videoFrames: Int
+        /// The all-zero totals for a recording that never started (a refused shutter). Spelled out rather than
+        /// defaulted per-field: a diagnostic ledger whose producer can forget a field is how `audioDropped=0`
+        /// came to mean two different things.
+        static let none = CaptureAudioTrackTotals(dropped: 0, droppedPreSession: 0, droppedDataNotReady: 0,
+                                                  droppedAppendFailed: 0, audioSpan: 0, audioPTSSpan: 0,
+                                                  videoSpan: 0, videoFrames: 0)
     }
 
     /// Append ONE line per recording ATTEMPT to `<ApplicationSupport>/capture-audio-diag.txt`, so a real-phone run
@@ -2048,12 +2177,29 @@ final class CameraSession: NSObject {
     /// The full current shape of one line, so two device runs can be diffed field-by-field:
     ///   micEnabled=<0|1> route=<onAppear|scenePhase|toggle|gate|lightTable|scene|unattributed>
     ///   inputBeforeSync=<0|1> inputAfterSync=<0|1> demandRaised=<0|1> recordCapable=<0|1>
-    ///   avCategory=<s> avMode=<s> otherAudioPlaying=<0|1>
-    ///   audioDelivered=<n> audioDropped=<n> audioSpan=<s.ss> videoSpan=<s.ss>
+    ///   avCategory=<s> avMode=<s> otherAudioPlaying=<0|1> renderInFlight=<0|1>
+    ///   audioDelivered=<n> maxAudioGapMs=<n>
+    ///   audioDropped=<n> audioDropPreSession=<n> audioDropDataNotReady=<n> audioDropAppendFailed=<n>
+    ///   audioSpan=<s.ss> audioPTSSpan=<s.ss> videoSpan=<s.ss> videoFrames=<n>
     ///   OUTCOME=<sealed|refused-session-not-record-capable|refused-no-audio-input|refused-no-audio-settings>
-    private func appendCaptureAudioDiag(start: CaptureAudioDiagStart, delivered: Int,
+    ///
+    /// HOW TO READ THE A20 FIELDS (build 2234 lost ~40% of its mic buffers with `audioDropped=0`, two runs):
+    ///   * `videoFrames / videoSpan` against 30 is the decisive one. Near 30 means the shared sample-buffer queue
+    ///     kept up and something STOPPED the microphone — look to `maxAudioGapMs` and the audio session. Near 18,
+    ///     losing the same fraction the audio lost, means both streams were starved by the one queue they share.
+    ///   * `audioPTSSpan` ≈ `audioSpan`, both short of `videoSpan`, means the sound is contiguous and ends early.
+    ///     `audioPTSSpan` ≈ `videoSpan` with `audioSpan` far below means it was thinned across the whole clip.
+    ///   * The four `audioDrop*` counters must be read together. A19 emitted only the first, so `audioDropped=0`
+    ///     said "the writer input was never not-ready" while reading as "nothing was lost" — false comfort this
+    ///     very investigation acted on. Zeroes across all four now genuinely mean the buffers never arrived.
+    ///   * `maxAudioGapMs` HAS A TRAP IN IT. A gap can only be observed between two arrivals, so delivery that
+    ///     stops dead and never resumes leaves this near the healthy ~21 ms — the trailing silence is never
+    ///     bracketed. Small here with `audioPTSSpan` ≈ `audioSpan` well short of `videoSpan` is therefore the
+    ///     signature of delivery CEASING, not of a healthy clip. A large value means delivery faltered and came
+    ///     back, which is the starved-queue shape, and a value near 250 ms names the 4 Hz pass specifically.
+    private func appendCaptureAudioDiag(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
                                         track: CaptureAudioTrackTotals, outcome: String) {
-        let line = Self.captureAudioDiagLine(start: start, delivered: delivered,
+        let line = Self.captureAudioDiagLine(start: start, delivery: delivery,
                                              track: track, outcome: outcome)
         log.error("capture-audio-diag: \(line, privacy: .public)")
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
@@ -2071,17 +2217,28 @@ final class CameraSession: NSObject {
     /// The line itself, as a pure function — separated from the file write so the FORMAT can be pinned by a test.
     /// A diagnostic whose fields come and go cannot be diffed between two device runs, and diffing runs is the
     /// entire use of the file. Trailing newline included: the caller appends it verbatim.
-    static func captureAudioDiagLine(start: CaptureAudioDiagStart, delivered: Int,
+    ///
+    /// EVERY NUMBER IS FORMATTED DEFENSIVELY. A `CMTime` read past the end of a track comes back invalid or
+    /// indefinite, and `CMTimeGetSeconds` turns those into NaN and infinity — which `%.2f` prints as `nan` and
+    /// `inf`. A field that can silently become unparseable garbage defeats the one purpose of the file, so a
+    /// non-finite value prints the fixed token `n/a` and says outright that the measurement is missing.
+    static func captureAudioDiagLine(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
                                      track: CaptureAudioTrackTotals, outcome: String) -> String {
         func flag(_ b: Bool) -> String { b ? "1" : "0" }
-        func secs(_ s: Double) -> String { String(format: "%.2f", s) }
+        func secs(_ s: Double) -> String { s.isFinite ? String(format: "%.2f", s) : "n/a" }
+        func millis(_ m: Double) -> String { m.isFinite ? String(format: "%.0f", m) : "n/a" }
         return "micEnabled=\(flag(start.micEnabled)) route=\(start.route.rawValue) "
             + "inputBeforeSync=\(flag(start.inputBeforeSync)) inputAfterSync=\(flag(start.inputAfterSync)) "
             + "demandRaised=\(flag(start.demandRaised)) recordCapable=\(flag(start.recordCapable)) "
             + "avCategory=\(start.avCategory) avMode=\(start.avMode) "
             + "otherAudioPlaying=\(flag(start.otherAudioPlaying)) "
-            + "audioDelivered=\(delivered) audioDropped=\(track.dropped) "
-            + "audioSpan=\(secs(track.audioSpan)) videoSpan=\(secs(track.videoSpan)) "
+            + "renderInFlight=\(flag(start.renderInFlight)) "
+            + "audioDelivered=\(delivery.delivered) maxAudioGapMs=\(millis(delivery.maxGapMs)) "
+            + "audioDropped=\(track.dropped) audioDropPreSession=\(track.droppedPreSession) "
+            + "audioDropDataNotReady=\(track.droppedDataNotReady) "
+            + "audioDropAppendFailed=\(track.droppedAppendFailed) "
+            + "audioSpan=\(secs(track.audioSpan)) audioPTSSpan=\(secs(track.audioPTSSpan)) "
+            + "videoSpan=\(secs(track.videoSpan)) videoFrames=\(track.videoFrames) "
             + "OUTCOME=\(outcome)\n"
     }
 
@@ -2444,6 +2601,16 @@ extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
             // ever arrived" from "they arrived and the writer refused them", which is the one distinction the
             // sealed-clip warning cannot make.
             audioBuffersDelivered += 1
+            // ARRIVAL SPACING (AN4 A20). One clock read and one comparison — no allocation, no string, no lock,
+            // for the same reason the counter above is a bare increment. Measured HERE, at the delegate, and
+            // deliberately BEFORE `appendAudio`: the question is when the buffer reached us, not what the writer
+            // then did with it, and those are different failures with opposite fixes.
+            let arrival = CACurrentMediaTime()
+            if lastAudioArrival > 0 {
+                let gap = arrival - lastAudioArrival
+                if gap > maxAudioArrivalGap { maxAudioArrivalGap = gap }
+            }
+            lastAudioArrival = arrival
             recorder.appendAudio(buffer)
             return
         }
@@ -2590,10 +2757,34 @@ private final class VideoSampleRecorder {
     private var appendedAudioDuration: CMTime = .zero
     private var firstVideoPTS: CMTime?
     private var lastVideoPTS: CMTime?
+    /// First and last presentation timestamp of an APPENDED mic buffer (AN4 A20). The audio mirror of the video
+    /// pair above, and it exists because `appendedAudioDuration` cannot tell the two failures apart: a track that
+    /// STOPS half-way and a track spread thinly across the whole clip sum to the same number of seconds. The
+    /// second case also means the sealed sound is time-compressed against the picture — desynced, not truncated.
+    private var firstAudioPTS: CMTime?
+    private var lastAudioPTS: CMTime?
+    /// Video frames actually APPENDED (AN4 A20). Against `videoSpan` it gives the clip's effective frame rate,
+    /// which is the one measurement that says whether the shared sample-buffer queue kept up at all — and there is
+    /// no other record of it, because `alwaysDiscardsLateVideoFrames` is left at its default `true` and
+    /// `captureOutput(_:didDrop:from:)` is not implemented, so a starved queue drops video as silently as audio.
+    private var appendedVideoFrames = 0
     /// Mic buffers dropped because the audio input was not ready. Counted rather than logged per buffer — the mic
     /// delivers roughly 48 buffers a second, so a per-buffer log line would flood the console exactly when it is
     /// least useful. Reported once, at `finish`.
+    ///
+    /// ONE OF FOUR (AN4 A20). `appendAudio` has four ways to lose a buffer and until A20 this was the only one
+    /// counted, so `audioDropped=0` meant no more than "the writer input was never not-ready" while every reader
+    /// took it for "nothing was lost". It was read exactly that way during the 2234 investigation. Each path now
+    /// has its own counter and they are emitted separately; this one keeps its name and meaning so lines from
+    /// earlier builds still diff.
     private var droppedAudioBuffers = 0
+    /// Mic buffers that arrived before `startSession(atSourceTime:)` had opened the writer session — the
+    /// deliberate head-drop documented on `appendAudio`. Expected to be one or two per clip.
+    private var droppedAudioPreSession = 0
+    /// Mic buffers whose sample data was not ready.
+    private var droppedAudioDataNotReady = 0
+    /// Mic buffers the writer input REFUSED on `append`. Previously logged and never counted.
+    private var droppedAudioAppendFailed = 0
 
     /// Guards the public `isRecording` flag only (the owner reads it off-queue). All other state is queue-confined.
     private let stateLock = NSLock()
@@ -2644,7 +2835,13 @@ private final class VideoSampleRecorder {
             appendedAudioDuration = .zero
             firstVideoPTS = nil
             lastVideoPTS = nil
+            firstAudioPTS = nil
+            lastAudioPTS = nil
+            appendedVideoFrames = 0
             droppedAudioBuffers = 0
+            droppedAudioPreSession = 0
+            droppedAudioDataNotReady = 0
+            droppedAudioAppendFailed = 0
             outputWidth = 0
             outputHeight = 0
             setRecording(true)
@@ -2721,6 +2918,10 @@ private final class VideoSampleRecorder {
             // Track the LAST SUCCESSFULLY APPENDED frame, not merely the last frame seen, so the video span the
             // audio shortfall is measured against is the span that is actually in the file.
             lastVideoPTS = pts
+            // …and COUNT it, for the same reason (AN4 A20). Frames and span together give the effective frame
+            // rate, and a rate far below the format's target is the signature of a starved sample-buffer queue —
+            // the only signature there is, since late frames are discarded without a callback.
+            appendedVideoFrames += 1
         }
     }
 
@@ -2732,9 +2933,27 @@ private final class VideoSampleRecorder {
     /// appending audio before the session exists is illegal. Mic buffers land at roughly one per 21ms, so this
     /// discards one or two of them and sound starts up to about 40ms late — inaudible, and far cheaper than
     /// reworking the proven video path to anchor the session on whichever medium happens to arrive first.
+    ///
+    /// EVERY WAY OUT OF HERE IS COUNTED (AN4 A20), except the two that are not losses. The compound guard this
+    /// method opened with used to swallow three separate outcomes into one silent `return`, and only the
+    /// input-not-ready path incremented anything — so a clip could lose two of every five mic buffers and still
+    /// report `audioDropped=0`, which is exactly what build 2234 reported and exactly the false comfort that sent
+    /// the investigation looking in the wrong place. The two uncounted paths below are the ones where nothing was
+    /// ever promised: no recording is running, or the clip is muted and has no audio input at all.
     func appendAudio(_ sampleBuffer: CMSampleBuffer) {
-        guard isRecording, sessionStarted, let audioWriterInput else { return }
-        guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        // NOT A LOSS. Mic buffers keep arriving whenever the graph holds a mic input, including while the camera
+        // sits idle between clips; and a muted clip has no audio track to miss them. Counting either would bury
+        // the real drops in noise. Neither can occur inside a recording's accounting window anyway — the window
+        // opens at the shutter and closes in `stopVideoRecording` before `finish` clears the flag.
+        guard isRecording, let audioWriterInput else { return }
+        guard sessionStarted else {
+            droppedAudioPreSession += 1
+            return
+        }
+        guard CMSampleBufferDataIsReady(sampleBuffer) else {
+            droppedAudioDataNotReady += 1
+            return
+        }
         guard audioWriterInput.isReadyForMoreMediaData else {
             droppedAudioBuffers += 1
             return
@@ -2742,7 +2961,16 @@ private final class VideoSampleRecorder {
         if audioWriterInput.append(sampleBuffer) {
             appendedAudioDuration = CMTimeAdd(appendedAudioDuration,
                                               CMSampleBufferGetDuration(sampleBuffer))
+            // WHERE the appended sound sits in the clip, not just how much of it there is (AN4 A20). Taken only on
+            // a successful append, so the span describes the track in the file. Non-numeric timestamps are
+            // ignored rather than recorded: a NaN here would propagate straight into the diagnostic.
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            if pts.isNumeric {
+                if firstAudioPTS == nil { firstAudioPTS = pts }
+                lastAudioPTS = pts
+            }
         } else {
+            droppedAudioAppendFailed += 1
             log.error("recorder: audio append failed — \(self.writer?.error?.localizedDescription ?? "unknown", privacy: .public)")
         }
     }
@@ -2823,41 +3051,55 @@ private final class VideoSampleRecorder {
     /// and the capture-side diagnostic, rather than the diagnostic recomputing them and the two being able to
     /// disagree about the same clip.
     private func audioTrackTotals() -> CameraSession.CaptureAudioTrackTotals {
-        let videoSpan: Double
-        if let first = firstVideoPTS, let last = lastVideoPTS {
-            videoSpan = max(0, CMTimeGetSeconds(CMTimeSubtract(last, first)))
-        } else {
-            videoSpan = 0
+        // `isNumeric` on BOTH ends before subtracting. An invalid or indefinite `CMTime` turns into NaN under
+        // `CMTimeGetSeconds`, and NaN survives arithmetic all the way into the diagnostic file. The old code
+        // happened to land on 0 because `max(0, .nan)` returns 0 — true, but by accident of how `max` compares
+        // rather than by decision. Deciding it explicitly is the same result and says so.
+        func span(_ first: CMTime?, _ last: CMTime?) -> Double {
+            guard let first, let last, first.isNumeric, last.isNumeric else { return 0 }
+            return max(0, CMTimeGetSeconds(CMTimeSubtract(last, first)))
         }
+        let audioSpan = appendedAudioDuration.isNumeric
+            ? max(0, CMTimeGetSeconds(appendedAudioDuration)) : 0
         return CameraSession.CaptureAudioTrackTotals(
             dropped: droppedAudioBuffers,
-            audioSpan: max(0, CMTimeGetSeconds(appendedAudioDuration)),
-            videoSpan: videoSpan)
+            droppedPreSession: droppedAudioPreSession,
+            droppedDataNotReady: droppedAudioDataNotReady,
+            droppedAppendFailed: droppedAudioAppendFailed,
+            audioSpan: audioSpan,
+            audioPTSSpan: span(firstAudioPTS, lastAudioPTS),
+            videoSpan: span(firstVideoPTS, lastVideoPTS),
+            videoFrames: appendedVideoFrames)
     }
 
     /// The plain-English warning for a mic-on recording whose audio did not come out, or nil when there is nothing
     /// to say. Also emits the diagnostic log line with the real numbers behind the verdict.
     ///
-    /// "Materially short" is deliberately generous — half the video's span. The point is not to police a few dropped
-    /// buffers (audio starts up to ~40ms late by design, see `appendAudio`) but to catch the two failures that
-    /// actually mislead the photographer: no sound at all, and sound that stops part-way through. Call on the
-    /// sample-buffer queue while the counters are still live, with the totals from `audioTrackTotals()`.
+    /// THE DECISION ITSELF LIVES IN `CameraSession.audioShortfallMessage` (AN4 A20), which is pure and therefore
+    /// testable — this class is file-private and a threshold no test can reach is how the 0.5 line survived a
+    /// defect that walked straight through it. This method owns only the logging and the muted-clip guard.
+    ///
+    /// "Materially short" was half the video's span until A20 and is now `audioShortfallReportingFloor`; the
+    /// reasoning for the number is recorded there. The point remains not to police a few dropped buffers (audio
+    /// starts up to ~40ms late by design, see `appendAudio`) but to catch the failures that actually mislead the
+    /// photographer. Call on the sample-buffer queue while the counters are still live, with the totals from
+    /// `audioTrackTotals()`.
     private func audioShortfallWarning(_ totals: CameraSession.CaptureAudioTrackTotals) -> String? {
         guard audioWriterInput != nil else { return nil }   // muted clip — nothing was promised
         let videoSpan = totals.videoSpan
         let audioSpan = totals.audioSpan
+        // ALL FOUR drop counters in the log, not just the input-not-ready one. A line that reported a single
+        // count while three others sat uncounted is what made a 40%-loss clip look clean.
+        let drops = "\(totals.dropped)/\(totals.droppedPreSession)/\(totals.droppedDataNotReady)/\(totals.droppedAppendFailed)"
+        let message = CameraSession.audioShortfallMessage(audioSpan: audioSpan, videoSpan: videoSpan)
         if audioSpan <= 0 {
-            log.error("recorder: mic was ON but ZERO audio was appended (video span \(videoSpan, format: .fixed(precision: 2))s, \(self.droppedAudioBuffers, privacy: .public) mic buffers dropped) — sealing the clip WITHOUT sound")
-            return "The microphone was on, but no sound was recorded. The video was saved without audio."
+            log.error("recorder: mic was ON but ZERO audio was appended (video span \(videoSpan, format: .fixed(precision: 2))s, mic buffers dropped notReady/preSession/dataNotReady/appendFailed = \(drops, privacy: .public)) — sealing the clip WITHOUT sound")
+        } else if message != nil {
+            log.error("recorder: mic-on clip is short of audio — \(audioSpan, format: .fixed(precision: 2))s of sound against \(videoSpan, format: .fixed(precision: 2))s of video (\(self.appendedVideoFrames, privacy: .public) frames), mic buffers dropped notReady/preSession/dataNotReady/appendFailed = \(drops, privacy: .public)")
+        } else if droppedAudioBuffers + droppedAudioPreSession + droppedAudioDataNotReady + droppedAudioAppendFailed > 0 {
+            log.info("recorder: mic-on clip appended \(audioSpan, format: .fixed(precision: 2))s of audio against \(videoSpan, format: .fixed(precision: 2))s of video, mic buffers dropped notReady/preSession/dataNotReady/appendFailed = \(drops, privacy: .public)")
         }
-        if videoSpan > 0.5 && audioSpan < videoSpan * 0.5 {
-            log.error("recorder: mic-on clip is short of audio — \(audioSpan, format: .fixed(precision: 2))s of sound against \(videoSpan, format: .fixed(precision: 2))s of video (\(self.droppedAudioBuffers, privacy: .public) mic buffers dropped)")
-            return "The microphone was on, but most of the sound didn't record. The video was saved with only part of its audio."
-        }
-        if droppedAudioBuffers > 0 {
-            log.info("recorder: mic-on clip appended \(audioSpan, format: .fixed(precision: 2))s of audio against \(videoSpan, format: .fixed(precision: 2))s of video, \(self.droppedAudioBuffers, privacy: .public) buffers dropped")
-        }
-        return nil
+        return message
     }
 
     /// Drop all writer references so a subsequent recording starts clean. Call after a finish completes / aborts.
@@ -2871,7 +3113,13 @@ private final class VideoSampleRecorder {
         appendedAudioDuration = .zero
         firstVideoPTS = nil
         lastVideoPTS = nil
+        firstAudioPTS = nil
+        lastAudioPTS = nil
+        appendedVideoFrames = 0
         droppedAudioBuffers = 0
+        droppedAudioPreSession = 0
+        droppedAudioDataNotReady = 0
+        droppedAudioAppendFailed = 0
         outputWidth = 0
         outputHeight = 0
     }
