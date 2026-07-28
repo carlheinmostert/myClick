@@ -3404,7 +3404,7 @@
             {
               "id": "A-T4",
               "text": "Organisation slice 1 runs green against the real staging project — 39 of 39 checks pass including D2 (withdrawing school sponsorship restores the parent to their prior state, never lapsed, no trial burnt), and the rolled-back run leaves every table at its pre-run count [A3]",
-              "status": "Pending"
+              "status": "Pass"
             }
           ],
           "stack": {
@@ -3440,7 +3440,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "20bcd476",
+      "tip": "8e2a57cb",
       "deviceBuild": null
     }
   ],
