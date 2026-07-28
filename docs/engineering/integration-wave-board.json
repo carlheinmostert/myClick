@@ -3033,6 +3033,11 @@
               "id": "A-T35",
               "text": "BEFORE installing the new build: let one video finish and develop fine, leave a second one mid-render and force-quit, and take one photo. Install the new build, launch, open the Light Table. PASS: the stuck clip FINISHES RENDERING NORMALLY, correctly framed and upright - no failure tile, no Retry. The photo is untouched. [A26]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T36",
+              "text": "On the new build, open the old clip that developed fine before the upgrade and do a Show-anyway or a loupe correction. PASS: it re-renders and comes back correctly framed. A 'Couldnt finish this video' tile here means the migration missed it. [A26]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3435,7 +3440,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b95d34ab",
+      "tip": "20bcd476",
       "deviceBuild": null
     }
   ],
