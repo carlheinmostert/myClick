@@ -3111,7 +3111,7 @@
             {
               "id": "C-T14",
               "text": "CONTROL FOR OVER-CORRECTION. In the full-screen view with blur armed, tap the transparent gap between the words Lens and Provenance. This one MUST still reach the photo. If it does not, the tap mechanism has gone too far. [C24]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2236"
             },
             {
@@ -3185,7 +3185,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9e1381c8",
+      "tip": "ecf99b04",
       "deviceBuild": null
     }
   ],
