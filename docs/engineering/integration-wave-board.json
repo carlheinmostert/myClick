@@ -3184,7 +3184,13 @@
           "mergeTarget": "integ/post-2217-wave",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-a-b-automated-testing",
-          "tests": [],
+          "tests": [
+            {
+              "id": "D-T1",
+              "text": "Sign in on a second device while the first is in daily use. The second says your Clicks are set up on another device and does NOT take over. The first keeps working. [ADR-0048 s3 must not regress]",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -3225,7 +3231,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "30837a91",
+      "tip": "1310f2c9",
       "deviceBuild": null
     }
   ],
