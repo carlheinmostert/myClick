@@ -3376,7 +3376,7 @@
           "featureBranch": "feat/identity-key-dormancy-reclaim",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-a-b-automated-testing",
           "tests": [
             {
@@ -3400,7 +3400,8 @@
             "building": 0
           },
           "notes": "ADR-0048 s10 amendment (on main, 62689e5c) + both halves. FOUND: Stage 0's refusal fires on a REINSTALLED device as well as a concurrent second one, and its interim rule also forbids the recovery pass - which disabled ADR-0019 Option B's remedy for exactly the reinstall case, because that remedy needs the fresh key to become the REGISTERED key. Reproduced on the AU rig (share-diag: fetchHeldGroupKeys.unwrapFailed, heldKeyFp=nil). Reading heals via the iCloud vault; RECEIVING did not - every future wrap (new Click, admin re-send, rotation on any leave/removal) was dead on arrival. NOT the takeover Carl rejected in s3: reclaim is gated on 30 days of SILENCE, so a live phone can never be displaced. Server 1c6a1dc5 (migration 0102 + assert_identity_key + reclaim_identity_key, applied to staging as direct SQL, 6/6 live assertions then rolled back). Client 2nd commit (provisioner branch, foreground liveness stamp, banner copy). 22 provisioner tests green incl. 4 new. NOT DEVICE-TESTED.",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_identity-key-dormancy-reclaim.md"
         }
       ]
     },
@@ -3435,7 +3436,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "86d33a78",
+      "tip": "a84bf0d1",
       "deviceBuild": null
     }
   ],
