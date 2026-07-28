@@ -47,6 +47,8 @@ struct ClickMembersRow: View {
     /// viewer; a non-admin gets an empty list server-side (the badge stays 0) so it's harmless to load.
     @StateObject private var pendingModel: PendingMembersModel
 
+    @Environment(\.scenePhase) private var scenePhase
+
     init(clickID: UUID, category: ClickCategory, viewerAccountID: UUID?, viewerIsAdmin: Bool,
          clickName: String, inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
          onChanged: @escaping () -> Void = {}) {
@@ -107,12 +109,49 @@ struct ClickMembersRow: View {
         // Load the photographer-request queue too (admin-only — a non-admin gets an empty list), so the
         // members badge also counts members waiting to be approved as photographers (ADR-0025).
         .task { if viewerIsAdmin { await model.loadCaptureRequests() } }
+        // RETURN-TO-FOREGROUND RELOAD. Installed HERE, on the call-site row, not on the subscreen —
+        // this row stays mounted for as long as the Click's detail screen is on screen, including
+        // while the subscreen is pushed on top of it, and the two models are SHARED by both. So one
+        // observer covers both surfaces and cannot double-fire. Same `scenePhase` idiom as
+        // `MyClicksHubView`; there is no `willEnterForeground` / `NotificationCenter` use anywhere in
+        // this app, and `scenePhase` is what all seven existing lifecycle observers use.
+        //
+        // This is also what makes the attention badge honest after a spell in the background: without
+        // it, an admin who backgrounded the app while a request arrived came back to a stale count.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await refreshQueues() }
+        }
+    }
+
+    /// The two admin queues, re-read without disturbing anything on screen. Deliberately NOT
+    /// `model.load()`: that one shows a spinner, re-runs a Secure-Enclave name write, and decrypts every
+    /// member — on an 800-parent school Click that is the wrong instrument entirely, and the reported
+    /// defect is only ever about REQUESTS arriving. The full member list changes when an admin acts, and
+    /// every one of those paths already reloads it.
+    private func refreshQueues() async {
+        guard viewerIsAdmin else { return }
+        guard !model.isBusy, !pendingModel.isBusy else { return }
+        await pendingModel.refresh()
+        await model.loadCaptureRequests()
     }
 }
 
 // MARK: - Subscreen
 
 struct ClickMembersSubscreen: View {
+
+    /// How often an admin's two request queues are re-read while this screen is open, in seconds.
+    ///
+    /// Ten, and the number is a judgement rather than a default. A tick is two RPCs that return nothing
+    /// in the steady state, zero Secure-Enclave decrypts, and — because both assignments are
+    /// change-guarded — zero SwiftUI invalidations when nothing has changed. Against the heat finding
+    /// that put a ~1/second ceiling on the frosted backdrop (test C13), this is an order of magnitude
+    /// clear, and it is network-idle rather than GPU work. Faster buys nothing on a queue whose real
+    /// events are minutes apart; much slower and an admin standing next to the person who just asked
+    /// gives up and backs out, which is the behaviour this exists to remove.
+    static let queuePollInterval = 10
+
     let clickID: UUID
     /// The Click's category — gates the receive-scope picker's "Everything" segment (staff/admin-only
     /// for a school Click).
@@ -132,6 +171,8 @@ struct ClickMembersSubscreen: View {
     /// The current invite token, once an admin has minted one (nil = none outstanding). Held locally so
     /// the row flips between "Create an Invite" → the share/revoke controls without a refetch. The Invite
     /// section folded IN here: minting is the Members "Add" action (#5).
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var inviteToken: String?
     @State private var inviteFailure: String?
     // X45 — the invite REVOKE arm-then-confirms inline (no modal dialog), so its old `confirmRevoke` flag
@@ -309,6 +350,31 @@ struct ClickMembersSubscreen: View {
         .task { if viewerIsAdmin { await pendingModel.load() } }
         // Keep the photographer-request queue live too (admin-only — a non-admin gets an empty list).
         .task { if viewerIsAdmin { await model.loadCaptureRequests() } }
+        // PULL TO REFRESH — the manual answer, for everyone. `.refreshable` reaches the `List` inside
+        // `CollectionSubscreen` through the environment, so it attaches here without touching the shared
+        // scaffold that Recognised people and Places also use.
+        .refreshable {
+            await model.refresh()
+            await refreshQueues()
+        }
+        // THE POLL — the automatic answer, for an admin watching the screen. The reported defect is that
+        // a request arriving while the admin sits here is invisible until they back out and re-enter.
+        //
+        // `.task(id:)` rather than a `Timer`: SwiftUI cancels it on disappearance AND on every id
+        // change, so there is no `invalidate()` anyone can forget — the three `Timer.scheduledTimer`
+        // uses elsewhere in this app all carry that burden by hand. Keying the id on `scenePhase` is
+        // load-bearing and not cosmetic: `@Environment` values captured inside a long-lived task closure
+        // are SNAPSHOTS and never update, so a loop that read `scenePhase` from inside itself would
+        // happily keep polling through backgrounding. Keyed this way, backgrounding cancels the loop and
+        // returning restarts it — which also delivers an immediate first read on return.
+        .task(id: scenePhase) {
+            guard viewerIsAdmin, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.queuePollInterval))
+                if Task.isCancelled { return }
+                await refreshQueues()
+            }
+        }
         // A failed admit / reject fails loud (no silent fallback): the member stays pending and we say so.
         .alert("Couldn't do that",
                isPresented: Binding(get: { pendingModel.admitFailure != nil },
@@ -338,14 +404,14 @@ struct ClickMembersSubscreen: View {
         // Re-keying changes nothing the admin can see: the member is on another phone, and this screen
         // looks identical afterwards. Without a confirmation the admin cannot tell a working fix from a
         // silent no-op, and would keep tapping.
-        .alert("Couldn't restore their access",
+        .alert("Couldn't send their key",
                isPresented: Binding(get: { model.reKeyFailure != nil },
                                     set: { if !$0 { model.reKeyFailure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.reKeyFailure ?? "")
         }
-        .alert("Access restored",
+        .alert("Key sent",
                isPresented: Binding(get: { model.reKeyDone != nil },
                                     set: { if !$0 { model.reKeyDone = nil } })) {
             Button("OK", role: .cancel) {}
@@ -371,6 +437,18 @@ struct ClickMembersSubscreen: View {
     /// One member: name + "(you)" marker, the rights tags, and (for an admin viewer, on another member's
     /// row) the admin toggle with a spinner while its own change is in flight. Personal streaming prefs
     /// live on Click detail's Streaming section.
+    /// The two admin queues, re-read without disturbing anything on screen — the body of both
+    /// pull-to-refresh and the poll. Skips entirely while a write is in flight: `approveRequest` and
+    /// `admit` both drop the decided row LOCALLY and then re-read, so a refresh landing between those
+    /// two reads the server before the change is visible and re-adds a row the admin has just cleared.
+    /// It would vanish again a moment later, which reads as an approval that failed.
+    private func refreshQueues() async {
+        guard viewerIsAdmin else { return }
+        guard !model.isBusy, !pendingModel.isBusy else { return }
+        await pendingModel.refresh()
+        await model.loadCaptureRequests()
+    }
+
     @ViewBuilder private func memberRow(_ member: ClickMembersModel.Member) -> some View {
         let isChangingThis = model.changing == member.accountID
         VStack(alignment: .leading, spacing: 6) {
@@ -413,8 +491,13 @@ struct ClickMembersSubscreen: View {
                 .buttonStyle(.plain)
                 .disabled(model.changing != nil)
 
-                // RESTORE ACCESS (#495) — the remedy the fail-loud banner has always promised and the
-                // app never had. A member who reinstalled or moved phone minted a fresh Enclave key, so
+                // RE-SEND THEIR KEY (#495) — the remedy the app never had. (An earlier note here claimed
+                // the fail-loud orphan banner "has always promised" this; it did not — until the banner
+                // was re-pointed alongside this relabel it sent members to "re-join, or have an admin
+                // re-admit you", which is the full-rotation path this button exists to REPLACE. See
+                // `ViewfinderModel.orphanedClickBanner`.)
+                //
+                // A member who reinstalled or moved phone minted a fresh Enclave key, so
                 // every wrap sealed to their old one is dead and this Click silently stops recognising
                 // anyone for them. Until now the only route was remove-then-re-invite, which rotates
                 // the key for everybody. This re-wraps the CURRENT key to their CURRENT key: one wrap,
@@ -428,7 +511,7 @@ struct ClickMembersSubscreen: View {
                     Task { await model.reKeyMember(member.accountID) }
                 } label: {
                     HStack(spacing: 6) {
-                        Text("Restore their access")
+                        Text("Re-send their key")
                             .font(.callout)
                             .foregroundStyle(.primary)
                         if model.reKeying == member.accountID { ProgressView() }

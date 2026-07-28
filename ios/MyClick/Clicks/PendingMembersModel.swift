@@ -97,6 +97,30 @@ final class PendingMembersModel: ObservableObject {
         }
     }
 
+    /// The NON-DESTRUCTIVE re-read — pull-to-refresh, return-to-foreground, and the background poll
+    /// while an admin sits on the Members screen.
+    ///
+    /// Deliberately not `load()`. `load()` opens with `state = .loading`, and the "Waiting to be let in"
+    /// section only renders `case .loaded(rows), !rows.isEmpty` while `count` returns 0 whenever it is
+    /// not loaded — so polling `load()` would make the whole section vanish and reappear, and the red
+    /// attention badge blink off and on, every single tick. It also drops to `.failed` on a transport
+    /// error, which would blank a queue the admin can see over one lost packet.
+    ///
+    /// So: no loading state, no `.failed`, and the last-known rows survive a failed refresh. Same
+    /// posture `ClickMembersModel.loadCaptureRequests()` already takes, and for the same reason.
+    /// Change-guarded so a tick that finds nothing new publishes nothing.
+    func refresh() async {
+        guard let rows = try? await api.listPendingMembers(clickID: clickID) else { return }
+        await resolveNames(rows)
+        if case .loaded(let known) = state, known == rows { return }
+        state = .loaded(rows)
+    }
+
+    /// True while an admit or reject is in flight — the poll skips a tick on this. Both of those drop
+    /// the decided row locally on success, so a poll landing mid-write would re-add a row the admin has
+    /// just cleared and then remove it again a moment later.
+    var isBusy: Bool { admitting != nil || rejecting != nil }
+
     /// Decrypt every pending member's display name on-device (with the admin's own identity key — they
     /// are the inviter in beta). Fail-closed: a name that can't be opened (a different admin, no name
     /// set, a tampered ciphertext) is absent from the map and the row shows the neutral id-stub.
@@ -105,7 +129,9 @@ final class PendingMembersModel: ObservableObject {
         for row in rows {
             if let name = await decryptName(row) { resolved[row.accountID] = name }
         }
-        resolvedNames = resolved
+        // Change-guarded: `refresh()` calls this on every poll tick, and republishing an identical map
+        // would re-evaluate the section body for nothing.
+        if resolvedNames != resolved { resolvedNames = resolved }
     }
 
     /// The decrypted pending-member name for an account, or `nil` (fail-closed). The row reads this;

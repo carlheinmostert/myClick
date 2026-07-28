@@ -239,6 +239,19 @@ final class ClickMembersModel: ObservableObject {
     /// The account whose photographer request is currently being approved/declined (its row shows a
     /// spinner + disables its buttons), or `nil` when no decision is in flight. One at a time.
     @Published private(set) var decidingRequest: UUID?
+
+    /// True while ANY write on this model is in flight. The background poll skips a tick on this.
+    ///
+    /// Not politeness — correctness. `approveRequest` drops the approved row from `captureRequests`
+    /// locally and THEN re-reads; a poll landing between those two reads the server before the grant is
+    /// visible and re-adds the row the admin just cleared, which then vanishes again a moment later. To
+    /// the admin that reads as an approval that failed and un-failed. `removeMember` (a full key
+    /// rotation) and `changingPhotographerRole` (itself a `list_click_members` read) are in here for the
+    /// cheaper reason: there is no sense stacking a poll on top of either.
+    var isBusy: Bool {
+        changing != nil || removing != nil || reKeying != nil || decidingRequest != nil
+            || changingPhotographerRole || changingScope || changingNotifications
+    }
     /// A failed approve/decline fails loud here — surfaced as an alert by the view, cleared on dismiss.
     @Published var decisionFailure: String?
 
@@ -522,7 +535,7 @@ final class ClickMembersModel: ObservableObject {
         guard accountID != selfAccountID else { return }
         guard reKeying == nil else { return }            // one at a time
         do {
-            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "restore a member's access")
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "re-send a member's key")
         } catch {
             reKeyFailure = error.localizedDescription
             return
@@ -535,7 +548,7 @@ final class ClickMembersModel: ObservableObject {
             // Fail loud and plainly. The commonest real cause is the member never having published an
             // identity key from their new install — they have to open the app once before an admin can
             // key them — and that is worth saying rather than hiding behind "try again".
-            reKeyFailure = "Couldn't restore their access. If they've just reinstalled, ask them to open myClick once and sign in, then try again."
+            reKeyFailure = "Couldn't send their key. If they've just reinstalled, ask them to open myClick once and sign in, then try again."
             return
         }
         reKeyDone = "Done. They'll see this Click's people again next time their app refreshes."
@@ -610,6 +623,14 @@ final class ClickMembersModel: ObservableObject {
     /// or left between the load and the tap — costs ZERO decrypts. A member who renamed themselves
     /// keeps their old name here until the next `load()`, which is exactly what arriving on this
     /// screen already does; a name is not what this reconcile is asking about.
+    /// Also the PUBLIC non-destructive re-read, used by pull-to-refresh and by the return-to-foreground
+    /// reload. Those want exactly what the post-write reconcile wants — current flags, no spinner, no
+    /// crypto write, no blanking the list when the network hiccups — so they share one implementation
+    /// rather than growing a second, subtly different one. `load()` stays the arrival path: it is the
+    /// only one that should ever show "Loading…" or reconcile the viewer's own member name.
+    @discardableResult
+    func refresh() async -> Bool { await reconcileViewerRow() }
+
     private func reconcileViewerRow() async -> Bool {
         guard case .loaded(let known) = state else {
             // Nothing loaded to merge into (the write raced a reload). Fall back to the full read —
@@ -867,7 +888,10 @@ final class ClickMembersModel: ObservableObject {
             // THE RACE: an admin decided while the member was tapping Cancel. Said out loud, because
             // the toggle is about to snap ON — the opposite of what they just asked for — and a silent
             // flip would read as "my Cancel made me a photographer".
-            showRequestNotice("An admin said yes while you were cancelling, so you're a photographer here now. We've refreshed this screen — you can switch it off above whenever you like.")
+            // "switch it off above" named a control a MEMBER no longer has — their row is an action
+            // row now, not a toggle. The replacement is the phrase already used in the on-state footer
+            // and in the last-photographer dialog, so the three read as one voice.
+            showRequestNotice("An admin said yes while you were cancelling, so you're a photographer here now. We've refreshed this screen — you can stop being a photographer whenever you like.")
         case .none, .declined:
             // The goal is met: nothing is outstanding. `.declined` counts — an admin turned it down
             // while the member was withdrawing it, and the caption underneath the toggle already says
@@ -993,7 +1017,12 @@ final class ClickMembersModel: ObservableObject {
                 let name = await decryptRequestName(row)
                 requests.append(CaptureRequest(accountID: row.accountID, name: name))
             }
-            captureRequests = requests
+            // CHANGE-GUARDED because this now runs on a timer while an admin sits on the screen. An
+            // unconditional assignment publishes `objectWillChange` every tick and re-evaluates the whole
+            // subscreen body — including its frosted backdrop — for a queue that is almost always
+            // identical to the one already on screen. `CaptureRequest` is `Equatable` precisely so this
+            // comparison is cheap.
+            if captureRequests != requests { captureRequests = requests }
             requestsLoadFailure = nil
         } catch {
             // Do NOT discard a last-known-good queue on a transient failure — leave whatever loaded before in

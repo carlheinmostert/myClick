@@ -270,24 +270,37 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
 }
 
-/// THE PHOTOGRAPHY THREE-STATE VISUAL RIG. Mounts the REAL `ClickDetailPhotographySection` five times over
-/// five seeded memberships, so the camera-less sim shows every state of the photographer toggle in one shot
-/// and the disabled-vs-enabled reading can be judged side by side rather than described.
+/// THE PHOTOGRAPHY VISUAL RIG. Mounts the REAL `ClickDetailPhotographySection` over eight seeded
+/// memberships, so a camera-less sim shows every shape of the photographer control in one scroll and the
+/// two branches can be judged side by side rather than described.
 ///
-/// The five, in the order they render — four states plus one that looks identical to a fifth:
-///   1. **on** — `canCapture` true. Toggle on, enabled, permanent email-disclosure line.
-///   2. **awaiting** — asked, no grant. Toggle **off** and DISABLED, "Waiting for an admin."
-///   3. **off, declined** — an admin turned them down. Toggle off, enabled, and the decline is SAID.
-///   4. **off, never asked** — the plain starting state. Toggle off, enabled, no line.
+/// **Both branches are seeded, and that is the point.** The control is no longer one thing: a MEMBER
+/// gets an action row (state on the left, one button on the right), an ADMIN keeps the toggle. Every
+/// seed here used to be `viewerIsAdmin: false`, which after the split would have rendered the toggle in
+/// ZERO shots — the admin path would have gone unlooked-at on the one cheap surface that looks at it.
+///
+/// The member seeds (1-5):
+///   1. **on** — `canCapture` true. "Photographer" + Relinquish, permanent email-disclosure line.
+///   2. **awaiting** — asked, no grant. "Waiting for an admin" + Cancel request. NOT disabled.
+///   3. **off, declined** — an admin turned them down. Ask again, and the decline is SAID.
+///   4. **off, never asked** — the plain starting state. Ask, no line.
 ///   5. **off, stale granted stamp** — no grant, but a stamp asserting one. Renders EXACTLY like 4, on
-///      purpose: the toggle stays enabled so the member can tap it and be TOLD, rather than being handed a
-///      greyed-out control with nothing to explain it. What the tap produces is an alert, not a state
-///      change — see `ClickMembersModel.requestCapture`'s reconcile. The shot exists so the identical
-///      rendering is a judged decision rather than an accident nobody looked at.
+///      purpose: the row stays live so the member can tap and be TOLD, rather than being handed a dead
+///      control with nothing to explain it. What the tap produces is an alert, not a state change — see
+///      `ClickMembersModel.requestCapture`'s reconcile. The shot exists so the identical rendering is a
+///      judged decision rather than an accident nobody looked at.
 ///
-/// The named risk this rig exists to judge: a disabled toggle greys out, and grey conventionally reads
-/// "not available to you" rather than "we are waiting on someone else" — so in state 2 the caption carries
-/// all the semantic weight. Gated by `-PhotographyRig`.
+/// The admin seeds (6-8), all rendering today's unchanged toggle:
+///   6. **admin, on** — toggle on.
+///   7. **admin, off** — toggle off, enabled; an admin self-grants atomically and waits for nobody.
+///   8. **admin, awaiting** — the reachable promote-after-request shape (a member asks, an admin then
+///      promotes them). Toggle off and DISABLED plus a Cancel request line — the one place a second
+///      line survives, deliberately, because the admin path is untouched. This is the branch most
+///      likely to rot unseen, which is exactly why it has a shot.
+///
+/// **The named risks this rig exists to judge**, both new: does the member row still FIT at 375pt once
+/// "Relinquish photographer access" wraps inside its pill, and does the awaiting row convey "we are
+/// waiting on someone else" now that nothing is greyed out to imply it. Gated by `-PhotographyRig`.
 struct PhotographyRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-PhotographyRig")
@@ -295,21 +308,33 @@ struct PhotographyRig: View {
 
     private static let selfID = UUID(uuidString: "AAAAAAAA-0000-0000-0000-0000000000AA")!
 
-    /// One seeded case: the label the shot is read by, and the two fields the derivation consumes.
+    /// One seeded case: the label the shot is read by, and the three fields the derivation consumes.
     private struct Case: Identifiable {
         let id = UUID()
         let label: String
         let canCapture: Bool
         let requestState: CaptureRequestState
+        let isAdmin: Bool
     }
 
     private static let cases: [Case] = [
-        Case(label: "1 — on", canCapture: true, requestState: .approved),
-        Case(label: "2 — awaiting", canCapture: false, requestState: .requested),
-        Case(label: "3 — off, declined", canCapture: false, requestState: .declined),
-        Case(label: "4 — off, never asked", canCapture: false, requestState: .none),
-        Case(label: "5 — off, stale granted stamp", canCapture: false, requestState: .approved)
+        Case(label: "1 — member, on", canCapture: true, requestState: .approved, isAdmin: false),
+        Case(label: "2 — member, awaiting", canCapture: false, requestState: .requested, isAdmin: false),
+        Case(label: "3 — member, declined", canCapture: false, requestState: .declined, isAdmin: false),
+        Case(label: "4 — member, never asked", canCapture: false, requestState: .none, isAdmin: false),
+        Case(label: "5 — member, stale granted stamp", canCapture: false, requestState: .approved, isAdmin: false),
+        Case(label: "6 — ADMIN, on (toggle)", canCapture: true, requestState: .selfGranted, isAdmin: true),
+        Case(label: "7 — ADMIN, off (toggle)", canCapture: false, requestState: .none, isAdmin: true),
+        Case(label: "8 — ADMIN, awaiting (toggle disabled + Cancel)", canCapture: false, requestState: .requested, isAdmin: true)
     ]
+
+    /// The models are built ONCE and held, not minted inside `body`.
+    ///
+    /// They used to be created by a `Self.model(for:)` call inline in the `ForEach`, so any body
+    /// re-evaluation minted fresh models and discarded whatever the last tap had done. That was
+    /// survivable while the rig was purely for LOOKING at five static shapes. It is a landmine now that
+    /// half the point is tapping four different buttons and watching both confirmation dialogs.
+    @State private var models: [UUID: ClickMembersModel] = [:]
 
     var body: some View {
         NavigationStack {
@@ -320,7 +345,9 @@ struct PhotographyRig: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
-                    ClickDetailPhotographySection(model: Self.model(for: seed))
+                    if let model = models[seed.id] {
+                        ClickDetailPhotographySection(model: model)
+                    }
                 }
             }
             .translucentCardList()
@@ -328,6 +355,12 @@ struct PhotographyRig: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .environmentObject(AuthSessionModel())
+        .task {
+            guard models.isEmpty else { return }
+            var built: [UUID: ClickMembersModel] = [:]
+            for seed in Self.cases { built[seed.id] = Self.model(for: seed) }
+            models = built
+        }
     }
 
     /// A model already `.loaded` with one member — the viewer — in the seeded state. Loading is driven
@@ -336,10 +369,11 @@ struct PhotographyRig: View {
         let m = ClickMembersModel(
             clickID: UUID(),
             selfAccountID: selfID,
-            viewerIsAdmin: false,
+            viewerIsAdmin: seed.isAdmin,
             api: FakePhotographyApi(selfID: selfID,
                                     canCapture: seed.canCapture,
-                                    requestState: seed.requestState),
+                                    requestState: seed.requestState,
+                                    isAdmin: seed.isAdmin),
             decryptName: { _ in "Carl" })
         Task { await m.load() }
         return m
@@ -355,14 +389,19 @@ private final class FakePhotographyApi: ClickMembersApi, @unchecked Sendable {
     let selfID: UUID
     let canCapture: Bool
     let requestState: CaptureRequestState
-    init(selfID: UUID, canCapture: Bool, requestState: CaptureRequestState) {
+    /// Seeded, not hard-coded false. `ClickMembersModel.viewerIsAdmin` decides WHICH CONTROL renders,
+    /// and `viewerIsOnlyPhotographer` reads the row's own flags — so a row that said `isAdmin: false`
+    /// under an admin-seeded model would have the two disagreeing about the same person.
+    let isAdmin: Bool
+    init(selfID: UUID, canCapture: Bool, requestState: CaptureRequestState, isAdmin: Bool) {
         self.selfID = selfID
         self.canCapture = canCapture
         self.requestState = requestState
+        self.isAdmin = isAdmin
     }
 
     func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] {
-        [ClickMemberRow(accountID: selfID, isAdmin: false, canCapture: canCapture,
+        [ClickMemberRow(accountID: selfID, isAdmin: isAdmin, canCapture: canCapture,
                         memberNameCiphertextBase64: Data("Carl".utf8).base64EncodedString(),
                         memberNameVersion: 1,
                         captureRequestState: requestState)]
