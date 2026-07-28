@@ -3324,6 +3324,11 @@
               "id": "A-T1",
               "text": "Cold-rebuild from zero applies 105 migrations and 176 canonical function files, and all 35 SQL test files pass under psql -v ON_ERROR_STOP=1 (SUITE GREEN, exit 0) [A1]",
               "status": "Pass"
+            },
+            {
+              "id": "A-T2",
+              "text": "The treatment-D splash is on staging and myclick.camera is undisturbed — same etag, same content-length, app-site-association still serves application/json, /join and /help still 200 [A4]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3359,7 +3364,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6c7c737d",
+      "tip": "c922bb10",
       "deviceBuild": null
     }
   ],
