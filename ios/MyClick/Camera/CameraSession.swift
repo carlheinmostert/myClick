@@ -612,10 +612,12 @@ final class CameraSession: NSObject {
         // or `start()` can never recover after the user fixes access.
         if isConfigured {
             if !hasInput && !SimRig.active && !CameraSession.isHostedTest {
+                logGraphTxn("configure-input-retry", "begin")
                 session.beginConfiguration()
                 addInput(for: position)
                 pinConnectionMirroringOff()
                 session.commitConfiguration()
+                logGraphTxn("configure-input-retry", "commit")
                 rebuildDiagnosticCoordinatorIfEnabled()
                 publishZoomHardware()
             }
@@ -644,6 +646,7 @@ final class CameraSession: NSObject {
             return
         }
 
+        logGraphTxn("configure-graph", "begin")
         session.beginConfiguration()
         // PROVEN: the `.photo` preset (build 412). It hands the still output a full-resolution still and the data
         // output a sane preview-sized frame, and — crucially — it lets the front/back FLIP add a second video input
@@ -687,6 +690,7 @@ final class CameraSession: NSObject {
         configureResponsiveCapture()
         pinConnectionMirroringOff()
         session.commitConfiguration()
+        logGraphTxn("configure-graph", "commit")
         // Seed the polite (muted) audio session so other audio keeps playing the moment the camera
         // appears. microphoneEnabled is false by default, so this lands on the ambient/mixing branch.
         //
@@ -828,6 +832,103 @@ final class CameraSession: NSObject {
         }
     }
 
+    // MARK: - Graph-transaction probe (AN4 A24 — DIAGNOSTIC ONLY, no behaviour change)
+
+    /// Emit ONE `session-graph-txn:` line for a `beginConfiguration` / `commitConfiguration` site, into the SAME
+    /// `capture-audio-diag.txt` the runtime-fault line lands in — same file, in order, for the same reason the
+    /// fault line was put there: a fault and the reconfiguration that preceded it are only readable TOGETHER.
+    ///
+    /// DIAGNOSTIC ONLY. It reads the session and appends a line. It mutates no session state, opens and closes no
+    /// transaction, changes no ordering, and nothing in this file branches on it.
+    ///
+    /// WHY IT EXISTS. Three device faults so far read `session-runtime-error: domain=AVFoundationErrorDomain
+    /// code=-11800 name=unknown running=0 preset=AVCaptureSessionPresetPhoto audioInputAttached=1`, and `unknown`
+    /// is AVFoundation declining to say what happened. The fault line can only describe the state at the instant
+    /// of the fault; it cannot say WHICH reconfiguration was in flight. With the microphone on, one camera open
+    /// runs `configure()` -> `start()` -> `ViewfinderModel.syncCaptureFormatToSession()` back to back, and that
+    /// puts FOUR configuration transactions (five on the cold open) and two microphone acquires through the graph
+    /// within milliseconds of `startRunning()`. This line names the last one before the fault.
+    ///
+    /// WHERE THE CALLS SIT, and it is deliberate. `begin` is emitted BEFORE `session.beginConfiguration()` and
+    /// `commit` AFTER `session.commitConfiguration()`, so no file I/O ever happens INSIDE a transaction window —
+    /// the probe cannot widen the window it is measuring. It also makes the most useful reading free: a `begin`
+    /// with no matching `commit` is a transaction that opened and never closed, which is the shape a fault
+    /// mid-reconfigure leaves behind.
+    ///
+    /// `queue` IS NOT DECORATION — it is the field this probe was added to produce. Comments elsewhere in this
+    /// file used to claim that EVERY graph mutation runs on the camera `queue`; `configure()` does not (see the
+    /// corrected notes in `syncAudioCaptureGraph`, `setMicrophoneEnabled` and `applyCaptureFormat`). Whether that
+    /// gap is what the fault is made of is a device question, and this field is what turns it from a code reading
+    /// into a measurement.
+    private func logGraphTxn(_ site: String, _ phase: String) {
+        // EVERY READ HERE IS NON-THROWING AND SAFE ON A SESSION THAT WAS NEVER CONFIGURED. `session` is a
+        // non-optional `let AVCaptureSession()`, so there is no nil case; `isRunning`, `sessionPreset` and
+        // `inputs` are plain property reads that are valid on a dormant session and return an empty graph. Reading
+        // them at a transaction boundary is already established practice in this file — `swap(to:)` prints
+        // `session.sessionPreset.rawValue` from INSIDE its own configuration block, and `applyCaptureFormat` calls
+        // `canSetSessionPreset` from inside its. The `inputs` scan is the same one `sessionRuntimeError` uses, and
+        // for the same reason: ask the GRAPH, not our own `audioInput` mirror, which is confined to the camera
+        // queue and would be a cross-queue read from the `configure-*` sites (which run on main).
+        let audioInputAttached = session.inputs.contains {
+            ($0 as? AVCaptureDeviceInput)?.device.hasMediaType(.audio) ?? false
+        }
+        let line = Self.graphTxnDiagLine(
+            site: site,
+            phase: phase,
+            isRunning: session.isRunning,
+            preset: session.sessionPreset.rawValue,
+            audioInputAttached: audioInputAttached,
+            queue: Self.currentQueueLabel())
+        log.info("\(line, privacy: .public)")
+        appendDiagFileLine(line)
+    }
+
+    /// The dispatch queue this call is running on, as ONE whitespace-free token.
+    ///
+    /// `main` is spelled out rather than printed as `com.apple.main-thread` because "was this on main?" is the
+    /// single question the probe exists to answer, and it should not need a lookup. Everything else prints its
+    /// dispatch label — `camera.myclick.session` is the camera sample-buffer queue, `camera.myclick.audio` the mic
+    /// delivery queue, `camera.myclick.capture` the still-processing queue. An unlabelled queue reads `unlabelled`
+    /// and a label with whitespace has it folded to `_`, so the field can never break the line's splittability.
+    static func currentQueueLabel() -> String {
+        if Thread.isMainThread { return "main" }
+        let raw = String(cString: __dispatch_queue_get_label(nil))
+        let token = raw.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).joined(separator: "_")
+        return token.isEmpty ? "unlabelled" : token
+    }
+
+    /// The graph-transaction line, as a pure function — separated from the emitter so the FORMAT can be pinned by
+    /// a test, for the same reason `sessionRuntimeErrorDiagLine` and `captureAudioDiagLine` are: a diagnostic whose
+    /// fields come and go cannot be diffed between two device runs, and diffing runs is the entire use of the file.
+    ///
+    /// One line, in this fixed field order:
+    ///   session-graph-txn: site=<s> phase=<begin|commit> running=<0|1> preset=<s> audioInputAttached=<0|1>
+    ///   queue=<s>
+    ///
+    /// HOW TO READ IT. Find the `session-runtime-error:` line in the file, then read UPWARDS from it.
+    ///   * The nearest `site=` above the fault names the reconfiguration that was in flight or had just finished.
+    ///   * A `begin` with NO matching `commit` above the fault is a transaction that never closed.
+    ///   * `queue=` changing between two adjacent lines means two DIFFERENT threads reconfigured the graph back to
+    ///     back. `queue=main` (only `configure-graph` / `configure-input-retry` can print that) interleaved with
+    ///     `queue=camera.myclick.session` is the un-serialised case, and it is why this field is here.
+    ///   * `audioInputAttached` going 1 -> 0 -> 1 across three consecutive sites is the microphone
+    ///     acquire/release/acquire churn that a single mic-on camera open puts through the graph.
+    ///
+    /// The site tags, in the order a mic-on photo-mode open produces them:
+    ///   `configure-graph` (cold open only) / `configure-input-retry` (a re-open after a failed attach) — main;
+    ///   `sync-audio-add` — `start()`'s microphone restore; `detach-audio` then `apply-format` then
+    ///   `sync-audio-add` again — `applyCaptureFormat`'s A23 preset bracket. `flip-swap` and `recover-input` are
+    ///   the camera-flip paths and should NOT appear on a plain open.
+    ///
+    /// Every field is whitespace-free, so two device runs stay diffable field by field. Trailing newline included:
+    /// the caller appends it verbatim.
+    static func graphTxnDiagLine(site: String, phase: String, isRunning: Bool, preset: String,
+                                 audioInputAttached: Bool, queue: String) -> String {
+        return "session-graph-txn: site=\(site) phase=\(phase) "
+            + "running=\(isRunning ? "1" : "0") preset=\(preset) "
+            + "audioInputAttached=\(audioInputAttached ? "1" : "0") queue=\(queue)\n"
+    }
+
     // MARK: - Audio session (the mute default that lets other audio keep playing)
 
     /// Switch the microphone on/off. MUTED (the default) keeps a polite, mixing audio session so
@@ -863,12 +964,20 @@ final class CameraSession: NSObject {
         //         here as `false` and popped "myClick couldn't update the microphone setting" on every single mute,
         //         while the mute itself worked perfectly. Detach the input first and the downgrade is accepted.
         //
-        // The graph mutation CANNOT run inline on main either way. Every other session-graph mutation in this file —
-        // `configure()`'s input retry, `swap(to:)`, `recoverInputIfNeeded()`, `applyCaptureFormat` — runs on the
-        // camera sample-buffer `queue`, and that single-queue serialisation is what keeps a reconfigure from racing
-        // a recording start. So the OFF direction's category change has to hop BACK to main after the detach:
-        // `applyAudioSession` is `MainActor.assumeIsolated` over a `@MainActor` type, and running it on the camera
-        // queue would TRAP at runtime, not warn.
+        // The graph mutation CANNOT run inline on main either way. `swap(to:)`, `recoverInputIfNeeded()` and
+        // `applyCaptureFormat`'s block all run on the camera sample-buffer `queue`, and that serialisation is what
+        // keeps a reconfigure from racing a recording start. So the OFF direction's category change has to hop
+        // BACK to main after the detach: `applyAudioSession` is `MainActor.assumeIsolated` over a `@MainActor`
+        // type, and running it on the camera queue would TRAP at runtime, not warn.
+        //
+        // THIS SENTENCE USED TO SAY "EVERY OTHER session-graph mutation … including `configure()`'s input retry",
+        // AND THAT IS FALSE (AN4 A24). `configure()` runs on MAIN — `beginAuthorizedCameraSession` calls it inline
+        // and `CameraSession.start()`, on the very next line, asserts `dispatchPrecondition(.onQueue(.main))` — and
+        // it opens configuration transactions there: the cold graph build AND the input retry, both inline, both
+        // on main. So the camera `queue` does NOT carry every graph mutation, and a `configure()` transaction is
+        // NOT serialised against one on the queue. The claim is corrected rather than deleted because it is what
+        // licensed reading the queue as a total order; the `session-graph-txn` probe's `queue=` field exists to
+        // measure what that gap actually does on device.
         guard enabled else {
             queue.async { [weak self] in
                 guard let self else { return }
@@ -983,8 +1092,15 @@ final class CameraSession: NSObject {
     /// is what goes away when the toggle is muted. Nothing else makes the polite default true at the hardware level.
     ///
     /// MUST run on the camera sample-buffer `queue`. It owns its own `beginConfiguration`/`commitConfiguration`
-    /// pair, and that queue is where every other graph mutation in this file runs — serialising here is the whole
+    /// pair, and that queue is where MOST of this file's graph mutations run — serialising here is the whole
     /// reason a reconfigure cannot land mid-clip.
+    ///
+    /// "MOST", NOT "EVERY", AND THE DIFFERENCE MAY MATTER (AN4 A24). This sentence used to read "that queue is
+    /// where every other graph mutation in this file runs", which is not true: `configure()` opens its transactions
+    /// INLINE ON MAIN (see the corrected note in `setMicrophoneEnabled`), so a `configure()` reconfigure and a
+    /// `queue` reconfigure are not ordered against each other by anything. Nothing here changes on the strength of
+    /// that — the mid-clip guarantee above still holds, because `recorder` work is all on the queue — but the
+    /// comment must not go on asserting a total order the code does not have.
     ///
     /// MID-RECORDING IS INERT, deliberately (workline AN4 decision 6): a toggle flipped while a clip is rolling
     /// changes nothing until the NEXT clip. `beginConfiguration` on a running session mid-write is precisely the
@@ -1013,6 +1129,7 @@ final class CameraSession: NSObject {
             announceMicrophoneFailure("myClick couldn't reach the microphone. Videos will record without sound.")
             return
         }
+        logGraphTxn("sync-audio-add", "begin")
         session.beginConfiguration()
         let added = session.canAddInput(input)
         if added {
@@ -1020,6 +1137,7 @@ final class CameraSession: NSObject {
             audioInput = input
         }
         session.commitConfiguration()
+        logGraphTxn("sync-audio-add", "commit")
         if !added {
             announceMicrophoneFailure("myClick couldn't switch the microphone on. Videos will record without sound.")
         }
@@ -1031,10 +1149,12 @@ final class CameraSession: NSObject {
     /// open an empty configuration transaction on the ordinary muted path.
     private func detachAudioInput() {
         guard let input = audioInput else { return }
+        logGraphTxn("detach-audio", "begin")
         session.beginConfiguration()
         session.removeInput(input)
         audioInput = nil
         session.commitConfiguration()
+        logGraphTxn("detach-audio", "commit")
     }
 
     /// Log a microphone failure and hand its already-user-ready sentence to the owner on the MAIN thread. One
@@ -1215,16 +1335,24 @@ final class CameraSession: NSObject {
             // abort or an `isConfigured == false` return would leave the microphone detached with the tile still
             // reading ON — a silent clip with the mic UI lit, which is the exact failure AN4 A19 spent three
             // builds on. Below them, every path from here reaches the restore. Everything in this block runs on
-            // the one serial camera `queue` that carries EVERY graph mutation in this file (`configure()`'s input
-            // retry, `swap(to:)`, `recoverInputIfNeeded()`, `syncAudioCaptureGraph`, `startVideoRecording`), so
-            // the bracket is atomic against all of them: nothing can attach an input between the detach and the
-            // restore, and no recording can start inside it either.
+            // the serial camera `queue`, alongside `swap(to:)`, `recoverInputIfNeeded()`, `syncAudioCaptureGraph`
+            // and `startVideoRecording`, so the bracket is atomic against those: none of them can attach an input
+            // between the detach and the restore, and no recording can start inside it either.
+            //
+            // WITH ONE EXCEPTION THIS COMMENT USED TO DENY (AN4 A24). It named `configure()`'s input retry in that
+            // list and called the queue the carrier of EVERY graph mutation in the file. It is not: `configure()`
+            // runs INLINE ON MAIN (`beginAuthorizedCameraSession` calls it, and `start()` asserts main on the next
+            // line), so a `configure()` transaction is NOT serialised against this bracket. On the ordinary open
+            // path the two are still ordered in practice — `configure()` returns before `start()` dispatches
+            // anything — but that is call-site luck, not a queue guarantee, and it is precisely what the
+            // `session-graph-txn` probe's `queue=` field was added to measure on device.
             //
             // A NO-OP WHEN NOTHING IS ATTACHED: `detachAudioInput()` guards on `audioInput`, so the muted case
             // (the default) does not open a configuration transaction at all. That matters because this is not
             // only a mode switch — `applyCaptureFormat` also runs at camera open and after every recording ends,
             // so the bracket fires more often than the defect does.
             self.detachAudioInput()
+            self.logGraphTxn("apply-format", "begin")
             self.session.beginConfiguration()
             let preferred = CaptureFormatPipeline.preferredSessionPreset(
                 mode: config.mode, videoQuality: config.videoQuality)
@@ -1238,6 +1366,7 @@ final class CameraSession: NSObject {
             self.applyPhotoQualityCeiling(config.photoQuality)
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
+            self.logGraphTxn("apply-format", "commit")
             // RESTORE VIA THE SYNC, NOT VIA A SAVED FLAG, and that is the load-bearing half of the choice. A saved
             // `wasAttached` Bool would re-add the input silently and would describe the GRAPH's old state; the sync
             // reads `microphoneEnabled` — the photographer's setting — so the tile and the hardware agree whatever
@@ -1691,6 +1820,7 @@ final class CameraSession: NSObject {
             }
 
             let previous = self.videoInput
+            self.logGraphTxn("flip-swap", "begin")
             self.session.beginConfiguration()
             if let previous { self.session.removeInput(previous) }
 
@@ -1737,6 +1867,7 @@ final class CameraSession: NSObject {
             // and crash. Must stay inside the configuration block (Apple: lengthy pipeline rebuild).
             self.configureResponsiveCapture()
             self.session.commitConfiguration()
+            self.logGraphTxn("flip-swap", "commit")
             // ORIENTATION DIAGNOSIS HARNESS (item 5): the diagnostic coordinator is bound to one device, so a
             // flip needs a fresh one — but only while diagnostics are on (a no-op otherwise).
             self.rebuildDiagnosticCoordinatorIfEnabled()
@@ -1764,6 +1895,7 @@ final class CameraSession: NSObject {
         inputRecoveryAttempts += 1
         queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, self.videoInput == nil else { self?.inputRecoveryAttempts = 0; return }
+            self.logGraphTxn("recover-input", "begin")
             self.session.beginConfiguration()
             for pos in [self.position, self.position == .back ? .front : .back] {
                 if let input = self.makeInput(for: pos), self.session.canAddInput(input) {
@@ -1778,6 +1910,7 @@ final class CameraSession: NSObject {
             // Same as `swap(to:)`: re-arm photo-output depth/ZSL for whichever lens the self-heal attached.
             self.configureResponsiveCapture()
             self.session.commitConfiguration()
+            self.logGraphTxn("recover-input", "commit")
             // ORIENTATION DIAGNOSIS HARNESS (item 5): re-bind the diagnostic coordinator to whatever input the
             // self-heal just attached, but only while diagnostics are on (a no-op otherwise).
             self.rebuildDiagnosticCoordinatorIfEnabled()
@@ -1927,7 +2060,10 @@ final class CameraSession: NSObject {
         dispatchPrecondition(condition: .onQueue(.main))
         applyAudioSession()
         queue.async { if !self.session.isRunning { self.session.startRunning() } }
-        // Graph second, hopped onto the camera queue like every other session-graph mutation in this file. A
+        // Graph second, hopped onto the camera queue like the other DEFERRED session-graph mutations in this file
+        // (`swap(to:)`, `recoverInputIfNeeded()`, `applyCaptureFormat`'s block). NOT like `configure()`, which
+        // opens its transactions inline on THIS thread — main — a line or two before this method is even called;
+        // the comment used to say "every other" and that was false (AN4 A24, see `setMicrophoneEnabled`). A
         // no-op in the (normal) muted case: `syncAudioCaptureGraph` detaches nothing that is not attached.
         queue.async { self.syncAudioCaptureGraph() }
     }

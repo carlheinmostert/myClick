@@ -483,6 +483,56 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertNil(CameraSession.avErrorName(domain: "", code: -11819))
     }
 
+    // MARK: AN4 A24 — the graph-transaction probe line
+    //
+    // The probe's EMITTER is as unreachable from a unit test as the A23 bracket above it, and for the same reason:
+    // `configure()` early-returns under `CameraSession.isHostedTest` and the queue paths never build a real graph,
+    // so no transaction is ever opened on a test host. What IS testable — and is the only thing worth testing here
+    // — is the LINE, because the entire use of the diag file is diffing one device run against another, and a
+    // diagnostic whose fields drift cannot be diffed.
+
+    /// THE OPEN-PATH TRAIL AS IT WOULD PRINT, in the fixed field order the fault line already uses. `site` first
+    /// so the reconfiguration names itself, `queue` last because it is the field this probe was added to produce.
+    func test_graphTxnDiagLine_namesTheSiteThePhaseAndTheQueue_inAFixedFieldOrder() {
+        let line = CameraSession.graphTxnDiagLine(
+            site: "apply-format",
+            phase: "begin",
+            isRunning: true,
+            preset: AVCaptureSession.Preset.photo.rawValue,
+            audioInputAttached: false,
+            queue: "camera.myclick.session")
+
+        XCTAssertEqual(line,
+                       "session-graph-txn: site=apply-format phase=begin running=1 "
+                       + "preset=AVCaptureSessionPresetPhoto audioInputAttached=0 "
+                       + "queue=camera.myclick.session\n")
+    }
+
+    /// `queue=main` IS THE READING THE PROBE EXISTS FOR. `configure()` opens its transactions inline on the main
+    /// thread while every deferred mutation opens its own on the camera queue, so a trail that alternates between
+    /// the two is a graph being reconfigured from two threads that nothing orders against each other.
+    func test_graphTxnDiagLine_printsTheMainThreadCase_theProbesWholePoint() {
+        let line = CameraSession.graphTxnDiagLine(
+            site: "configure-graph", phase: "commit", isRunning: false,
+            preset: AVCaptureSession.Preset.photo.rawValue, audioInputAttached: true, queue: "main")
+
+        XCTAssertTrue(line.contains("site=configure-graph phase=commit"), line)
+        XCTAssertTrue(line.contains("running=0"), line)
+        XCTAssertTrue(line.contains("audioInputAttached=1"), line)
+        XCTAssertTrue(line.hasSuffix("queue=main\n"), line)
+    }
+
+    /// EVERY FIELD MUST STAY WHITESPACE-FREE, which is what makes two device runs diffable field by field — the
+    /// same discipline that put `description` last on the fault line. The queue label is the only field sourced
+    /// from outside this file, so it is the one that could break the rule.
+    func test_currentQueueLabel_isOneWhitespaceFreeToken() {
+        let label = CameraSession.currentQueueLabel()
+        XCTAssertFalse(label.isEmpty)
+        XCTAssertFalse(label.contains(" "), label)
+        XCTAssertFalse(label.contains("\t"), label)
+        XCTAssertFalse(label.contains("\n"), label)
+    }
+
     // MARK: AN4 A21 phase 3b — classifying a dropped video frame
 
     /// THE THREE REASONS ARE NOT INTERCHANGEABLE, which is the entire reason the drop callback records the
