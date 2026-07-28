@@ -3194,6 +3194,11 @@
               "id": "D-T2",
               "text": "Delete and reinstall myClick on your only device, sign back in. Your own family Click's people are recognised again (vault recovery), and the banner does not tell you to use a device you no longer have.",
               "status": "Pending"
+            },
+            {
+              "id": "D-T3",
+              "text": "REGRESSION - open the app daily on the registered device for a week. It is never displaced and never shows the secondary-device banner.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3236,7 +3241,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "509228bf",
+      "tip": "dff4508f",
       "deviceBuild": null
     }
   ],
