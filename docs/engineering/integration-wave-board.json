@@ -3013,6 +3013,11 @@
               "id": "A-T31",
               "text": "Develop the Live Photo from the previous test. PASS: in Apple Photos it is a real Live Photo with the badge, press-and-hold animates, and the still and movie framing match. [A26]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T32",
+              "text": "Publish a clip from A-T25 to a Click. PASS: it publishes without error and on the receiving phone it plays upright, correctly framed and correctly obscured. A publish rejection here means the render size or bitrate moved. [A26]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3410,7 +3415,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3c856778",
+      "tip": "96b976d2",
       "deviceBuild": null
     }
   ],
