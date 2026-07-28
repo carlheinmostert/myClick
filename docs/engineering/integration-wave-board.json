@@ -3247,15 +3247,15 @@
           "featureBranch": "feat/phone-wave-help-contracts",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-phone-wave",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Five owed Help contracts written, merged to integ (274ac4a0). Promotion PR #1012 ALL CHECKS GREEN. Help PR carlheinmostert/myclick-help#94 open for Carl's read. Awaiting go to merge to staging.",
-          "onDeviceBuild": "Not merged",
+          "notes": "Five owed Help contracts merged to integ/post-2217-wave (274ac4a0). Promotion PR #1012 to staging is GREEN but HELD - Carl does not want to push to staging yet. Help PR carlheinmostert/myclick-help#94 open for his read.",
+          "onDeviceBuild": null,
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-wave-help-contracts.md",
           "pr": 1012,
           "prs": [
@@ -3325,7 +3325,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "665b5cb4",
+      "tip": "53009909",
       "deviceBuild": null
     }
   ],
