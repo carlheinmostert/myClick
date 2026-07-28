@@ -7,8 +7,8 @@
 -- Do NOT add a new migration to change this function. Migrations own tables, columns, types,
 -- indexes, policies and data backfills; functions live here.
 --
--- Resolved from migration history: defined 3 time(s) across 0044_stream_publish_and_delivery_gate.sql, 0065_stream_notification_delivery.sql, 0077_publish_stream_blob_size_bytes.sql.
--- True-latest definition taken from 0077_publish_stream_blob_size_bytes.sql.
+-- Resolved from migration history: defined 4 time(s) across 0044_stream_publish_and_delivery_gate.sql, 0065_stream_notification_delivery.sql, 0077_publish_stream_blob_size_bytes.sql, 0097_publish_stream_blob_streaming_enabled_gate.sql.
+-- True-latest definition taken from 0097_publish_stream_blob_streaming_enabled_gate.sql.
 
 create or replace function public.publish_stream_blob(
     p_click_id uuid,
@@ -34,6 +34,7 @@ declare
     v_ttl_days      int;
     v_blob_id       uuid;
     v_pid           uuid;
+    v_pool_org      uuid;
 begin
     if v_account is null then
         raise exception 'publish_stream_blob: no authenticated account';
@@ -79,6 +80,25 @@ begin
         if v_blob_id is not null then
             return v_blob_id;
         end if;
+    end if;
+
+    -- ADR-0042 §2.5 OVERFLOW PAUSE (ADR-0055). When this publisher draws on an
+    -- ORGANISATION Flow pool, and that pool has been over its allowance for longer
+    -- than the grace window, a NEW publish is refused. Everything else keeps
+    -- working: capture never touches the server, already-published photos stay
+    -- live and keep being delivered, and nothing on any device is lost. A personal
+    -- publisher resolves to a NULL pool and is never affected — the predicate
+    -- returns true for NULL, so the entire existing user base passes straight
+    -- through this branch.
+    --
+    -- PLACED AFTER THE IDEMPOTENCY SHORT-CIRCUIT ABOVE, deliberately: a retry of a
+    -- blob that is already published must keep returning that blob's id, and a
+    -- pool that filled up between the first call and the retry must not turn a
+    -- successful publish into an error after the fact.
+    v_pool_org := public._flow_pool_for_publisher(v_account);
+    if v_pool_org is not null and not public._organisation_flow_admits_publish(v_pool_org) then
+        raise exception 'publish_stream_blob: organisation % has exhausted its Flow pool and the grace window has passed; new publishing is paused until the pool is topped up or the period rolls over', v_pool_org
+            using errcode = 'disk_full';
     end if;
 
     select gkv.id into v_current_gkv
@@ -141,7 +161,7 @@ end;
 $function$;
 
 comment on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid, bigint) is
-    'PROTOCOL.md §11.2 / §11.9 — publishes a shared-copy stream blob; on a NEW insert enqueues content-light Stream poke deliveries for eligible recipients. Idempotent retries return the existing blob without re-enqueueing.';
+    'PROTOCOL.md §11.2 / §11.9 / ADR-0042 §2.5 — publishes a shared-copy stream blob; on a NEW insert enqueues content-light Stream poke deliveries for eligible recipients. Idempotent retries return the existing blob without re-enqueueing and without consulting the Flow pool. Refuses a NEW publish when the publisher''s ORGANISATION Flow pool has been exhausted for longer than the grace window; personal publishers are unaffected.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ----------------------------------------------------------------------

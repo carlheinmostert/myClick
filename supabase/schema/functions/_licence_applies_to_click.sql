@@ -14,11 +14,21 @@
 -- _licence_applies_to_click(account_id, click_id) — internal helper.
 --   The deferred capture-licence rule (§6.1): does the account hold a licence
 --   APPLICABLE to this Click?
---     * paid (assigned to the account) → applies to ANY Click.
---     * free_personal (owned by the account) → applies ONLY to a family-category
---       Click. (The account's own family Click; v1 treats category='family' as
---       the qualifying scope, matching "free_personal valid only for the family
---       Click".)
+--     * paid PHOTOGRAPHER (assigned to, or owned by, the account) → any Click.
+--     * free_personal (owned by the account) → family-category Click only.
+--
+--   ADR-0055: the product predicate on the paid arm is load-bearing, not tidying.
+--   Before migration 0106 every paid seat was a capture seat, so `kind = 'paid'`
+--   was a complete test. It is not any more. A school-sponsored parent holds a
+--   paid STREAMING seat — a receive-only R49 licence — and accept_capture is
+--   granted to `authenticated` and gated only on membership. Without this
+--   predicate that parent could self-grant can_capture in every Click they
+--   belong to, buying the R99 photographer role for R49. Removing this line
+--   re-opens a privilege escalation; it is not a performance filter.
+--
+--   Existing rows are unaffected: 0106 backfills product = 'photographer' for
+--   every seat that predates it, because every seat that predates it is a
+--   capture seat.
 --   SECURITY DEFINER helper, search_path-pinned, internal (no client grant).
 -- ---------------------------------------------------------------------------
 create or replace function public._licence_applies_to_click(
@@ -39,10 +49,13 @@ begin
         return false;
     end if;
 
-    -- A paid licence assigned to (or owned by) the account applies to any Click.
+    -- A paid PHOTOGRAPHER licence assigned to (or owned by) the account applies
+    -- to any Click. A paid STREAMING licence applies to none: it is a receive
+    -- entitlement and confers no capture right anywhere.
     if exists (
         select 1 from public.licence l
         where l.kind = 'paid'
+          and l.product = 'photographer'
           and (l.assignee_id = p_account_id or l.owner_id = p_account_id)
     ) then
         return true;
@@ -62,7 +75,7 @@ end;
 $$;
 
 comment on function public._licence_applies_to_click(uuid, uuid) is
-    'data-model.md §6.1 — the deferred capture-licence rule: paid→any Click, free_personal→family-category Click only.';
+    'data-model.md §6.1 / ADR-0055 — the deferred capture-licence rule: paid PHOTOGRAPHER (any Click), free_personal (family-category Click only). A paid STREAMING seat confers no capture right anywhere; without that predicate a sponsored parent could self-grant can_capture through accept_capture.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ===========================================================================
