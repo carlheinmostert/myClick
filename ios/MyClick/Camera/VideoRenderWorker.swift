@@ -125,6 +125,13 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// raise it used to `return`, DROPPING the frame with no log and no throw. A render that silently
         /// skipped frames still sealed and still developed; it just came out shorter than what was shot.
         case pixelBufferUnavailable(String)
+        /// A VIDEO pocket item carries no `captureGeometry` stamp (A24). Since capture stopped baking the upright
+        /// + aspect crop + quality scale into the recorded pixels, that stamp is the ONLY statement of how the
+        /// clip should be framed — there is no second source to fall back on, and guessing would silently
+        /// re-frame somebody's footage. `EncryptedPocketStore.reconcile` stamps every pre-existing video record
+        /// `.legacyPreBaked`, so after the first launch this is unreachable in normal operation: it is an
+        /// assertion, and it fires BEFORE any cleartext original is staged to disk.
+        case captureGeometryMissing(UUID)
         var description: String {
             switch self {
             case .noVideoTrack:        return "no video track in the sealed movie"
@@ -132,6 +139,8 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
             case .noFramesProduced:    return "the movie produced no frames"
             case .pixelBufferUnavailable(let s): return "no render pixel buffer: \(s)"
+            case .captureGeometryMissing(let id):
+                return "video item \(id) carries no capture geometry — refusing to render rather than guess its framing"
             }
         }
     }
@@ -528,10 +537,18 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Optional `timelineOverride` skips Pass 1 (re-render after Show-anyway / correction — #669).
     @discardableResult
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
-        // The geometry this clip's render owes it (A24), resolved before anything else is touched. A record
-        // with no stamp at all reads as an already-final movie for now; the next commit makes that the refusal
-        // it should be.
-        let geometry = (try store.captureGeometry(for: id)) ?? .legacyPreBaked
+        // THE GEOMETRY IS RESOLVED FIRST, AND BEFORE ANY CLEARTEXT IS STAGED (A24). Capture no longer bakes the
+        // upright + aspect crop + quality scale into the recorded pixels, so this stamp is the ONLY statement of
+        // how the clip is framed — there is no second source and nothing sensible to guess. A video item without
+        // one cannot be rendered, and refusing it HERE means we never decrypt the original movie onto disk for a
+        // clip we were always going to fail on.
+        //
+        // AFTER MIGRATION THIS IS AN ASSERTION, NOT A CASE WE EXPECT. `EncryptedPocketStore.reconcile` stamps
+        // every pre-existing video record `.legacyPreBaked` on its first sweep, so a nil here means a record was
+        // WRITTEN wrong rather than written early.
+        guard let geometry = try store.captureGeometry(for: id) else {
+            throw VideoRenderError.captureGeometryMissing(id)
+        }
         // LOUD, ONCE PER LEGACY CLIP. A clip recorded before the deferral renders in its own baked geometry and
         // comes out correct — but it is a genuinely different code path through this function, and it should
         // never be the one a freshly captured clip takes. Say so where it can be seen rather than let the two

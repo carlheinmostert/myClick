@@ -660,6 +660,44 @@ final class VideoRenderWorkerTests: XCTestCase {
                         "an already-final movie must render in its own geometry, unchanged")
     }
 
+    /// A VIDEO ITEM WITH NO GEOMETRY IS REFUSED, AND REFUSED BEFORE ANY CLEARTEXT IS STAGED.
+    ///
+    /// Since capture stopped baking, the stamp is the only statement of how a clip is framed. There is nothing to
+    /// fall back on and guessing would silently re-frame somebody's footage, so `renderOne` throws.
+    ///
+    /// THE ORDERING IS ASSERTED, NOT ASSUMED, and the fixture is what makes it observable: the item's original
+    /// movie blob is DELETED from disk first. If the geometry guard runs first we get `captureGeometryMissing`;
+    /// if `decryptOriginalVideo` ran first we would get a `blobMissing` instead. Getting the right error here is
+    /// therefore proof that no unobscured original was decrypted onto disk for a clip that could never render.
+    func test_renderOne_withNoCaptureGeometry_refusesBeforeStagingAnyCleartext() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 3),
+                                             placeholderThumbnail: solid(16, 128))
+        XCTAssertNil(try store.captureGeometry(for: id), "the fixture must be an unstamped video item")
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("\(id).origvid.enc"))
+
+        XCTAssertThrowsError(try VideoRenderWorker(store: store).renderOne(id: id)) { error in
+            guard case VideoRenderWorker.VideoRenderError.captureGeometryMissing(let failed) = error else {
+                return XCTFail("expected captureGeometryMissing, got \(error) — a blobMissing here means the "
+                               + "refusal runs AFTER the original was decrypted to disk")
+            }
+            XCTAssertEqual(failed, id)
+        }
+    }
+
+    /// A STAMPED ITEM STILL RENDERS. The mirror of the refusal above: without it, a guard that threw
+    /// unconditionally would pass that test and break every clip.
+    func test_renderOne_withCaptureGeometry_rendersNormally() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 3),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let rendered = try VideoRenderWorker(store: store, obscurer: RecordingObscurer())
+            .renderOne(id: id, timelineOverride: VideoTrackTimeline(tracks: []))
+        XCTAssertEqual(rendered.id, id)
+        XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
+    }
+
     // MARK: - Live Photo poster handedness: the photo-output still needs no straightening
 
     /// THE POSTER MUST BE SEALED IN THE MOVIE'S HANDEDNESS — and now it is, at source.
