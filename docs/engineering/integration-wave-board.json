@@ -2993,6 +2993,11 @@
               "id": "A-T27",
               "text": "Same again at aspect 1:1. PASS: square and correctly framed. This is the most aggressive crop, so it fails loudest if the crop was lost. [A26]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T28",
+              "text": "Rotate the phone to landscape and record ~10s. PASS: plays the right way up, not sideways and not upside down. Then repeat rotated the OTHER way - both landscapes must be right. [A26]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3385,7 +3390,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "87df554e",
+      "tip": "e6d910af",
       "deviceBuild": null
     }
   ],
