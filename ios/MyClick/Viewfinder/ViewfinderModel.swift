@@ -940,13 +940,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
         guard isSuspendedByAuthGate != suspended else { return }
         isSuspendedByAuthGate = suspended
         if suspended {
-            stop()      // pauses publishing, tears down AVFoundation, stops GPS
+            stop(route: .gate)      // pauses publishing, tears down AVFoundation, stops GPS
         } else {
-            start()     // the guard below now passes, so this is an ordinary camera open
+            start(route: .gate)     // the guard below now passes, so this is an ordinary camera open
         }
     }
 
-    func start() {
+    /// Open the camera. `route` names the ENTRY PATH for the capture-side audio diagnostic only — nothing branches
+    /// on it — because `CameraSession.start()` now restores the microphone posture as well as the video session,
+    /// and a silent clip is far easier to reproduce when the run says which surface handed the camera back. The
+    /// default is deliberately honest rather than a guess: a caller that never said reads as `unattributed`.
+    func start(route: CameraSession.MicApplyRoute = .unattributed) {
+        camera.noteMicApplyRoute(route)
         // Refuse to open the camera while the sign-in gate covers it (see `isSuspendedByAuthGate`). This is
         // the authoritative half of the suspension: `onAppear` and scene-activation both call `start()`
         // without knowing about the gate, and one of them WILL fire after the gate raises.
@@ -1073,7 +1078,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return previewPublishingEnabled
     }
 
-    func stop() {
+    /// Close the camera. `route` names the ENTRY PATH for the capture-side audio diagnostic only — see `start`.
+    func stop(route: CameraSession.MicApplyRoute = .unattributed) {
+        camera.noteMicApplyRoute(route)
         pausePreviewPublishing()
         camera.stop()
         // Stop sampling GPS the instant the camera is no longer the active recognition surface (spec
@@ -1824,7 +1831,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// A DENIED permission returns the toggle to muted, says so in one plain sentence, and lets recording carry on
     /// silently (decision 5). Blocking the recording would punish the photographer for a permission they can grant
     /// later, and cost them the clip they are taking now.
-    func applyMicrophone(enabled: Bool, userInitiated: Bool) {
+    ///
+    /// `route` names the ENTRY PATH, for the capture-side audio diagnostic only — nothing branches on it. A silent
+    /// clip is nearly impossible to reproduce without knowing whether the photographer arrived from a cold launch,
+    /// a foreground return, or a tap, so the run records which one it was (see `CameraSession.MicApplyRoute`).
+    func applyMicrophone(enabled: Bool, userInitiated: Bool, route: CameraSession.MicApplyRoute) {
+        camera.noteMicApplyRoute(route)
         // Mic OFF needs no permission at all — it is the polite default and the release of the hardware.
         guard enabled else {
             pushMicrophoneState(false)

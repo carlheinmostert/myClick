@@ -1585,7 +1585,7 @@ struct ViewfinderView: View {
             }
         }
         .onAppear {
-            model.start()
+            model.start(route: .onAppear)
             // Slice 3 refresh trigger (appear): re-decrypt the backend roster when the viewfinder
             // appears. The cold-launch fetch in the model's init may have landed fail-closed before the
             // auth session + crypto finished bootstrapping (MyClickApp's async launch task); this catches
@@ -1604,7 +1604,7 @@ struct ViewfinderView: View {
             // whose persisted setting says mic-on has not been asked for the microphone yet, and a prompt nobody
             // tapped for is not something a camera open gets to do — the toggle just reverts to muted, silently,
             // and the next tap on it is what asks.
-            model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false)
+            model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false, route: .onAppear)
             // Seed the live-detection burst-suspend lever into the model from the persisted setting
             // (wave-suspend-detect). `start()` already re-sources it from UserDefaults, but pushing the
             // live `@Published` value here keeps the model in step if the toggle was flipped while the
@@ -1655,7 +1655,7 @@ struct ViewfinderView: View {
                 // (a no-op if it is already running because we never stopped it across a navigation push),
                 // so this only does real work after a true background teardown. This is the start side of
                 // the scene-driven lifecycle that replaced the disappear-driven `model.stop()`.
-                model.start()
+                model.start(route: .scene)
                 // AN4 A18: re-claim the MICROPHONE too, not just the camera. Backgrounding runs `model.stop()`
                 // below, which drops the mic demand and hands the audio session back so the user's music resumes
                 // — correct, and the whole point of that fix. But the RAISE on the way back in was never written:
@@ -1667,7 +1667,16 @@ struct ViewfinderView: View {
                 // app-switch was silent; the capture-side empty-audio check is what caught it on device.
                 // `userInitiated: false` for the same reason `onAppear` uses it: returning to the foreground is
                 // not a tap, and must never pop a microphone prompt nobody asked for.
-                model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false)
+                //
+                // SUPERSEDED BY A19, DELIBERATELY KEPT FOR THIS BUILD. `CameraSession.start()` now restores the
+                // whole audio posture — the demand AND the graph attach — on every open, which is the mechanism
+                // this line was a single instance of. The `model.start(route:)` call directly above therefore
+                // already does everything this line does, and this is a redundant duplicate (harmless: the raise
+                // is idempotent per owner and the graph sync is a no-op when the input is already attached).
+                // It stays because A18 is the only mechanism CONFIRMED to work on a real phone, and A19's
+                // replacement is not confirmed yet. REMOVE IT once a device run shows the foreground return
+                // still records sound with this line gone.
+                model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false, route: .scenePhase)
                 Task { await model.refreshRoster() }
                 // Freshness §8 moment 1: refresh the owed-approval counts on foreground so the button
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
@@ -1683,7 +1692,7 @@ struct ViewfinderView: View {
                 // `model.stop()` also stops GPS sampling
                 // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
                 // re-arms location when a Click is premises-gated.
-                model.stop()
+                model.stop(route: .scene)
             }
         }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
@@ -1692,7 +1701,7 @@ struct ViewfinderView: View {
         // `userInitiated: true`: this fires from a TAP on the mic toggle, so an undetermined microphone permission
         // is prompted for here and only here (workline AN4).
         .onChange(of: settings.micEnabled) { _, enabled in
-            model.applyMicrophone(enabled: enabled, userInitiated: true)
+            model.applyMicrophone(enabled: enabled, userInitiated: true, route: .toggle)
         }
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.

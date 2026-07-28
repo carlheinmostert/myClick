@@ -457,7 +457,7 @@ struct RingNavShell: View {
                     // cannot contend with LT first paint / preference loops).
                     if newSurface == .camera {
                         LightTableOpenTrace.note("camera.start.begin")
-                        model.start()
+                        model.start(route: .lightTable)
                         LightTableOpenTrace.note("camera.start.done")
                     }
                 }
@@ -1093,7 +1093,7 @@ struct RingNavShell: View {
                 return
             }
             LightTableOpenTrace.checkpoint("camera.stop.begin")
-            model.stop()
+            model.stop(route: .lightTable)
             LightTableOpenTrace.checkpoint("camera.stop.done")
         }
     }

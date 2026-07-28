@@ -295,6 +295,96 @@ final class CameraSession: NSObject {
     /// `applyAudioSession()`.
     private(set) var microphoneEnabled = false
 
+    // MARK: - Audio-session posture mirror (the guard the shutter could not otherwise make)
+
+    /// What the shared audio session was last known to be doing about the MICROPHONE demand, in a shape the
+    /// camera `queue` can read.
+    ///
+    /// WHY A MIRROR AND NOT A DIRECT READ. `AppAudioSession` is `@MainActor`; `startVideoRecording`'s body runs
+    /// on the camera sample-buffer `queue`. Asking the owner directly from there means either a main-actor hop
+    /// inside the queue block (which would either deadlock the shutter or trap, depending on how it is spelled)
+    /// or a `MainActor.assumeIsolated` that is simply a lie on that queue. So the two facts are SNAPSHOTTED on
+    /// main every time this session touches the audio posture, and the shutter reads the snapshot under a lock.
+    ///
+    /// Staleness is bounded by the resolver's own priority order: `.microphone` wins outright
+    /// (`AppAudioSessionPlan.resolve` step 1), so no other demand arriving later can demote a raised microphone
+    /// out from under this snapshot. The only things that can change it are this session's own
+    /// `applyAudioSession()` and `stop()`, and both refresh it.
+    private struct AudioSessionPosture {
+        /// Is anyone holding the `.microphone` demand?
+        let demandRaised: Bool
+        /// Did a record-capable posture actually LAND on the shared session? (A raised demand whose category
+        /// change was refused is exactly the state that produces a silent clip with the mic UI lit.)
+        let recordCapable: Bool
+    }
+
+    private let audioPostureLock = NSLock()
+    private var _audioPosture = AudioSessionPosture(demandRaised: false, recordCapable: false)
+
+    /// The posture snapshot, readable from any thread (the camera `queue` is the caller that matters).
+    private var audioPosture: AudioSessionPosture {
+        audioPostureLock.lock(); defer { audioPostureLock.unlock() }; return _audioPosture
+    }
+
+    /// Re-read the shared audio session's microphone posture into the mirror. MAIN THREAD ONLY —
+    /// `AppAudioSession` is `@MainActor`, exactly like `applyAudioSession()`, and for the same reason.
+    private func snapshotAudioPosture() {
+        let posture = MainActor.assumeIsolated { () -> AudioSessionPosture in
+            AudioSessionPosture(
+                demandRaised: AppAudioSession.shared.isRaised(.microphone),
+                recordCapable: AppAudioSession.shared.appliedPlan?.isRecordCapable ?? false)
+        }
+        audioPostureLock.lock(); _audioPosture = posture; audioPostureLock.unlock()
+    }
+
+    /// WHICH ENTRY PATH last applied a microphone decision. Diagnostics only — nothing branches on it — but it
+    /// is the field that turns "a clip came out silent" into "a clip came out silent AFTER a Light Table round
+    /// trip", which is the difference between a report and a repro. Set by `ViewfinderModel` at each of the six
+    /// places that can move the mic posture; `unattributed` means a caller that never said (the probes, a test).
+    enum MicApplyRoute: String {
+        /// `ViewfinderView.onAppear` — the camera screen mounting and honouring the persisted setting.
+        case onAppear
+        /// The scene returning to `.active` (AN4 A18's foreground re-claim).
+        case scenePhase
+        /// A tap on the mic tile — the only route that may prompt for permission.
+        case toggle
+        /// The sign-in gate suspending / resuming the camera (`setSuspendedByAuthGate`).
+        case gate
+        /// The Light Table taking the camera down on open and handing it back on return.
+        case lightTable
+        /// The scene leaving / re-entering the foreground, driving `stop()` / `start()`.
+        case scene
+        /// No caller claimed a route.
+        case unattributed
+    }
+
+    private let micRouteLock = NSLock()
+    private var _lastMicApplyRoute: MicApplyRoute = .unattributed
+
+    /// Record the entry path about to move (or re-apply) the microphone posture. Safe from any thread.
+    func noteMicApplyRoute(_ route: MicApplyRoute) {
+        micRouteLock.lock(); _lastMicApplyRoute = route; micRouteLock.unlock()
+    }
+
+    /// The last recorded entry path (see `noteMicApplyRoute`). Safe from any thread.
+    var lastMicApplyRoute: MicApplyRoute {
+        micRouteLock.lock(); defer { micRouteLock.unlock() }; return _lastMicApplyRoute
+    }
+
+    /// Mic sample buffers HANDED to the recorder since the current recording started, counted whether or not the
+    /// recorder accepted them. Camera-`queue`-confined: the audio delegate callback and `startVideoRecording`'s
+    /// reset both run there, so a bare `Int += 1` is correct and costs nothing in a path that fires ~48 times a
+    /// second. No string is built and no lock is taken in that path, deliberately.
+    ///
+    /// It exists to separate the two failures the sealed-clip warning cannot tell apart: NO BUFFERS ARRIVED (the
+    /// session was never record-capable, or no input was attached) versus BUFFERS ARRIVED AND WERE REFUSED (the
+    /// writer input was not ready, or they landed before the writer session opened).
+    private var audioBuffersDelivered = 0
+
+    /// The audio-side facts captured at the instant a recording started, held until `stopVideoRecording` can
+    /// write them out with the recorder's own totals. Camera-`queue`-confined. Nil before the first recording.
+    private var captureAudioDiagStart: CaptureAudioDiagStart?
+
     // MARK: - Camera Format (aspect + quality)
 
     /// Frozen Format snapshot applied to photo prioritization / video preset / recording crop.
@@ -516,16 +606,31 @@ final class CameraSession: NSObject {
         session.commitConfiguration()
         // Seed the polite (muted) audio session so other audio keeps playing the moment the camera
         // appears. microphoneEnabled is false by default, so this lands on the ambient/mixing branch.
+        //
+        // THIS LINE SURVIVES; the `syncAudioCaptureGraph` hop that used to follow it does NOT — see the note at
+        // the end of this method. Everything from here down runs EXACTLY ONCE per process (the `isConfigured`
+        // early return above is the whole point of this method), so nothing here may be load-bearing for a
+        // RE-open. This call is not: it seeds the genuinely-first posture, and `start()` re-applies it on every
+        // open after that.
         applyAudioSession()
         // Variant G: optical stops / range from the attached (preferably virtual multi-cam) device.
         publishZoomHardware()
         // Format: probe Better/Best on the cold-start camera (no silent downgrade in the sheet).
         publishVideoQualityAvailability()
-        // Honour a mic-on toggle that arrived BEFORE the session graph existed. `ViewfinderView.onAppear` applies
-        // the persisted mic setting, and that can land ahead of this `configure()` — at which point
-        // `syncAudioCaptureGraph` bailed on `isConfigured == false` and the attach was simply lost. Hopped onto the
-        // camera queue like every other graph mutation; a no-op in the (normal) muted case.
-        queue.async { self.syncAudioCaptureGraph() }
+        // THE GRAPH SYNC THAT USED TO SIT HERE IS GONE (AN4 A19), and its absence is the fix, not a tidy-up.
+        //
+        // It was added to honour a mic-on toggle that arrived BEFORE the session graph existed
+        // (`ViewfinderView.onAppear` applies the persisted setting, and that can land ahead of this method, at
+        // which point `syncAudioCaptureGraph` bailed on `isConfigured == false` and the attach was lost). It did
+        // that correctly — ONCE. Sitting below the `isConfigured` early return, it ran exactly once per process,
+        // on the first open. Meanwhile `stop()` detaches the audio input and drops the `.microphone` demand on
+        // EVERY close. So every stop -> start cycle after the first left the mic torn down while
+        // `microphoneEnabled` was still true and the tile still read ON: a silent clip with the mic UI lit, on
+        // device, from either a cold-launch sign-in gate cycle or a Light Table round trip.
+        //
+        // `start()` now owns the restore — it runs on every open, which is where a per-open concern belongs —
+        // and it covers this early-toggle case too, because every `configure()` call site in the app calls
+        // `start()` immediately after it.
     }
 
     /// A LIVE-session runtime fault (#553): AVFoundation posted `AVCaptureSessionRuntimeError` for a hardware
@@ -609,6 +714,39 @@ final class CameraSession: NSObject {
     static let microphoneHandBackFailedMessage =
         "myClick couldn't hand the sound back to your other apps. Music may stay paused until you close the camera."
 
+    /// The one sentence for "the mic tile said ON, and the phone's audio was never set up to record it" (AN4 A19).
+    /// Founder voice: states the fact, does not blame the photographer for a posture they never touched, offers the
+    /// two things that actually work from where they are standing. It says NOTHING was recorded, because nothing
+    /// was — a recording that never started must never look like one that did.
+    static let microphoneSessionNotRecordCapableMessage =
+        "The mic was on, but myClick didn't have the phone's audio set up to record. Nothing was recorded — switch the mic off and on again, or leave it off to record without sound."
+
+    /// WOULD A MIC-ON RECORDING STARTED RIGHT NOW COME OUT SILENT? Pure, so the decision the shutter makes can be
+    /// pinned by a test on a machine with no microphone (AN4 A19).
+    ///
+    /// WHY THIS EXISTS AT ALL — the two guards that were already on the shutter path could not, structurally, fire
+    /// on the A19 defect:
+    ///
+    ///   * `audioInput != nil` — defeated by the `syncAudioCaptureGraph()` call one line above it. That re-sync is
+    ///     right and closes a real toggle-versus-shutter race, but in the broken state it CREATES the input on the
+    ///     spot, so the guard sees a freshly attached input and passes.
+    ///   * `recommendedAudioSettingsForAssetWriter` — needs only a live capture CONNECTION and is indifferent to
+    ///     the `AVAudioSession` category, so it returns a real dictionary and that guard passes too.
+    ///
+    /// Both ask the capture GRAPH. Neither asks the SESSION. This asks the session.
+    ///
+    /// - Parameters:
+    ///   - microphoneEnabled: the photographer's toggle. False means nothing was promised, so nothing is wrong.
+    ///   - demandRaised: is anyone holding `AppAudioSession.Demand.microphone`?
+    ///   - recordCapable: did a record-capable posture actually LAND on the shared session? A raised demand whose
+    ///     category change was REFUSED is still silent, which is why both facts are required rather than either.
+    static func audioInputWouldRecordSilently(microphoneEnabled: Bool,
+                                              demandRaised: Bool,
+                                              recordCapable: Bool) -> Bool {
+        guard microphoneEnabled else { return false }
+        return !(demandRaised && recordCapable)
+    }
+
     /// Attach or detach the mic INPUT so the capture graph matches `microphoneEnabled`. The audio *output* stays in
     /// the graph from `configure()` onward; the INPUT is the thing that claims the microphone hardware, so the input
     /// is what goes away when the toggle is muted. Nothing else makes the polite default true at the hardware level.
@@ -679,16 +817,22 @@ final class CameraSession: NSObject {
     /// polite mixing default are unchanged — they moved to `AppAudioSessionPlan.resolve`, which spells out why
     /// `.mixWithOthers` is absent from the record branch (Carl's decision 8) and why `.ambient` is the default.
     ///
-    /// MAIN THREAD ONLY — `AppAudioSession` is `@MainActor`, and both callers (`configure()` and
-    /// `setMicrophoneEnabled`) already document that they run on main.
+    /// MAIN THREAD ONLY — `AppAudioSession` is `@MainActor`, and all three callers (`configure()`, `start()` and
+    /// `setMicrophoneEnabled`) already document that they run on main. `start()` asserts it rather than only
+    /// saying it.
     @discardableResult
     private func applyAudioSession() -> Bool {
-        MainActor.assumeIsolated {
+        let ok = MainActor.assumeIsolated { () -> Bool in
             if microphoneEnabled {
                 return AppAudioSession.shared.raise(.microphone, owner: self)
             }
             return AppAudioSession.shared.drop(.microphone, owner: self)
         }
+        // Refresh the queue-readable mirror from what ACTUALLY landed, not from what we asked for — a refused
+        // category change leaves the demand raised and the session unable to record, which is precisely the
+        // state the shutter's posture guard exists to catch (see `AudioSessionPosture`).
+        snapshotAudioPosture()
+        return ok
     }
 
     /// Configure the camera-less SimRig path (issue #153 item 55 revert): no `AVCaptureSession`, just a device-shaped
@@ -1475,7 +1619,31 @@ final class CameraSession: NSObject {
         // XCTEST HOST: nothing to run — there is no real session (configure() returned early) and no rig
         // seed to push. Stay dormant; the model tests drive frames in directly.
         if CameraSession.isHostedTest { return }
+        // RESTORE THE AUDIO POSTURE SYMMETRICALLY WITH `stop()`'s TEARDOWN (AN4 A19). `stop()` detaches the mic
+        // input and drops the `.microphone` demand on every close; until this block existed, `start()` restored
+        // the VIDEO session and nothing whatsoever about audio. The only re-raise in the file sat below
+        // `configure()`'s `isConfigured` early return, so it fired exactly once per process — and every
+        // subsequent open left the mic torn down with `microphoneEnabled` still true and the tile still reading
+        // ON. Two live triggers on device: the cold-launch sign-in gate runs one stop -> start cycle AFTER
+        // `ViewfinderView.onAppear` has correctly applied the mic, and a Light Table round trip stops the camera
+        // on open and starts it on return. Both undid the mic with nothing on screen to say so.
+        //
+        // IT BELONGS HERE, not at the call sites. `stop()` is the teardown; `start()` is its mirror. Patching the
+        // two known callers (as A18 did for the foreground return) fixes the instances and leaves the mechanism
+        // — the next surface that stops the camera reintroduces the same silent clip.
+        //
+        // ORDER IS THE ON-DIRECTION ORDER (A10): SESSION FIRST, GRAPH SECOND. A mic input attached to a
+        // still-`.ambient` session connects happily and never delivers a buffer — see `setMicrophoneEnabled`.
+        // `applyAudioSession()` is `MainActor.assumeIsolated` and every caller of this method reaches it on main
+        // (`ViewfinderModel.start` / `beginAuthorizedCameraSession`, `EnrolmentModel.beginPreview`, and the three
+        // dev probes, all from `onAppear` or a main-queue hop), so ASSERT that rather than merely documenting it:
+        // a future off-main caller would otherwise trap inside `AppAudioSession` with a far less obvious message.
+        dispatchPrecondition(condition: .onQueue(.main))
+        applyAudioSession()
         queue.async { if !self.session.isRunning { self.session.startRunning() } }
+        // Graph second, hopped onto the camera queue like every other session-graph mutation in this file. A
+        // no-op in the (normal) muted case: `syncAudioCaptureGraph` detaches nothing that is not attached.
+        queue.async { self.syncAudioCaptureGraph() }
     }
     func stop()  {
         // DROP THE MICROPHONE DEMAND WITH THE CAMERA (AN4 Part 2 — fixing a Part 1 defect). Part 1 detached the
@@ -1492,8 +1660,16 @@ final class CameraSession: NSObject {
         // therefore never have worked on device at all. Stop the session, detach the input, THEN hop back to main
         // and drop the demand — `AppAudioSession` is `@MainActor`, so running it on the camera queue would TRAP.
         //
-        // `microphoneEnabled` itself is a persisted user setting and deliberately survives the close;
-        // `configure()` re-raises the demand on the next open.
+        // `microphoneEnabled` itself is a persisted user setting and deliberately survives the close, and
+        // `start()` restores the whole posture on the next open — the demand AND the graph attach, in the
+        // ON-direction order.
+        //
+        // THIS SENTENCE USED TO SAY "`configure()` re-raises the demand on the next open", and that was FALSE
+        // from the moment it was written (AN4 A19). `configure()`'s audio restore sits below its `isConfigured`
+        // early return, so it ran once per process, on the first open only; every open after that got the
+        // teardown below with no matching setup. The claim is what licensed the asymmetry, so it is corrected
+        // here rather than removed: a comment that asserts a symmetry the code does not have will license the
+        // same defect again.
         queue.async { [weak self] in
             guard let self else { return }
             if self.session.isRunning { self.session.stopRunning() }
@@ -1508,6 +1684,10 @@ final class CameraSession: NSObject {
                 let handedBack = MainActor.assumeIsolated {
                     AppAudioSession.shared.drop(.microphone, owner: self)
                 }
+                // Keep the queue-readable posture mirror in step with a demand this path drops WITHOUT going
+                // through `applyAudioSession()` — otherwise a shutter fired between a close and the next open
+                // would consult a snapshot describing a session that is no longer record-capable.
+                self.snapshotAudioPosture()
                 if !handedBack { self.announceMicrophoneFailure(Self.microphoneHandBackFailedMessage) }
             }
         }
@@ -1688,7 +1868,30 @@ final class CameraSession: NSObject {
             // Close the race between a mic toggle and the shutter. `setMicrophoneEnabled` hops the graph attach onto
             // THIS queue, so a flip from a moment ago may still be queued in front of us; running the sync here
             // means `audioInput` describes the live hardware graph rather than a stale nil a few milliseconds old.
+            //
+            // IT IS ALSO WHY THE GRAPH GUARD BELOW COULD NOT CATCH A19 (see `audioInputWouldRecordSilently`).
+            // Straddling it with a before/after reading is what turns that from an argument into evidence on a
+            // real phone: `inputBeforeSync=0 inputAfterSync=1` says, in one field, that the SHUTTER attached the
+            // input the camera open should already have attached.
+            let inputBeforeSync = self.audioInput != nil
             self.syncAudioCaptureGraph()
+            let inputAfterSync = self.audioInput != nil
+            // The audio-session posture, read from the main-thread mirror (see `AudioSessionPosture`) — never
+            // from `AppAudioSession` directly, which is `@MainActor` and unreachable from this queue.
+            let posture = self.audioPosture
+            let avSession = AVAudioSession.sharedInstance()
+            let diagStart = CaptureAudioDiagStart(
+                micEnabled: self.microphoneEnabled,
+                route: self.lastMicApplyRoute,
+                inputBeforeSync: inputBeforeSync,
+                inputAfterSync: inputAfterSync,
+                demandRaised: posture.demandRaised,
+                recordCapable: posture.recordCapable,
+                avCategory: avSession.category.rawValue,
+                avMode: avSession.mode.rawValue,
+                otherAudioPlaying: avSession.isOtherAudioPlaying)
+            self.captureAudioDiagStart = diagStart
+            self.audioBuffersDelivered = 0
             // AUDIO SETTINGS COME FROM AVFOUNDATION, NEVER FROM US (workline AN4). The stranded prototype
             // hand-derived 44.1 kHz against a built-in mic delivering 48 kHz and sealed a silent track;
             // `recommendedAudioSettingsForAssetWriter` already matches whatever hardware is attached, and follows a
@@ -1696,11 +1899,36 @@ final class CameraSession: NSObject {
             // call sits HERE — on the camera queue, after the graph sync — and not at `configure()` time.
             var audioSettings: [String: Any]?
             if self.microphoneEnabled {
+                // THE SESSION-POSTURE GUARD (AN4 A19), and it goes FIRST because it is the more fundamental
+                // fact. Both guards below interrogate the capture GRAPH; neither interrogates the audio SESSION,
+                // which is the exact failure `setMicrophoneEnabled`'s ON-direction note warns about — an input
+                // attached to a still-`.ambient` session "connects happily and then never delivers a single
+                // buffer". See `audioInputWouldRecordSilently` for why neither existing guard could ever fire on
+                // it. NO SELF-HEAL HERE, deliberately: re-applying the posture at the shutter would paper over
+                // the next instance of the same asymmetry and leave the mechanism to be found again on a phone.
+                // Fail loud, record nothing, and let `start()` be the one place that owns the restore.
+                guard !Self.audioInputWouldRecordSilently(microphoneEnabled: true,
+                                                          demandRaised: posture.demandRaised,
+                                                          recordCapable: posture.recordCapable) else {
+                    self.log.error("""
+                        camera: mic is ON but the audio session is not record-capable \
+                        (demandRaised=\(posture.demandRaised, privacy: .public) \
+                        recordCapable=\(posture.recordCapable, privacy: .public) \
+                        category=\(avSession.category.rawValue, privacy: .public) \
+                        route=\(diagStart.route.rawValue, privacy: .public)) — not recording
+                        """)
+                    self.appendCaptureAudioDiag(start: diagStart, delivered: 0,
+                                                track: .none, outcome: "refused-session-not-record-capable")
+                    self.announceMicrophoneFailure(Self.microphoneSessionNotRecordCapableMessage)
+                    return
+                }
                 guard self.audioInput != nil else {
                     // Fail LOUD both ways: a log for us, and a plain sentence for the photographer. A mic-on clip
                     // must never be silently mute, and a recording that never started must never look like one
                     // that did.
                     self.log.error("camera: mic is ON but no audio input is attached — not recording")
+                    self.appendCaptureAudioDiag(start: diagStart, delivered: 0,
+                                                track: .none, outcome: "refused-no-audio-input")
                     self.announceMicrophoneFailure(
                         "myClick couldn't start recording with the microphone on. Nothing was recorded — switch the mic off to record without sound.")
                     return
@@ -1710,6 +1938,8 @@ final class CameraSession: NSObject {
                     // Same fail-loud shape as the "no active video connection" guard above: log, tell the user, and
                     // record NOTHING rather than guess an encoder configuration the hardware never agreed to.
                     self.log.error("camera: no recommended audio settings for the attached microphone — not recording")
+                    self.appendCaptureAudioDiag(start: diagStart, delivered: 0,
+                                                track: .none, outcome: "refused-no-audio-settings")
                     self.announceMicrophoneFailure(
                         "myClick couldn't work out how to record from this microphone. Nothing was recorded — switch the mic off to record without sound.")
                     return
@@ -1753,12 +1983,106 @@ final class CameraSession: NSObject {
         if SimRig.active || CameraSession.isHostedTest { return }
         queue.async {
             guard self.recorder.isRecording else { return }
-            self.recorder.finish { [weak self] url, error, audioWarning in
+            // Read the two camera-`queue`-confined diagnostics HERE, on the queue that owns them, and capture
+            // them into the completion — which fires on the writer's own queue. `audioBuffersDelivered` is
+            // final at this point for the same reason: the audio delegate callback also runs on this queue, so
+            // no buffer can be counted while this block holds it.
+            let diagStart = self.captureAudioDiagStart
+            let delivered = self.audioBuffersDelivered
+            self.recorder.finish { [weak self] url, error, audioWarning, track in
                 guard let self else { return }
+                if let diagStart {
+                    self.appendCaptureAudioDiag(start: diagStart, delivered: delivered,
+                                                track: track, outcome: "sealed")
+                }
                 if let audioWarning { self.announceMicrophoneFailure(audioWarning) }
                 self.delegate?.cameraSession(self, didFinishRecordingTo: url, error: error)
             }
         }
+    }
+
+    // MARK: - Capture-side audio diagnostic (AN4 A19)
+
+    /// The audio-side facts as they stood at the instant a recording STARTED. Assembled on the camera `queue` in
+    /// `startVideoRecording` and held until the clip finishes, because the two halves of the picture are taken at
+    /// different moments: what the session and graph looked like going in, and what actually came through.
+    struct CaptureAudioDiagStart {
+        let micEnabled: Bool
+        let route: MicApplyRoute
+        /// Was a mic input attached BEFORE the shutter's own `syncAudioCaptureGraph()`…
+        let inputBeforeSync: Bool
+        /// …and after it. The pair is the single most diagnostic field in the line: `0 -> 1` proves the SHUTTER
+        /// attached the input, which means the camera open did not.
+        let inputAfterSync: Bool
+        let demandRaised: Bool
+        let recordCapable: Bool
+        let avCategory: String
+        let avMode: String
+        let otherAudioPlaying: Bool
+    }
+
+    /// What the recorder actually put through the audio track. Mirrored out of `VideoSampleRecorder` so the diag
+    /// line can carry it without the recorder knowing anything about diagnostics.
+    struct CaptureAudioTrackTotals {
+        let dropped: Int
+        let audioSpan: Double
+        let videoSpan: Double
+        /// The all-zero totals for a recording that never started (a refused shutter).
+        static let none = CaptureAudioTrackTotals(dropped: 0, audioSpan: 0, videoSpan: 0)
+    }
+
+    /// Append ONE line per recording ATTEMPT to `<ApplicationSupport>/capture-audio-diag.txt`, so a real-phone run
+    /// can be pulled off the device and read (`os_log` is effectively invisible there):
+    ///   xcrun devicectl device copy from --device <id> --domain-type appDataContainer \
+    ///     --domain-identifier camera.myclick.ios.dev \
+    ///     --source "Library/Application Support/capture-audio-diag.txt" --destination <local>
+    ///
+    /// Modelled exactly on `VideoRenderWorker.appendVideoRenderDiag`, including being UNGATED (no `#if DEBUG`):
+    /// the failure this file exists to document only happens on a device, and gating it out of the build that
+    /// runs on devices is how the previous instance went undiagnosed for three builds.
+    ///
+    /// ATTEMPT, not success — a shutter REFUSED by one of the mic guards writes a line too, with `OUTCOME` naming
+    /// which guard refused it and zeroes for everything that never happened. A refusal that left no evidence would
+    /// be the same hole `appendVideoRenderDiag` closed for renders.
+    ///
+    /// The full current shape of one line, so two device runs can be diffed field-by-field:
+    ///   micEnabled=<0|1> route=<onAppear|scenePhase|toggle|gate|lightTable|scene|unattributed>
+    ///   inputBeforeSync=<0|1> inputAfterSync=<0|1> demandRaised=<0|1> recordCapable=<0|1>
+    ///   avCategory=<s> avMode=<s> otherAudioPlaying=<0|1>
+    ///   audioDelivered=<n> audioDropped=<n> audioSpan=<s.ss> videoSpan=<s.ss>
+    ///   OUTCOME=<sealed|refused-session-not-record-capable|refused-no-audio-input|refused-no-audio-settings>
+    private func appendCaptureAudioDiag(start: CaptureAudioDiagStart, delivered: Int,
+                                        track: CaptureAudioTrackTotals, outcome: String) {
+        let line = Self.captureAudioDiagLine(start: start, delivered: delivered,
+                                             track: track, outcome: outcome)
+        log.error("capture-audio-diag: \(line, privacy: .public)")
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("capture-audio-diag.txt")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
+        } else {
+            try? line.data(using: .utf8)?.write(to: url)
+        }
+    }
+
+    /// The line itself, as a pure function — separated from the file write so the FORMAT can be pinned by a test.
+    /// A diagnostic whose fields come and go cannot be diffed between two device runs, and diffing runs is the
+    /// entire use of the file. Trailing newline included: the caller appends it verbatim.
+    static func captureAudioDiagLine(start: CaptureAudioDiagStart, delivered: Int,
+                                     track: CaptureAudioTrackTotals, outcome: String) -> String {
+        func flag(_ b: Bool) -> String { b ? "1" : "0" }
+        func secs(_ s: Double) -> String { String(format: "%.2f", s) }
+        return "micEnabled=\(flag(start.micEnabled)) route=\(start.route.rawValue) "
+            + "inputBeforeSync=\(flag(start.inputBeforeSync)) inputAfterSync=\(flag(start.inputAfterSync)) "
+            + "demandRaised=\(flag(start.demandRaised)) recordCapable=\(flag(start.recordCapable)) "
+            + "avCategory=\(start.avCategory) avMode=\(start.avMode) "
+            + "otherAudioPlaying=\(flag(start.otherAudioPlaying)) "
+            + "audioDelivered=\(delivered) audioDropped=\(track.dropped) "
+            + "audioSpan=\(secs(track.audioSpan)) videoSpan=\(secs(track.videoSpan)) "
+            + "OUTCOME=\(outcome)\n"
     }
 
     /// Orientation that makes the LIVE PREVIEW frame upright for the CURRENT device orientation.
@@ -2114,6 +2438,12 @@ extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
         // detection, no throttle — the audio track's cadence is the mic's, and the ~18fps preview gate below has
         // nothing to say about it. A no-op unless a mic-on recording is active (guarded inside `appendAudio`).
         if o === audioOutput {
+            // Count what ARRIVED, before the recorder gets a say (AN4 A19 diagnostic). A bare increment on the
+            // queue that owns the counter — no lock, no string, nothing allocated — because this fires roughly
+            // 48 times a second for the whole length of a clip. It is the field that separates "no mic buffers
+            // ever arrived" from "they arrived and the writer refused them", which is the one distinction the
+            // sealed-clip warning cannot make.
+            audioBuffersDelivered += 1
             recorder.appendAudio(buffer)
             return
         }
@@ -2450,7 +2780,10 @@ private final class VideoSampleRecorder {
     /// audio did NOT come out right. It is a WARNING, never an error: the clip still finishes and seals (workline
     /// AN4 — Carl's decision, which differs from the spec text that said drop the clip), because footage the
     /// photographer believes they took outweighs the missing sound. Announced, not silent.
-    func finish(completion: @escaping (URL, Error?, String?) -> Void) {
+    ///
+    /// The fourth carries the RAW TOTALS behind that verdict (AN4 A19) so the capture-side diagnostic can record
+    /// the numbers, not just the sentence they resolved to. Resolved before `reset()` clears the counters.
+    func finish(completion: @escaping (URL, Error?, String?, CameraSession.CaptureAudioTrackTotals) -> Void) {
         setRecording(false)
         guard let writer, let url = outputURL else { return }
 
@@ -2460,13 +2793,16 @@ private final class VideoSampleRecorder {
                 domain: "camera.myclick.recorder", code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Recording captured no video frames."])
             log.error("recorder: finish with no started session — reporting error")
+            let totals = audioTrackTotals()
             reset()
-            completion(url, err, nil)
+            completion(url, err, nil, totals)
             return
         }
 
-        // Resolve the warning BEFORE reset() clears the counters, and before `finishWriting` runs asynchronously.
-        let audioWarning = audioShortfallWarning()
+        // Resolve the totals and the warning BEFORE reset() clears the counters, and before `finishWriting` runs
+        // asynchronously.
+        let totals = audioTrackTotals()
+        let audioWarning = audioShortfallWarning(totals)
 
         input?.markAsFinished()
         // The audio input MUST be marked finished too. An `AVAssetWriter` waits for every input it holds, so an
@@ -2476,8 +2812,27 @@ private final class VideoSampleRecorder {
         writer.finishWriting { [weak self] in
             let err = writer.error
             self?.reset()
-            completion(url, err, audioWarning)
+            completion(url, err, audioWarning, totals)
         }
+    }
+
+    /// The RAW audio-track totals for the recording just ending: what was dropped, and the two spans the shortfall
+    /// verdict is derived from. Call on the sample-buffer queue while the counters are still live (before `reset`).
+    ///
+    /// Split out of `audioShortfallWarning` (AN4 A19) so the same numbers serve both the photographer-facing verdict
+    /// and the capture-side diagnostic, rather than the diagnostic recomputing them and the two being able to
+    /// disagree about the same clip.
+    private func audioTrackTotals() -> CameraSession.CaptureAudioTrackTotals {
+        let videoSpan: Double
+        if let first = firstVideoPTS, let last = lastVideoPTS {
+            videoSpan = max(0, CMTimeGetSeconds(CMTimeSubtract(last, first)))
+        } else {
+            videoSpan = 0
+        }
+        return CameraSession.CaptureAudioTrackTotals(
+            dropped: droppedAudioBuffers,
+            audioSpan: max(0, CMTimeGetSeconds(appendedAudioDuration)),
+            videoSpan: videoSpan)
     }
 
     /// The plain-English warning for a mic-on recording whose audio did not come out, or nil when there is nothing
@@ -2486,16 +2841,11 @@ private final class VideoSampleRecorder {
     /// "Materially short" is deliberately generous — half the video's span. The point is not to police a few dropped
     /// buffers (audio starts up to ~40ms late by design, see `appendAudio`) but to catch the two failures that
     /// actually mislead the photographer: no sound at all, and sound that stops part-way through. Call on the
-    /// sample-buffer queue while the counters are still live.
-    private func audioShortfallWarning() -> String? {
+    /// sample-buffer queue while the counters are still live, with the totals from `audioTrackTotals()`.
+    private func audioShortfallWarning(_ totals: CameraSession.CaptureAudioTrackTotals) -> String? {
         guard audioWriterInput != nil else { return nil }   // muted clip — nothing was promised
-        let videoSpan: Double
-        if let first = firstVideoPTS, let last = lastVideoPTS {
-            videoSpan = max(0, CMTimeGetSeconds(CMTimeSubtract(last, first)))
-        } else {
-            videoSpan = 0
-        }
-        let audioSpan = max(0, CMTimeGetSeconds(appendedAudioDuration))
+        let videoSpan = totals.videoSpan
+        let audioSpan = totals.audioSpan
         if audioSpan <= 0 {
             log.error("recorder: mic was ON but ZERO audio was appended (video span \(videoSpan, format: .fixed(precision: 2))s, \(self.droppedAudioBuffers, privacy: .public) mic buffers dropped) — sealing the clip WITHOUT sound")
             return "The microphone was on, but no sound was recorded. The video was saved without audio."

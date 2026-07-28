@@ -37,6 +37,21 @@ enum AppAudioSessionPlan {
         /// `.notifyOthersOnDeactivation`) so anything we interrupted resumes.
         let active: Bool
 
+        /// Whether this posture can actually RECORD. The distinction the capture path needs, and the one no
+        /// guard in `CameraSession` interrogated before: a mic INPUT attached to a session sitting at
+        /// `.ambient` connects happily and then never delivers a single buffer (see
+        /// `CameraSession.setMicrophoneEnabled`'s ON-direction note). Every guard on the shutter path asked
+        /// the capture GRAPH whether an input was attached; none of them asked the SESSION whether that input
+        /// could possibly carry sound, so the exact failure the ON-direction ordering exists to prevent was
+        /// structurally invisible to them.
+        ///
+        /// `.record` is included even though `resolve` never emits it today: this is a property of the
+        /// CATEGORY, not of the four postures we happen to have, and a future row that records without
+        /// playback must not silently read as "cannot record".
+        var isRecordCapable: Bool {
+            (category == .playAndRecord || category == .record) && active
+        }
+
         /// Hashed by RAW VALUES, spelled out rather than synthesised: the AVFoundation option set does not
         /// carry a `Hashable` conformance the compiler can derive one from, and hashing the same four fields
         /// `==` compares is the whole requirement.
@@ -197,11 +212,26 @@ final class AppAudioSession {
         return apply()
     }
 
-    /// Whether `demand` is currently raised by anyone (diagnostics and tests; production reads nothing).
+    /// Whether `demand` is currently raised by anyone.
+    ///
+    /// PROMOTED FROM DIAGNOSTICS (AN4 A19). This used to be documented "diagnostics and tests; production
+    /// reads nothing", which is no longer true and must not read as if it were: `CameraSession` mirrors this
+    /// (together with `appliedPlan`) into a queue-readable snapshot so the shutter can REFUSE a mic-on
+    /// recording whose audio session is not actually record-capable. It is a supported read, and a change to
+    /// its meaning changes whether clips record.
     func isRaised(_ demand: Demand) -> Bool {
         pruneDeadOwners()
         return !(owners[demand]?.isEmpty ?? true)
     }
+
+    /// The posture LAST SUCCESSFULLY PUSHED to the shared session, or nil when nothing has been applied yet —
+    /// which also covers the case that matters most: `apply()` deliberately leaves this alone when the session
+    /// REFUSED the change, so a stale-but-true reading is never presented as the live one.
+    ///
+    /// Exposed for the capture path's session-posture guard (AN4 A19). `isRaised(.microphone)` alone is not
+    /// enough to record: the demand can be up while the category change that serves it was refused, and the
+    /// only honest answer to "can this clip carry sound?" is what actually landed on the session.
+    var appliedPlan: AppAudioSessionPlan.Plan? { applied }
 
     /// Resolve the union and push it to the shared session — but ONLY when it differs from what is already
     /// applied. Returns false if the session refused the change.

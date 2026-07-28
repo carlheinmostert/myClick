@@ -173,4 +173,70 @@ final class AppAudioSessionPlanTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - AN4 A19 — record-capability, and the demand round trip a close/open performs
+
+    /// `isRecordCapable` is the fact the shutter's new session-posture guard turns on, so which postures own it
+    /// is not an implementation detail — it decides whether a mic-on clip records or is refused. Exactly one
+    /// row qualifies. The `.playback` rows are the interesting negatives: they are ACTIVE and they make sound,
+    /// which is precisely why "the session is up" was never the same question as "the session can record".
+    func test_onlyTheMicrophoneRow_isRecordCapable() {
+        for playback in [true, false] {
+            XCTAssertTrue(AppAudioSessionPlan.resolve(microphone: true, playback: playback).isRecordCapable,
+                          "the microphone row must be able to record (playback=\(playback))")
+        }
+        XCTAssertFalse(AppAudioSessionPlan.resolve(microphone: false, playback: true).isRecordCapable)
+        XCTAssertFalse(AppAudioSessionPlan.resolve(microphone: false, playback: false).isRecordCapable,
+                       "the polite ambient default must never read as record-capable — that is the A19 state")
+        XCTAssertFalse(AppAudioSessionPlan.resolve(microphone: false, playback: false,
+                                                   spokenPrompt: true).isRecordCapable)
+        XCTAssertFalse(AppAudioSessionPlan.resolve(microphone: false, playback: false,
+                                                   audibleCue: true).isRecordCapable)
+    }
+
+    /// THE MECHANISM A19 FIXED, at the only layer a test can reach it.
+    ///
+    /// `CameraSession.start()` no-ops entirely under the XCTest host (`isHostedTest`), so the restore itself is
+    /// device-only and is NOT what this asserts. What it does assert is the contract `start()` now leans on: a
+    /// close drops the microphone demand and resolves the shared session back to a posture that cannot record,
+    /// and only a matching RAISE puts a record-capable posture back. Before A19 nothing performed that raise on
+    /// any open after the first, and this is the fact that made the resulting clip silent.
+    @MainActor
+    func test_closeThenReopen_restoresARecordCapablePosture_whenTheMicIsOn() {
+        let camera = NSObject()   // stands in for the `CameraSession` that owns the demand
+        defer { AppAudioSession.shared.drop(.microphone, owner: camera) }
+
+        // Camera open, mic on — `applyAudioSession()` raises.
+        XCTAssertTrue(AppAudioSession.shared.raise(.microphone, owner: camera))
+        XCTAssertTrue(AppAudioSession.shared.isRaised(.microphone))
+        XCTAssertEqual(AppAudioSession.shared.appliedPlan?.isRecordCapable, true)
+
+        // `stop()` — the demand goes with the camera, and the posture stops being able to record.
+        XCTAssertTrue(AppAudioSession.shared.drop(.microphone, owner: camera))
+        XCTAssertFalse(AppAudioSession.shared.isRaised(.microphone))
+        XCTAssertEqual(AppAudioSession.shared.appliedPlan?.isRecordCapable, false)
+
+        // `start()` — and this raise is the half that did not exist. Without it the next clip is silent.
+        XCTAssertTrue(AppAudioSession.shared.raise(.microphone, owner: camera))
+        XCTAssertTrue(AppAudioSession.shared.isRaised(.microphone))
+        XCTAssertEqual(AppAudioSession.shared.appliedPlan?.isRecordCapable, true)
+    }
+
+    /// The muted case must stay untouched by the same round trip: a close and a re-open with the mic OFF leave
+    /// the polite, non-recording default in force. The restore `start()` performs is symmetric with `stop()`,
+    /// not unconditional — a camera open must never claim a microphone the photographer did not ask for.
+    @MainActor
+    func test_closeThenReopen_leavesThePolitePosture_whenTheMicIsOff() {
+        let camera = NSObject()
+        defer { AppAudioSession.shared.drop(.microphone, owner: camera) }
+
+        // Mic off: `applyAudioSession()` DROPS on both the open and the close, so nothing is ever raised.
+        XCTAssertTrue(AppAudioSession.shared.drop(.microphone, owner: camera))
+        XCTAssertFalse(AppAudioSession.shared.isRaised(.microphone))
+        XCTAssertEqual(AppAudioSession.shared.appliedPlan?.isRecordCapable, false)
+
+        XCTAssertTrue(AppAudioSession.shared.drop(.microphone, owner: camera))
+        XCTAssertFalse(AppAudioSession.shared.isRaised(.microphone))
+        XCTAssertEqual(AppAudioSession.shared.appliedPlan?.isRecordCapable, false)
+    }
 }

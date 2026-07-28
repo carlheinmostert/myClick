@@ -227,4 +227,116 @@ final class CameraSessionTests: XCTestCase {
                                                                    outputEnabled: true),
                       "only a prepared pipeline may request depth")
     }
+
+    // MARK: AN4 A19 — the session-posture guard the shutter could not otherwise make
+
+    /// THE DEFECT, as a decision. On device the mic tile read ON, the audio session sat at the polite
+    /// `.ambient` default because no open after the first ever re-raised the demand, and both existing shutter
+    /// guards passed anyway: the graph guard because the shutter's own `syncAudioCaptureGraph()` attaches the
+    /// input one line above it, and the settings guard because `recommendedAudioSettingsForAssetWriter` needs
+    /// only a live connection and is indifferent to the category. This is the state neither could see.
+    func test_micOn_withASessionThatCannotRecord_refusesTheRecording() {
+        XCTAssertTrue(CameraSession.audioInputWouldRecordSilently(microphoneEnabled: true,
+                                                                  demandRaised: false,
+                                                                  recordCapable: false),
+                      "mic ON against an ambient session is exactly the A19 device state — refuse it")
+    }
+
+    /// A RAISED DEMAND IS NOT ENOUGH. `AppAudioSession.apply` deliberately leaves `applied` alone when the
+    /// session REFUSES a category change, so the demand can be up while nothing record-capable ever landed.
+    /// That clip would be just as silent, so both facts are required rather than either.
+    func test_micOn_withARaisedDemandButNoRecordCapablePosture_refusesTheRecording() {
+        XCTAssertTrue(CameraSession.audioInputWouldRecordSilently(microphoneEnabled: true,
+                                                                  demandRaised: true,
+                                                                  recordCapable: false))
+        XCTAssertTrue(CameraSession.audioInputWouldRecordSilently(microphoneEnabled: true,
+                                                                  demandRaised: false,
+                                                                  recordCapable: true),
+                      "a record-capable posture nobody is holding is about to be resolved away")
+    }
+
+    /// The happy path must not be refused — a guard that fires on a healthy mic-on capture would cost the
+    /// photographer every clip they take, which is a worse failure than the one it prevents.
+    func test_micOn_withARaisedRecordCapableSession_recordsNormally() {
+        XCTAssertFalse(CameraSession.audioInputWouldRecordSilently(microphoneEnabled: true,
+                                                                   demandRaised: true,
+                                                                   recordCapable: true))
+    }
+
+    /// MUTED PROMISES NOTHING, so nothing can be wrong. A video-only clip is the polite default and must record
+    /// whatever the audio session happens to be doing for some other surface.
+    func test_micOff_neverRefusesARecording() {
+        for demandRaised in [true, false] {
+            for recordCapable in [true, false] {
+                XCTAssertFalse(
+                    CameraSession.audioInputWouldRecordSilently(microphoneEnabled: false,
+                                                                demandRaised: demandRaised,
+                                                                recordCapable: recordCapable),
+                    "muted must always record (raised=\(demandRaised) capable=\(recordCapable))")
+            }
+        }
+    }
+
+    // MARK: AN4 A19 — the capture-side diagnostic line
+
+    /// PIN THE FORMAT. The whole use of `capture-audio-diag.txt` is diffing two device runs field by field, and
+    /// a line whose fields come and go cannot be diffed. This is the failing case as it would print: the mic
+    /// on, an ambient session, and `inputBeforeSync=0 inputAfterSync=1` naming the shutter's own re-sync as the
+    /// thing that attached the input.
+    func test_captureAudioDiagLine_printsTheFailingCase_inAFixedFieldOrder() {
+        let start = CameraSession.CaptureAudioDiagStart(
+            micEnabled: true,
+            route: .lightTable,
+            inputBeforeSync: false,
+            inputAfterSync: true,
+            demandRaised: false,
+            recordCapable: false,
+            avCategory: AVAudioSession.Category.ambient.rawValue,
+            avMode: AVAudioSession.Mode.default.rawValue,
+            otherAudioPlaying: true)
+        let line = CameraSession.captureAudioDiagLine(
+            start: start, delivered: 0, track: .none,
+            outcome: "refused-session-not-record-capable")
+
+        XCTAssertEqual(line,
+                       "micEnabled=1 route=lightTable inputBeforeSync=0 inputAfterSync=1 "
+                       + "demandRaised=0 recordCapable=0 "
+                       + "avCategory=AVAudioSessionCategoryAmbient avMode=AVAudioSessionModeDefault "
+                       + "otherAudioPlaying=1 audioDelivered=0 audioDropped=0 "
+                       + "audioSpan=0.00 videoSpan=0.00 OUTCOME=refused-session-not-record-capable\n")
+    }
+
+    /// The SEALED case, with the two counters that separate "no mic buffers ever arrived" from "they arrived
+    /// and the writer refused them" — the one distinction the sealed-clip warning cannot make.
+    func test_captureAudioDiagLine_printsASealedClipsTotals() {
+        let start = CameraSession.CaptureAudioDiagStart(
+            micEnabled: true,
+            route: .toggle,
+            inputBeforeSync: true,
+            inputAfterSync: true,
+            demandRaised: true,
+            recordCapable: true,
+            avCategory: AVAudioSession.Category.playAndRecord.rawValue,
+            avMode: AVAudioSession.Mode.videoRecording.rawValue,
+            otherAudioPlaying: false)
+        let totals = CameraSession.CaptureAudioTrackTotals(dropped: 3, audioSpan: 4.913, videoSpan: 5.002)
+        let line = CameraSession.captureAudioDiagLine(
+            start: start, delivered: 236, track: totals, outcome: "sealed")
+
+        XCTAssertTrue(line.hasSuffix("audioDelivered=236 audioDropped=3 "
+                                     + "audioSpan=4.91 videoSpan=5.00 OUTCOME=sealed\n"), line)
+        XCTAssertTrue(line.hasPrefix("micEnabled=1 route=toggle "), line)
+    }
+
+    /// The route is diagnostics-only, but it is what turns "a clip came out silent" into "a clip came out
+    /// silent after a Light Table round trip". A caller that never said must read as `unattributed` rather
+    /// than inherit some other surface's answer.
+    func test_micApplyRoute_startsUnattributed_andRecordsWhatTheCallerSaid() {
+        let session = CameraSession()
+        XCTAssertEqual(session.lastMicApplyRoute, .unattributed)
+        session.noteMicApplyRoute(.lightTable)
+        XCTAssertEqual(session.lastMicApplyRoute, .lightTable)
+        session.noteMicApplyRoute(.toggle)
+        XCTAssertEqual(session.lastMicApplyRoute, .toggle)
+    }
 }
