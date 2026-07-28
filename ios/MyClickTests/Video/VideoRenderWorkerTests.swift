@@ -39,7 +39,8 @@ final class VideoRenderWorkerTests: XCTestCase {
 
         // Seal the (unobscured) original movie as a `.rendering` item.
         let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
-                                             mode: "c", clickRefs: nil)
+                                             mode: "c", clickRefs: nil,
+                                             captureGeometry: .legacyPreBaked)
         XCTAssertEqual(try store.loadAll().first?.state, .rendering)
         XCTAssertThrowsError(try store.decryptRenderVideo(id))   // no render yet
         XCTAssertThrowsError(try store.decryptRender(id))        // no poster yet
@@ -105,7 +106,8 @@ final class VideoRenderWorkerTests: XCTestCase {
                                     "test precondition: the fixture must be long enough to engage writer back-pressure")
 
         let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
-                                            mode: "c", clickRefs: nil)
+                                            mode: "c", clickRefs: nil,
+                                            captureGeometry: .legacyPreBaked)
         // PASS 2 IS THE WHOLE SUBJECT HERE, so Pass 1 and the segmentation obscurer are taken out of the way: a
         // 6-second clip through Vision face detection AND person segmentation is minutes of simulator time per
         // frame-pair, and neither has anything to do with the writer plumbing this test exists for. An empty
@@ -139,7 +141,8 @@ final class VideoRenderWorkerTests: XCTestCase {
         let sourceFrames = try Self.movieVideoSampleCount(clip)
         XCTAssertGreaterThan(sourceFrames, 0, "test precondition: the fixture must present frames at all")
 
-        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128))
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
         // Pass 1 + segmentation skipped for cost, as above — the frame accounting this asserts is entirely Pass 2's.
         let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer())
         _ = try worker.renderOne(id: id, timelineOverride: VideoTrackTimeline(tracks: []))
@@ -161,7 +164,8 @@ final class VideoRenderWorkerTests: XCTestCase {
         let store = try makeStore()
         // Not a movie. `AVURLAsset` finds no video track, so Pass 1 throws before anything can be written.
         let notAMovie = Data((0..<4096).map { _ in UInt8.random(in: 0...255) })
-        let id = try store.putRenderingVideo(originalMovie: notAMovie, placeholderThumbnail: solid(16, 128))
+        let id = try store.putRenderingVideo(originalMovie: notAMovie, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
 
         let worker = VideoRenderWorker(store: store)
         // DispatchSemaphore is Sendable, so it can be captured in the @Sendable callback without a data-race warning.
@@ -201,7 +205,8 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertFalse(try Self.movieHasAudioTrack(clip), "test precondition: the fixture must be video-only")
 
         let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
-                                            mode: "c", clickRefs: nil)
+                                            mode: "c", clickRefs: nil,
+                                            captureGeometry: .legacyPreBaked)
         _ = try VideoRenderWorker(store: store).renderOne(id: id)
 
         XCTAssertFalse(try Self.movieHasAudioTrack(try store.decryptRenderVideo(id)),
@@ -236,7 +241,8 @@ final class VideoRenderWorkerTests: XCTestCase {
         let store = try EncryptedPocketStore(directory: dir, keyProvider: keyProvider)
         let journal = PocketJournal(directory: dir, storeKey: try keyProvider.storeKey())
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
-                                             placeholderThumbnail: solid(16, 128), mode: "c", clickRefs: nil)
+                                             placeholderThumbnail: solid(16, 128), mode: "c", clickRefs: nil,
+                                             captureGeometry: .legacyPreBaked)
         _ = try VideoRenderWorker(store: store).renderOne(id: id)
 
         // (1) the item carries the render-time token (surfaced to the UI via PocketItem).
@@ -264,7 +270,8 @@ final class VideoRenderWorkerTests: XCTestCase {
     func test_setVideoRender_nilStyleToken_leavesRecordedStyleUnchanged() throws {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 3),
-                                             placeholderThumbnail: solid(16, 128))
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
         try store.setVideoRender(id: id, renderMovie: Data([1, 2, 3]), posterRender: solid(8, 200),
                                  faces: [], styleToken: ObscureStyle.sticker(.star).token)
         XCTAssertEqual(try store.loadAll().first { $0.id == id }?.styleToken, ObscureStyle.sticker(.star).token)
@@ -281,7 +288,8 @@ final class VideoRenderWorkerTests: XCTestCase {
     func test_renderWorker_enqueue_firesOnRendered_andFlipsItem() throws {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
-                                             placeholderThumbnail: solid(16, 128))
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
         // DispatchSemaphore is Sendable, so it can be captured in the @Sendable callback without a data-race warning.
         let done = DispatchSemaphore(value: 0)
         let worker = VideoRenderWorker(store: store)
@@ -357,7 +365,8 @@ final class VideoRenderWorkerTests: XCTestCase {
     func test_renderWorker_renderHeldByARecording_stillCompletesWhole_onceReleased() throws {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
-                                             placeholderThumbnail: solid(16, 128))
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
         let done = DispatchSemaphore(value: 0)
         let worker = VideoRenderWorker(store: store)
         worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
@@ -524,6 +533,131 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertEqual(face.rect.height, 80, accuracy: 0.001)
         XCTAssertNotEqual(face.rect, nativeBox,
                           "sealing movie-space faces against a full-res poster is the top-left pile bug")
+    }
+
+    // MARK: - Deferred capture geometry (AN4 A24): the render does the upright + crop + scale
+
+    /// THE WHOLE CHANGE, END TO END, THROUGH THE ONE PATH THAT CAN HIDE A REGRESSION.
+    ///
+    /// Capture used to orient, crop and scale every frame on the camera queue and lost about a quarter of them to
+    /// `FrameWasLate`. Now the scratch original is written raw and `renderMovie` applies the identical three
+    /// operations. What must hold afterwards is that the RENDER'S PIXEL SPACE is the derived one everywhere at
+    /// once — the writer's dimensions, the poster's extent, and the timeline's boxes — because those are read
+    /// from three different places in the function and any one of them left on the SOURCE size is a silent
+    /// mis-framing rather than an error.
+    ///
+    /// THE POSTER IS THE ONE THAT FAILS QUIETLY, and it is why the fixture is shaped the way it is. The source
+    /// clip is 128x96 (landscape 4:3). Recorded in portrait (`.right`) it is upright 96x128 and crops to 96x128
+    /// at 3:4. The shutter still is 192x256 — the SAME 3:4 framing at 2x, which is exactly the full-res-still
+    /// against movie-res-clip shape production produces. `posterFramingMatches` compares aspects: fed the derived
+    /// 96x128 it matches and the full-res still becomes the key photo; fed the SOURCE 128x96 it sees 4:3 against
+    /// 3:4, refuses, and every Live Photo quietly drops to a movie-derived poster. So asserting the poster comes
+    /// back at 192x256 is asserting `movieExtent` was derived — and it is the assertion that fails first if
+    /// anyone reconnects `naturalSize` to the source track.
+    func test_renderMovie_deferredGeometry_rendersUpright_croppedAndScaled_inOneSpace() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("deferred-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("deferred-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        let sourceSize = CGSize(width: 128, height: 96)
+        try Self.makeSyntheticClip(frames: 3, size: sourceSize).write(to: inURL)
+
+        // Portrait 4:3 — the ordinary phone-held-upright capture, and the case where an un-applied orientation
+        // shows up as a 90-degree error rather than a subtle one.
+        let geometry = CaptureGeometry.deferred(upright: .right, aspect: .fourByThree,
+                                                maxLongEdge: 1920, maxShortEdge: 1440)
+        let derived = try XCTUnwrap(geometry.renderedSize(forSourceSize: sourceSize))
+        XCTAssertEqual(derived.width, 96)
+        XCTAssertEqual(derived.height, 128)
+
+        // A shutter still at 2x the DERIVED extent, sharing its 3:4 framing.
+        let shutterStill = rectImage(width: 192, height: 256, gray: 200)
+        // One observation, obscured, so both the poster blur and Pass 2 have something to place. The box is in
+        // the render's own (derived) space, which is where Pass 1 would have produced it.
+        let derivedBox = CGRect(x: 10, y: 20, width: 30, height: 40)
+        let timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: UUID(),
+                       observations: [VideoTrackObservation(frameIndex: 0, rect: derivedBox, isMatch: false,
+                                                            similarity: 0, personID: nil, personName: nil,
+                                                            associationAmbiguous: false)],
+                       personID: nil, personName: nil, verdict: .obscure)
+        ])
+
+        let obscurer = RecordingObscurer()
+        let (poster, _, _) = try VideoRenderWorker.renderMovie(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: obscurer,
+            roster: [],
+            timelineOverride: timeline,
+            shutterStill: shutterStill,
+            captureGeometry: geometry)
+
+        // (1) THE MOVIE. Written at the derived size, upright IN ITS PIXELS, with no residual rotation left on
+        //     the track — a transform here on top of already-rotated pixels would rotate the clip twice.
+        let renderedTrack = try XCTUnwrap(
+            AVURLAsset(url: outURL).tracks(withMediaType: .video).first, "the render must produce a video track")
+        XCTAssertEqual(renderedTrack.naturalSize.width, 96, accuracy: 1,
+                       "the render movie must be the DERIVED width — the source's 128 means the crop never ran")
+        XCTAssertEqual(renderedTrack.naturalSize.height, 128, accuracy: 1,
+                       "the render movie must be the DERIVED height — the source's 96 means the upright never ran")
+        XCTAssertTrue(renderedTrack.preferredTransform.isIdentity,
+                      "the rotation is in the pixels now; leaving it on the track too rotates the clip twice")
+
+        // (2) PASS 2 saw frames in the derived space, not the source's.
+        XCTAssertNotNil(obscurer.calls.first { $0.size == CGSize(width: 96, height: 128) },
+                        "Pass 2 must obscure frames at the derived size")
+        XCTAssertNil(obscurer.calls.first { $0.size == sourceSize },
+                     "a frame at the SOURCE size means the geometry was never applied")
+
+        // (3) THE POSTER. 192x256 back means `posterFramingMatches` was asked about the DERIVED extent and said
+        //     yes. A 96x128 poster here is the fail-closed movie-derived fallback — the silent Live Photo
+        //     regression this whole assertion exists for.
+        XCTAssertEqual(poster.width, 192,
+                       "the full-res shutter still must survive as the key photo — 96 here means the poster fell "
+                       + "back to a movie frame because movieExtent was taken from the source track")
+        XCTAssertEqual(poster.height, 256)
+
+        // …and its blur was scaled onto it, 2x from the derived space.
+        let posterCall = try XCTUnwrap(obscurer.calls.first { $0.size == CGSize(width: 192, height: 256) })
+        let posterBox = try XCTUnwrap(posterCall.boxes.first)
+        XCTAssertEqual(posterBox.minX, 20, accuracy: 0.001)
+        XCTAssertEqual(posterBox.minY, 40, accuracy: 0.001)
+        XCTAssertEqual(posterBox.width, 60, accuracy: 0.001)
+        XCTAssertEqual(posterBox.height, 80, accuracy: 0.001)
+    }
+
+    /// THE LEGACY BRANCH IS UNTOUCHED. The same clip with no geometry to apply renders at the SOURCE size, which
+    /// is what every already-final movie (the Stream recipient re-mask, every synthetic test fixture) depends on.
+    /// Paired with the test above, this is what makes the derived-size assertions mean "because of the geometry"
+    /// rather than "because of something else that changed".
+    func test_renderMovie_legacyPreBaked_rendersAtTheSourceSize() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("prebaked-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("prebaked-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        try Self.makeSyntheticClip(frames: 3, size: CGSize(width: 128, height: 96)).write(to: inURL)
+
+        let obscurer = RecordingObscurer()
+        _ = try VideoRenderWorker.renderMovie(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: obscurer,
+            roster: [],
+            timelineOverride: VideoTrackTimeline(tracks: []),
+            captureGeometry: .legacyPreBaked)
+
+        let renderedTrack = try XCTUnwrap(AVURLAsset(url: outURL).tracks(withMediaType: .video).first)
+        XCTAssertEqual(renderedTrack.naturalSize.width, 128, accuracy: 1)
+        XCTAssertEqual(renderedTrack.naturalSize.height, 96, accuracy: 1)
+        XCTAssertNotNil(obscurer.calls.first { $0.size == CGSize(width: 128, height: 96) },
+                        "an already-final movie must render in its own geometry, unchanged")
     }
 
     // MARK: - Live Photo poster handedness: the photo-output still needs no straightening

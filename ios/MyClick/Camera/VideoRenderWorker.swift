@@ -528,6 +528,19 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Optional `timelineOverride` skips Pass 1 (re-render after Show-anyway / correction — #669).
     @discardableResult
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
+        // The geometry this clip's render owes it (A24), resolved before anything else is touched. A record
+        // with no stamp at all reads as an already-final movie for now; the next commit makes that the refusal
+        // it should be.
+        let geometry = (try store.captureGeometry(for: id)) ?? .legacyPreBaked
+        // LOUD, ONCE PER LEGACY CLIP. A clip recorded before the deferral renders in its own baked geometry and
+        // comes out correct — but it is a genuinely different code path through this function, and it should
+        // never be the one a freshly captured clip takes. Say so where it can be seen rather than let the two
+        // branches be indistinguishable in a log. (The Stream re-mask and the tests reach `renderMovie` directly
+        // and never come through here, so this cannot become per-publish noise.)
+        if case .legacyPreBaked = geometry {
+            os_log("video render: item %{public}@ predates deferred capture geometry — its upright + crop + scale are already in its pixels, rendering in the movie's own geometry",
+                   log: .default, type: .info, id.uuidString)
+        }
         let movie = try store.decryptOriginalVideo(id)
         lock.lock()
         let roster = _rosterProvider()
@@ -585,7 +598,10 @@ final class VideoRenderWorker: @unchecked Sendable {
             // The worker's own gate (A21 phase 3a) — this is the ONE call site that supplies one. The Stream
             // recipient re-mask path deliberately does not: it is not racing the camera, so parking it for a
             // recording would delay a publish for no gain.
-            pauseGate: pauseGate)
+            pauseGate: pauseGate,
+            // Read from the pocket above, never re-derived from the live camera settings — see
+            // `VideoSampleRecorder.capturedGeometry` for why a second read is a read across a rotation.
+            captureGeometry: geometry)
         let renderData = try Data(contentsOf: outURL)
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
                                  faces: faces, videoTracks: timeline, styleToken: style.token)
@@ -610,6 +626,18 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// `pauseGate` (A21 phase 3a) parks both passes at a frame boundary while a clip is recording. Optional and
     /// nil-by-default, and LAST in the list, so the Stream re-mask path and every test call site read exactly as
     /// they did — only the capture worker, which is the one that races the camera, supplies one.
+    ///
+    /// `captureGeometry` (A24) is the upright + aspect crop + quality scale the source movie still OWES. Capture
+    /// used to do all three on the camera queue, per frame, inside a 33 ms budget it did not fit — about a
+    /// quarter of every clip's frames were lost to `FrameWasLate`. They happen HERE instead, inside the decode
+    /// this render was already paying for, so every frame reaching Pass 1, Pass 2, the timeline and the poster is
+    /// framed exactly as capture used to bake it and the movie this writes is unchanged.
+    ///
+    /// IT DEFAULTS TO `.legacyPreBaked`, WHICH IS A STATEMENT AND NOT A FALLBACK: "this movie is already in its
+    /// final geometry; render it in its own." That is the literal truth for every caller that takes the default —
+    /// the Stream recipient re-mask, which feeds back an already-rendered movie, and the synthetic
+    /// identity-transform movies the tests build. The one caller whose input is a raw camera scratch
+    /// (`renderOne`) always states its geometry, and refuses the clip outright if the pocket has none.
     static func renderMovie(at inURL: URL, to outURL: URL,
                             engine: RecognitionEngine, obscurer: ImageObscuring,
                             roster: [EnrolledPerson],
@@ -617,7 +645,9 @@ final class VideoRenderWorker: @unchecked Sendable {
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
                             onProgress: ((Double, Int, Int) -> Void)? = nil,
-                            pauseGate: RenderPauseGate? = nil) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+                            pauseGate: RenderPauseGate? = nil,
+                            captureGeometry: CaptureGeometry = .legacyPreBaked)
+                            throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         // MEASURE ON BOTH PATHS. The diagnostic line is written from a `defer`, so a render that THROWS leaves a
         // line describing the failure instead of leaving nothing — the file exists to explain the bad renders,
         // and until this it only ever recorded the good ones.
@@ -628,7 +658,8 @@ final class VideoRenderWorker: @unchecked Sendable {
                                            engine: engine, obscurer: obscurer, roster: roster,
                                            style: style, timelineOverride: timelineOverride,
                                            shutterStill: shutterStill, onProgress: onProgress,
-                                           pauseGate: pauseGate, diag: diag)
+                                           pauseGate: pauseGate, captureGeometry: captureGeometry,
+                                           diag: diag)
         } catch {
             diag.error = String(describing: error)
             throw error
@@ -645,10 +676,37 @@ final class VideoRenderWorker: @unchecked Sendable {
                                             shutterStill: CGImage?,
                                             onProgress: ((Double, Int, Int) -> Void)?,
                                             pauseGate: RenderPauseGate?,
+                                            captureGeometry: CaptureGeometry,
                                             diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
-        let (naturalSize, transform) = try loadTrackGeometry(track)
+        let (sourceNaturalSize, sourceTransform) = try loadTrackGeometry(track)
+
+        // THE RENDER'S PIXEL SPACE, RESOLVED ONCE (A24). Everything downstream — the Pass-2 writer's dimensions,
+        // its display transform, the poster's `movieExtent`, `posterFaces` and `blurBoxes` — reads these two, so
+        // they are the single place the two branches diverge.
+        //
+        //   * `.deferred` — the source is a RAW camera scratch. `streamFrames` orients, crops and scales every
+        //     frame, so the render's space is that derived size and the rotation is now IN THE PIXELS: the writer
+        //     must therefore carry `.identity`, not the scratch's own transform, or the movie comes out rotated
+        //     twice. The derived size is computed from the same two calls `CaptureGeometry.prepare` applies, so
+        //     the writer's dimensions and the frames it is fed cannot drift apart.
+        //   * `.legacyPreBaked` — the movie is already in its final geometry. Take the track's own natural size
+        //     and preferred transform, exactly as this function always did.
+        //
+        // THE POSTER PATH IS THE SILENT ONE TO GET WRONG. `posterFramingMatches` compares the shutter still's
+        // aspect against `movieExtent`; hand it the SOURCE size for a `.deferred` clip and a portrait 4:3 movie
+        // reads as landscape, the match fails, and every Live Photo quietly loses its full-res key still to the
+        // movie-derived fallback. It logs loudly when it fires — that log staying silent is the check.
+        let naturalSize: CGSize
+        let transform: CGAffineTransform
+        if let derived = captureGeometry.renderedSize(forSourceSize: sourceNaturalSize) {
+            naturalSize = CGSize(width: derived.width, height: derived.height)
+            transform = .identity
+        } else {
+            naturalSize = sourceNaturalSize
+            transform = sourceTransform
+        }
 
         // The origin test, half one (A12 instrumentation). Pass 2 opens the writer session at `.zero` while every
         // sample it is fed carries its SOURCE track's own presentation timestamp, so the two tracks' time ranges
@@ -691,8 +749,12 @@ final class VideoRenderWorker: @unchecked Sendable {
         } else {
             var analyser = VideoTrackAnalyser(engine: engine)
             let _p1s = CFAbsoluteTimeGetCurrent()
-            try streamFrames(asset: asset, track: track, pauseGate: pauseGate) { frame, _ in
+            try streamFrames(asset: asset, track: track, geometry: captureGeometry,
+                             pauseGate: pauseGate) { frame, _ in
                 let _r0 = CFAbsoluteTimeGetCurrent()
+                // `VideoTrackAnalyser` recognises at `orientation: .up`, and that stays correct precisely
+                // BECAUSE the geometry is applied before ingest: the frame handed in here is upright and cropped,
+                // exactly as it was when capture baked it.
                 analyser.ingest(frame: frame.image, roster: roster)
                 diag.p1Recognize += CFAbsoluteTimeGetCurrent() - _r0
                 diag.p1Frames += 1
@@ -939,7 +1001,8 @@ final class VideoRenderWorker: @unchecked Sendable {
         // render matches the fill actually rendered here (UI2S-3).
         var wroteAny = false
         let _p2s = CFAbsoluteTimeGetCurrent()
-        try streamFrames(asset: asset, track: track, pauseGate: pauseGate) { frame, pts in
+        try streamFrames(asset: asset, track: track, geometry: captureGeometry,
+                         pauseGate: pauseGate) { frame, pts in
             // Interleave point 1 (A12): place every audio sample due at or before this frame BEFORE asking the
             // writer for the frame, so the writer never sees video get ahead of an unfed sibling input.
             try pumpAudio(upTo: pts)
@@ -1220,7 +1283,15 @@ final class VideoRenderWorker: @unchecked Sendable {
     ///
     /// `pauseGate` is nil for every caller except the capture worker, which is the only one racing the camera.
     /// A nil gate costs one optional test per frame.
+    ///
+    /// IT IS ALSO WHERE THE CAPTURE GEOMETRY IS APPLIED (A24), and that is precisely why it goes here rather than
+    /// in either pass. Both passes funnel through this loop, and both already pay for a
+    /// `CIImage(cvPixelBuffer:)` -> `createCGImage` round trip on every frame — so inserting the upright, the
+    /// aspect crop and the quality scale between those two lines costs one more CoreImage node in a rasterisation
+    /// that was happening anyway, and it means Pass 1's timeline, Pass 2's pixels, the poster and the movie all
+    /// see the SAME frame by construction. Doing it in the two passes separately would be two chances to disagree.
     private static func streamFrames(asset: AVURLAsset, track: AVAssetTrack,
+                                     geometry: CaptureGeometry = .legacyPreBaked,
                                      pauseGate: RenderPauseGate? = nil,
                                      body: (FrameRef, CMTime) throws -> Void) throws {
         let reader = try AVAssetReader(asset: asset)
@@ -1246,7 +1317,11 @@ final class VideoRenderWorker: @unchecked Sendable {
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return }
                 let sourceCI = CIImage(cvPixelBuffer: pixelBuffer)
-                guard let frameCG = sharedObscurerContext.createCGImage(sourceCI, from: sourceCI.extent) else { return }
+                // The geometry, applied in the SAME rasterisation the decode already needed. A `.legacyPreBaked`
+                // clip gets the image and its own extent back untouched, so this line is a no-op for every
+                // already-final movie and the legacy branch renders exactly as it always did.
+                let (prepared, bounds) = geometry.prepare(sourceCI)
+                guard let frameCG = sharedObscurerContext.createCGImage(prepared, from: bounds) else { return }
                 try body(FrameRef(image: frameCG, frameIndex: frameIndex), pts)
                 frameIndex += 1
             }
