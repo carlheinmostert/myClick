@@ -3384,7 +3384,7 @@
             {
               "id": "A-T3",
               "text": "No generated companion documents remain anywhere in the repo, the Library still renders all three source documents with their download buttons gone, and a second rebuild is byte-identical with no warning [A5]",
-              "status": "Pending"
+              "status": "Pass"
             }
           ],
           "stack": {
@@ -3420,7 +3420,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "011fc6ec",
+      "tip": "daa48ba6",
       "deviceBuild": null
     }
   ],
