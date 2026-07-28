@@ -2749,7 +2749,7 @@
           "label": "AU",
           "featureBranch": "feat/a-b-automated-testing",
           "base": "integ/light-table-wave-july",
-          "mergeTarget": "integ/light-table-wave-july",
+          "mergeTarget": "integ/post-2217-wave",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-a-b-automated-testing",
           "tests": [
@@ -3185,7 +3185,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "248c346e",
+      "tip": "f090ac5e",
       "deviceBuild": null
     }
   ],
