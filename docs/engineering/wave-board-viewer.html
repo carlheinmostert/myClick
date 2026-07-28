@@ -3418,7 +3418,13 @@
           "mergeTarget": "staging",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-org-portal",
-          "tests": [],
+          "tests": [
+            {
+              "id": "A-T1",
+              "text": "Cold-rebuild from zero applies 105 migrations and 176 canonical function files, and all 35 SQL test files pass under psql -v ON_ERROR_STOP=1 (SUITE GREEN, exit 0) [A1]",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -3436,7 +3442,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dbb2f7f3",
+      "tip": "606d7c5b",
       "deviceBuild": null
     }
   ],
