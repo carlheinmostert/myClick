@@ -3178,7 +3178,8 @@
             {
               "id": "C-T24",
               "text": "THE SILENT RE-ERASE. In the full-screen view, erase somebody, tap Undo so they return, then apply a Style or a Focus to that SAME photo. They must STAY. Before this fix the next edit quietly erased them again and saved it, with no Undo chip left to take it back. Nobody reported this one either - it never announced itself. [C18/C44]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2251"
             }
           ],
           "stack": {
@@ -3261,7 +3262,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "aedbefb7",
+      "tip": "fb29d383",
       "deviceBuild": null
     }
   ],
