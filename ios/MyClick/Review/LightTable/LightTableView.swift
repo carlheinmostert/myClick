@@ -1976,14 +1976,26 @@ var body: some View {
                 guard let id = styleTargetFrameID else { return }
                 _ = session.setStyleOverride(style, for: id)
             },
+            // The pill reads this to DISABLE (never hide) the whole Focus sub-tree on a plain video or a
+            // still-rendering frame, and to carry the founder-voice reason on a refused tap. SAME predicate as
+            // Blur and Remove above, DIFFERENT tool — `.focus` accepts a Live Photo, which is the one media kind
+            // the three tools disagree about. See `StillOnlyEditAvailability`.
+            focusVerdict: { stillOnlyEditVerdict },
             dofOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
             applyFocus: {
+                // Belt-and-braces behind the pill's own gate, exactly as Blur and Remove do it: the seam into the
+                // session refuses too, so a surface that ever forgets to consult the verdict still cannot run
+                // Focus on a video. `setDepthOfField`'s decrypt failure stays the final backstop below this.
+                guard StillOnlyEditAvailability.allows(styleTargetFrame, for: .focus) else { return }
                 guard let id = styleTargetFrameID else { return }
                 session.chromeTargetPhotoID = id
                 _ = session.applyFocus(for: id)
             },
             dofBrushOn: { session.dofBrushMode },
             toggleDoFBrush: {
+                // Same belt-and-braces as `applyFocus`: Refine touches up a Focus render, so it cannot be live
+                // on media Focus itself is refused on.
+                guard StillOnlyEditAvailability.allows(styleTargetFrame, for: .focus) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.toggleDoFBrushMode()
             },
@@ -3790,9 +3802,14 @@ var body: some View {
                 // (see `activeCascade`). It is MUTUALLY EXCLUSIVE with Remove (item 2) — entering it tears Remove
                 // down — enforced in `session.toggleDepthOfFieldMode`. The flat `refineFocus` chip is RETIRED: the
                 // brush is no longer reachable as an always-visible flat pill button; it lives only in the sub-menu.
+                // VIDEO ONLY (founder decision 2026-07-28): like the `.manualObscure` and `.remove` vendors either
+                // side of it, this legacy tool-card entry is currently UNREFERENCED, but if it is ever re-wired it
+                // must not become a second, ungated way into Focus — so it consults the same predicate the live
+                // surfaces do. Asked as `.focus`, so a Live Photo still passes.
                 PillTool.toggle(spec: .depthOfField,
                                 isOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
                                 activate: {
+                                    guard StillOnlyEditAvailability.allows(styleTargetFrame, for: .focus) else { return }
                                     guard let id = styleTargetFrameID else { return }
                                     _ = session.toggleDepthOfFieldMode(for: id)
                                 }),

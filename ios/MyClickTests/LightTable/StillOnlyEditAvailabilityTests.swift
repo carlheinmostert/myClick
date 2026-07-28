@@ -80,7 +80,7 @@ final class StillOnlyEditAvailabilityTests: XCTestCase {
 
     // MARK: - one verdict, two tools: the media answer never differs, only the sentence
 
-    func test_theVerdictIsIdenticalForBothTools() {
+    func test_theVerdictIsIdenticalForBothLeakTools() {
         // THE WHOLE POINT of one predicate. The removal leak and the blur leak have the same shape (an edit
         // rewrites `renderBlob` and never `renderVideoBlob`), so a media kind that refuses one must refuse the
         // other. If these ever diverge, the loupe and the strip will diverge next.
@@ -89,8 +89,65 @@ final class StillOnlyEditAvailabilityTests: XCTestCase {
             let verdict = StillOnlyEditAvailability.verdict(for: frame)
             XCTAssertEqual(verdict.refusalHint(for: .personRemoval) == nil,
                            verdict.refusalHint(for: .manualBlur) == nil,
-                           "the two tools disagreed about whether \(verdict) is refusable")
+                           "the two leak tools disagreed about whether \(verdict) is refusable")
         }
+    }
+
+    // MARK: - Focus: the ONE deliberate divergence (founder decision 2026-07-28, "video only")
+
+    func test_focusAcceptsALivePhoto_whileTheLeakToolsRefuseIt() {
+        // The one media kind the three tools are ALLOWED to disagree about, and the reason availability is asked
+        // per-TOOL. A Live Photo has a real `originalBlob`, so Focus renders its still half exactly as always;
+        // refusing it would delete a capability that works. The leak tools still refuse it — their edit would
+        // publish a still and a movie that disagree.
+        let live = StillOnlyEditAvailability.verdict(for: Self.frame(isVideo: true, isLivePhoto: true))
+        XCTAssertEqual(live, .livePhoto)
+        XCTAssertTrue(live.isAvailable(for: .focus))
+        XCTAssertFalse(live.isAvailable(for: .personRemoval))
+        XCTAssertFalse(live.isAvailable(for: .manualBlur))
+        // Not refused means nothing to explain, and no compact status to crowd the tile.
+        XCTAssertNil(live.refusalHint(for: .focus))
+        XCTAssertNil(live.statusWord(for: .focus))
+    }
+
+    func test_focusRefusesPlainVideo_andSaysWhyWithoutNamingLivePhotos() {
+        // Focus is refused on a video for a REACHABILITY reason, not a leak: there is no still `original` to
+        // render against. Its sentence must not name Live Photos — it still works on those, and copy the gate
+        // itself contradicts is worse than no copy.
+        let expected = "Photos only for now — Focus needs a still picture to work on, and a video hasn't got one."
+        XCTAssertEqual(StillOnlyEditAvailability.Tool.focus.motionRefusalHint, expected)
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.video.refusalHint(for: .focus), expected)
+        XCTAssertFalse(StillOnlyEditAvailability.Verdict.video.isAvailable(for: .focus))
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.video.statusWord(for: .focus), "Photos only")
+        XCTAssertFalse(expected.lowercased().contains("live photo"),
+                       "Focus refuses video only — its copy must not claim Live Photos are refused")
+        // Its own sentences, never borrowed from a tool that means something else.
+        XCTAssertNotEqual(StillOnlyEditAvailability.Tool.focus.motionRefusalHint,
+                          StillOnlyEditAvailability.Tool.personRemoval.motionRefusalHint)
+        XCTAssertNotEqual(StillOnlyEditAvailability.Tool.focus.motionRefusalHint,
+                          StillOnlyEditAvailability.Tool.manualBlur.motionRefusalHint)
+    }
+
+    func test_focusStillFailsClosedOnRenderingAndNoPhoto() {
+        // Narrower on Live Photos does NOT mean laxer everywhere. A frame with nothing reviewable yet, and a
+        // target that does not resolve, both stay refused — fail-closed is the house rule.
+        XCTAssertFalse(StillOnlyEditAvailability.Verdict.rendering.isAvailable(for: .focus))
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.rendering.refusalHint(for: .focus),
+                       StillOnlyEditAvailability.Tool.focus.renderingRefusalHint)
+        XCTAssertFalse(StillOnlyEditAvailability.Verdict.noPhoto.isAvailable(for: .focus))
+        XCTAssertTrue(StillOnlyEditAvailability.Verdict.available.isAvailable(for: .focus))
+        XCTAssertFalse(StillOnlyEditAvailability.allows(nil, for: .focus))
+        XCTAssertTrue(StillOnlyEditAvailability.allows(Self.frame(), for: .focus))
+        XCTAssertFalse(StillOnlyEditAvailability.allows(Self.frame(isVideo: true), for: .focus))
+        XCTAssertTrue(StillOnlyEditAvailability.allows(Self.frame(isVideo: true, isLivePhoto: true), for: .focus))
+    }
+
+    func test_theBareIsAvailableStaysTheStrictStillAnswer() {
+        // `isAvailable` (no tool) is the LEAK tools' rule and must not quietly widen to Focus's. A Live Photo is
+        // still "not a plain still", whatever Focus thinks of it.
+        XCTAssertFalse(StillOnlyEditAvailability.Verdict.livePhoto.isAvailable)
+        XCTAssertTrue(StillOnlyEditAvailability.Verdict.livePhoto.isAvailable(for: .focus))
+        XCTAssertFalse(StillOnlyEditAvailability.allows(Self.frame(isVideo: true, isLivePhoto: true)))
     }
 
     // MARK: - the copy each refusal carries, per tool
@@ -125,22 +182,25 @@ final class StillOnlyEditAvailabilityTests: XCTestCase {
     func test_availableAndNoPhotoCarryNoCopy_forEitherTool() {
         // An enabled tool has nothing to excuse, and an empty table's limit is "there is nothing here" — not a
         // media rule — so inventing copy for it would be noise.
-        for tool in [StillOnlyEditAvailability.Tool.personRemoval, .manualBlur] {
+        for tool in [StillOnlyEditAvailability.Tool.personRemoval, .manualBlur, .focus] {
             XCTAssertNil(StillOnlyEditAvailability.Verdict.available.refusalHint(for: tool))
             XCTAssertNil(StillOnlyEditAvailability.Verdict.noPhoto.refusalHint(for: tool))
+            XCTAssertNil(StillOnlyEditAvailability.Verdict.available.statusWord(for: tool))
+            XCTAssertNil(StillOnlyEditAvailability.Verdict.noPhoto.statusWord(for: tool))
         }
-        XCTAssertNil(StillOnlyEditAvailability.Verdict.available.statusWord)
-        XCTAssertNil(StillOnlyEditAvailability.Verdict.noPhoto.statusWord)
     }
 
     func test_compactStatusWord_fitsTheOneLineTile_andIsToolIndependent() {
         // The pill's L2 status line is `lineLimit(1)` inside a grid cell, so the tile shows the SHORT reason and
-        // the sentence rides the transient hint capsule. Keep it short enough to survive that cell. It carries
-        // no tool because "Photos only" is equally true of removal and of blur, and a one-line cell has no room
-        // to be more specific than that.
-        XCTAssertEqual(StillOnlyEditAvailability.Verdict.livePhoto.statusWord, "Photos only")
-        XCTAssertEqual(StillOnlyEditAvailability.Verdict.video.statusWord, "Photos only")
-        XCTAssertEqual(StillOnlyEditAvailability.Verdict.rendering.statusWord, "Still finishing")
+        // the sentence rides the transient hint capsule. Keep it short enough to survive that cell. The WORDS are
+        // tool-independent — "Photos only" is equally true of removal, blur and Focus, and a one-line cell has no
+        // room to be more specific. Only WHETHER there is a word to show varies, and only on a Live Photo.
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.livePhoto.statusWord(for: .personRemoval), "Photos only")
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.livePhoto.statusWord(for: .manualBlur), "Photos only")
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.video.statusWord(for: .personRemoval), "Photos only")
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.video.statusWord(for: .focus), "Photos only")
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.rendering.statusWord(for: .personRemoval), "Still finishing")
+        XCTAssertEqual(StillOnlyEditAvailability.Verdict.rendering.statusWord(for: .focus), "Still finishing")
         for word in ["Photos only", "Still finishing"] {
             XCTAssertLessThanOrEqual(word.count, 16, "\(word) will truncate in the L2 tile's status line")
         }

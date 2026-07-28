@@ -1434,6 +1434,18 @@ final class LightTableSession: ObservableObject {
     func setDepthOfField(_ on: Bool, for id: UUID, recordHistory: Bool) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
         guard on != isDepthOfField(id) else { return true }
+        // VIDEO ONLY (founder decision 2026-07-28) — the LAST backstop under the pill's gate and the host's
+        // guards. A plain video has no still `original` (`originalBlob` is a phantom name never written for one),
+        // so the decrypt below used to throw and surface "Couldn't re-render that photo. Nothing was changed." —
+        // a storage accident blaming the photo instead of naming the rule. Refuse BEFORE the decrypt and say why.
+        // Asked as `.focus`, so a Live Photo passes: it has a real original and renders its still half fine.
+        // See `StillOnlyEditAvailability`.
+        let mediaVerdict = StillOnlyEditAvailability.verdict(for: frames.first(where: { $0.id == id }))
+        guard mediaVerdict.isAvailable(for: .focus) else {
+            lastError = mediaVerdict.refusalHint(for: .focus)
+            print("[LightTable] dof: refused for \(id) — media verdict \(mediaVerdict). No change.")
+            return false
+        }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)

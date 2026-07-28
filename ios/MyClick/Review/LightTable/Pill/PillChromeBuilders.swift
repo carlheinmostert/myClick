@@ -278,6 +278,13 @@ enum PillChromeBuilders {
         var stylesSelected: () -> ObscureStyle
         var appDefaultStyle: () -> ObscureStyle
         var applyStyle: (ObscureStyle) -> Void
+        /// VIDEO-ONLY GATE (founder decision 2026-07-28). The live media verdict for the photo FOCUS would act
+        /// on. Read through `StillOnlyEditAvailability.Tool.focus`, which — unlike Remove and Face blur — still
+        /// ACCEPTS a Live Photo: Focus renders its still half exactly as it always has. Only a plain video is
+        /// refused, and for a reachability reason rather than a leak (a video has no still `original`, so
+        /// `setDepthOfField` used to die at the decrypt behind "Couldn't re-render that photo"). Disables, never
+        /// hides. Defaults to `.available` so tests and non-Light-Table callers keep their existing shape.
+        var focusVerdict: () -> StillOnlyEditAvailability.Verdict = { .available }
         var dofOn: () -> Bool
         var applyFocus: () -> Void
         var dofBrushOn: () -> Bool
@@ -349,7 +356,7 @@ enum PillChromeBuilders {
                     // COMPACT reason here ("Photos only") and the full founder-voice sentence rides the
                     // transient hint capsule on the refused tap. Both come from the same verdict, so they cannot
                     // say different things. nil on an available frame, which leaves the plain On/Off line.
-                    statusExample: blurVerdict.statusWord,
+                    statusExample: blurVerdict.statusWord(for: .manualBlur),
                     disabledHintText: blurRefusal,
                     isOn: i.manualObscureOn,
                     isEnabled: blurAllowed,
@@ -369,6 +376,16 @@ enum PillChromeBuilders {
             ]
         )
 
+        // VIDEO-ONLY FOCUS GATE (founder decision 2026-07-28). Read HERE, once, for the whole Focus sub-tree —
+        // the branch, Apply Focus and Refine all gate on the same answer, so no child stays live behind a
+        // refused parent, the same shape the Remove tree uses below. Asked BY TOOL (`.focus`), which is what
+        // keeps a Live Photo AVAILABLE here while Remove and Face blur refuse it: Focus renders the still half
+        // fine and only ever adds obscuring. A plain video is refused BEFORE `setDepthOfField` runs, replacing
+        // the old late decrypt failure that blamed the photo ("Couldn't re-render that photo") instead of
+        // naming the rule. See `StillOnlyEditAvailability`.
+        let focusVerdict = i.focusVerdict()
+        let focusAllowed = { i.focusVerdict().isAvailable(for: .focus) }
+        let focusRefusal = { i.focusVerdict().refusalHint(for: .focus) ?? "" }
         // X25 — L1 Focus = branch opener only. L2: Apply Focus · Refine · Apply refinements.
         var focusChildren: [PillNode] = [
             PillNode(
@@ -377,9 +394,10 @@ enum PillChromeBuilders {
                 label: "Apply Focus",
                 glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
                 statusKind: .action,
-                statusExample: i.dofOn() ? "Applied" : "Tap",
+                statusExample: focusVerdict.statusWord(for: .focus) ?? (i.dofOn() ? "Applied" : "Tap"),
+                disabledHintText: focusRefusal,
                 isOn: i.dofOn,
-                isEnabled: { !i.dofOn() },
+                isEnabled: { focusAllowed() && !i.dofOn() },
                 activate: i.applyFocus
             ),
             PillNode(
@@ -389,8 +407,9 @@ enum PillChromeBuilders {
                 glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
                 statusKind: .onOff,
                 statusExample: "Preview",
+                disabledHintText: focusRefusal,
                 isOn: i.dofBrushOn,
-                isEnabled: i.dofOn,
+                isEnabled: { focusAllowed() && i.dofOn() },
                 activate: {
                     if i.dofBrushOn() {
                         i.discardFocusRefinements()
@@ -418,9 +437,15 @@ enum PillChromeBuilders {
             label: "Focus",
             glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
             statusKind: .branch,
-            statusExample: "Apply · Refine",
+            // The tile's status line is `lineLimit(1)` in a grid cell, so a refused Focus shows the COMPACT
+            // reason here ("Photos only") and the full founder-voice sentence rides the transient hint capsule
+            // on the refused tap. Both come from the same verdict, so they cannot say different things. A Live
+            // Photo yields nil and keeps the ordinary "Apply · Refine" line — it is not refused.
+            statusExample: focusVerdict.statusWord(for: .focus) ?? "Apply · Refine",
+            disabledHintText: focusRefusal,
             children: focusChildren,
             isOn: i.dofOn,
+            isEnabled: focusAllowed,
             onBranchClose: {
                 if i.dofBrushOn() {
                     i.discardFocusRefinements()
@@ -492,7 +517,7 @@ enum PillChromeBuilders {
             // The tile's status line is `lineLimit(1)` in a grid cell, so a refused Remove shows the COMPACT
             // reason here ("Photos only") and the full founder-voice sentence rides the transient hint capsule
             // on the refused tap. Both come from the same verdict, so they cannot say different things.
-            statusExample: removalVerdict.statusWord ?? "Erase",
+            statusExample: removalVerdict.statusWord(for: .personRemoval) ?? "Erase",
             disabledHintText: removalRefusal,
             children: removeChildren,
             isOn: { i.removeOn() || i.hasAppliedRemovals() },

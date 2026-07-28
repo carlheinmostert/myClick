@@ -43,10 +43,24 @@
 // The late failures (`confirmStripRemoval`'s refusal, the manual-blur decrypt throw) deliberately STAY as the
 // belt-and-braces backstops — they are the last things standing if a future surface forgets to consult this file.
 //
-// DELIBERATELY NOT GATED: Focus / depth-of-field and Style. They diverge across the still/movie pair the same
-// way, but they do NOT leak — both only ever ADD obscuring, so the movie ends up MORE covered than the still,
-// never less. That leaves a provenance-stamp mismatch, which is a separate, lower-priority decision the founder
-// has not made. Do not widen this gate to them without that decision.
+// FOCUS JOINED, BUT ON A NARROWER RULE (founder decision, 2026-07-28: "video only — keep Live Photos working").
+// Focus is here for a DIFFERENT reason than the two above. It does not leak: like Style it only ever ADDS
+// obscuring, so the movie ends up MORE covered than the still, never less. Focus is refused on PLAIN VIDEO
+// because it CANNOT RUN there at all — `LightTableSession.setDepthOfField` opens with `store.decryptOriginal`,
+// and `originalBlob` is a phantom name never written for a video (`EncryptedPocketStore` :501), so the tool died
+// at the last step behind "Couldn't re-render that photo. Nothing was changed." — a storage accident wearing the
+// costume of a policy, blaming the photo instead of naming the rule.
+//
+// A LIVE PHOTO IS DIFFERENT AND MUST STAY AVAILABLE. Live Photos DO get a real `originalBlob`
+// (`setLivePhotoShutterStill`), so Focus decrypts and renders the still half exactly as it always has. Refusing
+// them would remove a capability that works today, which is why Focus asks `isAvailable(for:)` rather than the
+// bare stills-only answer the two leak tools use. This is the whole reason the availability question is
+// per-TOOL and not just per-VERDICT.
+//
+// STILL NOT GATED: Style. It has the identical still/movie divergence and the identical no-leak argument, and
+// unlike Focus it RUNS on every media kind — so there is no reachability reason to refuse it either. That leaves
+// a provenance-stamp mismatch, a separate, lower-priority decision the founder has not made. Do not widen this
+// gate to Style without that decision.
 //
 // PURE by design: no SwiftUI, no session, no store. Every media kind is proven off-device
 // (`StillOnlyEditAvailabilityTests`), because the Light Table is not simulator-renderable.
@@ -66,17 +80,36 @@ enum StillOnlyEditAvailability {
         /// Faces > Face blur — hand-place or hand-edit an obscuring mask (`LightTableSession.placeManualMask`,
         /// `setDetectedFaceHidden`, and the loupe's marker place / select / move / resize / delete path).
         case manualBlur
+        /// Focus > Apply Focus — depth-of-field (`LightTableSession.setDepthOfField`). Refused on PLAIN VIDEO
+        /// only, because a video has no still `original` to render against; a Live Photo has one and stays
+        /// available. See the header note.
+        case focus
 
-        /// THE MOTION REFUSAL (founder voice: plain, warm, honest about the limit). Each names BOTH refused
-        /// media kinds on purpose — a user holding a Live Photo has no way to know the motion half is the
-        /// problem unless we say so. One string per tool, defined once, so the toolbar copy, the session's
-        /// error banner and the accessibility hint can never disagree with each other or with the gate.
+        /// DOES THIS TOOL STILL WORK ON A LIVE PHOTO? The two LEAK tools say no — their edit rewrites the still
+        /// half while develop ships the untreated movie, which publishes a lie. Focus says YES: it renders the
+        /// still half exactly as it always has, and adding obscuring to one half of the pair is not a leak.
+        /// This is the ONLY axis on which the tools disagree about media; everything else is shared.
+        var acceptsLivePhoto: Bool {
+            switch self {
+            case .personRemoval, .manualBlur: return false
+            case .focus:                      return true
+            }
+        }
+
+        /// THE MOTION REFUSAL (founder voice: plain, warm, honest about the limit). The two leak tools name BOTH
+        /// refused media kinds on purpose — a user holding a Live Photo has no way to know the motion half is the
+        /// problem unless we say so. Focus must NOT name Live Photos: it still works on them, and a sentence that
+        /// refused them would be a lie the gate itself contradicts. One string per tool, defined once, so the
+        /// toolbar copy, the session's error banner and the accessibility hint can never disagree with each other
+        /// or with the gate.
         var motionRefusalHint: String {
             switch self {
             case .personRemoval:
                 return "Photos only for now — we can't remove someone from a video, or from a Live Photo's motion."
             case .manualBlur:
                 return "Photos only for now — a blur you add here wouldn't reach a video, or a Live Photo's motion."
+            case .focus:
+                return "Photos only for now — Focus needs a still picture to work on, and a video hasn't got one."
             }
         }
 
@@ -87,6 +120,7 @@ enum StillOnlyEditAvailability {
             switch self {
             case .personRemoval: return "This one's still finishing. Removal opens once it's ready."
             case .manualBlur:    return "This one's still finishing. Blur opens once it's ready."
+            case .focus:         return "This one's still finishing. Focus opens once it's ready."
             }
         }
     }
@@ -108,26 +142,46 @@ enum StillOnlyEditAvailability {
         /// nothing here", not a media-kind rule, and inventing an explanation would be noise.
         case noPhoto
 
+        /// STRICTLY A STILL — the answer for the two LEAK tools (person removal, manual blur), which refuse a
+        /// Live Photo as well as a video. NOT the general answer: Focus accepts a Live Photo, so anything asking
+        /// on behalf of a named tool must use `isAvailable(for:)` below. Kept as the bare form because the leak
+        /// tools' guards read it dozens of times and "is this a plain, finished still?" is exactly their rule.
         var isAvailable: Bool { self == .available }
 
+        /// IS `tool` ALLOWED ON THIS FRAME? The per-tool answer, and the one any NEW gate should ask. It differs
+        /// from `isAvailable` on exactly one verdict — `.livePhoto` — because that is the only media kind the
+        /// tools disagree about (see `Tool.acceptsLivePhoto`).
+        func isAvailable(for tool: Tool) -> Bool {
+            switch self {
+            case .available:                     return true
+            case .livePhoto:                     return tool.acceptsLivePhoto
+            case .video, .rendering, .noPhoto:   return false
+            }
+        }
+
         /// The plain-English reason a refused frame carries into the UI for `tool`, or nil when the tool IS
-        /// available (an enabled tool has nothing to excuse).
+        /// available (an enabled tool has nothing to excuse). A Live Photo returns nil for a tool that accepts
+        /// them — it is not refused, so it has nothing to explain.
         func refusalHint(for tool: Tool) -> String? {
             switch self {
             case .available, .noPhoto:  return nil
-            case .livePhoto, .video:    return tool.motionRefusalHint
+            case .livePhoto:            return tool.acceptsLivePhoto ? nil : tool.motionRefusalHint
+            case .video:                return tool.motionRefusalHint
             case .rendering:            return tool.renderingRefusalHint
             }
         }
 
         /// The compact one-line status the pill's L2 tile shows under the tool's name (that line is
         /// `lineLimit(1)` inside a grid cell, so the full sentence rides the transient hint capsule instead).
-        /// TOOL-INDEPENDENT on purpose: "Photos only" is the same true statement about removal and about blur,
-        /// and a one-line cell has no room to be more specific than that.
-        var statusWord: String? {
+        /// TOOL-AWARE only because the tools disagree about Live Photos — the WORDS never differ ("Photos only"
+        /// is the same true statement about removal, blur and Focus, and a one-line cell has no room to be more
+        /// specific). What differs is whether there is a status to show at all: a Live Photo under Focus is not
+        /// refused, so it must show the plain On/Off line like any available frame.
+        func statusWord(for tool: Tool) -> String? {
             switch self {
             case .available, .noPhoto:  return nil
-            case .livePhoto, .video:    return "Photos only"
+            case .livePhoto:            return tool.acceptsLivePhoto ? nil : "Photos only"
+            case .video:                return "Photos only"
             case .rendering:            return "Still finishing"
             }
         }
@@ -159,6 +213,14 @@ enum StillOnlyEditAvailability {
         return verdict(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering)
     }
 
-    /// Convenience boolean over `verdict(for:)` for the gates that only need yes/no.
+    /// Convenience boolean over `verdict(for:)` for the gates that only need yes/no. STRICTLY-A-STILL — the two
+    /// leak tools' rule. A gate acting for a NAMED tool must use `allows(_:for:)` below.
     static func allows(_ frame: LightTableFrame?) -> Bool { verdict(for: frame).isAvailable }
+
+    /// The per-tool yes/no — the form a new gate should reach for. Focus reads this so a Live Photo keeps
+    /// working while a plain video is refused before `setDepthOfField` ever tries to decrypt a still that
+    /// was never written.
+    static func allows(_ frame: LightTableFrame?, for tool: Tool) -> Bool {
+        verdict(for: frame).isAvailable(for: tool)
+    }
 }

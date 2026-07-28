@@ -53,7 +53,10 @@ import AVFoundation
 ///  - STILLS ONLY for the two gated tools. `applyFaceFix` writes `renderBlob` and the thumbnail and never
 ///    `renderVideoBlob`, so on a Live Photo every mask edit and every erase covers the still while develop
 ///    ships the untreated movie beside it. Person removal (2026-07-26) and manual blur (2026-07-27) therefore
-///    refuse on motion media via `StillOnlyEditAvailability`; Focus/DoF and Style are deliberately untouched.
+///    refuse on motion media via `StillOnlyEditAvailability`. FOCUS/DoF joined that file on 2026-07-28 but on a
+///    NARROWER rule — refused on plain video only, because a video has no still to render against; a Live Photo
+///    keeps working. Style remains deliberately untouched. The loupe hosts no Focus entry of its own (it only
+///    READS `isDepthOfField`), so the gate lives on the shared pill and its host seams.
 struct LightTableInspectEditor: View {
     @ObservedObject var session: LightTableSession
     /// The frame the editor opened on. While in focus mode the loupe-slide pages left/right between photos
