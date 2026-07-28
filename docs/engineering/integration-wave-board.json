@@ -3228,7 +3228,7 @@
           "featureBranch": "feat/phone-wave-help-contracts",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-phone-wave",
           "tests": [],
           "stack": {
@@ -3236,7 +3236,8 @@
             "building": 0
           },
           "notes": "",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "handover": "Five help contracts owed before integ/post-2217-wave can promote: encrypted-pocket, light-table-editing, mode-b-import, notifications-live-activity, private-key-boundaries"
         }
       ]
     },
@@ -3286,7 +3287,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "91b2b37e",
+      "tip": "25f6fe39",
       "deviceBuild": null
     }
   ],
