@@ -3469,7 +3469,22 @@
             "building": 0
           },
           "notes": "",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "branches": [
+            {
+              "branch": "feat/org-portal",
+              "role": "head",
+              "mergeTarget": "staging",
+              "status": "open"
+            },
+            {
+              "branch": "feat/portal-landing",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A2"
+            }
+          ]
         }
       ],
       "tip": "a6835a63",
@@ -3481,7 +3496,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "47878632",
+      "tip": "62af61fa",
       "deviceBuild": null
     }
   ],
