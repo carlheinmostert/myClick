@@ -2960,7 +2960,8 @@
             {
               "id": "AU-T3",
               "text": "Open a Click, tap its name in the top bar, type a new name, then tap a blank part of the screen. Keyboard drops. Go back to My Clicks — the row shows the NEW name. [AU1]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Driven on rig sim A. Typed into the app-bar name, tapped a neutral row. Server-side proof: click.name_ciphertext grew 50 -> 63 bytes (fingerprint changed), and the app bar shows the new name. This is the exact path that silently discarded edits before."
             },
             {
               "id": "AU-T4",
@@ -3379,7 +3380,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5f3f9145",
+      "tip": "69ce69f4",
       "deviceBuild": null
     }
   ],
