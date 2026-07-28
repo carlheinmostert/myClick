@@ -3135,7 +3135,8 @@
             {
               "id": "C-T18",
               "text": "On the filmstrip, look at the STREAMS panel. It now fits its content instead of always filling a third of the screen. There is a handle on its top edge - tap it to show every Click, tap again to shrink. Drag it too; it should snap, never rest half way. [C1]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2236"
             },
             {
               "id": "C-T19",
@@ -3183,7 +3184,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b233c95a",
+      "tip": "f918407d",
       "deviceBuild": null
     }
   ],
