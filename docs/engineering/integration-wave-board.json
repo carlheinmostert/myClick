@@ -3172,7 +3172,8 @@
             {
               "id": "C-T23",
               "text": "THE C-T22 RETEST. In the full-screen view, erase somebody, then tap Undo on the toolbar. They must come back RIGHT THERE, on the photo you are looking at. You should NOT have to swipe away and back to see them. That swipe-away-and-back is exactly how you proved the undo itself was fine on 2237 - the loupe simply never re-read it. [C18/C44]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2251"
             },
             {
               "id": "C-T24",
@@ -3260,7 +3261,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8a9992fd",
+      "tip": "aedbefb7",
       "deviceBuild": null
     }
   ],
