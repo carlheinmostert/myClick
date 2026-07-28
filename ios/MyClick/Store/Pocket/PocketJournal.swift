@@ -193,6 +193,22 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// OPTIONAL so legacy sidecars decode cleanly.
     var keyPhotoIsFullResShutter: Bool? = nil
 
+    /// The GEOMETRY the render owes this item's sealed original movie — upright orientation, capture aspect and
+    /// the quality ceiling (`CaptureGeometry`). Capture stopped baking those into the pixels in real time (it cost
+    /// roughly a quarter of every clip's frames to `FrameWasLate`); the render applies them instead, and this is
+    /// how they get there. Present on VIDEO items only; nil on every still.
+    ///
+    /// A NIL ON A VIDEO ITEM IS AN ASSERTION FAILURE, NOT A DEFAULT. `EncryptedPocketStore.reconcile` stamps every
+    /// pre-existing video record `.legacyPreBaked` on first launch after the change, so after migration a video
+    /// item with no geometry is a record that was written wrong — and `VideoRenderWorker.renderOne` refuses it
+    /// (before it stages any cleartext) rather than guessing a framing for somebody's footage. OPTIONAL purely so
+    /// legacy sidecars DECODE (the same `decodeIfPresent` shape `styleToken` / `dofTier` /
+    /// `keyPhotoIsFullResShutter` use), never so a nil can be read as a value.
+    ///
+    /// Privacy-inert: an orientation, an aspect and two edge caps. No name, no biometric, no key; it rides inside
+    /// the already-encrypted per-item sidecar and crosses no device boundary.
+    var captureGeometry: CaptureGeometry? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
