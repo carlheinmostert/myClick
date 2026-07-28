@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "d6a28039",
+      "tip": "274ac4a0",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3190,7 +3190,8 @@
             {
               "id": "C-T26",
               "text": "THE THING THE GATE MUST NOT BREAK. Open a LIVE PHOTO and apply Focus. It must STILL WORK exactly as it always has - background goes soft, people stay sharp. Focus is NOT greyed out on a Live Photo. Then open an ordinary photo and apply Focus - also unchanged. Then turn on Refine and touch up the result on both. This is the regression that the video-only decision exists to protect, so if Focus is greyed out on a Live Photo that is a FAIL even though nothing crashed. [C43]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2252"
             },
             {
               "id": "C-T27",
@@ -3318,7 +3319,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d9a9400b",
+      "tip": "c9e4fd6a",
       "deviceBuild": null
     }
   ],
