@@ -921,10 +921,12 @@ struct MyClickApp: App {
                 // (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`.
                 StreamGlyphRig()
             } else if PhotographyRig.isActive {
-                // The photographer three-state rig (ADR-0025 §6): mounts the REAL
-                // `ClickDetailPhotographySection` over four seeded memberships — on, awaiting,
-                // off-declined, off-never-asked — so every state of the toggle can be screenshotted and
-                // judged side by side on the camera-less sim. Gated by `-PhotographyRig`.
+                // The photographer-control rig (ADR-0025 §6): mounts the REAL
+                // `ClickDetailPhotographySection` over eight seeded memberships — five MEMBER shapes
+                // (on, awaiting, declined, never-asked, stale-granted-stamp) rendering the action row,
+                // and three ADMIN shapes (on, off, awaiting) rendering the unchanged toggle — so both
+                // branches can be screenshotted and judged side by side on the camera-less sim.
+                // Gated by `-PhotographyRig`.
                 PhotographyRig()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
