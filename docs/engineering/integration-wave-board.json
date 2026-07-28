@@ -3254,9 +3254,13 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
+          "notes": "Five owed Help contracts written + merged to integ (274ac4a0). Promotion PR #1012 open. Help gate needs a linked myclick-help content PR.",
           "onDeviceBuild": "Not merged",
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-wave-help-contracts.md"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-wave-help-contracts.md",
+          "pr": 1012,
+          "prs": [
+            1012
+          ]
         }
       ]
     },
@@ -3321,7 +3325,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "87260190",
+      "tip": "5f3d6880",
       "deviceBuild": null
     }
   ],
