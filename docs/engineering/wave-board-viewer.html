@@ -3222,6 +3222,11 @@
               "id": "A-T34",
               "text": "Record with the mic ON. PASS: the clip has sound end to end, and the diagnostic shows audioSpan, audioPTSSpan and videoSpan all matching with maxAudioGapMs in the tens. This is the audio regression check. [A26]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T35",
+              "text": "BEFORE installing the new build: let one video finish and develop fine, leave a second one mid-render and force-quit, and take one photo. Install the new build, launch, open the Light Table. PASS: the stuck clip FINISHES RENDERING NORMALLY, correctly framed and upright - no failure tile, no Retry. The photo is untouched. [A26]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3619,7 +3624,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4d423f77",
+      "tip": "0067a31c",
       "deviceBuild": null
     }
   ],
