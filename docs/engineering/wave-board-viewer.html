@@ -3021,14 +3021,14 @@
           "notes": "SESSION 2 (2026-07-28): six UI bugs from the handover addressed, 5 commits pushed b8067550..20d9802d. BUILT: Click rename (commit on every exit route; @FocusState is DEAD in ToolbarItem(.principal) per build-1116 device finding, so all triggers are explicit; failure escalates to the hub via RenameFailureSink; extracted to ClickRenameModel, 13 tests). Re-send-their-key relabel (4 strings + orphan banner re-pointed off the rotate-everyone path + 3 dev strings). Members queues live (pull + foreground + 10s poll; queues ONLY, never load() which flips .loading and decrypts every member). Invite sheet (white card, both ground AND scheme pinned, bundle icon via CFBundleIcons, content-height detent). Photographer action row (member) / Toggle (admin), 11 tests, rig now 8 seeds incl. 3 admin. FOUND + FIXED: StableProminentButtonStyle was NOT tint-immune - Color.accentColor follows translucentCardList's pinned panel tint; device-proven 0 accent px vs 140536 after fix; admin ON toggle was grey. PROBE DONE (AU4): names-not-decrypting is a REAL bug not a rig artifact - share-diag.txt on sim B logs fetchHeldGroupKeys.unwrapFailed heldKeyFp=nil for click EA61D08E; the wrap exists server-side and the device cannot open it. Remedy = the re-key button. WHY the wrap is addressed wrong is unproven (no identity-key timestamp in account table). STACKED: place rename same bug, settings name row milder, test suite reports TEST FAILED with 0 failures and executes 168/124/76/4 tests under load (base commit fails identically - environmental), app detects the bad key parcel and tells nobody. NOT DEVICE-TESTED: AU-T1..T13 all Pending; AU-T7 (switches still catch a first tap now that tapping anywhere dismisses the keyboard) is the risk.",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_a-b-automated-testing.md",
-          "build": "2229"
+          "build": "2255"
         }
       ]
     },
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "d6a28039",
+      "tip": "c76f48db",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3442,7 +3442,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "24e83082",
+      "tip": "c3494f11",
       "deviceBuild": null
     }
   ],
