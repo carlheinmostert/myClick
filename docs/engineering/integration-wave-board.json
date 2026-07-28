@@ -3176,7 +3176,8 @@
           },
           "notes": "",
           "onDeviceBuild": "Not merged",
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_lt-ui-string-optimise.md"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_lt-ui-string-optimise.md",
+          "build": "2251"
         },
         {
           "label": "D",
@@ -3249,7 +3250,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "289ff9a6",
+      "tip": "507a5d30",
       "deviceBuild": null
     }
   ],
