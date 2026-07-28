@@ -1001,6 +1001,11 @@
           "desc": "AN4. Why video has no sound (the capture session has no microphone), what is already built (render passthrough, PROTOCOL 8.18, the Stream hasAudio bit), and the three-state playback sound control for Stream, the Light Table loupe and the Film Strip."
         },
         {
+          "file": "docs/design/video-capture-geometry-deferral.md",
+          "title": "Video capture geometry deferral",
+          "desc": "Why orientation, aspect crop and the quality downscale came off the real-time capture path and moved into the background render (the recorder did not fit a 33 ms frame budget — about 30 fps delivered, about 22 fps written, every loss stamped FrameWasLate). How the geometry now travels: a writer transform so the scratch file is self-describing, plus an authoritative sealed sidecar record that the render reads once. The legacy-clip decision — refuse a missing geometry record loudly, and stamp every pre-existing record in a one-time migration so the refusal is a true assertion rather than collateral. And the accepted trades: the bitrate pin stays at 10 Mbps so the uncropped scratch is slightly softer, and the sealed original is now the full sensor frame — wider than the shot the photographer composed, and retained for the Light-Table dwell. Delivered renders are unchanged."
+        },
+        {
           "file": "docs/organisation-portal-slice-1-design.md",
           "title": "Organisation portal — slice 1 design",
           "desc": "The organisation as a commercial entity: bulk seats, a shared Flow pool, school-sponsored parent receive licences, and the salesperson commission relationship. Data model and RPC surface only."

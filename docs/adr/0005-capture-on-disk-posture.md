@@ -1,6 +1,6 @@
 # ADR 0005 — Capture on-disk posture: "no recoverable cleartext original" replaces "originals never touch disk"
 
-*Status: Accepted (2026-06-06). **Amended 2026-07-21 — retention corrected: every media type, Flow A and Flow B alike, seals an encrypted original into the pocket and keeps it for the Light-Table dwell. See the Flow A bullet in [section 2](#2-decision).** Refines the Mode A "originals never touch disk" principle in CLAUDE.md. Normative mechanism: myclick-protocol repo, `PROTOCOL.md` §8 (Capture and import: source-original lifecycle).*
+*Status: Accepted (2026-06-06). **Amended 2026-07-21 — retention corrected: every media type, Flow A and Flow B alike, seals an encrypted original into the pocket and keeps it for the Light-Table dwell. See the Flow A bullet in [section 2](#2-decision).** **Amended 2026-07-28 — the sealed video original is now wider than the composed shot. See [section 5](#5-amendment-2026-07-28--the-sealed-video-original-is-the-full-sensor-frame).** Refines the Mode A "originals never touch disk" principle in CLAUDE.md. Normative mechanism: myclick-protocol repo, `PROTOCOL.md` §8 (Capture and import: source-original lifecycle).*
 
 ## Table of contents
 
@@ -8,6 +8,7 @@
 2. [Decision](#2-decision)
 3. [Alternatives considered](#3-alternatives-considered)
 4. [Consequences](#4-consequences)
+5. [Amendment 2026-07-28 — the sealed video original is the full sensor frame](#5-amendment-2026-07-28--the-sealed-video-original-is-the-full-sensor-frame)
 
 ## 1. Context
 
@@ -40,3 +41,35 @@ The normative specification of all of this is myclick-protocol `PROTOCOL.md` §8
 - The residual exposure, stated honestly: while the app is running on an unlocked device, a sealed original is decryptable in-process for as long as its photo sits on the Light Table — the dwell, not a few seconds. That is the price of letting a photographer fix a face we missed. It is bounded by crypto-shred on publish or discard, and it sits inside the compromised-device concession we already make.
 - CLAUDE.md's "Two postures, both honest" Mode A clause and the "Mode A capture" domain-model bullet are reworded to this invariant, pointing here.
 - This ADR is private (myClick repo); the public, normative form is PROTOCOL.md §8 in myclick-protocol.
+
+## 5. Amendment 2026-07-28 — the sealed video original is the full sensor frame
+
+*Status: accepted. Scope: Mode A video and Live capture only; stills and Mode B import are unaffected. Triggered by workline AN4 item A24. Reasoning and measurements: [Video capture geometry deferral](../design/video-capture-geometry-deferral.md). Normative form: `PROTOCOL.md` §8.13 and §8.19.*
+
+### What changed
+
+The video recorder used to orient each frame upright, centre-crop it to the photographer's chosen aspect, and scale it to the quality ceiling **in real time, before the frame reached the file**. That work has moved to the background render pass, which already decodes and re-encodes every frame to obscure faces and can perform the same three operations inside a decode it was paying for anyway.
+
+The consequence for this ADR is a change in *what the encrypted original contains*. It is no longer the composed shot. It is the camera's full field of view — **wider than the frame the photographer composed, and therefore capable of holding faces they deliberately framed out.** A bystander who stepped out of shot before the shutter, or who was cropped away by a 4:3 or 16:9 choice, may be present in the retained original despite never appearing in the picture as composed.
+
+### Why the previous wording no longer covers it
+
+Neither this ADR nor `PROTOCOL.md` §8 ever asserted, in words, that the sealed original matched the composed frame — the question had not come up, because it had always been true incidentally. Nothing here was therefore *false*; it was **silent on a fact that has since become load-bearing**, and silence on a widened exposure is not good enough for a document whose whole job is stating the exposure. This amendment says it explicitly rather than leaving it to be inferred from the code.
+
+### What did not change
+
+- **The delivered render.** What reaches Apple Photos, a Click, or any other surface is cropped and oriented exactly as before, at the same dimensions. The widened field of view exists only in the sealed original and is never developed.
+- **Every custody term in [section 2](#2-decision).** Same `NSFileProtectionComplete`, same fresh per-item key, same backup exclusion, same wrapping under the device-only store key, same journalled reconciliation, same crypto-shred on publish or discard. The invariant this ADR exists to state — no recoverable cleartext source original ever persists — is untouched.
+- **Retention duration.** The original is a pocket item, kept for the item's whole Light-Table dwell, exactly as [section 4](#4-consequences) already described. It is worth being precise here, because the change is easy to mis-state as render-scoped: the widened original is **not** discarded when the render finishes. It survives launches and persists until the photographer develops or discards, so the wider field of view is retained for the dwell, not for the render.
+
+### The accepted trade
+
+Carl accepted this explicitly. The residual — a sealed, encrypted, never-developed original that is wider than the shot — is bought with the frame rate of every clip the product records. The real-time pass did not fit a 33 ms frame budget: the hardware delivered about 30 fps and about 22 fps reached the file, every loss stamped `FrameWasLate`. Keeping the crop on the capture path to narrow the scratch means shipping video that drops roughly a quarter of its frames.
+
+The residual sits inside the compromised-device concession this ADR already makes in [section 4](#4-consequences): a sealed original is decryptable in-process on an unlocked device for the dwell. What is new is that the decryptable thing is larger, not that it is newly decryptable. The video bitrate pin is also unchanged at 10 Mbps, so the same bit budget now covers a larger frame and the sealed original is slightly softer — accepted on the same grounds, since it is never the movie anyone receives.
+
+### How the geometry reaches the render
+
+Recorded here because it is the mechanism the amendment depends on. The orientation, aspect and quality ceiling travel as **one sealed record in the item's encrypted pocket sidecar**, and that record is authoritative. The scratch movie additionally carries a rotation transform on its writer input, but that is self-description for any player that opens the file and is explicitly **not** an input to the render: a display transform expresses rotation only, never the crop and never the downscale, and splitting one geometry across two carriers invites a 90-degree bug.
+
+Clips captured before this change already have all three operations in their pixels. A missing geometry record is therefore treated as a **loud refusal** rather than an assumed legacy clip, and a **one-time migration stamps every pre-existing video record** as already-baked so that the refusal is a true assertion about a record written wrong, not collateral damage on the back catalogue.
