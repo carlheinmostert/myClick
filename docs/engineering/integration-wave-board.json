@@ -3190,6 +3190,11 @@
               "id": "C-T26",
               "text": "THE THING THE GATE MUST NOT BREAK. Open a LIVE PHOTO and apply Focus. It must STILL WORK exactly as it always has - background goes soft, people stay sharp. Focus is NOT greyed out on a Live Photo. Then open an ordinary photo and apply Focus - also unchanged. Then turn on Refine and touch up the result on both. This is the regression that the video-only decision exists to protect, so if Focus is greyed out on a Live Photo that is a FAIL even though nothing crashed. [C43]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T27",
+              "text": "REGRESSION ON THE NEIGHBOURS. The Focus change touched the shared predicate that Remove and Face blur also read. So - open a Live Photo, open the toolbar, and confirm Remove and Face blur are BOTH still greyed with a reason. Repeat on a video. Then on an ordinary photo confirm both still work normally. If any of these changed, the gate widened somewhere it should not have. [C43]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3312,7 +3317,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5295f898",
+      "tip": "1669d161",
       "deviceBuild": null
     }
   ],
