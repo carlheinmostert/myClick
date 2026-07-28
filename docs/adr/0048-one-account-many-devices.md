@@ -1,6 +1,6 @@
 # ADR 0048 — One account, many devices: converge on the device-key ledger the protocol already specifies
 
-*Status: **Accepted** (2026-07-19; founder decision, Carl). Both §6 questions are now answered — the **own-device route is built first** (§6.1) and the **single-device-no-admin floor is accepted for v1** (§6.2) — and §7's account of that floor has been **corrected**, because the draft overstated it. Carl also decided **not to build the Stage 0 takeover control** (§3). **Extends [ADR-0019](0019-identity-key-durability-reinstall-signout.md)** to a case that ADR none of its four options considered: two devices signed into one account **at the same time**. ADR-0019 reasoned exclusively about *sequential* loss — a device is lost, reinstalled, or replaced, and a successor arrives after it. Its Option B escrow and Option D banner are both correct and stay in force; neither is weakened here. Nothing in this ADR relaxes the Enclave-bound identity posture of [ADR-0013](0013-roster-key-wrapping-secure-enclave-self-ecdh.md) or PROTOCOL.md §3.1 — Option A of ADR-0019 (escrow the identity key) remains rejected and is **not** revived. Refs #880; relates to #495 (the sequential variant), #501, #502.*
+*Status: **Accepted** (2026-07-19; founder decision, Carl), **amended 2026-07-28** — see [§10](#10-amendment-2026-07-28--stage-0-also-caught-the-sequential-case). The amendment records a regression this ADR did not anticipate: Stage 0's refusal fires on a **reinstalled** device as well as a concurrent second one, which disables the recovery [ADR-0019](0019-identity-key-durability-reinstall-signout.md) chose for exactly that case — so the claim below that ADR-0019's "Option B escrow and Option D banner are both correct and stay in force" is, for a wiped device, **no longer true**. It adds a dormancy-gated reclaim to restore it, which is deliberately NOT the on-demand takeover control §3 rejected. Both §6 questions are now answered — the **own-device route is built first** (§6.1) and the **single-device-no-admin floor is accepted for v1** (§6.2) — and §7's account of that floor has been **corrected**, because the draft overstated it. Carl also decided **not to build the Stage 0 takeover control** (§3). **Extends [ADR-0019](0019-identity-key-durability-reinstall-signout.md)** to a case that ADR none of its four options considered: two devices signed into one account **at the same time**. ADR-0019 reasoned exclusively about *sequential* loss — a device is lost, reinstalled, or replaced, and a successor arrives after it. Its Option B escrow and Option D banner are both correct and stay in force; neither is weakened here. Nothing in this ADR relaxes the Enclave-bound identity posture of [ADR-0013](0013-roster-key-wrapping-secure-enclave-self-ecdh.md) or PROTOCOL.md §3.1 — Option A of ADR-0019 (escrow the identity key) remains rejected and is **not** revived. Refs #880; relates to #495 (the sequential variant), #501, #502.*
 
 ## Table of contents
 
@@ -13,6 +13,7 @@
 7. [Honest limits](#7-honest-limits)
 8. [Consequences and what is owed](#8-consequences-and-what-is-owed)
 9. [Relates to](#9-relates-to)
+10. [Amendment (2026-07-28) — Stage 0 also caught the sequential case](#10-amendment-2026-07-28--stage-0-also-caught-the-sequential-case)
 
 ## 1. Context
 
@@ -137,3 +138,79 @@ So the real floor is one narrow case: a **non-admin whose admin has vanished**. 
 - [ADR-0030](0030-notification-crypto-bridge-cached-group-key.md) — the NSE group-key cache, which is per-device by nature and will need the same treatment
 - PROTOCOL.md §3.1 (identity key), §6.2 (device-key ledger and link ceremony), §6.2.2 (Stream epochs and per-device recipient wraps)
 - #880 (this, the concurrent case), #495 (the sequential case), #501, #502
+
+## 10. Amendment (2026-07-28) — Stage 0 also caught the sequential case
+
+*Founder decision, Carl, 2026-07-28. Written after the sequential failure was reproduced and root-caused on the A-B rig (workline AU). This section does not reopen §3 — the on-demand takeover control stays rejected — and does not touch Stages 1-4.*
+
+### 10.1 What was found
+
+The A-B rig showed a member whose Click names all rendered as neutral placeholders. The device wrote its own diagnostic for it, repeatedly:
+
+```
+reason=fetchHeldGroupKeys.unwrapFailed  heldVersion=1  heldKeyFp=nil  contentProbe=noheldkey
+```
+
+The server held a `group_key_wrap` for that account at the current version; the phone could not open it. Not a rendering fault, not a missing seal, and not a rig artefact in the part that matters: **the wrap was sealed to a public key whose private half no longer exists anywhere.**
+
+The chain, established from the schema and the client rather than inferred:
+
+1. The identity key is Enclave-bound and stored `kSecAttrSynchronizable = false` (`IdentityKeyStore`). Deleting the app destroys it. A reinstall mints a **new** key. That is by design ([ADR-0013](0013-roster-key-wrapping-secure-enclave-self-ecdh.md), PROTOCOL.md §3.1) and is not in question.
+2. `publish_identity_key` (canonical file; true-latest from migration `0085_identity_key_no_silent_clobber.sql`) **raises** when the stored key differs from the caller's. That is Stage 0 of §3, and for a concurrent second device it is exactly right.
+3. So the reinstalled device cannot register. The server keeps serving the dead public key.
+4. Every subsequent `distributeCurrentGroupKey` seals to that dead key — correctly, fail-loud, against the only key it is given. The member can never open the result.
+
+### 10.2 The regression this ADR did not anticipate
+
+§9 of this ADR states that ADR-0019's "Options B and D stay in force". For a wiped device they do not.
+
+ADR-0019 chose Option B: escrow the group keys you hold, then on identity-key loss **recover them from the vault and re-wrap them to your fresh identity key**. That remedy has a precondition nobody wrote down — the fresh identity key has to become the account's registered key. Stage 0 forbids precisely that, and its interim rule goes further: a device that finds a different registered key "must not touch shared key state — no re-wrap, no recovery pass" (§3).
+
+So the later ADR silently disabled the earlier ADR's chosen recovery for the case the earlier ADR was written about. Both were individually correct. The interaction was not considered.
+
+This is not a narrow rig condition. ADR-0019 §1.4 already said the scope plainly — any user who deletes and reinstalls, signs out and back in, or moves to a new device. What has changed since is that the failure is now **permanent for receiving**: reading still heals through the iCloud-escrowed vault key, but the account goes on advertising a dead public key, so every *future* wrap is dead on arrival. A new Click joined after the reinstall, an admin's re-send, and — worst — the rotation that fires on any leave or removal (§6.4) all seal to nothing. After the next membership change, that member is out of that Click for good, and the vault cannot help because they cannot unwrap the new version to escrow it either.
+
+### 10.3 Why the server cannot simply tell the two apart
+
+A reinstalled phone and a genuine second phone present the server with the identical fact: an authenticated account offering a public key that is not the registered one. There is no signal in that request which distinguishes "my only phone, wiped" from "my second phone, and my first one is in my pocket".
+
+Only two things know the difference. The human, who §3 deliberately declined to ask. And **time** — whether the registered key has been used at all lately.
+
+### 10.4 The decision — dormancy-gated reclaim
+
+**A device may reclaim an account's identity-key slot when, and only when, the registered key has shown no sign of life for a dormancy window.** Default 30 days, server-side and tunable without a client release.
+
+Mechanically:
+
+- **Liveness is stamped, not inferred.** A new `assert_identity_key(p_pubkey)` stamps `account.identity_key_last_seen_at` only when the supplied key **byte-equals** the stored one. A device holding a different key cannot stamp it. The client calls this on launch and on foreground, not merely when it does crypto, so an in-use device is never mistaken for a dormant one.
+- **`publish_identity_key` is unchanged.** Refusal stays the default and stays loud. Nothing about the concurrent case moves.
+- **`reclaim_identity_key(p_pubkey)` succeeds only past the window.** Inside it, the caller is refused exactly as today. The column is backfilled to `now()` at migration time for every account already holding a key, so dormancy is always measured from real observation and never from a null.
+- **Reclaim restores receiving, not the past.** Old wraps stay dead — they were dead already. What changes is that the account advertises a live key again, so ADR-0019 Option B's recovery pass can re-wrap what the vault can reach, and an admin's re-send finally lands for the rest.
+
+### 10.5 Why this is not the control §3 rejected
+
+§3 rejected a takeover because it "lets one phone destroy another phone's access" on demand. The objection is sound and is not being reversed. The difference is the precondition:
+
+| | Rejected takeover (§3) | Dormancy-gated reclaim (§10.4) |
+| --- | --- | --- |
+| When available | Immediately, on any signed-in device | Only after the incumbent has been silent for the whole window |
+| Effect on a live device | Destroys its access at once | Cannot reach it — any single launch resets the clock |
+| What it asks the user | To adjudicate a question they may answer wrongly | Nothing; the condition is observed, not asserted |
+
+An attacker holding the passkey still cannot displace a phone that is in use. They must wait out the window while the owner never once opens the app. That is a materially different risk from a button that works this afternoon.
+
+### 10.6 Honest limits
+
+- **A genuinely dormant device can be displaced.** A spare iPad opened twice a year is, by this rule, indistinguishable from a phone at the bottom of a lake. The window is the whole of the mitigation. Stamping on every launch — rather than only on crypto work — is what keeps the window honest.
+- **Reclaim does not resurrect anything.** Wraps sealed to the lost key stay unopenable, exactly as ADR-0019 §4 and §7 above already record. Sole-member Clicks with no vault escrow remain lost.
+- **The §6.2 floor is untouched.** A non-admin whose admin has vanished is no better off; that case is still accepted for v1.
+- **It is still an interim.** This exists because Stages 1+2 are not built. When the device ledger lands, `reclaim_identity_key`, `assert_identity_key` and the `identity_key_last_seen_at` column retire with the single-slot column itself — the same retirement §3 prescribes for `claim_identity_key`, which stays uncalled and should still be dropped rather than inherited.
+
+### 10.7 What is owed
+
+- Migration: `account.identity_key_last_seen_at timestamptz`, backfilled to `now()` where `identity_public_key is not null`.
+- Canonical function files for `assert_identity_key` and `reclaim_identity_key`, per [ADR-0050](0050-canonical-function-files-one-file-per-function.md). `publish_identity_key` is not edited.
+- Client: stamp on launch and foreground; on a publish refusal, consult dormancy and either reclaim or report honestly.
+- Copy: the secondary-device banner currently says to use the other device. It must distinguish "your other device is active" from "nothing has used this account's key in a month — set this device up", and it must not offer the second where the first is true.
+- PROTOCOL.md: no normative change. This is an interim deviation from §6.2 and is recorded as one here, per §8's instruction that interim divergence be written down rather than quietly tolerated.
+- A test that asserts reclaim is refused inside the window and permitted outside it, and that a stamp from the registered key resets it.
