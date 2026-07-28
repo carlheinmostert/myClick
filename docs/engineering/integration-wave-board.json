@@ -3197,7 +3197,8 @@
             {
               "id": "C-T27",
               "text": "REGRESSION ON THE NEIGHBOURS. The Focus change touched the shared predicate that Remove and Face blur also read. So - open a Live Photo, open the toolbar, and confirm Remove and Face blur are BOTH still greyed with a reason. Repeat on a video. Then on an ordinary photo confirm both still work normally. If any of these changed, the gate widened somewhere it should not have. [C43]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2252"
             }
           ],
           "stack": {
@@ -3320,7 +3321,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7fc982e3",
+      "tip": "87260190",
       "deviceBuild": null
     }
   ],
