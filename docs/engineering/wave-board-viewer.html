@@ -3374,6 +3374,11 @@
               "text": "THE UNDO MUST HOLD. Do it in this ORDER. 1) Erase somebody in the full-screen view. 2) Tap Undo - C-T23 just proved they come back. 3) NOW, with them restored on the photo, apply a Style or a Focus to that same photo. They must STILL be there afterwards. This is not about the erase sticking - it is about whether the undo survives you carrying on editing. The bug was that the next edit re-rendered from a stale copy, erased them a SECOND time and saved it, with no Undo chip left to take it back. [C18/C44]",
               "status": "Pass",
               "notes": "build 2251"
+            },
+            {
+              "id": "C-T25",
+              "text": "FOCUS ON A VIDEO. Open a plain video - one where the transport shows a running time like 0.0s of 4.4s. Open the Focus tool. It must still be THERE, greyed out, not hidden, with a short line under it reading Photos only. Tap it anyway. A message must appear saying Focus needs a still picture to work on, and a video hasnt got one - and every word must be readable, not cut off at either edge. The old grey message reading Couldnt re-render that photo. Nothing was changed. must NEVER appear. Now do the whole thing again from the filmstrip WITHOUT opening the photo full-screen. Both screens must behave identically. [C43]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3496,7 +3501,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "86358cae",
+      "tip": "4cee83a8",
       "deviceBuild": null
     }
   ],
