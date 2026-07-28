@@ -3160,7 +3160,7 @@
             {
               "id": "C-T21",
               "text": "SILENT WRONG-PHOTO EDIT. In the full-screen view, page from one photo to another, then apply a Style or a Focus. The change must land on the photo you are LOOKING AT. Before this fix it edited the photo you opened on. Nobody reported this one - it never announced itself. [edit target]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2237"
             },
             {
@@ -3241,7 +3241,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dff4508f",
+      "tip": "dee132b6",
       "deviceBuild": null
     }
   ],
