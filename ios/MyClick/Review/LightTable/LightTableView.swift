@@ -1342,12 +1342,16 @@ var body: some View {
                 // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
                 // full-screen; mounting these UNDER it buried removal refusals (`session.lastError`) so a
                 // Confirm that fail-closed looked like a silent no-op. Same chrome, now on top of everything.
-                if let message = session.lastError { errorBanner(message) }
+                if let message = session.lastError {
+                    errorBanner(message, glassWidth: pillLayoutSize(geo: geo).width)
+                }
 
                 // §13 — the Publish status / fail-loud caption ("Pick a stream to publish to", "Published → …",
                 // "Caught it — retracted from …"). Reuses the same frosted banner chrome as the session error so
                 // the table's notices read as one. Auto-clears (the model holds the timer).
-                if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
+                if let publishStatus = publishHost.model?.status {
+                    errorBanner(publishStatus, glassWidth: pillLayoutSize(geo: geo).width)
+                }
 
                 // Hit sink mounts as an OUTER overlay (after the pill) — see `.overlay` below. Keeping
                 // it out of this ZStack avoids racing the pill / Streams overlays for hit ownership.
@@ -1478,7 +1482,7 @@ var body: some View {
                 // MODE B — after import, show the plain completion banner. During import there is deliberately no
                 // top/global progress card; the filling grid plus Cancel chrome is the attended progress surface.
                 if importProgress == nil, let banner = importBanner {
-                    importBannerView(banner)
+                    importBannerView(banner, glassWidth: pillLayoutSize(geo: geo).width)
                 }
             }
             // X57 — resolve the signed-in account email once the surface appears (same source as develop's
@@ -2420,7 +2424,23 @@ var body: some View {
 
     /// A frosted capsule at the top that names what went wrong in plain language. Auto-dismisses after a
     /// few seconds, or on tap — both just clear `session.lastError`.
-    private func errorBanner(_ message: String) -> some View {
+    ///
+    /// `glassWidth` IS LOAD-BEARING, not decoration. This banner lives in the body ZStack, which is pinned to
+    /// `geo.size.width` — and on device that reader reports a PHANTOM container ~45% wider than the real glass
+    /// (a recorded `-LoupeDiagnostic` dump caught 583.5 against a true 402 on an iPhone 17 Pro; see the notes at
+    /// :174 and :1832). The capsule was therefore offered ~499pt of wrap budget instead of ~318pt, so a sentence
+    /// of any length never reached its wrap point, rendered as one long line, and — being CENTRED inside a
+    /// phantom that is itself centred on the glass — ran off BOTH physical edges by the same amount. Carl
+    /// photographed it losing exactly 5 characters from the front and 5 from the end.
+    ///
+    /// Passing the device-true width puts the wrap budget back on the real glass. Centre alignment is
+    /// DELIBERATELY kept: anchoring this `.leading` (as the pill does) would slide every banner ~90pt off centre
+    /// on device — and that regression is INVISIBLE on the simulator, where the two readers agree.
+    ///
+    /// The loupe's own banners (`LightTableInspectEditor` :1749 and :1564) already lay out against the
+    /// device-true width and were never affected; this brings the table's copy onto the same basis rather than
+    /// inventing a second one.
+    private func errorBanner(_ message: String, glassWidth: CGFloat) -> some View {
         VStack {
             Text(message)
                 .font(.subheadline.weight(.medium))
@@ -2440,12 +2460,21 @@ var body: some View {
                 }
             Spacer()
         }
+        // The real glass, not the phantom the enclosing reader proposes. Centre alignment is the VStack's
+        // default and must stay — see the note on this function.
+        .frame(width: glassWidth)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     /// MODE B — the post-import banner (Mode B). Same frosted chrome as `errorBanner` so the table's notices read
     /// as one surface; tap to dismiss, auto-clears after 4s. Drives `importBanner` (nil at rest).
-    private func importBannerView(_ message: String) -> some View {
+    ///
+    /// Takes `glassWidth` for the SAME reason `errorBanner` does — it is a copy of that chrome mounted in the
+    /// same phantom-width container. Its own strings are short today (the longest is ~30 characters), so it
+    /// probably never overflowed in practice; but `runImport` forwards an ARBITRARY caller-supplied note through
+    /// the Mode B gate, so it is not safe by construction. Fixed alongside rather than left as the one copy that
+    /// still trusts the wrong reader.
+    private func importBannerView(_ message: String, glassWidth: CGFloat) -> some View {
         VStack {
             Text(message)
                 .font(.subheadline.weight(.medium))
@@ -2463,6 +2492,7 @@ var body: some View {
                 }
             Spacer()
         }
+        .frame(width: glassWidth)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
