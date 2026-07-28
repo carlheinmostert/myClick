@@ -3302,7 +3302,7 @@
           "featureBranch": "feat/org-portal",
           "base": "staging",
           "mergeTarget": "staging",
-          "intoInteg": "Handover",
+          "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
             {
@@ -3344,7 +3344,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f81dd7ca",
+      "tip": "e6f0b8d5",
       "deviceBuild": null
     }
   ],
