@@ -3126,6 +3126,11 @@
               "id": "C-T17",
               "text": "Open a Live Photo or a video, then open the toolbar. Remove and Face blur are both greyed out with a reason: 'Photos only for now'. On an ordinary photo both work normally. [erase + blur gates]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T18",
+              "text": "On the filmstrip, look at the STREAMS panel. It now fits its content instead of always filling a third of the screen. There is a handle on its top edge - tap it to show every Click, tap again to shrink. Drag it too; it should snap, never rest half way. [C1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3168,7 +3173,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "74fd22c1",
+      "tip": "289bac7a",
       "deviceBuild": null
     }
   ],
