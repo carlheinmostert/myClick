@@ -105,9 +105,18 @@ final class CameraSession: NSObject {
     /// holds no mic input and other apps' audio keeps playing — the polite default the product promises, which is
     /// a posture about the GRAPH, not just about the audio-session category.
     ///
-    /// Shares the sample-buffer `queue` with `videoOutput`, deliberately: `append` and `appendAudio` then land on
-    /// the ONE serial queue the recorder's writer state is confined to, so the two tracks need no locking between
-    /// them and the recorder's threading contract is unchanged.
+    /// IT HAS ITS OWN SERIAL QUEUE (`audioQueue`), and that is the AN4 A21 fix rather than a tidy-up. It used to
+    /// share `queue` with `videoOutput` on the argument that `append` and `appendAudio` would then land on the ONE
+    /// serial queue the recorder's writer state was confined to, so the two tracks needed no locking between them.
+    /// The argument was sound; the price was the sound. A serial queue serves one callback at a time, and that queue
+    /// also runs a per-frame CoreImage render and a 4 Hz Vision detect -> embed -> match, so a mic buffer arriving
+    /// mid-pass waited behind it. Build 2235 measured an 871 ms block of the delegate queue in one 11.6 s clip;
+    /// build 2234 lost ~40% of its mic buffers outright. Raising QoS would not have helped — a serial queue is still
+    /// serial, and the number would have moved without the mechanism changing.
+    ///
+    /// So the microphone gets its own lane, and the locking the shared queue used to make unnecessary is now
+    /// explicit and small: see `VideoSampleRecorder`'s THREADING CONTRACT for exactly what is shared and how, and
+    /// `audioDiagLock` for the delegate-side counters.
     private let audioOutput = AVCaptureAudioDataOutput()
     /// The live mic input, present ONLY while the mic toggle is on. Nil when muted (the default). Attached and
     /// detached by `syncAudioCaptureGraph()` on the camera `queue` — never inline from `setMicrophoneEnabled`,
@@ -122,9 +131,10 @@ final class CameraSession: NSObject {
     /// `AVAssetWriter` fed by the EXISTING `videoOutput` sample-buffer stream (the same `CMSampleBuffer`s already
     /// delivered to the capture delegate for preview + recognition). This REPLACES `AVCaptureMovieFileOutput`,
     /// which cannot coexist with an `AVCaptureVideoDataOutput` on a single-camera iOS session — `canAddOutput`
-    /// refused it, so the movie output had no connection and `startVideoRecording` silently no-oped. Every method
-    /// on the recorder is called on the sample-buffer `queue`, so its writer state is only ever touched from one
-    /// serial queue. DEVICE-ONLY: on the Simulator / under XCTest recording is a no-op (no camera, no buffers).
+    /// refused it, so the movie output had no connection and `startVideoRecording` silently no-oped. `start`,
+    /// `append` and `finish` are called on the sample-buffer `queue`; `appendAudio` alone is called on `audioQueue`
+    /// (AN4 A21), and the small explicit lock that pair now needs is documented on the recorder itself.
+    /// DEVICE-ONLY: on the Simulator / under XCTest recording is a no-op (no camera, no buffers).
     private let recorder = VideoSampleRecorder()
     /// The PREVIEW queue. Carries the throttled video-data-output delegate frames (`setSampleBufferDelegate(self,
     /// queue:)` -> `captureOutput` decode) and the session-graph reconfiguration work (configure / swap / recover).
@@ -141,6 +151,19 @@ final class CameraSession: NSObject {
     /// it onto `captureQueue` before touching `photoCompletions`; the lock stays for the off-queue flush path (see
     /// `photoCompletions`).
     private let captureQueue = DispatchQueue(label: "camera.myclick.capture")
+    /// THE AUDIO QUEUE (AN4 A21 — the microphone starvation fix). A SEPARATE serial queue carrying ONLY the
+    /// `AVCaptureAudioDataOutput` delegate callback. It exists for the same reason `captureQueue` does, one lane
+    /// further along: the mic delivers ~48 buffers a second and every one of them used to queue behind whatever
+    /// preview work `queue` happened to be doing — a CoreImage render per frame, and a 4 Hz Vision detect -> embed
+    /// -> match. Measured on a real phone (build 2235, one 11.6 s clip): the delegate queue was blocked for 871 ms
+    /// in a single stretch, and build 2234 lost roughly two of every five mic buffers to the same contention.
+    ///
+    /// A DEDICATED QUEUE, NOT A HIGHER QoS. Raising `queue`'s priority would have made the blocking work finish
+    /// sooner without making it stop blocking — a serial queue is still serial, and the measurement would have
+    /// improved while the mechanism stayed exactly where it was. Phase 1 (suspending recognition while recording)
+    /// removes the biggest item from `queue`; this removes the microphone's dependence on `queue` altogether, so a
+    /// future heavy addition to the preview lane cannot silently cost the sound again.
+    private let audioQueue = DispatchQueue(label: "camera.myclick.audio")
     /// The PREVIEW decode CIContext (`cgImage(from buffer:)` renders through it on the preview `queue`). The
     /// photo-capture decode no longer happens in `CameraSession` (compressed-hold fix): the 12MP decode is
     /// deferred to the consumer via `CapturedFrame.decode()`, which uses its OWN dedicated CIContext — so a
@@ -371,10 +394,17 @@ final class CameraSession: NSObject {
         micRouteLock.lock(); defer { micRouteLock.unlock() }; return _lastMicApplyRoute
     }
 
+    /// Guards the three delegate-side audio diagnostics below, which are now written on ONE queue and read on
+    /// ANOTHER (AN4 A21). They used to be camera-`queue`-confined and needed no lock, because the audio delegate
+    /// callback and the shutter's reset both ran there; moving the microphone onto `audioQueue` is exactly what
+    /// took that away. The lock is held around three integer/double operations and one clock comparison — no
+    /// allocation, no string, no I/O — in a path that fires ~48 times a second, and the only other holders are the
+    /// shutter and the stop, so contention is effectively nil.
+    private let audioDiagLock = NSLock()
+
     /// Mic sample buffers HANDED to the recorder since the current recording started, counted whether or not the
-    /// recorder accepted them. Camera-`queue`-confined: the audio delegate callback and `startVideoRecording`'s
-    /// reset both run there, so a bare `Int += 1` is correct and costs nothing in a path that fires ~48 times a
-    /// second. No string is built and no lock is taken in that path, deliberately.
+    /// recorder accepted them. Written on `audioQueue` (the delegate) and read/reset on the camera `queue` (the
+    /// shutter and the stop), both under `audioDiagLock`.
     ///
     /// It exists to separate the two failures the sealed-clip warning cannot tell apart: NO BUFFERS ARRIVED (the
     /// session was never record-capable, or no input was attached) versus BUFFERS ARRIVED AND WERE REFUSED (the
@@ -382,15 +412,19 @@ final class CameraSession: NSObject {
     private var audioBuffersDelivered = 0
 
     /// WALL-CLOCK ARRIVAL SPACING of the mic buffers (AN4 A20): the previous buffer's arrival time, and the widest
-    /// gap ever seen between two consecutive arrivals during the current recording. Camera-`queue`-confined,
+    /// gap ever seen between two consecutive arrivals during the current recording. Guarded by `audioDiagLock`
     /// alongside `audioBuffersDelivered` and reset with it at the shutter. `lastAudioArrival == 0` is the
     /// "nothing has arrived yet" sentinel, so the first buffer of a clip never invents a gap out of the idle time
     /// before it.
     ///
     /// It answers the question `audioDelivered` cannot: buffers that never arrived were lost SOMEWHERE, and a
     /// starved delegate and a stopped microphone lose them with the same silence. A mic delivering normally spaces
-    /// arrivals ~21 ms apart. A single wide gap says delivery STOPPED and restarted; a gap near 250 ms says the
-    /// 4 Hz detect/embed/match pass on this same serial queue held it, and names that pass rather than arguing it.
+    /// arrivals ~21 ms apart. A single wide gap says delivery STOPPED and restarted.
+    ///
+    /// READ IT DIFFERENTLY FROM A21 ONWARD. Before the split, a gap near 250 ms named the 4 Hz detect/embed/match
+    /// pass on the shared serial queue, and 871 ms named that pass compounding with a background render. The
+    /// microphone no longer sits behind either, so a large value can no longer mean preview contention — it now
+    /// points at the audio session or the hardware route. Tens of milliseconds is the healthy reading.
     private var lastAudioArrival: CFTimeInterval = 0
     private var maxAudioArrivalGap: CFTimeInterval = 0
 
@@ -592,10 +626,12 @@ final class CameraSession: NSObject {
         videoOutput.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
-        // THE MIC SAMPLE STREAM (workline AN4). Same sample-buffer `queue` as `videoOutput`, so the recorder's two
-        // tracks are appended from one serial queue (see `audioOutput`). The output alone claims NO microphone —
-        // with no audio INPUT attached it has no connection — so adding it here does not break the mute default.
-        audioOutput.setSampleBufferDelegate(self, queue: queue)
+        // THE MIC SAMPLE STREAM (workline AN4), on ITS OWN serial queue (A21). It shared `queue` with `videoOutput`
+        // until the shared queue was measured starving one stream or the other on a real phone — see `audioOutput`
+        // and `audioQueue` for the numbers and for why a dedicated queue rather than a QoS bump. The output alone
+        // claims NO microphone — with no audio INPUT attached it has no connection — so adding it here does not
+        // break the mute default.
+        audioOutput.setSampleBufferDelegate(self, queue: audioQueue)
         // DELIBERATELY NOT the silently-conditional `if canAddOutput { addOutput }` the two adds above use. Two
         // reasons. First, this is a NEW output on a session with a scar history: whether an
         // `AVCaptureAudioDataOutput` can coexist with BOTH the photo output and the video data output on this
@@ -1920,9 +1956,10 @@ final class CameraSession: NSObject {
     /// settings AVFoundation recommends for the attached hardware and fed from `audioOutput` through
     /// `VideoSampleRecorder.appendAudio`. Muted (the default) records video only, so a muted clip has no audio
     /// track at all rather than a silent one — that is what lets other apps' audio keep playing. Runs on the
-    /// sample-buffer `queue` so
-    /// the recorder's writer state is only ever touched from the one queue that also appends the buffers, and the
-    /// orientation read (`captureUprightOrientation()`) is race-free with a concurrent flip (which also runs there).
+    /// sample-buffer `queue`, which is where the recorder's VIDEO-lane state is confined and where the orientation
+    /// read (`captureUprightOrientation()`) is race-free with a concurrent flip (which also runs there). Since A21
+    /// the mic buffers arrive on `audioQueue` instead, so the recorder's audio lane is reached from two queues and
+    /// carries its own lock — but `start` still runs here, before `isRecording` opens the door to either.
     ///
     /// `renderInFlight` is a DIAGNOSTIC the caller has to supply, because the background render worker is the
     /// viewfinder's, not the camera's, and nothing here can see it. Nothing is decided from it — see
@@ -1962,11 +1999,15 @@ final class CameraSession: NSObject {
                 otherAudioPlaying: avSession.isOtherAudioPlaying,
                 renderInFlight: renderInFlight)
             self.captureAudioDiagStart = diagStart
+            // Under `audioDiagLock` (A21): the delegate that writes these now runs on `audioQueue`, so the reset
+            // is a cross-queue write. The arrival-spacing pair resets with the counter it belongs to, so a clip's
+            // widest gap is measured from ITS first buffer and never inherits the idle stretch between two
+            // recordings.
+            self.audioDiagLock.lock()
             self.audioBuffersDelivered = 0
-            // The arrival-spacing pair resets with the counter it belongs to, so a clip's widest gap is measured
-            // from ITS first buffer and never inherits the idle stretch between two recordings.
             self.lastAudioArrival = 0
             self.maxAudioArrivalGap = 0
+            self.audioDiagLock.unlock()
             // AUDIO SETTINGS COME FROM AVFOUNDATION, NEVER FROM US (workline AN4). The stranded prototype
             // hand-derived 44.1 kHz against a built-in mic delivering 48 kHz and sealed a silent track;
             // `recommendedAudioSettingsForAssetWriter` already matches whatever hardware is attached, and follows a
@@ -2058,15 +2099,23 @@ final class CameraSession: NSObject {
         if SimRig.active || CameraSession.isHostedTest { return }
         queue.async {
             guard self.recorder.isRecording else { return }
-            // Read the camera-`queue`-confined diagnostics HERE, on the queue that owns them, and capture them
-            // into the completion — which fires on the writer's own queue. `audioBuffersDelivered` and the
-            // arrival-gap pair are final at this point for the same reason: the audio delegate callback also runs
-            // on this queue, so no buffer can be counted or timed while this block holds it. That is also what
-            // makes the accounting window exact — it opens at the shutter's reset and closes on this line, and
-            // `isRecording` is true for every buffer in between.
+            // `captureAudioDiagStart` is camera-`queue`-confined and read HERE, on the queue that owns it. The
+            // delivery counters are not: A21 moved the audio delegate onto `audioQueue`, so they are snapshotted
+            // under `audioDiagLock` instead.
+            //
+            // THE ACCOUNTING WINDOW IS NO LONGER EXACT TO THE BUFFER, and saying so is better than leaving the
+            // old claim standing. It used to close precisely on this line, because the audio delegate ran on this
+            // very queue and could not fire while this block held it. Now a mic buffer can arrive between this
+            // snapshot and `recorder.finish` clearing `isRecording`, and it will be counted into a window that has
+            // already been reported — at ~21 ms spacing that is at most a buffer or two, on a field whose whole
+            // use is comparing a delivered COUNT against a span. The counters are reset at the next shutter, so
+            // nothing accumulates across clips.
             let diagStart = self.captureAudioDiagStart
-            let delivery = CaptureAudioDelivery(delivered: self.audioBuffersDelivered,
-                                                maxGapMs: self.maxAudioArrivalGap * 1000)
+            self.audioDiagLock.lock()
+            let delivered = self.audioBuffersDelivered
+            let maxGap = self.maxAudioArrivalGap
+            self.audioDiagLock.unlock()
+            let delivery = CaptureAudioDelivery(delivered: delivered, maxGapMs: maxGap * 1000)
             self.recorder.finish { [weak self] url, error, audioWarning, track in
                 guard let self else { return }
                 if let diagStart {
@@ -2113,8 +2162,13 @@ final class CameraSession: NSObject {
     struct CaptureAudioDelivery {
         let delivered: Int
         /// The widest wall-clock gap between two consecutive arrivals, in milliseconds. A mic delivering normally
-        /// spaces them ~21 ms apart, so anything much larger names the moment delivery faltered — and a value near
-        /// 250 ms points at the 4 Hz recognition pass that shares this serial queue.
+        /// spaces them ~21 ms apart, so anything much larger names the moment delivery faltered.
+        ///
+        /// WHAT A LARGE VALUE MEANS CHANGED AT A21. While the microphone shared the preview's serial queue, ~250 ms
+        /// pointed straight at the 4 Hz recognition pass and 871 ms at that pass compounding with a background
+        /// render. The mic now has its own queue and no longer waits on either, so a large value here can no longer
+        /// be blamed on preview work — it points at the audio session, the route, or the hardware. Tens of
+        /// milliseconds is the reading a healthy clip should now produce.
         let maxGapMs: Double
         /// The all-zero delivery for a recording that never started (a refused shutter).
         static let none = CaptureAudioDelivery(delivered: 0, maxGapMs: 0)
@@ -2584,33 +2638,41 @@ final class CameraSession: NSObject {
 }
 
 extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
-    /// ONE selector, TWO outputs. `AVCaptureAudioDataOutputSampleBufferDelegate` declares the same
-    /// `captureOutput(_:didOutput:from:)` as the video delegate, so the two streams arrive here together and are
-    /// told apart by identity on `output` — not by inspecting the buffer's media type, which would be a guess about
-    /// which output sent it. Both fire on the shared sample-buffer `queue` (that is how `audioOutput` is
-    /// configured), so audio and video reach the recorder's writer serially, from one queue, as its contract needs.
+    /// ONE selector, TWO outputs, TWO QUEUES (AN4 A21). `AVCaptureAudioDataOutputSampleBufferDelegate` declares the
+    /// same `captureOutput(_:didOutput:from:)` as the video delegate, so the two streams arrive here together and
+    /// are told apart by identity on `output` — not by inspecting the buffer's media type, which would be a guess
+    /// about which output sent it.
+    ///
+    /// THEY NO LONGER ARRIVE ON THE SAME QUEUE. The video branch runs on the sample-buffer `queue`; the audio
+    /// branch runs on `audioQueue`, and the two can therefore run CONCURRENTLY. Everything either branch touches
+    /// across that boundary is explicitly guarded — the delegate counters by `audioDiagLock`, the recorder's audio
+    /// lane by its own lock (see `VideoSampleRecorder`'s THREADING CONTRACT). Nothing here may assume the other
+    /// branch is idle.
     func captureOutput(_ o: AVCaptureOutput, didOutput buffer: CMSampleBuffer,
                        from c: AVCaptureConnection) {
         // MIC SAMPLES (workline AN4): straight to the recorder's audio track and nothing else. No preview work, no
         // detection, no throttle — the audio track's cadence is the mic's, and the ~18fps preview gate below has
         // nothing to say about it. A no-op unless a mic-on recording is active (guarded inside `appendAudio`).
         if o === audioOutput {
-            // Count what ARRIVED, before the recorder gets a say (AN4 A19 diagnostic). A bare increment on the
-            // queue that owns the counter — no lock, no string, nothing allocated — because this fires roughly
-            // 48 times a second for the whole length of a clip. It is the field that separates "no mic buffers
-            // ever arrived" from "they arrived and the writer refused them", which is the one distinction the
-            // sealed-clip warning cannot make.
-            audioBuffersDelivered += 1
-            // ARRIVAL SPACING (AN4 A20). One clock read and one comparison — no allocation, no string, no lock,
-            // for the same reason the counter above is a bare increment. Measured HERE, at the delegate, and
-            // deliberately BEFORE `appendAudio`: the question is when the buffer reached us, not what the writer
-            // then did with it, and those are different failures with opposite fixes.
+            // ARRIVAL SPACING (AN4 A20). Take the clock BEFORE the lock so the hold covers only the arithmetic.
+            // Measured HERE, at the delegate, and deliberately BEFORE `appendAudio`: the question is when the
+            // buffer reached us, not what the writer then did with it, and those are different failures with
+            // opposite fixes.
             let arrival = CACurrentMediaTime()
+            // Count what ARRIVED, before the recorder gets a say (AN4 A19 diagnostic). The counter separates "no
+            // mic buffers ever arrived" from "they arrived and the writer refused them", the one distinction the
+            // sealed-clip warning cannot make. This used to be a bare increment because the counter was confined
+            // to the queue it was written on; A21 moved this callback to `audioQueue` while the shutter and the
+            // stop still read it from the camera `queue`, so it takes `audioDiagLock` now. Still no allocation,
+            // no string and no I/O in a path that fires ~48 times a second.
+            audioDiagLock.lock()
+            audioBuffersDelivered += 1
             if lastAudioArrival > 0 {
                 let gap = arrival - lastAudioArrival
                 if gap > maxAudioArrivalGap { maxAudioArrivalGap = gap }
             }
             lastAudioArrival = arrival
+            audioDiagLock.unlock()
             recorder.appendAudio(buffer)
             return
         }
@@ -2714,12 +2776,46 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 /// after `startWriting()` and `startWriting()` is deferred to the first video buffer. The obscure render remuxes
 /// whatever audio track it finds, unchanged (PROTOCOL §8.18 — faces are obscured, sound is not).
 ///
-/// THREADING CONTRACT: every method here is called on the camera sample-buffer `queue` — the ONE queue both the
-/// `AVCaptureVideoDataOutputSampleBufferDelegate` and the `AVCaptureAudioDataOutputSampleBufferDelegate` fire on,
-/// because `CameraSession` hands `audioOutput` that same queue. `CameraSession` routes `start`/`finish` and both
-/// `append` and `appendAudio` onto it, so the writer and BOTH its inputs are only ever touched from a single queue
-/// and need no internal locking — EXCEPT the public `isRecording`, which the owner may read from another thread and
-/// which is therefore lock-guarded. `finish`'s completion fires on the writer's own queue.
+/// THREADING CONTRACT (rewritten for AN4 A21 — READ THIS BEFORE TOUCHING THE AUDIO LANE).
+///
+/// It used to say: every method here is called on the camera sample-buffer `queue`, the ONE queue both sample-buffer
+/// delegates fire on, so the writer and both its inputs are only ever touched from a single queue and need no
+/// internal locking. That was true, and it was the reason the microphone lost buffers — a serial queue serves one
+/// callback at a time, and the queue in question also ran a per-frame CoreImage render and a 4 Hz Vision pass. A21
+/// gave `AVCaptureAudioDataOutput` its own queue, which means the single-queue argument is GONE and something
+/// explicit has to stand in its place. That something is `audioLock`, and it is deliberately small.
+///
+/// TWO QUEUES, AND EXACTLY WHERE THE LINE FALLS:
+///
+///   * VIDEO LANE — `start`, `append`, `finish`, `reset` and `audioTrackTotals` run on the camera sample-buffer
+///     `queue`. `writer`, `input`, `adaptor`, `outputURL`, `uprightOrientation`, `format`, `outputWidth/Height`,
+///     `firstVideoPTS`, `lastVideoPTS` and `appendedVideoFrames` are confined to it and stay lock-free.
+///     (`reset` is additionally reached from the writer's own completion queue — see its note.)
+///   * AUDIO LANE — `appendAudio` runs on `CameraSession.audioQueue`, concurrently with anything on the video
+///     lane. Everything it touches that the video lane also touches is guarded by `audioLock`: `audioWriterInput`,
+///     `audioWriterRef`, `sessionStarted`, `appendedAudioDuration`, `firstAudioPTS`, `lastAudioPTS` and the four
+///     `droppedAudio*` counters.
+///   * `isRecording` keeps its own `stateLock`, unchanged: the owner reads it from arbitrary threads and it is the
+///     first gate both `append` and `appendAudio` pass.
+///
+/// THE THREE SHARP EDGES, and how each is held:
+///
+///   1. `sessionStarted` IS WRITTEN ON THE VIDEO QUEUE AND READ ON THE AUDIO QUEUE. `append` opens the writer
+///      session at the first VIDEO buffer's PTS and sets the flag; `appendAudio` must not append a millisecond
+///      before that. It is written and read under `audioLock`, which is the only reason `appendAudio`'s
+///      `guard sessionStarted` means anything now.
+///   2. `finish` MUST NOT RACE AN IN-FLIGHT `appendAudio`. Appending to an input after `markAsFinished()` raises an
+///      uncatchable Obj-C exception — the same class of trap `finishAudioInput`'s once-only flag exists for in
+///      `VideoRenderWorker`. So `finish` DETACHES the input under `audioLock` (reads it, nils the stored
+///      reference) and only then calls `markAsFinished()` on the detached object. `appendAudio` holds `audioLock`
+///      across its whole body including the `append` call, so it either got there first — and `finish` waits — or
+///      it finds nil and returns. There is no window between them.
+///   3. `start` AND `reset` CLEAR THE LANE AT CLIP BOUNDARIES. Both run with `isRecording` false (start sets it
+///      true last; finish sets it false first), so no append can be in flight, but both still take `audioLock`
+///      for the audio-lane fields — memory visibility across queues is not something to leave to argument.
+///
+/// The diag counters are consequently read from both queues too, and `audioTrackTotals` snapshots them under the
+/// lock. `finish`'s completion fires on the writer's own queue.
 private final class VideoSampleRecorder {
     private let log = Logger(subsystem: "camera.myclick", category: "recorder")
 
@@ -2732,8 +2828,16 @@ private final class VideoSampleRecorder {
     private var input: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     /// The microphone track's writer input, present only for a mic-on recording. Created in `start` (it cannot be
-    /// created later — see the class note) and nil for a muted, video-only clip.
+    /// created later — see the class note) and nil for a muted, video-only clip. GUARDED BY `audioLock` (A21):
+    /// written on the video queue by `start`/`finish`/`reset`, read on the audio queue by `appendAudio`. `finish`
+    /// nils it BEFORE marking it finished, which is what makes an in-flight append impossible rather than unlikely.
     private var audioWriterInput: AVAssetWriterInput?
+    /// The writer, as the AUDIO lane is allowed to see it — the same object as `writer`, captured under `audioLock`
+    /// in `start` and cleared with the rest of the lane. It exists for exactly one line: the append-failure log in
+    /// `appendAudio` wants the writer's error text, and reading the video lane's `writer` from the audio queue
+    /// would be the race this whole contract is built to remove. A diagnostic must never be the thing that
+    /// introduces one.
+    private var audioWriterRef: AVAssetWriter?
     private var outputURL: URL?
     private var uprightOrientation: CGImagePropertyOrientation = .right
     private var format = VideoRecordingFormat.make(aspect: .sixteenByNine, quality: .good)
@@ -2742,6 +2846,10 @@ private final class VideoSampleRecorder {
     /// Whether the writer session has been started (at the first VIDEO buffer's PTS). The video input is lazily
     /// configured from the first sample buffer, so the session start is deferred to that first `append` — and mic
     /// buffers that arrive before it are dropped (see `appendAudio`).
+    ///
+    /// THE SHARP EDGE (A21). This is written on the VIDEO queue and read on the AUDIO queue, and appending audio
+    /// before `startSession(atSourceTime:)` has run is illegal, not merely early. Every read and every write of it
+    /// is under `audioLock`.
     private var sessionStarted = false
 
     // MARK: audio shortfall accounting (there is no drop callback to lean on)
@@ -2786,11 +2894,26 @@ private final class VideoSampleRecorder {
     /// Mic buffers the writer input REFUSED on `append`. Previously logged and never counted.
     private var droppedAudioAppendFailed = 0
 
-    /// Guards the public `isRecording` flag only (the owner reads it off-queue). All other state is queue-confined.
+    /// Guards the public `isRecording` flag only (the owner reads it off-queue). The VIDEO lane's state is
+    /// queue-confined; the AUDIO lane's is guarded by `audioLock` — see the class's THREADING CONTRACT.
+    ///
+    /// TWO LOCKS, NEVER NESTED. `setRecording` is called from inside `start`, `append` and `finish`, all of which
+    /// also take `audioLock` — but never at the same time. Keep it that way: a lock order between these two has
+    /// never been needed and inventing one is how a capture pipeline deadlocks.
     private let stateLock = NSLock()
     private var _isRecording = false
     var isRecording: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _isRecording }
     private func setRecording(_ v: Bool) { stateLock.lock(); _isRecording = v; stateLock.unlock() }
+
+    /// THE AUDIO LANE'S LOCK (AN4 A21). Guards `audioWriterInput`, `audioWriterRef`, `sessionStarted`,
+    /// `appendedAudioDuration`, `firstAudioPTS`, `lastAudioPTS` and the four `droppedAudio*` counters — the exact
+    /// set that `appendAudio` (on `CameraSession.audioQueue`) and the video lane both touch. Nothing else.
+    ///
+    /// It replaces an argument, not just a queue: the single-queue confinement this class used to rest on was the
+    /// reason no locking was needed, and moving the microphone off the shared queue is what made that argument
+    /// false. The lock is held around a handful of field accesses and one `AVAssetWriterInput.append` — which
+    /// AVFoundation documents as safe per-input, and which is the very call that must not overlap `markAsFinished`.
+    private let audioLock = NSLock()
 
     /// Begin a recording to `url`. Frames will be upright-baked + aspect-cropped per `format`. Returns `false`
     /// (and stays not-recording) if a writer is already live or the writer cannot be created — the caller then
@@ -2828,22 +2951,30 @@ private final class VideoSampleRecorder {
             outputURL = url
             self.uprightOrientation = uprightOrientation
             self.format = format
-            sessionStarted = false
             input = nil
             adaptor = nil
-            audioWriterInput = audioInp
-            appendedAudioDuration = .zero
             firstVideoPTS = nil
             lastVideoPTS = nil
+            appendedVideoFrames = 0
+            outputWidth = 0
+            outputHeight = 0
+            // THE AUDIO LANE, UNDER ITS LOCK (A21). No append can be in flight here — `isRecording` is still false
+            // and `appendAudio` gates on it first — so this is about memory visibility across the two queues
+            // rather than about mutual exclusion. Taking the lock anyway is the cheap half of the contract.
+            audioLock.lock()
+            sessionStarted = false
+            audioWriterInput = audioInp
+            audioWriterRef = w
+            appendedAudioDuration = .zero
             firstAudioPTS = nil
             lastAudioPTS = nil
-            appendedVideoFrames = 0
             droppedAudioBuffers = 0
             droppedAudioPreSession = 0
             droppedAudioDataNotReady = 0
             droppedAudioAppendFailed = 0
-            outputWidth = 0
-            outputHeight = 0
+            audioLock.unlock()
+            // LAST, and it must stay last: this is the gate `appendAudio` passes before it looks at anything the
+            // block above just set.
             setRecording(true)
             return true
         } catch {
@@ -2902,7 +3033,13 @@ private final class VideoSampleRecorder {
                 return
             }
             writer.startSession(atSourceTime: pts)
+            // THE ONE CROSS-LANE WRITE ON THE VIDEO PATH (A21). `appendAudio` reads this on `audioQueue` to know
+            // whether the writer session exists yet, and until it does an audio append is illegal rather than
+            // merely early. One bool write under the lock, once per clip — the video lane never contends here in
+            // any measurable sense.
+            audioLock.lock()
             sessionStarted = true
+            audioLock.unlock()
             firstVideoPTS = pts
         }
 
@@ -2925,8 +3062,15 @@ private final class VideoSampleRecorder {
         }
     }
 
-    /// Append a microphone sample buffer to the audio track. Call on the sample-buffer queue. A no-op for a muted
-    /// (video-only) recording.
+    /// Append a microphone sample buffer to the audio track. CALL ON `CameraSession.audioQueue` — this is the ONE
+    /// method on this class that does not run on the camera sample-buffer queue (A21), and everything it touches is
+    /// under `audioLock`. A no-op for a muted (video-only) recording.
+    ///
+    /// THE LOCK IS HELD ACROSS THE WHOLE BODY, INCLUDING THE `append` ITSELF, and that is the point rather than
+    /// laziness. `finish` detaches this input under the same lock before it calls `markAsFinished()`, so either we
+    /// are inside here and `finish` waits, or we arrive afterwards and find nil. Appending to a finished input is
+    /// an uncatchable Obj-C exception, so "unlikely" is not an acceptable standard for that gap. Narrowing the hold
+    /// to the guards and releasing it before the append would reopen it exactly.
     ///
     /// EVERY BUFFER BEFORE THE SESSION STARTS IS DROPPED, deliberately. `startSession(atSourceTime:)` is anchored on
     /// the first VIDEO buffer's presentation timestamp (that is also where the real frame dimensions come from), and
@@ -2943,9 +3087,14 @@ private final class VideoSampleRecorder {
     func appendAudio(_ sampleBuffer: CMSampleBuffer) {
         // NOT A LOSS. Mic buffers keep arriving whenever the graph holds a mic input, including while the camera
         // sits idle between clips; and a muted clip has no audio track to miss them. Counting either would bury
-        // the real drops in noise. Neither can occur inside a recording's accounting window anyway — the window
-        // opens at the shutter and closes in `stopVideoRecording` before `finish` clears the flag.
-        guard isRecording, let audioWriterInput else { return }
+        // the real drops in noise. `isRecording` is checked OUTSIDE `audioLock` (it has its own `stateLock`, and
+        // the two are never nested — see `stateLock`); everything after it is inside.
+        guard isRecording else { return }
+        audioLock.lock()
+        defer { audioLock.unlock() }
+        // Re-read the input INSIDE the lock. `finish` may have detached it between the `isRecording` check above
+        // and this line, which is exactly the case the detach exists to make safe.
+        guard let audioWriterInput else { return }
         guard sessionStarted else {
             droppedAudioPreSession += 1
             return
@@ -2971,7 +3120,9 @@ private final class VideoSampleRecorder {
             }
         } else {
             droppedAudioAppendFailed += 1
-            log.error("recorder: audio append failed — \(self.writer?.error?.localizedDescription ?? "unknown", privacy: .public)")
+            // `audioWriterRef`, not `writer` — the video lane's reference is not ours to read from this queue
+            // (A21). Same object, taken under the same lock that got us here.
+            log.error("recorder: audio append failed — \(self.audioWriterRef?.error?.localizedDescription ?? "unknown", privacy: .public)")
         }
     }
 
@@ -3015,7 +3166,22 @@ private final class VideoSampleRecorder {
         setRecording(false)
         guard let writer, let url = outputURL else { return }
 
-        guard sessionStarted, writer.status == .writing else {
+        // DETACH THE AUDIO LANE BEFORE ANYTHING FINISHES IT (A21 — the race the queue split created).
+        // `appendAudio` now runs on `CameraSession.audioQueue` and can be mid-`append` at this instant; calling
+        // `markAsFinished()` underneath it raises an uncatchable Obj-C exception. So take the input OUT under
+        // `audioLock` and mark it finished OUTSIDE: an in-flight append already holds the lock and completes
+        // first, and every later one reads nil and returns. `setRecording(false)` above narrows the window;
+        // this closes it. `hadAudioInput` is captured here because the shortfall verdict needs to know a mic
+        // track was promised, and the reference is about to be gone.
+        audioLock.lock()
+        let audioInp = audioWriterInput
+        audioWriterInput = nil
+        audioWriterRef = nil
+        let hadAudioInput = audioInp != nil
+        let started = sessionStarted
+        audioLock.unlock()
+
+        guard started, writer.status == .writing else {
             // No buffers were ever appended (or the writer failed to start), so there is nothing to finalise.
             let err = writer.error ?? NSError(
                 domain: "camera.myclick.recorder", code: -1,
@@ -3030,13 +3196,14 @@ private final class VideoSampleRecorder {
         // Resolve the totals and the warning BEFORE reset() clears the counters, and before `finishWriting` runs
         // asynchronously.
         let totals = audioTrackTotals()
-        let audioWarning = audioShortfallWarning(totals)
+        let audioWarning = audioShortfallWarning(totals, hadAudioInput: hadAudioInput)
 
         input?.markAsFinished()
         // The audio input MUST be marked finished too. An `AVAssetWriter` waits for every input it holds, so an
         // unfinished one makes `finishWriting` hang forever with no error and no completion — a trap that could not
-        // appear until a clip had a second track, which is what this workline gives it.
-        audioWriterInput?.markAsFinished()
+        // appear until a clip had a second track, which is what this workline gives it. It is the DETACHED
+        // reference: the stored one is already nil, so nothing on the audio queue can reach this object now.
+        audioInp?.markAsFinished()
         writer.finishWriting { [weak self] in
             let err = writer.error
             self?.reset()
@@ -3050,6 +3217,10 @@ private final class VideoSampleRecorder {
     /// Split out of `audioShortfallWarning` (AN4 A19) so the same numbers serve both the photographer-facing verdict
     /// and the capture-side diagnostic, rather than the diagnostic recomputing them and the two being able to
     /// disagree about the same clip.
+    ///
+    /// SNAPSHOTS THE AUDIO LANE UNDER `audioLock` (A21). Every counter it reads is written on `audioQueue` now;
+    /// the video-side numbers beside them (`firstVideoPTS` / `lastVideoPTS` / `appendedVideoFrames`) stay
+    /// lock-free because this method runs on the queue that owns them.
     private func audioTrackTotals() -> CameraSession.CaptureAudioTrackTotals {
         // `isNumeric` on BOTH ends before subtracting. An invalid or indefinite `CMTime` turns into NaN under
         // `CMTimeGetSeconds`, and NaN survives arithmetic all the way into the diagnostic file. The old code
@@ -3059,15 +3230,22 @@ private final class VideoSampleRecorder {
             guard let first, let last, first.isNumeric, last.isNumeric else { return 0 }
             return max(0, CMTimeGetSeconds(CMTimeSubtract(last, first)))
         }
+        audioLock.lock()
         let audioSpan = appendedAudioDuration.isNumeric
             ? max(0, CMTimeGetSeconds(appendedAudioDuration)) : 0
+        let audioPTSSpan = span(firstAudioPTS, lastAudioPTS)
+        let dropped = droppedAudioBuffers
+        let droppedPreSession = droppedAudioPreSession
+        let droppedDataNotReady = droppedAudioDataNotReady
+        let droppedAppendFailed = droppedAudioAppendFailed
+        audioLock.unlock()
         return CameraSession.CaptureAudioTrackTotals(
-            dropped: droppedAudioBuffers,
-            droppedPreSession: droppedAudioPreSession,
-            droppedDataNotReady: droppedAudioDataNotReady,
-            droppedAppendFailed: droppedAudioAppendFailed,
+            dropped: dropped,
+            droppedPreSession: droppedPreSession,
+            droppedDataNotReady: droppedDataNotReady,
+            droppedAppendFailed: droppedAppendFailed,
             audioSpan: audioSpan,
-            audioPTSSpan: span(firstAudioPTS, lastAudioPTS),
+            audioPTSSpan: audioPTSSpan,
             videoSpan: span(firstVideoPTS, lastVideoPTS),
             videoFrames: appendedVideoFrames)
     }
@@ -3082,45 +3260,64 @@ private final class VideoSampleRecorder {
     /// "Materially short" was half the video's span until A20 and is now `audioShortfallReportingFloor`; the
     /// reasoning for the number is recorded there. The point remains not to police a few dropped buffers (audio
     /// starts up to ~40ms late by design, see `appendAudio`) but to catch the failures that actually mislead the
-    /// photographer. Call on the sample-buffer queue while the counters are still live, with the totals from
-    /// `audioTrackTotals()`.
-    private func audioShortfallWarning(_ totals: CameraSession.CaptureAudioTrackTotals) -> String? {
-        guard audioWriterInput != nil else { return nil }   // muted clip — nothing was promised
+    /// photographer. Call on the sample-buffer queue with the totals from `audioTrackTotals()`.
+    ///
+    /// `hadAudioInput` IS PASSED IN RATHER THAN READ (A21). This used to ask `audioWriterInput != nil` to tell a
+    /// mic-on clip from a muted one, but `finish` now detaches that input under `audioLock` before it gets here —
+    /// so the question has to be answered at the detach, where it is still answerable. Reading it here would have
+    /// silently reported every mic-on clip as muted and suppressed the verdict entirely: the exact class of
+    /// quiet-wrong the four drop counters were added to stop.
+    private func audioShortfallWarning(_ totals: CameraSession.CaptureAudioTrackTotals,
+                                       hadAudioInput: Bool) -> String? {
+        guard hadAudioInput else { return nil }   // muted clip — nothing was promised
         let videoSpan = totals.videoSpan
         let audioSpan = totals.audioSpan
         // ALL FOUR drop counters in the log, not just the input-not-ready one. A line that reported a single
-        // count while three others sat uncounted is what made a 40%-loss clip look clean.
+        // count while three others sat uncounted is what made a 40%-loss clip look clean. Read from `totals`,
+        // which snapshotted them under `audioLock` — never from the live fields, which another queue writes.
         let drops = "\(totals.dropped)/\(totals.droppedPreSession)/\(totals.droppedDataNotReady)/\(totals.droppedAppendFailed)"
+        let totalDrops = totals.dropped + totals.droppedPreSession
+            + totals.droppedDataNotReady + totals.droppedAppendFailed
         let message = CameraSession.audioShortfallMessage(audioSpan: audioSpan, videoSpan: videoSpan)
         if audioSpan <= 0 {
             log.error("recorder: mic was ON but ZERO audio was appended (video span \(videoSpan, format: .fixed(precision: 2))s, mic buffers dropped notReady/preSession/dataNotReady/appendFailed = \(drops, privacy: .public)) — sealing the clip WITHOUT sound")
         } else if message != nil {
-            log.error("recorder: mic-on clip is short of audio — \(audioSpan, format: .fixed(precision: 2))s of sound against \(videoSpan, format: .fixed(precision: 2))s of video (\(self.appendedVideoFrames, privacy: .public) frames), mic buffers dropped notReady/preSession/dataNotReady/appendFailed = \(drops, privacy: .public)")
-        } else if droppedAudioBuffers + droppedAudioPreSession + droppedAudioDataNotReady + droppedAudioAppendFailed > 0 {
+            log.error("recorder: mic-on clip is short of audio — \(audioSpan, format: .fixed(precision: 2))s of sound against \(videoSpan, format: .fixed(precision: 2))s of video (\(totals.videoFrames, privacy: .public) frames), mic buffers dropped notReady/preSession/dataNotReady/appendFailed = \(drops, privacy: .public)")
+        } else if totalDrops > 0 {
             log.info("recorder: mic-on clip appended \(audioSpan, format: .fixed(precision: 2))s of audio against \(videoSpan, format: .fixed(precision: 2))s of video, mic buffers dropped notReady/preSession/dataNotReady/appendFailed = \(drops, privacy: .public)")
         }
         return message
     }
 
     /// Drop all writer references so a subsequent recording starts clean. Call after a finish completes / aborts.
+    ///
+    /// CALLED FROM TWO QUEUES, and always with `isRecording` already false — `finish` clears it on its first line,
+    /// on the sample-buffer queue, and then either resets inline (the no-session path) or resets from inside
+    /// `finishWriting`'s completion, which fires on the writer's own queue. So no append of either kind can be in
+    /// flight while this runs. The audio-lane clears still take `audioLock` (A21): the fields are written on
+    /// `audioQueue` and a clip boundary is precisely where a stale value would carry into the next recording's
+    /// accounting, which is the failure the four drop counters exist to make visible.
     private func reset() {
         writer = nil
         input = nil
         adaptor = nil
-        audioWriterInput = nil
         outputURL = nil
-        sessionStarted = false
-        appendedAudioDuration = .zero
         firstVideoPTS = nil
         lastVideoPTS = nil
+        appendedVideoFrames = 0
+        outputWidth = 0
+        outputHeight = 0
+        audioLock.lock()
+        audioWriterInput = nil
+        audioWriterRef = nil
+        sessionStarted = false
+        appendedAudioDuration = .zero
         firstAudioPTS = nil
         lastAudioPTS = nil
-        appendedVideoFrames = 0
         droppedAudioBuffers = 0
         droppedAudioPreSession = 0
         droppedAudioDataNotReady = 0
         droppedAudioAppendFailed = 0
-        outputWidth = 0
-        outputHeight = 0
+        audioLock.unlock()
     }
 }
