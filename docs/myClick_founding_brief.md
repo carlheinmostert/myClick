@@ -408,14 +408,27 @@ myClick replaces this workflow entirely with Mode B import processing. The schoo
 
 ### The school's account in the data model
 
-A school's account is just an account. Following the one-human-one-account rule:
+*Revised 2026-07-28. This section previously claimed a school needed "no special infrastructure, special pricing, or special engineering" and that its whole install was one Apple ID on a marketing iPad. That is no longer true, and it was the claim that building the organisation layer disproved — see [ADR-0055](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md).*
+
+A school's **people** are still just accounts, and the one-human-one-account rule is unchanged. What a school additionally needs is an **Organisation**: a commercial entity that owns the licensing, so it survives the marketing officer who bought it leaving.
 
 - The school registers an account (e.g., `marketing@greenfield.school` as an Apple ID with a shared password held by the marketing team)
 - The first Click is the school's internal admin shell. Members are school staff. Most are authenticated-only (Susan from marketing, the headmaster, the IT admin) since they don't need their faces recognised in school events. The optional few who want recognition (the head sports coach who appears in many photos) can enrol biometrically in this Click.
 - Additional Clicks are created for each photography context: "Greenfield Admin Photos" (whole-school marketing), "Class 3B" (class-specific), "Sports Day 2026" (event-specific), "Year 7 Graduation". Each has its own membership, premises polygon, and capturer ACL.
 - Parents opt their children into specific Clicks via invite links the school distributes (typically through the existing parent communication channel — class WhatsApp group, school app, email).
 
-The school's myClick install is *just one Apple ID with the app installed on the marketing iPad*. It doesn't need special infrastructure, special pricing, or special engineering.
+**What the Organisation adds, and why it had to exist.** A subscription was owned by one human account, so a school's entire licensing position hung off whichever Apple ID happened to buy it. Flow pools across a household of up to six through Apple Family Sharing, which a school with a dozen staff structurally cannot use. And a parent needs a Streaming licence to receive photos at all, with no way for a school to fund one — so the school's own photographs were invisible to the families they were of. Each of those is fatal to the schools thesis on its own.
+
+So a school now has:
+
+- **An Organisation** — a plain commercial record the server can read: name, billing email, state, an operator-set discount, and an assigned salesperson. It holds no key and no ciphertext and has no relationship to any Click, so the server still never learns who is in which class.
+- **Seats it owns.** Photographer seats (the R99 licence) for staff, and Streaming seats (the R49 licence) it may **sponsor on a parent's behalf**. Seats belong to the organisation, not to whoever bought them, and come back to its pool when someone leaves.
+- **One shared Flow pool** across all its photographers, replacing the six-person household pool.
+- **A web portal** to run all of it without phoning us.
+
+A seat is the **licence to perform a role, never the grant of the role**: an organisation seat makes someone licensed to be a photographer, but which Clicks they may actually shoot under is still requested by them and approved by that Click's admin, inside the app. No portal action, by an administrator or a salesperson or us, can cause a camera to recognise a child.
+
+The school's *day-to-day* install is still what it was — the app on the marketing iPad — and none of the above changes the capture pipeline, the crypto, or the Click model. What changed is that the commercial layer around it is now real engineering rather than an assumption.
 
 ### Why this changes the launch story
 
@@ -1056,12 +1069,15 @@ The Flow model ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)) gives
 
 Nothing here charges a family to *protect* a child: enrolling a child's biometrics and having them recognised-and-kept (or obscured) is free, always. The Streaming licence is a charge for the *delivery service*, not for the child's safety — the two are deliberately separate.
 
+**Rebased 2026-07-28 for the organisation layer.** Two things changed with [ADR-0055](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) and neither is cosmetic. A school can now **sponsor its parents' Streaming licences**, which moves that revenue from thousands of individual households onto one school invoice — the same rand, a different payer, and a far easier sale. And a **salesperson earns a recurring share** of everything an organisation spends, for as long as it keeps paying, which is a real deduction from net rather than a one-off cost of sale.
+
 **Assumptions** (conservative; the honest uncertainties are called out below):
 
 - Photographer licence R99/mo; Streaming licence R49/mo; Flow packs R0.50/GB.
-- School photographer seats priced at the flat R99 (a bulk-seat discount is an owed §5 decision and would lower the supply side).
+- School photographer seats priced at the flat R99. There is **no published volume curve** — a discount is a negotiated field only an operator can set (ADR-0055 §3), so any curve lowers the supply side by whatever is conceded.
 - One Streaming licence per receiving household (families share one, Flow pooled, up to six).
 - A ~514,000-pupil base across the modelled adopting schools ≈ **~350,000 receiving households**.
+- **Sponsorship split and commission rate are ILLUSTRATIVE placeholders, not a founder forecast** — see the note below the sensitivity table. They are set here so the arithmetic is checkable, and they are the first two numbers to replace.
 
 | Line | Volume | Price | Monthly contribution |
 |---|---|---|---|
@@ -1082,6 +1098,28 @@ Nothing here charges a family to *protect* a child: enrolling a child's biometri
 | 30% | ~105,000 | R5,145,000 | **~R6.5M** |
 
 At the conservative **20% headline** the model reaches **~R4.8M MRR** — roughly **3×** the retired supply-only projection (~R1.475M), with the new Streaming line contributing the majority. Individual-Click receivers (parents in a class or friend-group Click who receive but do not shoot) are additional upside not counted here.
+
+#### Who pays the Streaming line, and what the channel costs
+
+The gross above is unchanged by the organisation layer. What changes is **who is invoiced** and **what we keep**.
+
+Assume, illustratively, that **half** of paying receiving households in the school channel are sponsored by their school rather than paying directly, and that the **default commission rate is 15%** of net organisation revenue. At the 20% headline:
+
+| Line | Monthly |
+|---|---|
+| Supply — photographers (individual + school seats + Flow packs) | ~R1,371,650 |
+| Demand — Streaming, households paying directly | ~R1,715,000 |
+| Demand — Streaming, sponsored by schools (invoiced to the organisation) | ~R1,715,000 |
+| **Gross MRR** | **~R4,801,650** |
+| Organisation-invoiced revenue subject to commission (school seats + sponsored Streaming) | ~R2,541,650 |
+| Less salesperson commission at 15% | **~-R381,000** |
+| **Net after commission** | **~R4,420,000** |
+
+Three things worth saying plainly about that table. The commission applies **only to organisation spend** — an individual photographer or a household paying its own R49 carries none. It is **perpetual** while the school pays, justified by the salesperson's ongoing training and support, and it is **reassignable**: removing a salesperson stops future accruals without rewriting what has already been earned. And it is computed **after** any negotiated discount, so a discount costs the salesperson too.
+
+Sponsorship is also not merely a payer swap. A school-funded Streaming licence is **account-scoped** — it covers that parent's whole myClick, including their own family and peer Clicks, not just the school's photographs (ADR-0055 §2.4). That is a deliberate generosity: it makes the school's offer to parents genuinely valuable, and at R49 a head the subsidised personal use is a rounding error against what the school is already paying.
+
+> **The two placeholder numbers.** The 50% sponsorship split and the 15% commission rate are illustrative, chosen so the arithmetic can be checked, and are **not** a founder forecast. Both swing the model hard: if schools sponsor every parent rather than half, the organisation-invoiced line roughly doubles and so does the commission; if they sponsor none, the school channel collapses back to staff seats alone. Replace them, and the year-one inputs (schools adopting, photographer seats per school, sponsored parents per school), before this section is shown to anyone outside the founding team.
 
 **Two reference targets to compare against:**
 
