@@ -398,6 +398,36 @@ final class LightTableSession: ObservableObject {
         return current[currentIndex]
     }
 
+    /// THE EDIT TARGET — "which photo is the user actually looking at?", answered ONCE, here, for every per-photo
+    /// tool on every surface. `LightTableView` resolves the toolbar's target through this, and
+    /// `LightTableInspectEditor.frame` (the picture the loupe DRAWS) resolves through the same call, so the
+    /// toolbar cannot arm against a different photo than the one on screen.
+    ///
+    /// WHY IT IS A SESSION SEAM AND NOT A HOST COMPUTED PROPERTY (the wrong-photo-edit bug, C-series). The Light
+    /// Table draws its photo on two surfaces and BOTH resolve it from `currentIndex`: the strip centres
+    /// `currentPageableFrame`, and the loupe draws `currentNegativeFrame` — its loupe-slide advances
+    /// `currentIndex` and reports nothing back to the host (`onClose` is its only callback). The host used to
+    /// answer this question for itself and got it wrong in two independent ways:
+    ///   1. it FROZE on the frame the loupe opened on, so the instant the user paged, every per-photo tool —
+    ///      the stills-only gate, Style, Focus/DoF, Undo depth, `chromeTargetPhotoID` — targeted the photo the
+    ///      user had paged AWAY from, silently mutating it;
+    ///   2. on the strip it indexed `negativeFrames` ALONE while the strip pages `pageableFrames`, so a centred
+    ///      still-RENDERING tile fell through to `negativeFrames.first` — an unrelated still. That is the DEFAULT
+    ///      state right after capturing a video or Live Photo, because `focusNewestNegative()` lands on exactly
+    ///      that tile, and it is how the stills-only gate came to read `.available` there.
+    ///
+    /// `inspectingID` is the id of the frame the loupe is open on, or nil when the loupe is closed and the strip
+    /// is the surface. `nil` out means there is genuinely nothing under the tool (an empty table); every gate
+    /// treats that as fail-closed (`StillOnlyEditAvailability.Verdict.noPhoto`), never as permission.
+    func editTargetFrame(inspectingID: UUID?) -> LightTableFrame? {
+        guard let inspectingID else { return currentPageableFrame }
+        // THE LOUPE'S OWN RESOLUTION, verbatim: it pages the NEGATIVES strip, so the live index is the answer
+        // whenever it is in range. Out of range (the strip shrank under it) it falls back to the frame it opened
+        // on — looked up LIVE from `frames` so an edit landed since is reflected, and finally to the caller's own
+        // copy when the frame has left the table entirely (`LightTableInspectEditor.frame`'s `?? initialFrame`).
+        return currentNegativeFrame ?? frames.first(where: { $0.id == inspectingID })
+    }
+
     /// X57 — the signed-in account email, resolved the SAME way `develop` resolves it (the injected
     /// `photographerEmail` closure → `Backend.auth.currentSession()?.user.email`). Surfaced live for the in-app
     /// Light Table provenance popups (band + loupe), which are built from the review record and so never carried

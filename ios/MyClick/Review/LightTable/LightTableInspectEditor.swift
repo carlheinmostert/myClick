@@ -120,10 +120,15 @@ struct LightTableInspectEditor: View {
     /// The frame currently shown — resolved LIVE from the session index so loupe-slide paging tracks.
     /// `session.currentIndex` pages the NEGATIVES strip (undecided frames), which is where inspect is
     /// entered from. Falls back to the frame the editor opened on if the index is somehow out of range.
+    ///
+    /// RESOLVED THROUGH THE SHARED SEAM (`LightTableSession.editTargetFrame`), not by indexing the strip here.
+    /// `LightTableView` resolves the TOOLBAR's per-photo target through the same call, so the host can never
+    /// arm Remove / Face blur / Style / Focus / Undo against a different photo than this view is drawing. It
+    /// used to: the loupe pages by mutating `session.currentIndex` and tells the host nothing (`onClose` is the
+    /// only callback), so the host froze on the frame inspect opened on and every edit went to the photo the
+    /// user had paged away from. One predicate, one answer, no drift between surfaces — do not re-derive it here.
     private var frame: LightTableFrame {
-        let f = session.negativeFrames
-        if session.currentIndex >= 0, session.currentIndex < f.count { return f[session.currentIndex] }
-        return initialFrame
+        session.editTargetFrame(inspectingID: initialFrame.id) ?? initialFrame
     }
     private var frameNumber: String { frameNumberFor(frame) }
     private var positionLabel: String { positionLabelFor(frame) }

@@ -3617,21 +3617,22 @@ var body: some View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
-    /// The photo the style rack edits: the inspected frame in the loupe, else the centred negative on
-    /// the strip. nil on an empty table (the rack then renders nothing).
-    private var styleTargetFrameID: UUID? {
-        if let inspecting { return inspecting.id }
-        let negatives = session.negativeFrames
-        guard negatives.indices.contains(session.currentIndex) else { return negatives.first?.id }
-        return negatives[session.currentIndex].id
+    /// THE PHOTO THE PER-PHOTO EDIT TOOLS ACT ON — the one the surface is actually DRAWING. Resolved through
+    /// `LightTableSession.editTargetFrame`, the single seam the loupe's own `frame` reads too, so the host and
+    /// the loupe cannot disagree about what is on screen. In the loupe that means the frame the user has PAGED
+    /// to (loupe-slide advances `session.currentIndex` and tells the host nothing, so a host that resolved this
+    /// for itself froze on the frame inspect OPENED on and mutated the wrong photo); on the strip it means the
+    /// centred PAGEABLE tile, including a still-rendering video / Live tile (which the old `negativeFrames`-only
+    /// indexing replaced with an unrelated still — the state `focusNewestNegative()` leaves after a video or
+    /// Live capture, and the reason the stills-only gate read `.available` there). nil on an empty table; every
+    /// gate below fails closed on nil.
+    private var styleTargetFrame: LightTableFrame? {
+        session.editTargetFrame(inspectingID: inspecting?.id)
     }
 
-    /// The FRAME behind `styleTargetFrameID` — the photo the per-photo edit tools act on. Resolved once so
-    /// every media gate reads the same object rather than each re-looking-up the id.
-    private var styleTargetFrame: LightTableFrame? {
-        guard let id = styleTargetFrameID else { return nil }
-        return session.frames.first(where: { $0.id == id })
-    }
+    /// The id behind `styleTargetFrame`. DERIVED FROM THE FRAME, never resolved on its own — the frame is the
+    /// thing on screen, and an id computed by a second, separate rule is exactly how the two drifted apart.
+    private var styleTargetFrameID: UUID? { styleTargetFrame?.id }
 
     /// STILLS-ONLY EDITS (person removal, founder decision 2026-07-26; manual blur, 2026-07-27) for the tool's
     /// current target photo. The single place the Light Table host asks; the toolbar's Remove branch and Face
