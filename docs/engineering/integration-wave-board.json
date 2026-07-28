@@ -3183,7 +3183,7 @@
             }
           ],
           "stack": {
-            "count": 11,
+            "count": 29,
             "building": 0
           },
           "notes": "",
@@ -3262,7 +3262,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fb29d383",
+      "tip": "47620c91",
       "deviceBuild": null
     }
   ],
