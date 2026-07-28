@@ -2972,6 +2972,11 @@
               "text": "Record 5-10 seconds with the mic ON, talking throughout. Then tell Claude to pull the diagnostic. PASS: video at or near 30fps (was 18.3), max audio gap in TENS of ms (was 871), audio span matching video span, zero dropped frames. [A21 shared-queue starvation]",
               "status": "Pending",
               "notes": "build 2238"
+            },
+            {
+              "id": "A-T24",
+              "text": "Mic ON, stay in Photo mode. Lock and unlock the phone, force-quit and reopen the app, and go into the Light Table and back - repeat until 'The camera isn't available' appears ONCE. PASS = the fault reproduced at least once and the trail was captured. FAIL = no fault after ~30 attempts (which would itself be a finding - suspect the probe changed the timing). [A23]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3364,7 +3369,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d37feeda",
+      "tip": "1bc2a751",
       "deviceBuild": null
     }
   ],
