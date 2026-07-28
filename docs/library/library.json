@@ -10,14 +10,12 @@
         {
           "file": "docs/myClick_founding_brief.md",
           "title": "Founding brief",
-          "desc": "The comprehensive brief to Cat — product, the Click-as-primitive model, schools-as-v1 thesis, equity, timeline, risks. The single source of truth.",
-          "pdf": "docs/myClick_founding_brief_v2.4.pdf"
+          "desc": "The comprehensive brief to Cat — product, the Click-as-primitive model, schools-as-v1 thesis, equity, timeline, risks. The single source of truth."
         },
         {
           "file": "docs/myClick_competitive_landscape.md",
           "title": "Competitive landscape",
-          "desc": "Premise validation and the competitor scan, prepared alongside the founding brief for Cat's review.",
-          "pdf": "docs/myClick_competitive_landscape.pdf"
+          "desc": "Premise validation and the competitor scan, prepared alongside the founding brief for Cat's review."
         },
         {
           "file": "README.md",
@@ -43,8 +41,7 @@
         {
           "file": "docs/copy-guide.md",
           "title": "Copy guide",
-          "desc": "The locked voice and copy rules — plain English, slightly warm, honest about limits.",
-          "pdf": "docs/copy-guide_v1.0.pdf"
+          "desc": "The locked voice and copy rules — plain English, slightly warm, honest about limits."
         }
       ]
     },

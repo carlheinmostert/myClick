@@ -1,12 +1,20 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.11, 2026-07-21*
+*Prepared for Cat · By Carl-Hein Mostert · v2.12, 2026-07-28*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.12 — 2026-07-28 (the PDF is retired; the markdown is the brief)
+
+The companion PDF is deleted, not regenerated. `docs/myClick_founding_brief_v2.4.pdf` was frozen at v2.4 on 2026-05-28 and had fallen seven revisions behind the markdown — it still described the retired single-licence pricing, the pre-Flow revenue model, and the "originals never touch disk" claim that v2.11 corrected. Anyone reading it was reading a document that had been wrong for two months. Regenerating it was the obvious alternative and was rejected: it would either stamp new content with the old v2.4 label or restyle a document that has already been shared, and the toolchain that produced the original is no longer available to reproduce its typesetting. Carl's decision, 2026-07-28: delete it rather than carry a stale artifact or fake a faithful rebuild.
+
+The rows at v2.9, v2.10, and v2.11 each close by noting that the customer-facing PDF lags the markdown. Those rows stand as written — this history appends, it does not rewrite. Read them now as a record of a debt that was settled by retiring the artifact rather than by paying it down.
+
+The same decision applies to the two companion PDFs: `docs/myClick_competitive_landscape.pdf` and `docs/copy-guide_v1.0.pdf` are also deleted. No markdown/PDF pairs remain anywhere in the repository, and the convention that a PDF is regenerated alongside its markdown is retired with them. The markdown is the document. The Library ([docs/library/index.html](library/index.html)) remains the way to read it, and all three documents still render there — only the "Open original PDF" buttons are gone. If a shareable PDF is ever needed again, it gets exported deliberately for that purpose, from the markdown, as a point-in-time artifact — not maintained as a second copy that drifts.
 
 ### v2.11 — 2026-07-21 (the on-disk claim corrected: sealed, not absent)
 
