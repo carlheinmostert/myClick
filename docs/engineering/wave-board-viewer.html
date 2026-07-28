@@ -3212,6 +3212,11 @@
               "id": "A-T32",
               "text": "Publish a clip from A-T25 to a Click. PASS: it publishes without error and on the receiving phone it plays upright, correctly framed and correctly obscured. A publish rejection here means the render size or bitrate moved. [A26]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T33",
+              "text": "Record a clip, then tell Claude to pull the capture diagnostic. PASS: videoFrames over videoSpan AT OR NEAR 30 (it was ~22), videoDropLate near zero, AND videoDropOutOfBuffers still zero. That last one is the new risk - if it moved off zero, say so before anything ships. [A26]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3609,7 +3614,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "96b976d2",
+      "tip": "011fc6ec",
       "deviceBuild": null
     }
   ],
