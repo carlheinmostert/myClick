@@ -3141,7 +3141,8 @@
             {
               "id": "C-T19",
               "text": "Collapse the floating toolbar. It has a drag handle on it again, and there is NO second phantom handle floating out over the photo. [C8]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2236"
             }
           ],
           "stack": {
@@ -3184,7 +3185,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f918407d",
+      "tip": "7b311188",
       "deviceBuild": null
     }
   ],
