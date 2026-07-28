@@ -3237,7 +3237,7 @@
           },
           "notes": "",
           "onDeviceBuild": "Not merged",
-          "handover": "Five help contracts owed before integ/post-2217-wave can promote: encrypted-pocket, light-table-editing, mode-b-import, notifications-live-activity, private-key-boundaries"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_phone-wave-help-contracts.md"
         }
       ]
     },
@@ -3287,7 +3287,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "25f6fe39",
+      "tip": "47878632",
       "deviceBuild": null
     }
   ],
