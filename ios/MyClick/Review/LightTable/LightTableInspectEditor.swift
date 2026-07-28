@@ -247,10 +247,6 @@ struct LightTableInspectEditor: View {
     /// current tool-on session — it fades the moment the user first acts (auto-zooms or selects). Re-shown when
     /// the removal tool is toggled off then on again.
     @State private var removalHintDismissed = false
-    /// The PRE-REMOVAL snapshot kept for the quick-undo window (spec d/e): the exact `editFaces` + rendered
-    /// display the loupe showed BEFORE the last erase, so Undo restores the person byte-for-byte. Cleared when
-    /// the window is consumed or a fresh removal replaces it.
-    @State private var removalUndoSnapshot: RemovalUndoSnapshot?
 
     /// v2 (brush-to-trace) — the removal "brush to remove" stroke the user paints over the person to erase. Empty
     /// until they brush (removal never seeds — the user indicates exactly who). On stroke-end it resolves against
@@ -284,15 +280,6 @@ struct LightTableInspectEditor: View {
         case trace(PersonBrushMask)     // no known face under the brush — trace the brushed region
     }
 
-    /// A snapshot of the loupe's working state immediately before an erase, so the quick-undo restores exactly
-    /// what was shown (spec d/e). Holds the pre-removal face set + the display render + its cache keys.
-    private struct RemovalUndoSnapshot {
-        let faces: [ReviewFace]
-        let display: CGImage?
-        let blurKey: [CGRect]
-        let styleToken: String
-        let dofKey: Bool
-    }
     /// AH25 — true ONLY when the decrypt genuinely THREW (view-only). The selected manual mask's action-button
     /// row (move/resize/delete) gates on this, NOT on `editable` (`original != nil`). On AUTO-open the loupe seeds
     /// `selectedFaceId` and decrypts `original` in the SAME `seed()` call; gating the buttons on `editable` made the
@@ -501,6 +488,17 @@ struct LightTableInspectEditor: View {
         h.combine(session.dofBrushFingerprint(for: frame.id))
         h.combine(editFaces.filter { $0.isRemoved }.count)
         return h.finalize()
+    }
+
+    /// THE PHOTO ON SCREEN PAIRED WITH ITS EDIT-STACK DEPTH — the signal the host-undo hook watches. Live in the
+    /// body because `session.editHistory` is an `ObservableObject` whose `objectWillChange` the session forwards
+    /// (see `LightTableSession.editHistoryForwarder`), so a push/pop re-runs this body and `.onChange` sees it.
+    ///
+    /// THE ID IS PART OF THE VALUE ON PURPOSE. Depth alone drops when the user PAGES to a neighbouring negative
+    /// with a shallower stack, which is not an undo — `seed()` already owns that path, and a resync racing it
+    /// would fight over `display`.
+    private var editStackDepth: LoupeEditStackResync.StackDepth {
+        LoupeEditStackResync.StackDepth(photoID: frame.id, depth: session.editUndoDepth(for: frame.id))
     }
 
     private var loupeRenderKey: CentrePlateRenderKey {
@@ -946,17 +944,22 @@ struct LightTableInspectEditor: View {
             keyPhotoOffer = nil
             liveScrubParked = false
         }
-        // REMOVE-PERSON UX (spec section 4.2). The host toolbar's Undo sets `undoRequested` (a one-shot command)
-        // — the editor owns the snapshot + live render, so it consumes the flag and performs the restore here.
-        .onChange(of: session.removalFlow.undoRequested) { _, requested in
-            if requested { performRemovalUndo() }
+        // THE HOST UNDO LANDED ON THIS PHOTO (ADR-0035). The toolbar's Undo calls `session.undoEdit` directly —
+        // it never routes through the loupe — so the session rewrites this frame's faces + render UNDER a loupe
+        // that is still drawing its own working copy. Watch the STACK DEPTH, the one signal that always moves
+        // when an op is popped: a REMOVAL inverts into `frames[i].faces[].isRemoved`, which this view MIRRORS in
+        // `editFaces`, so every session-state hook below (`styleOverrides`, `renderRefreshToken`) stayed silent
+        // and the erased person never came back. Re-seeding — not just repainting — is what closes the far worse
+        // second-order defect: a stale `isRemoved` mirror makes the NEXT edit's `persistIfChanged` silently
+        // re-erase the person with no new stack op behind it.
+        .onChange(of: editStackDepth) { old, new in
+            guard LoupeEditStackResync.popped(from: old, to: new) else { return }
+            resyncFromSession()
         }
-        // Toggling the removal tool OFF tears the flow down and re-arms the activation hint for next time; a
-        // fresh page (a new frame) also clears any stale in-flight selection/undo so it can't act on the wrong
-        // photo. Toggling ON re-shows the hint.
+        // Toggling the removal tool OFF re-arms the activation hint for next time; a fresh page (a new frame)
+        // also clears any stale in-flight selection so it can't act on the wrong photo. Toggling ON re-shows
+        // the hint.
         .onChange(of: session.removeMode) { _, on in
-            session.removalFlow.reset()
-            removalUndoSnapshot = nil
             removalHintDismissed = false
             // v2 (brush-to-trace): clear any half-painted brush / pending confirm so the tool opens clean, and
             // drop the transient recognised-refusal notice.
@@ -1760,8 +1763,9 @@ struct LightTableInspectEditor: View {
                     .accessibilityIdentifier("remove.refusal")
             }
 
-            // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only
-            // (`performRemovalUndo` still consumes host `undoRequested`). Brush-size slider stays above.
+            // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only; it calls
+            // `session.undoEdit` directly and this view adopts the result via `resyncFromSession`.
+            // Brush-size slider stays above.
         }
         .animation(.easeOut(duration: 0.2), value: session.removeMode)
         .animation(.easeOut(duration: 0.2), value: pendingRemoval)
@@ -3234,8 +3238,7 @@ struct LightTableInspectEditor: View {
             session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
             return
         }
-        let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
-                                           styleToken: displayStyleToken, dofKey: displayDoFKey)
+        let checkpoint = display   // the pre-erase pixels; the stack's instant-undo path restores from these
         var trial = editFaces
         trial[i].isRemoved = true
         trial[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
@@ -3246,7 +3249,7 @@ struct LightTableInspectEditor: View {
             session.lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
             return
         }
-        commitRemoval(trial: trial, render: out, undoFaceID: face.id, snapshot: snapshot)
+        commitRemoval(trial: trial, render: out, undoFaceID: face.id, checkpoint: checkpoint)
     }
 
     /// Attempt to erase an UNDETECTED person the user brushed (spec section 4.2, brush-to-trace). Traces the
@@ -3263,8 +3266,7 @@ struct LightTableInspectEditor: View {
             session.lastError = "Couldn't find a person there to remove. Try brushing over them again."
             return
         }
-        let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
-                                           styleToken: displayStyleToken, dofKey: displayDoFKey)
+        let checkpoint = display   // the pre-erase pixels; the stack's instant-undo path restores from these
         // Entanglement protects every OTHER recognised person (not the one being erased). For a traced
         // (undetected) erase there is no recognised target, so the full recognised union stays protected.
         let recognisedRects = editFaces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
@@ -3279,13 +3281,15 @@ struct LightTableInspectEditor: View {
         }
         let synth = ReviewFace(rect: traced.bbox, isMatch: false, isHidden: false,
                                source: .manual, isRemoved: true)
-        commitRemoval(trial: editFaces + [synth], render: out, undoFaceID: synth.id, snapshot: snapshot)
+        commitRemoval(trial: editFaces + [synth], render: out, undoFaceID: synth.id, checkpoint: checkpoint)
     }
 
     /// Commit a successful erase (shared by the detected + traced paths): promote the trial to the live edit +
     /// display, persist, and push a Removal op onto the photo-level undo stack (ADR-0035 — no 10s countdown).
+    /// `checkpoint` is the PRE-ERASE render; the stack's instant-undo path restores it byte-for-byte, and a nil
+    /// one (view-only, never reached here) sends undo down the slower re-derive-from-original path.
     private func commitRemoval(trial: [ReviewFace], render out: CGImage, undoFaceID: UUID,
-                               snapshot: RemovalUndoSnapshot) {
+                               checkpoint: CGImage?) {
         editFaces = trial
         display = out
         displayBlurKey = blurRects
@@ -3296,32 +3300,49 @@ struct LightTableInspectEditor: View {
             seedFingerprint = editFaces.map(FaceFingerprint.init)   // this render is now the persisted baseline
             Haptics.shutter()
             // ADR-0035: removal is a stack op; take-back is photo-level Undo for as long as pre-burn.
-            session.recordLoupeRemoval(faceID: undoFaceID, on: frame.id,
-                                       checkpointRender: snapshot.display)
-            removalUndoSnapshot = nil
-            session.removalFlow.clearUndo()
+            session.recordLoupeRemoval(faceID: undoFaceID, on: frame.id, checkpointRender: checkpoint)
         } catch {
             print("[LightTable] inspect: removal persist failed for \(frame.id): \(error). Kept in-memory only.")
         }
     }
 
-    /// UNDO via the photo-level stack (ADR-0035). Driven by the host toolbar (L1 Undo / `undoRequested`).
-    /// On-photo Undo chrome was removed (X32). The 10s countdown path is retired — stack undo is the authority.
-    private func performRemovalUndo() {
-        defer {
-            session.removalFlow.clearUndo()
-            removalUndoSnapshot = nil
+    /// ADOPT THE SESSION'S STATE after the host popped an op off this photo's edit stack (ADR-0035 Undo). Not a
+    /// repaint — a full re-seed of the working copy, because the loupe's `editFaces` mirror is itself one of the
+    /// things the undo rewrote (a `.removal` inverts into `frames[i].faces[].isRemoved`). Leaving the mirror stale
+    /// would make the next edit's `persistIfChanged` re-render the person back out and persist it with NO stack op
+    /// behind it — the pixels erased, the stack reading zero, and no Undo chip to take it back.
+    ///
+    /// Resolved through the SHARED SEAM `frame` (`LightTableSession.editTargetFrame`) — the same predicate the host
+    /// toolbar resolves its target through. A second `session.frames.first(where:)` lookup here is exactly the
+    /// drift that made the tools act on a photo other than the one on screen; do not reintroduce one.
+    ///
+    /// `seedFingerprint` is restamped too: the restored render IS the persisted baseline now, so a clean close
+    /// writes nothing.
+    private func resyncFromSession() {
+        let copy = LoupeEditStackResync.workingCopy(
+            for: frame,
+            styleToken: session.effectiveStyle(for: frame.id).token,
+            dof: session.isDepthOfField(frame.id),
+            brushFingerprint: session.dofBrushFingerprint(for: frame.id))
+        editFaces = copy.faces
+        seedFingerprint = editFaces.map(FaceFingerprint.init)
+        display = copy.display
+        displayBlurKey = copy.blurKey
+        displayStyleToken = copy.styleToken
+        displayDoFKey = copy.dofKey
+        displayBrushKey = copy.brushKey
+        displayRemovedKey = copy.removedKey
+        // A traced removal's SYNTHESIZED face is dropped entirely by the undo, so a selection pointing at it now
+        // names nothing. Clear it rather than leave a handle row bound to a face that no longer exists.
+        if let selected = selectedFaceId, !editFaces.contains(where: { $0.id == selected }) {
+            selectedFaceId = nil
         }
-        guard session.undoEdit(on: frame.id) else { return }
-        // Refresh the loupe's working copy from the session's restored frame.
-        if let restored = session.frames.first(where: { $0.id == frame.id }) {
-            editFaces = restored.faces.map(FaceBridge.face)
-            display = restored.displayRender
-            displayBlurKey = blurRects
-            displayStyleToken = session.effectiveStyle(for: frame.id).token
-            displayDoFKey = session.isDepthOfField(frame.id)
-            seedFingerprint = editFaces.map(FaceFingerprint.init)
-        }
+        // Dehydrated frame: the session restored the pocket + thumbnail but holds no full-res render. Rebuild from
+        // the decrypted original rather than install the thumbnail — `editFaces[].rect` are full-res coordinates.
+        // The five keys above are already the session's truth, so `refreshDisplay()` proceeds only because
+        // `display == nil`, and every OTHER hook (the style watcher, `renderRefreshToken`) now short-circuits on
+        // that same key comparison instead of firing a second heavy re-obscure for the op we just adopted.
+        if copy.needsRebuild { refreshDisplay() }
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the

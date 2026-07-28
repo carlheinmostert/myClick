@@ -8,13 +8,17 @@
 //   c) BRUSH -> ARM-CONFIRM RING (X54). The user brushes over the person to remove (the reusable person-brush
 //      gesture); once a target resolves it shows the shared two-tap ActionTile ring, and the second tap erases.
 //      (v2: the old whole-scene silhouette tap-target is GONE — targeting is a brush, not a tap.)
-//   d/e) TAKE-BACK. Photo-level stack Undo (ADR-0035) is the authority; the legacy armUndo/undoProgress window
-//      remains only for its unit tests and the toolbar-chip availability plumbing.
+//   d/e) TAKE-BACK. Photo-level stack Undo (ADR-0035) is the SOLE authority: the toolbar's Undo calls
+//      `LightTableSession.undoEdit`, and the loupe adopts the restored state (`LoupeEditStackResync`).
+//      The legacy ~10s quick-undo window that used to live here — `armUndo` / `undoFaceID` / `undoProgress` /
+//      `isUndoAvailable` / `requestUndo` / `undoRequested` and their countdown maths — is DELETED. It had no
+//      production caller after the host was rewired to the stack; `armUndo` was never called, so the window
+//      could never open, and the one view still listening for `undoRequested` was listening for a signal
+//      nothing ever sent. Its green unit tests certified a machine nothing drove, and they went with it.
 //
-// PURE + TESTABLE: the countdown maths AND the CENTRE-SCREEN confirm-frame layout are static pure functions
-// (unit-tested with no SwiftUI, no images, no wall-clock). The published state drives the editor's overlays; the
-// session forwards this controller's `objectWillChange` so both the loupe editor and the host toolbar observe one
-// truth.
+// PURE + TESTABLE: the CENTRE-SCREEN confirm-frame layout is a static pure function (unit-tested with no
+// SwiftUI, no images, no wall-clock). The published state drives the editor's overlays; the session forwards
+// this controller's `objectWillChange` so both the loupe editor and the host toolbar observe one truth.
 
 import Foundation
 import Combine
@@ -22,23 +26,6 @@ import SwiftUI
 
 @MainActor
 final class RemovalFlowController: ObservableObject {
-    /// The quick-undo window length (spec item e) — the span over which the fast Undo affordance depletes.
-    static let undoWindowSeconds: Double = 10
-
-    /// The face erased inside the still-open quick-undo window (spec d/e); nil when no fast undo is offered.
-    @Published private(set) var undoFaceID: UUID?
-
-    /// The depleting countdown fraction for the undo affordance: 1 at arm, 0 at expiry (spec e).
-    /// Legacy quick-undo progress; photo-level stack Undo (ADR-0035 / toolbar L1) is the authority.
-    @Published private(set) var undoProgress: Double = 0
-
-    /// A one-shot COMMAND channel: the host toolbar's Undo sets this true; the loupe editor — which owns the
-    /// pre-removal snapshot + the live full-res render — consumes it, restores the person, and clears it. This
-    /// lets the value-type SwiftUI editor be driven from the host WITHOUT an escaping closure over its `@State`.
-    @Published var undoRequested: Bool = false
-
-    /// The fast-undo window is open (drives the toolbar L1 Undo chip). On-photo Undo chrome removed (X32).
-    var isUndoAvailable: Bool { undoFaceID != nil }
 
     /// PROCESSING FLAG (item 2): true WHILE a LaMa erase is running. The removal UI shows a spinner over the
     /// photo while it is set, so the user gets feedback instead of a silent, seconds-long freeze. Cleared on
@@ -58,8 +45,6 @@ final class RemovalFlowController: ObservableObject {
         await Task.yield()
         return await operation()
     }
-
-    private var countdownTask: Task<Void, Never>?
 
     // MARK: - pure layout (unit-tested with no SwiftUI live view)
 
@@ -85,65 +70,5 @@ final class RemovalFlowController: ObservableObject {
         let x = min(max(centredX, visibleMinX), max(visibleMinX, visibleMaxX - cardSize.width))
         let y = min(max(centredY, visibleMinY), max(visibleMinY, visibleMaxY - cardSize.height))
         return CGRect(x: x, y: y, width: cardSize.width, height: cardSize.height)
-    }
-
-    /// The countdown fraction remaining (1 -> 0) after `elapsed` seconds of a `total`-second window. Clamped.
-    static func progress(elapsed: Double, total: Double) -> Double {
-        guard total > 0 else { return 0 }
-        return max(0, min(1, 1 - elapsed / total))
-    }
-
-    /// Whether a `total`-second window has elapsed after `elapsed` seconds.
-    static func isExpired(elapsed: Double, total: Double) -> Bool { elapsed >= total }
-
-    // MARK: - undo window (spec d/e)
-
-    /// LEGACY quick-undo window (no production callers — unit tests only; photo-level stack Undo, ADR-0035, is the
-    /// take-back authority). Arms the window for a just-erased face: RE-ARMS (restarts) the 10s countdown if a
-    /// prior window was still open, and drives `undoProgress` from 1 down to 0. `autostart:false` arms the state
-    /// without the live ticker (for deterministic unit tests).
-    func armUndo(for faceID: UUID, autostart: Bool = true) {
-        countdownTask?.cancel()
-        undoFaceID = faceID
-        undoProgress = 1
-        guard autostart else { countdownTask = nil; return }
-        countdownTask = Task { @MainActor [weak self] in
-            let total = Self.undoWindowSeconds
-            let start = Date()
-            while !Task.isCancelled {
-                let elapsed = Date().timeIntervalSince(start)
-                self?.undoProgress = Self.progress(elapsed: elapsed, total: total)
-                if Self.isExpired(elapsed: elapsed, total: total) { break }
-                try? await Task.sleep(nanoseconds: 100_000_000)   // ~10 Hz — smooth depletion, cheap
-            }
-            if !Task.isCancelled { self?.expireUndo() }
-        }
-    }
-
-    /// The quick-undo window elapsed: fade the fast affordance. The removal itself stays reversible by
-    /// re-running the tool — only the one-tap window closes (spec e).
-    func expireUndo() {
-        countdownTask?.cancel(); countdownTask = nil
-        undoFaceID = nil
-        undoProgress = 0
-    }
-
-    /// The editor CONSUMED the undo (restored the person): tear the window + the command flag down.
-    func clearUndo() {
-        undoRequested = false
-        expireUndo()
-    }
-
-    /// The host toolbar's Undo was tapped — signal the editor to restore (one-shot command). No-op when the
-    /// window has already closed, so a stale toolbar tap can never fire.
-    func requestUndo() { if isUndoAvailable { undoRequested = true } }
-
-    /// Full reset when the removal tool switches OFF or the surface closes — no dangling window or command
-    /// survives into the next open (mirrors the session's `removeMode` reset).
-    func reset() {
-        countdownTask?.cancel(); countdownTask = nil
-        undoFaceID = nil
-        undoProgress = 0
-        undoRequested = false
     }
 }

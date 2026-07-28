@@ -61,11 +61,15 @@ final class LightTableSessionEditUndoTests: XCTestCase {
     private let keptRect = CGRect(x: 5, y: 5, width: 16, height: 16)
     private let strangerRect = CGRect(x: 30, y: 10, width: 14, height: 14)
 
+    /// The stranger's STABLE face id — seeded explicitly so it can be named across two reads (`FaceBridge.face`
+    /// mints a fresh UUID for any record whose id is nil).
+    private let strangerFaceID = UUID()
+
     private func seed(in store: EncryptedPocketStore) throws -> UUID {
         let img = blank(64)
         let kept = FaceRecord(rect: keptRect, isMatch: true, isHidden: false,
                               source: "detected", shape: "rect", name: "Mia")
-        let stranger = FaceRecord(rect: strangerRect, isMatch: false, isHidden: true,
+        let stranger = FaceRecord(id: strangerFaceID, rect: strangerRect, isMatch: false, isHidden: true,
                                   source: "detected", shape: "rect")
         return try store.putUndecided(original: img, render: img, faces: [kept, stranger])
     }
@@ -101,20 +105,19 @@ final class LightTableSessionEditUndoTests: XCTestCase {
         XCTAssertFalse(session.isEditUndoAvailable(for: id))
     }
 
-    func test_removeStranger_appendsRemovalOp_andUndoRestoresViaCheckpoint() throws {
+    func test_stripRemoval_appendsRemovalOp_andUndoRestoresTheStranger() async throws {
         let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
         let id = try seed(in: store)
-        // Distinct post-removal pixels so we can tell checkpoint restore from a no-op.
+        // Distinct post-removal pixels so we can tell a restore from a no-op.
         let erased = blank(64, r: 0.9, g: 0.1, b: 0.1)
         let session = LightTableSession(store: store, obscurer: RecordingObscurer(),
                                         remover: SpyRemover(result: .removed(erased)),
                                         defaults: defaults)
         try session.load()
         XCTAssertEqual(session.removableStrangers(for: id).count, 1)
-        XCTAssertTrue(session.removeStranger(faceRect: strangerRect, on: id))
+        session.stripPendingRemoval = .face(photoID: id, faceID: strangerFaceID)
+        await session.confirmStripRemoval()
         XCTAssertEqual(session.editUndoDepth(for: id), 1)
-        XCTAssertFalse(session.removalFlow.isUndoAvailable,
-                       "countdown must not arm — stack undo is the take-back path")
         XCTAssertTrue(session.removableStrangers(for: id).isEmpty)
         XCTAssertTrue(session.undoEdit(on: id))
         XCTAssertEqual(session.editUndoDepth(for: id), 0)

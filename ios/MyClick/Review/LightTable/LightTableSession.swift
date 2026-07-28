@@ -51,11 +51,8 @@ final class LightTableSession: ObservableObject {
             // (per-face `isRemoved`); only the tool mode resets.
             removeMode = false
             removeBrushMode = false
-            // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
-            // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
-            removalFlow.reset()
+            // Tear down any pending confirm too, so reopening the table never starts mid-confirm.
             stripPendingRemoval = nil
-            removalUndoPayload = nil
             // The DoF brush is a live REFINE tool mode, not a persisted toggle: reset it on close so
             // reopening never starts mid-brush (mirroring `removeMode`). The corrected pixels persisted in
             // each frame's render remain — only the tool mode + its transient notice reset.
@@ -191,15 +188,6 @@ final class LightTableSession: ObservableObject {
     }
     @Published var stripPendingRemoval: StripPendingRemoval?
 
-    /// Legacy pre-erase snapshot for the retired ~10s quick-undo window. Never populated since ADR-0035 made the
-    /// photo-level edit stack the take-back authority; kept only until `performSessionRemovalUndo` is removed.
-    struct RemovalUndoPayload {
-        let photoID: UUID
-        let faces: [ReviewFace]
-        let render: CGImage
-    }
-    var removalUndoPayload: RemovalUndoPayload?
-
     /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
     /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
     /// photo and a tap on one erases them (LaMa inpaint); while OFF it just browses. A pill-TOGGLED tool mode,
@@ -233,11 +221,11 @@ final class LightTableSession: ObservableObject {
 
     /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
     /// the zoom-gate (tap-while-zoomed-out magnifies) and the brush -> X54 arm-confirm ring (two-tap; the second
-    /// tap erases). Take-back is the photo-level stack Undo (ADR-0035); the retired centre-confirm card and the
-    /// ~10s quick-undo window with its depleting countdown are gone (the legacy armUndo/undoProgress window
-    /// survives only for its unit tests + the toolbar-chip availability plumbing). SHARED like `removeMode` so
-    /// BOTH the loupe editor (which drives the taps + the on-photo overlays) and the host toolbar (whose Undo
-    /// chip + `undoAvailable` read it) observe one truth.
+    /// tap erases), plus the `isRemoving` spinner flag. Take-back is the photo-level stack Undo (ADR-0035) and
+    /// nothing else: the toolbar's Undo chip reads `editUndoDepth`, so the retired centre-confirm card AND the
+    /// ~10s quick-undo window with its depleting countdown are DELETED, not merely unwired. SHARED like
+    /// `removeMode` so BOTH the loupe editor (which drives the taps + the on-photo overlays) and the host
+    /// toolbar observe one truth.
     /// The session forwards its `objectWillChange` (below), so a view observing the session re-renders on any
     /// flow change. Reset whenever the surface deactivates so reopening never starts mid-flow.
     let removalFlow = RemovalFlowController()
@@ -252,8 +240,8 @@ final class LightTableSession: ObservableObject {
 
     /// PER-PHOTO removal OPTION set (Obscure Styles spec section 4.2): the photos that carry at least one erased
     /// stranger. DERIVED from the persisted per-face `isRemoved` flags (removal is inherently per-face, so it
-    /// rides the faces sidecar — no separate pocket field), seeded on `load()` and patched on every
-    /// `removeStranger`. A deliberate per-photo act; pre-develop only by construction (develop removes the frame
+    /// rides the faces sidecar — no separate pocket field), seeded on `load()` and reconciled on every
+    /// `applyFaceFix`. A deliberate per-photo act; pre-develop only by construction (develop removes the frame
     /// and the persisted render — with the stranger already erased — IS what develops).
     @Published private(set) var removedPhotos: Set<UUID> = []
 
@@ -1145,7 +1133,6 @@ final class LightTableSession: ObservableObject {
     func recordLoupeRemoval(faceID: UUID, on photoID: UUID, checkpointRender: CGImage?) {
         recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: photoID,
                           checkpointRender: checkpointRender)
-        removalUndoPayload = nil
     }
 
     /// Clear op-list + checkpoints for one photo and persist the empty list (burn while the sidecar still exists).
@@ -1155,12 +1142,14 @@ final class LightTableSession: ObservableObject {
 
     /// Photo-level Undo: restore the prior picture, then truncate the stack. Fail-closed: if the
     /// inverse re-derive / persist fails, the op-list and checkpoint stay intact (nothing was changed).
+    ///
+    /// THE LOUPE DOES NOT ROUTE THROUGH HERE — the host toolbar calls this directly while the loupe may be open
+    /// drawing its own working copy of the SAME photo. Every op therefore rewrites state under a live view; the
+    /// loupe adopts the result off the stack DEPTH (`LoupeEditStackResync`), because a `.removal` inverts into
+    /// `frames[i].faces[].isRemoved` — which the loupe mirrors privately, so nothing else it watches moves.
     @discardableResult
     func undoEdit(on photoID: UUID) -> Bool {
         guard let peeked = editHistory.peekUndo(for: photoID) else { return false }
-        // Retire the removal 10s countdown as the take-back path: stack undo is the authority now.
-        removalFlow.clearUndo()
-        removalUndoPayload = nil
         let ok = applyInverse(of: peeked.op, on: photoID, checkpoint: peeked.checkpoint)
         guard ok else { return false }
         do {
@@ -1647,15 +1636,13 @@ final class LightTableSession: ObservableObject {
         }
     }
 
-    /// Fully leave Remove mode: clear the mode flag, the armed brush, the transient rejection notice, and the
-    /// guarded flow (any pending confirm / undo window). Shared by the mode switch + the toggle-off path.
+    /// Fully leave Remove mode: clear the mode flag, the armed brush, the transient rejection notice, and any
+    /// pending confirm. Shared by the mode switch + the toggle-off path.
     private func deactivateRemoveMode() {
         removeMode = false
         removeBrushMode = false
         removalRejectionNotice = nil
         stripPendingRemoval = nil
-        removalUndoPayload = nil
-        removalFlow.reset()
     }
 
     // MARK: - Depth-of-field "auto-first-then-brush" refine (Obscure Styles spec section 4.1)
@@ -1775,10 +1762,10 @@ final class LightTableSession: ObservableObject {
     /// Whether this photo currently carries at least one erased stranger.
     func isRemoved(_ id: UUID) -> Bool { removedPhotos.contains(id) }
 
-    /// The strangers on this photo that the removal tool may highlight for the legacy tap path — the hidden,
-    /// not-yet-removed faces. (Brush-to-trace also targets recognised people via named confirm — build 1568 F3;
-    /// those are not in this highlight set.) An already-erased stranger is gone. The tool-mode UI draws a
-    /// highlight over each of these and routes a tap to `removeStranger(faceRect:on:)`.
+    /// The strangers on this photo the removal tool may highlight — the hidden, not-yet-removed faces.
+    /// (Brush-to-trace also targets recognised people via named confirm — build 1568 F3; those are not in this
+    /// highlight set.) An already-erased stranger is gone. The tool-mode UI draws a highlight over each of these;
+    /// the erase itself runs through `confirmStripRemoval` (strip) or the loupe's own removal overlay.
     func removableStrangers(for id: UUID) -> [ReviewFace] {
         (frames.first(where: { $0.id == id })?.faces ?? [])
             .map(FaceBridge.face)
@@ -1835,23 +1822,6 @@ final class LightTableSession: ObservableObject {
         removalRejectionNotice = nil
     }
 
-    /// Restore the last strip (or session-owned) removal from `removalUndoPayload`. Shared by the strip UI and
-    /// the toolbar Undo when the loupe is not holding its own snapshot.
-    func performSessionRemovalUndo() {
-        defer {
-            removalFlow.clearUndo()
-            removalUndoPayload = nil
-        }
-        guard let snap = removalUndoPayload else { return }
-        do {
-            try applyFaceFix(id: snap.photoID, render: snap.render, faces: snap.faces)
-            Haptics.tap()
-        } catch {
-            lastError = "Couldn't undo that removal. Nothing was changed."
-            print("[LightTable] strip removal-undo persist failed for \(snap.photoID): \(error).")
-        }
-    }
-
     private func eraseFaceOnStrip(faceID: UUID, photoID: UUID) async {
         let original: CGImage
         do { original = try store.decryptOriginal(photoID) }
@@ -1864,9 +1834,12 @@ final class LightTableSession: ObservableObject {
             lastError = "Couldn't find that person to remove. Nothing was changed."
             return
         }
+        // THE UNDO CHECKPOINT IS THE FULL-RES RENDER OR NOTHING. It must never fall back to `displayRender`,
+        // which yields the THUMBNAIL on a dehydrated frame — `undoRemoval` persists the checkpoint verbatim as
+        // the restored render, so a thumbnail here would silently downgrade the photo to strip-plate resolution
+        // on take-back. nil is the correct answer when the frame holds no full render: undo then re-derives from
+        // the encrypted original (slower, always right).
         let preRender = frames.first(where: { $0.id == photoID })?.render
-            ?? frames.first(where: { $0.id == photoID })?.displayRender
-        let snapshotFaces = faces
         faces[i].isRemoved = true
         faces[i].isHidden = false
         guard let out = await rerenderOffMain(original: original, faces: faces,
@@ -1880,8 +1853,6 @@ final class LightTableSession: ObservableObject {
             let opID = UUID()
             recordAppliedEdit(.removal(id: opID, faceID: faceID), for: photoID,
                               checkpointRender: preRender)
-            removalUndoPayload = nil
-            removalFlow.clearUndo()
             Haptics.shutter()
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
@@ -1900,8 +1871,8 @@ final class LightTableSession: ObservableObject {
             return
         }
         let faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        // Full-res render or nil — never the thumbnail `displayRender` falls back to. See `eraseFaceOnStrip`.
         let preRender = frames.first(where: { $0.id == photoID })?.render
-            ?? frames.first(where: { $0.id == photoID })?.displayRender
         let recognisedRects = faces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
         let keptUnion = recognisedBodyMask(in: original, recognisedRects: recognisedRects)
         guard let out = await rerenderOffMain(original: original, faces: faces,
@@ -1917,68 +1888,9 @@ final class LightTableSession: ObservableObject {
             let opID = UUID()
             recordAppliedEdit(.removal(id: opID, faceID: synth.id), for: photoID,
                               checkpointRender: preRender)
-            removalUndoPayload = nil
-            removalFlow.clearUndo()
             Haptics.shutter()
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
-        }
-    }
-
-    /// ERASE one tapped stranger from a photo (spec section 4.2): decrypt the original (Flow A — never written),
-    /// find the hidden face at `faceRect`, mark it `isRemoved = true` / `isHidden = false`, re-render (which
-    /// inpaints it out of the base and obscures the rest), and persist render + faces via `applyFaceFix`. A
-    /// deliberate per-photo act — never a default, never cascaded (spec section 2). Lossless up to the leak
-    /// boundary: the encrypted original is untouched, so removal composes freely with style / DoF pre-develop;
-    /// develop locks it. FAIL-CLOSED end to end: a decrypt failure, a face not found at the rect, an ENTANGLED
-    /// refusal ("too close to someone you're keeping"), a missing model, or a persist failure all change +
-    /// persist NOTHING and surface `lastError` — the stranger stays obscured in the current style; the clear
-    /// original is never surfaced. Removal only ever ERASES or REFUSES; it can never reveal anyone. Returns true
-    /// on a successful erase.
-    @discardableResult
-    func removeStranger(faceRect: CGRect, on id: UUID) -> Bool {
-        guard frames.contains(where: { $0.id == id }) else { return false }
-        let original: CGImage
-        do {
-            original = try store.decryptOriginal(id)
-        } catch {
-            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
-            print("[LightTable] remove: could not decrypt original for \(id): \(error). No change.")
-            return false
-        }
-        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
-        // Match the hidden stranger under the tap by rect (CGRect equality), mirroring the strip/loupe hit-test.
-        // Only a HIDDEN, not-yet-removed face is a removal target — a recognised subject is never erased.
-        guard let i = faces.firstIndex(where: { $0.rect == faceRect && $0.isHidden && !$0.isRemoved }) else {
-            // No silent nothing (house rule): a tap that lands on no removable stranger tells the user why.
-            lastError = "Couldn't find that person to remove. Nothing was changed."
-            return false
-        }
-        let faceID = faces[i].id
-        let preRender = frames.first(where: { $0.id == id })?.render
-            ?? frames.first(where: { $0.id == id })?.displayRender
-        faces[i].isRemoved = true
-        faces[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
-        guard let render = rerender(original: original, faces: faces,
-                                    style: effectiveStyle(for: id), for: id) else {
-            // A refusal (entangled / no instance / model absent) is fail-closed: nothing changes, the stranger
-            // stays obscured, and the caller surfaces the honest reason.
-            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping."
-            print("[LightTable] remove: re-render refused for \(id). No change (fail-closed).")
-            return false
-        }
-        do {
-            try applyFaceFix(id: id, render: render, faces: faces)
-            removedPhotos.insert(id)
-            recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: id,
-                              checkpointRender: preRender)
-            removalUndoPayload = nil
-            removalFlow.clearUndo()
-            return true
-        } catch {
-            lastError = "Couldn't save that change. Nothing was changed."
-            print("[LightTable] remove: persist failed for \(id): \(error). No change persisted.")
-            return false
         }
     }
 

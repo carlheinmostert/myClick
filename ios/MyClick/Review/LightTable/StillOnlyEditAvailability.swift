@@ -61,7 +61,7 @@ enum StillOnlyEditAvailability {
     /// true of both, which is how honest copy turns into marketing-speak.
     enum Tool: Equatable {
         /// Edit > Remove — erase a person out of the photo (the loupe's removal overlay, the filmstrip's erase
-        /// brush, `LightTableSession.removeStranger` / `confirmStripRemoval`).
+        /// brush, `LightTableSession.confirmStripRemoval`).
         case personRemoval
         /// Faces > Face blur — hand-place or hand-edit an obscuring mask (`LightTableSession.placeManualMask`,
         /// `setDetectedFaceHidden`, and the loupe's marker place / select / move / resize / delete path).
