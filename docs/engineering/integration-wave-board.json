@@ -3343,14 +3343,14 @@
               "branch": "feat/portal-landing",
               "role": "spawn",
               "mergeTarget": "staging",
-              "status": "open",
+              "status": "merged",
               "stackId": "A2"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md"
         }
       ],
-      "tip": "bb8e5abb",
+      "tip": "feb3a1d2",
       "deviceBuild": null
     },
     {
@@ -3359,7 +3359,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dfe300db",
+      "tip": "6c7c737d",
       "deviceBuild": null
     }
   ],
