@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The invite-join sheet (Plan 3). Driven by an invite token, it peeks the invite, shows what
 /// you'd be joining, and sends a join REQUEST. Since migration 0017 a join is PENDING: it mints a
@@ -9,8 +10,32 @@ import SwiftUI
 /// Auth-gated: both the peek and the join are authenticated calls, so a signed-out invitee lands
 /// on `.needsSignIn` with a Sign in control (presented as a sheet over this one). Completing
 /// sign-in flips `session.accountID`, and the `onChange` below re-loads — the gate clears with no
-/// re-tap of the link. Monochrome throughout (state via words/weight, never colour); fail-loud
-/// (a failed peek/join shows a message + Try again, never a silent fallback).
+/// re-tap of the link. Fail-loud (a failed peek/join shows a message + Try again, never a silent
+/// fallback).
+///
+/// ## Why this card is ALWAYS WHITE, and why that takes TWO pins
+///
+/// This sheet shipped near-unreadable: light-grey body copy and a light-grey Close on a white ground.
+/// The cause was a single `.environment(\.colorScheme, .dark)` pin. That value is consumed by
+/// FOREGROUND resolution only — `.primary` became white, `.secondary` light grey — while a sheet's
+/// GROUND is painted by UIKit's presentation controller, which the SwiftUI environment does not reach.
+/// The comment that used to sit here reasoned carefully about which ground to pin to and then never
+/// painted one. So in light appearance the card stayed system-white while every label resolved as if
+/// it were sitting on black.
+///
+/// The fix is not to flip that pin — a `.light` pin alone would reproduce the same bug in mirror image
+/// the first time the OS chose a dark ground. Both halves are pinned, independently:
+///
+///   * the GROUND, by `.presentationBackground(.white)` (the presentation container: rounded corners,
+///     the grabber strip, the safe-area inset, the band exposed mid-drag) PLUS a `.background(.white)`
+///     on the content itself (everywhere the content actually lays out — the container modifier cannot
+///     reach inside it);
+///   * the FOREGROUND, by `.environment(\.colorScheme, .light)`, so `.primary` resolves near-black.
+///
+/// `Color.white` is unconditional rather than `Color(.systemBackground)`, deliberately: the ground must
+/// not depend on the scheme pin at all, so the two halves cannot drift apart again. The card is white in
+/// both appearances by design — it is meant to stand off the app's dark ground, the way the system's own
+/// sign-in sheet does.
 struct JoinView: View {
     @StateObject var model: JoinViewModel
     @EnvironmentObject private var session: AuthSessionModel
@@ -20,136 +45,199 @@ struct JoinView: View {
     /// `onChange(session.accountID)` below re-loads if sign-in landed.
     @State private var showSignIn = false
 
+    /// The measured height of the card's content, which drives the single presentation detent so the
+    /// sheet is exactly as tall as what it holds and rests at the bottom of the screen. SwiftUI has no
+    /// "content height" detent, so it is measured. Seeded non-zero so the sheet never presents at zero
+    /// height on the first frame.
+    @State private var contentHeight: CGFloat = 240
+
     var body: some View {
-        NavigationStack {
-            content
-                .padding(.horizontal, 24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle("Join a Click")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { dismiss() }
-                    }
+        content
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                GeometryReader { proxy in
+                    Color.white.onAppear { contentHeight = proxy.size.height }
+                        .onChange(of: proxy.size.height) { _, new in contentHeight = new }
                 }
-        }
-        // PIN THE SHEET DARK. Every other card screen inherits its dark ground from
-        // `translucentCardList()`, which forces this same colorScheme. This one does not: it is
-        // presented bare from `MyClickApp` (no `translucentCardList`, no `FrostedViewfinderBackdrop`
-        // — and it never had one), so without the pin it takes the plain SYSTEM sheet background,
-        // which is white in light mode and black in dark. The copy below would then have to be
-        // legible on white and on black at once, and one appearance would always lose. Pinning makes
-        // "light text on a dark ground" unconditionally true, so the foreground styles below have a
-        // single, known ground to be correct against.
-        //
-        // Not fixed by giving it the frosted backdrop instead: the reported path is a cold launch
-        // from a universal link, which presents this sheet before the camera has published a frame,
-        // so the backdrop would fall through to plain black regardless — same ground, more machinery.
-        .environment(\.colorScheme, .dark)
-        .task { await model.load() }
-        // Completing sign-in (in the presented SignInView) flips the published account id; re-load
-        // so the gate clears and the peek runs. Holds the token across the round-trip.
-        .onChange(of: session.accountID) { _, id in
-            if id != nil { Task { await model.load() } }
-        }
-        .sheet(isPresented: $showSignIn) {
-            NavigationStack {
-                SignInView(session: session)
+            )
+            // FOREGROUND pin — see the note on the type. Paired with the two ground pins below; neither
+            // half is correct on its own.
+            .environment(\.colorScheme, .light)
+            .presentationBackground(Color.white)
+            // A short card that sits at the bottom, not a full-height page. One detent, so it cannot be
+            // dragged up into something taller than its content.
+            .presentationDetents([.height(contentHeight)])
+            .presentationDragIndicator(.hidden)
+            .task { await model.load() }
+            // Completing sign-in (in the presented SignInView) flips the published account id; re-load
+            // so the gate clears and the peek runs. Holds the token across the round-trip.
+            .onChange(of: session.accountID) { _, id in
+                if id != nil { Task { await model.load() } }
             }
-        }
+            .sheet(isPresented: $showSignIn) {
+                NavigationStack {
+                    SignInView(session: session)
+                }
+            }
     }
+
+    // MARK: - The card
 
     @ViewBuilder private var content: some View {
-        switch model.state {
-        case .loading:
-            ProgressView("Opening invite…")
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            switch model.state {
+            case .loading:
+                working("Opening invite…")
 
-        case .needsSignIn:
-            messageStack(
-                title: "You've been invited to join a Click on myClick.",
-                body: "Sign in to see what it is and join."
-            ) {
-                primaryButton("Sign in") { showSignIn = true }
-            }
+            case .needsSignIn:
+                messageStack(
+                    title: "You've been invited to join a Click on myClick.",
+                    body: "Sign in to see what it is and join."
+                ) {
+                    primaryButton("Sign in") { showSignIn = true }
+                }
 
-        case .preview(let row):
-            // The Click name is E2EE at rest (migration 0023) and you're not a member yet, so the
-            // SERVER can't tell you what it is. But the invite LINK can carry the Click name + who
-            // invited you (server-blind — the inviter chose to tell you out-of-band; see InviteLinks).
-            // When the link carried them, name both in plain English; otherwise fall back to the
-            // honest, name-free, kind-framed copy ("a school Click", "a peer Click").
-            messageStack(
-                title: Self.previewTitle(clickName: model.linkClickName,
-                                         inviterName: model.linkInviterName,
-                                         category: row.clickCategory),
-                body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)). Asking to join sends a request — an admin lets you in. It doesn't bring your people in or change what your camera recognises."
-            ) {
-                primaryButton("Ask to join") { Task { await model.join() } }
-            }
+            case .preview(let row):
+                // The Click name is E2EE at rest (migration 0023) and you're not a member yet, so the
+                // SERVER can't tell you what it is. But the invite LINK can carry the Click name + who
+                // invited you (server-blind — the inviter chose to tell you out-of-band; see InviteLinks).
+                // When the link carried them, name both in plain English; otherwise fall back to the
+                // honest, name-free, kind-framed copy ("a school Click", "a peer Click").
+                messageStack(
+                    title: Self.previewTitle(clickName: model.linkClickName,
+                                             inviterName: model.linkInviterName,
+                                             category: row.clickCategory),
+                    body: "\(ClickDetailView.categoryLabel(row.clickCategory)) · \(Self.memberCountPhrase(row.memberCount)).",
+                    // The one subordinate line on the card. Split from the body it used to share a
+                    // string with — same words, no rewrite — because it is the caveat, not the fact.
+                    caveat: "Asking to join sends a request — an admin lets you in. It doesn't bring your people in or change what your camera recognises."
+                ) {
+                    primaryButton("Ask to join") { Task { await model.join() } }
+                }
 
-        case .joining:
-            ProgressView("Sending your request…")
+            case .joining:
+                working("Sending your request…")
 
-        case .joined:
-            messageStack(
-                title: "You've asked to join.",
-                body: "An admin will let you in — you're not in yet. Once they admit you, you'll be a member and you'll see the Click's name. Opting someone in comes after that, as a separate step."
-            ) {
-                primaryButton("Done") { dismiss() }
-            }
+            case .joined:
+                messageStack(
+                    title: "You've asked to join.",
+                    body: "An admin will let you in — you're not in yet. Once they admit you, you'll be a member and you'll see the Click's name. Opting someone in comes after that, as a separate step."
+                ) {
+                    primaryButton("Done") { dismiss() }
+                }
 
-        case .invalid:
-            messageStack(
-                title: "This invite is no longer valid.",
-                body: "It may have expired or been revoked. Ask whoever invited you for a fresh link."
-            ) {
-                secondaryButton("Close") { dismiss() }
-            }
+            case .invalid:
+                messageStack(
+                    title: "This invite is no longer valid.",
+                    body: "It may have expired or been revoked. Ask whoever invited you for a fresh link."
+                ) {
+                    secondaryButton("Close") { dismiss() }
+                }
 
-        case .error(let msg):
-            messageStack(title: "Something went wrong.", body: msg) {
-                primaryButton("Try again") { Task { await model.load() } }
-                secondaryButton("Close") { dismiss() }
+            case .error(let msg):
+                messageStack(title: "Something went wrong.", body: msg) {
+                    primaryButton("Try again") { Task { await model.load() } }
+                    secondaryButton("Close") { dismiss() }
+                }
             }
         }
     }
 
-    /// The one prominent action per state. A solid white capsule with a near-black label: on the
-    /// sheet's pinned dark ground (see `body`) it inverts the page, which is what makes it read as
-    /// the single loud thing on the screen. Drawn explicitly rather than with `.borderedProminent`
-    /// so it is accent- and tint-independent — a prominent button takes the inherited tint, and a
-    /// white tint (which the surrounding chrome does use) would put a white label on a white fill.
+    /// App icon leading, circular close trailing. CONSTANT across every state, including the two
+    /// spinner states — that is what stops them reading as a blank or broken card rather than as this
+    /// same card mid-work.
+    private var header: some View {
+        HStack(alignment: .top) {
+            appIcon
+            Spacer(minLength: 12)
+            Button { dismiss() } label: {
+                // One system-drawn glyph rather than a hand-rolled circle + xmark ZStack: correct optical
+                // centring and Dynamic Type scaling come free. Near-black X on a light grey circle
+                // measures 16.7:1 — the tempting `.secondaryLabel` on `tertiarySystemFill` pairing looks
+                // the same and measures about 3.2:1, which is the sort of choice this file's history is
+                // made of.
+                Image(systemName: "xmark.circle.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Color.primary, Color(.systemGray5))
+                    .font(.system(size: 30))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+        }
+        .padding(.bottom, 22)
+    }
+
+    /// The app's OWN icon, read from the built bundle rather than by asset name.
+    ///
+    /// `UIImage(named: "AppIcon")` does not resolve the primary app icon out of the asset catalog. What
+    /// DOES work is the loose PNG actool writes into the bundle root, whose name it records in
+    /// `CFBundleIcons → CFBundlePrimaryIcon → CFBundleIconFiles`. Reading it there makes the icon
+    /// self-selecting across all three configurations: Debug and ReleaseDev carry `AppIcon-Dev` (the
+    /// badged dev icon) and Release carries `AppIcon`, and whichever was compiled is what the plist
+    /// names. A `#if DEBUG` would get ReleaseDev wrong — the dev TestFlight archive is not a Debug
+    /// build but does carry the dev icon — and `#if MYCLICK_DEVELOPER` is deliberately set for Release
+    /// too (ADR-0047), so it would get production wrong.
+    ///
+    /// Falls back to the tracked `BrandIcon` master if the plist key is ever absent. That fallback shows
+    /// the PLAIN icon, so a dev build would silently lose its badge — cosmetic, not broken.
+    @ViewBuilder private var appIcon: some View {
+        Group {
+            if let icon = Self.bundleAppIcon {
+                Image(uiImage: icon).resizable()
+            } else {
+                Image("BrandIcon").resizable()
+            }
+        }
+        .frame(width: 40, height: 40)
+        // The bundle PNGs are square with square corners — the squircle is ours to apply.
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    static var bundleAppIcon: UIImage? {
+        guard let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+              let files = primary["CFBundleIconFiles"] as? [String],
+              let name = files.last else { return nil }
+        return UIImage(named: name)
+    }
+
+    /// The two in-progress states. They carry no title, body or action, so they keep the header and add
+    /// a left-aligned spinner — the card is working, not empty.
+    private func working(_ label: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text(label)
+                .font(.body)
+                .foregroundStyle(.primary)
+        }
+        .padding(.bottom, 8)
+    }
+
+    /// The one prominent action per state: a blue capsule with a white label, in the app's accent
+    /// (`#2F6BFF`). `StableProminentButtonStyle` is the house style for an action on a card — it paints
+    /// an opaque accent fill with a HARD-CODED white label, so it never consults an inherited `.tint`.
+    /// Full width, fully rounded.
     @ViewBuilder
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(CardSurfacePalette.panel)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white)
-                )
-        }
-        .buttonStyle(.plain)
+        Button(title, action: action)
+            .buttonStyle(StableProminentButtonStyle(cornerRadius: 26))
     }
 
-    /// A quieter action (Close), on the expired-invite and error states. Same capsule as the primary
-    /// but outlined instead of filled — outline-vs-fill is what carries the hierarchy, so both stay
-    /// white on the pinned dark ground and the pair remains monochrome and accent-independent.
+    /// The quieter action (Close). Plain accent-coloured text, centred under the primary — the system
+    /// sheet's own hierarchy. No fill and no outline: the capsule is what marks the ONE loud thing.
     @ViewBuilder
     private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.accentColor)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white, lineWidth: 1)
-                )
+                .padding(.vertical, 13)
         }
         .buttonStyle(.plain)
     }
@@ -190,31 +278,37 @@ struct JoinView: View {
         return "You've been invited to join \(click)."
     }
 
-    /// A centred title + body + actions stack — the one layout every state reuses, so spacing and
-    /// alignment stay consistent. Monochrome: emphasis is weight and VALUE (a white title over dimmer
-    /// body copy), never colour. Both resolve against the sheet's pinned dark scheme (see `body`), so
-    /// `.primary` is white here in either device appearance — the title must never go back to a
-    /// surface token like `CardSurfacePalette.panel`, which is a dark grey meant for text sitting on
-    /// the BRIGHTENED frosted camera backdrop. This sheet has no such backdrop, so that grey landed on
-    /// near-black at 1.44:1 and the headline was effectively invisible.
+    /// A LEFT-ALIGNED title + body + actions stack — the one layout every state reuses.
+    ///
+    /// The body is FULL-STRENGTH label colour, not `.secondary`. That is the readability half of the
+    /// fix: on the system sheet this is modelled on, the explanation is as black as the heading, and
+    /// grey-on-white body copy is what made this screen unreadable in the first place. Only `caveat` —
+    /// the qualifying sentence on the preview state — stays subordinate, because it genuinely is.
     @ViewBuilder
     private func messageStack(
         title: String,
         body: String,
+        caveat: String? = nil,
         @ViewBuilder actions: () -> some View
     ) -> some View {
-        VStack(spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(title)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(.primary)
-                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             Text(body)
                 .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 8) { actions() }
-                .padding(.top, 8)
-                .frame(maxWidth: 360)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let caveat {
+                Text(caveat)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(spacing: 4) { actions() }
+                .padding(.top, 10)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
