@@ -3160,6 +3160,11 @@
               "text": "On the Light Table FILM STRIP, play a mic-on clip that has already rendered. PASS: you hear the sound and the control offers mute. FAIL: silent, with the crossed-out waveform glyph, while the same clip plays with sound in Photos. [stale render asset]",
               "status": "Fail",
               "notes": "build 2232. Silent on the strip with the no-audio glyph; the same clip plays with sound in Photos. Stale asset - the reload guard compares frame id only and no revision is ever passed."
+            },
+            {
+              "id": "A-T23",
+              "text": "Record 5-10 seconds with the mic ON, talking throughout. Then tell Claude to pull the diagnostic. PASS: video at or near 30fps (was 18.3), max audio gap in TENS of ms (was 871), audio span matching video span, zero dropped frames. [A21 shared-queue starvation]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3380,7 +3385,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d19b0e42",
+      "tip": "921100cf",
       "deviceBuild": null
     }
   ],
