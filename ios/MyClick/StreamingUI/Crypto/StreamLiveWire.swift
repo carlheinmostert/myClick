@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import NotificationCryptoKit
 
 /// PROTOCOL §11.2.3 Live-aggregate wire helper.
 ///

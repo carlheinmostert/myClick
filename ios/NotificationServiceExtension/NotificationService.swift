@@ -1,5 +1,5 @@
 import UserNotifications
-import UIKit
+import ImageIO
 import CryptoKit
 import os
 import NotificationCryptoKit
@@ -8,7 +8,12 @@ import NotificationCryptoKit
 final class NotificationService: UNNotificationServiceExtension {
 
     private static let log = Logger(subsystem: "camera.myclick", category: "notif-service")
-    private static let thumbnailMaxEdge: CGFloat = 360
+    /// Longest edge, in PIXELS, of the attachment ImageIO decodes straight to. A lock-screen attachment
+    /// renders around 38-44 pt, so 360 px covers @3x. It is also the memory bound this whole path relies on:
+    /// `StreamStillWire.maxEdge` admits a 16384-px still, which a full `UIImage` decode would expand to
+    /// roughly a gigabyte against an extension budget commonly cited near 24 MB (ADR-0054 §2.4). It may not
+    /// be raised until the measurement PROTOCOL §12.2 owes has landed and its constants passed review.
+    private static let thumbnailMaxEdge = 360
 
     private var contentHandler: ((UNNotificationContent) -> Void)?
     private var bestAttempt: UNMutableNotificationContent?
@@ -80,11 +85,23 @@ final class NotificationService: UNNotificationServiceExtension {
 
         let clickName = Self.decryptClickName(entry.clickNameCiphertextB64, groupKey: groupKey)
 
-        guard let jpeg = await Self.downloadAndOpen(signedURL: poke.signedURL,
-                                                    wrappedBlobKeyB64: poke.wrappedBlobKeyB64,
-                                                    groupKey: groupKey) else {
-            Self.log.notice("enrich: download/open failed — delivering text-only enriched")
+        let jpeg: Data
+        switch await Self.downloadAndOpen(signedURL: poke.signedURL,
+                                          wrappedBlobKeyB64: poke.wrappedBlobKeyB64,
+                                          groupKey: groupKey,
+                                          worldID: entry.worldID) {
+        case .success(let data):
+            jpeg = data
+        case .failure(let error):
+            // Text-only fallback: the keys resolved (so we have the Click name) but the image
+            // step did not. Mark the banner the same way deliverGeneric does, or this is the one
+            // failure that delivers silently and leaves nobody able to say why the image is missing.
+            let reason = error.diagnosticSummary
+            Self.log.notice("enrich: download/open failed (\(reason, privacy: .public)) — delivering text-only enriched")
             setText(content, count: poke.count, clickName: clickName)
+            #if DEBUG || MYCLICK_STAGING
+            content.body = "\(content.body) [\(reason)]"
+            #endif
             finish(content)
             return
         }
@@ -115,7 +132,12 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private func deliverGeneric(_ content: UNMutableNotificationContent, count: Int, debugReason: String? = nil) {
         setText(content, count: count, clickName: nil)
-        #if DEBUG
+        // MYCLICK_STAGING as well as DEBUG: the dev TestFlight build is release-optimised and does
+        // NOT define DEBUG (ios/project.yml, NotificationServiceExtension > ReleaseDev), so under a
+        // bare #if DEBUG every reason string below was compiled out of the exact builds the test
+        // team runs — and os_log from an NSE is not readable there either. Production Release
+        // defines neither symbol, so the shipped banner is unchanged.
+        #if DEBUG || MYCLICK_STAGING
         if let debugReason {
             content.body = "\(content.body) [\(debugReason)]"
         }
@@ -139,31 +161,112 @@ final class NotificationService: UNNotificationServiceExtension {
         return name
     }
 
+    /// Why the image step failed. Carried back so the text-only fallback can name the branch on
+    /// the banner itself (see enrichAndDeliver) — the NSE's os_log is unreadable on a TestFlight
+    /// build, so a reason that only reaches the log reaches nobody.
+    private enum ImageFetchFailure: Error {
+        case malformedPayload
+        case http(Int)
+        case network(Int)
+        /// The cached key entry predates `NotifCacheEntry.worldID` (`NotifCache` schema 1), so the
+        /// cross-world check could not be performed. Fail closed rather than open with no world and pretend
+        /// the check ran — ADR-0054 §5. Self-heals on the next cache warm.
+        case worldUnavailable
+        /// `stream-envelope-v1` open failed. Carries only the envelope error's short case tag.
+        case envelopeOpen(String)
+        /// The manifest declared video or a Live aggregate. PROTOCOL §12.2: the extension has no
+        /// moving-media path at all, so this fails closed to text (ADR-0054 §2.3).
+        case notAStill
+        /// The `still-component-v1` inside the opened manifest would not decode to image bytes.
+        case stillWire
+        case decryptFailed
+
+        /// Compact, non-sensitive summary safe to render on a lock-screen banner.
+        /// Deliberately omits the signed URL (a bearer capability), the wrapped key, and the
+        /// underlying NSError description, which carries the failing URL for URLSession errors.
+        /// The envelope tag is a fixed case name — never bytes, ids, sizes or key material.
+        var diagnosticSummary: String {
+            switch self {
+            case .malformedPayload: return "malformed poke payload"
+            case .http(let status): return "HTTP \(status)"
+            case .network(let code): return "network \(code)"
+            case .worldUnavailable: return "no world in key cache"
+            case .envelopeOpen(let tag): return "envelope \(tag)"
+            case .notAStill: return "not a still"
+            case .stillWire: return "still wire decode failed"
+            case .decryptFailed: return "decrypt failed"
+            }
+        }
+
+        /// Short, fixed tag per envelope-error case. Deliberately hand-written rather than taken from
+        /// `Error.description`, so nothing that grows a value later can leak onto a lock screen.
+        static func from(envelope error: StreamEnvelopeCrypto.Error) -> ImageFetchFailure {
+            switch error {
+            case .stillOnlyRequired: return .notAStill
+            case .unsupportedMediaKind: return .notAStill
+            case .invalidRecord: return .envelopeOpen("record")
+            case .unsupportedVersion: return .envelopeOpen("version")
+            case .capExceeded: return .envelopeOpen("cap")
+            case .authenticationFailed: return .envelopeOpen("auth")
+            case .contextMismatch: return .envelopeOpen("context")
+            case .malformedTransport: return .envelopeOpen("transport")
+            case .videoOnlyRequired: return .envelopeOpen("video-only")
+            case .liveOnlyRequired: return .envelopeOpen("live-only")
+            case .worldMismatch: return .envelopeOpen("world mismatch")
+            }
+        }
+    }
+
+    /// Download the published object and open it to JPEG bytes.
+    ///
+    /// ADR-0054: this is the sidecar-free still open. The poke payload carries no observation sidecar (the
+    /// claim RPC returns none, and §3 refuses to put one in an APNs payload because its length reveals the
+    /// recognised-face count), so the extension calls `openStillJPEGWithoutSidecar` — every check of the
+    /// §11.2.1 receive order except step 6, the sidecar digest check. It shares that opener with the in-app
+    /// poke prefetch (`StreamPokePrefetcher`), which is handed the identical payload.
+    ///
+    /// `worldID` is the world recorded against this Click in the NSE key cache. A `nil` — an entry written
+    /// before schema 2 — fails closed instead of opening with the check disabled.
     private static func downloadAndOpen(signedURL: String, wrappedBlobKeyB64: String,
-                                        groupKey: SymmetricKey) async -> Data? {
+                                        groupKey: SymmetricKey,
+                                        worldID: UUID?) async -> Result<Data, ImageFetchFailure> {
         guard let url = URL(string: signedURL),
               let wrapped = Data(base64Encoded: wrappedBlobKeyB64, options: .ignoreUnknownCharacters) else {
             log.notice("downloadAndOpen: invalid signed URL or wrapped_blob_key")
-            return nil
+            return .failure(.malformedPayload)
+        }
+        guard let worldID else {
+            log.notice("downloadAndOpen: cached entry carries no world — declining the thumbnail")
+            return .failure(.worldUnavailable)
         }
         do {
             let (ciphertext, response) = try await URLSession.shared.data(from: url)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 log.notice("downloadAndOpen: signed URL returned HTTP \(http.statusCode, privacy: .public)")
-                return nil
+                return .failure(.http(http.statusCode))
             }
-            let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
-            return try BlobCrypto.open(ciphertext, with: contentKey)
+            return .success(try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+                payloadEnvelope: ciphertext,
+                transportWrap: wrapped,
+                groupKey: groupKey,
+                expectedWorldID: worldID))
+        } catch let urlError as URLError {
+            log.notice("downloadAndOpen: transport failed — URLError \(urlError.code.rawValue, privacy: .public)")
+            return .failure(.network(urlError.code.rawValue))
+        } catch let envelope as StreamEnvelopeCrypto.Error {
+            log.notice("downloadAndOpen: envelope open failed — \(envelope.description, privacy: .public)")
+            return .failure(.from(envelope: envelope))
+        } catch is StreamStillWire.WireError {
+            log.notice("downloadAndOpen: still-component decode failed")
+            return .failure(.stillWire)
         } catch {
             log.notice("downloadAndOpen: decrypt failed — \(String(describing: error), privacy: .public)")
-            return nil
+            return .failure(.decryptFailed)
         }
     }
 
     private static func makeThumbnailAttachment(from jpeg: Data, blobID: UUID) -> UNNotificationAttachment? {
-        guard let full = UIImage(data: jpeg) else { return nil }
-        let thumb = downscaled(full, maxEdge: thumbnailMaxEdge)
-        guard let thumbData = thumb.jpegData(compressionQuality: 0.7) else { return nil }
+        guard let thumbData = thumbnailJPEG(from: jpeg) else { return nil }
 
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("notif-thumbs", isDirectory: true)
@@ -180,17 +283,45 @@ final class NotificationService: UNNotificationServiceExtension {
         }
     }
 
-    private static func downscaled(_ image: UIImage, maxEdge: CGFloat) -> UIImage {
-        let w = image.size.width
-        let h = image.size.height
-        let longest = max(w, h)
-        guard longest > maxEdge, longest > 0 else { return image }
-        let scale = maxEdge / longest
-        let newSize = CGSize(width: w * scale, height: h * scale)
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
-        return renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
+    /// Encoded image bytes → a `thumbnailMaxEdge`-bounded JPEG, allocating ONE bitmap at the final size.
+    ///
+    /// ADR-0054 §2.4. `UIImage(data:)` + `UIGraphicsImageRenderer` decoded the full source first: an ordinary
+    /// 4032x3024 frame is ~48 MB of backing store and the 16384-px still `StreamStillWire` admits is ~1 GB,
+    /// against an extension budget commonly cited near 24 MB. The extension would be killed, not degraded,
+    /// and the user would see nothing. `CGImageSourceCreateThumbnailAtIndex` decodes straight to the
+    /// requested size, so peak working set is one 360-px surface plus the encoded bytes — independent of the
+    /// source dimensions. Caching is off on both the source and the thumbnail so ImageIO never keeps a
+    /// full-size decode alive behind us.
+    private static func thumbnailJPEG(from encoded: Data) -> Data? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(encoded as CFData, sourceOptions as CFDictionary) else {
+            log.notice("thumbnailJPEG: image source create failed")
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            // Bake EXIF orientation into the pixels — the banner draws the CGImage with no orientation of its own.
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: thumbnailMaxEdge,
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            log.notice("thumbnailJPEG: thumbnail decode failed")
+            return nil
+        }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else {
+            log.notice("thumbnailJPEG: JPEG destination create failed")
+            return nil
+        }
+        CGImageDestinationAddImage(
+            destination, thumb, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            log.notice("thumbnailJPEG: JPEG encode failed")
+            return nil
+        }
+        return out as Data
     }
 
     private static func countHint(_ userInfo: [AnyHashable: Any]) -> Int {

@@ -499,6 +499,11 @@ targets:
       - target: MyClick
       - package: RecognitionKit
         product: RecognitionKit
+      # The Stream wire tests name types that live in NotificationCryptoKit since the ADR-0054 §2.3 split
+      # (StreamEnvelopeCrypto's still/transport/manifest core, StreamStillWire's decode half,
+      # DeterministicCBOR), so the test bundle links the product and the test files import it directly.
+      - package: NotificationCryptoKit
+        product: NotificationCryptoKit
       # Backend tests touch Supabase-typed surfaces (e.g. Backend.client returns a
       # SupabaseClient), so the test target must also link the Supabase product.
       - package: Supabase
@@ -550,7 +555,11 @@ targets:
         # ReleaseDev — the notification-service extension's dev-TestFlight bundle id, matching
         # the host app's camera.myclick.ios.dev prefix so the embedded appex signs cleanly under
         # the .dev App ID. MYCLICK_STAGING for parity with the host (the NSE shares
-        # NotificationCryptoKit which may branch on it); no DEBUG, so it stays release-optimised.
+        # NotificationCryptoKit which may branch on it) AND load-bearing for the NSE's own
+        # diagnostics: NotificationService.swift gates its failure-reason banner suffix on
+        # `#if DEBUG || MYCLICK_STAGING`, so dropping this condition would silently blind the
+        # dev TestFlight build to why a poke arrived without its thumbnail.
+        # No DEBUG, so it stays release-optimised.
         ReleaseDev:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.NotificationService
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_STAGING"

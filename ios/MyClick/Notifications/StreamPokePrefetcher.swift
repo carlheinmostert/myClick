@@ -86,6 +86,14 @@ enum StreamPokePrefetcher {
         }
     }
 
+    /// Download the poked object and open it to JPEG bytes.
+    ///
+    /// ADR-0054: the SAME sidecar-free still open the Notification Service Extension uses
+    /// (`StreamEnvelopeCrypto.openStillJPEGWithoutSidecar`), because this path is handed the identical poke
+    /// payload and it carries no observation sidecar either. Every check of the §11.2.1 receive order runs
+    /// except step 6, the sidecar digest check; a non-still media kind fails closed. This code was dead from
+    /// 2026-07-11 (`364cdd20`) until now — it still spoke the retired pre-envelope `BlobCrypto` format, threw
+    /// on every publication, and left Stream to fall back to the normal relay path with no visible symptom.
     private static func downloadAndDecrypt(poke: StreamPokePayload, groupKey: SymmetricKey) async -> Data? {
         guard let url = URL(string: poke.signedURL),
               let wrapped = Data(base64Encoded: poke.wrappedBlobKeyB64, options: .ignoreUnknownCharacters) else {
@@ -93,13 +101,20 @@ enum StreamPokePrefetcher {
             return nil
         }
         do {
+            // The world this client binds — the same one the publisher's seal bound. Resolved on demand so a
+            // fresh install that has not pinned yet still prefetches; a genuinely unobtainable world throws
+            // and the prefetch declines rather than opening with the cross-world check disabled.
+            let expectedWorld = try await StreamCryptoWorld.resolved()
             let (ciphertext, response) = try await URLSession.shared.data(from: url)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 log.notice("prefetch: signed URL HTTP \(http.statusCode, privacy: .public)")
                 return nil
             }
-            let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
-            return try BlobCrypto.open(ciphertext, with: contentKey)
+            return try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+                payloadEnvelope: ciphertext,
+                transportWrap: wrapped,
+                groupKey: groupKey,
+                expectedWorldID: expectedWorld)
         } catch {
             log.notice("prefetch: download/decrypt failed — \(String(describing: error), privacy: .public)")
             return nil
