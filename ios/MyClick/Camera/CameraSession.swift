@@ -402,6 +402,13 @@ final class CameraSession: NSObject {
     /// shutter and the stop, so contention is effectively nil.
     private let audioDiagLock = NSLock()
 
+    /// Serialises appends to `capture-audio-diag.txt` (AN4 A23). The file gained a second writer when the session
+    /// runtime-fault line started landing there: `appendCaptureAudioDiag` writes it from the camera `queue`, and
+    /// `sessionRuntimeError` writes it from AVFoundation's internal queue. Seek-to-end plus write is not atomic, so
+    /// without this an interleave garbles the one line a device reading needs most. Held around a file append that
+    /// happens once per recording attempt and once per (rare) fault — never on a per-frame path.
+    private let diagFileLock = NSLock()
+
     /// Mic sample buffers HANDED to the recorder since the current recording started, counted whether or not the
     /// recorder accepted them. Written on `audioQueue` (the delegate) and read/reset on the camera `queue` (the
     /// shutter and the stop), both under `audioDiagLock`.
@@ -720,10 +727,105 @@ final class CameraSession: NSObject {
     /// did not have: `.noInput` raised a dismissable "Capture failed" alert with the stale frame still under it.)
     /// AVFoundation posts this on an internal queue; the delegate contract is "background queue", so no hop is
     /// needed here (the delegate already hops to main for its @Published writes).
+    ///
+    /// IT LOGS THE WHOLE FAULT NOW, NOT JUST ITS SENTENCE (AN4 A23). It used to emit `localizedDescription` alone,
+    /// and that is why the mic-on Video-mode fault cost a device round trip to place at all: "Cannot Record" is the
+    /// same sentence for a `mediaServicesWereReset` (the OS audio/video stack died and everything must be rebuilt),
+    /// a `deviceInUseByAnotherApplication` (something else took the hardware) and an `unknown` (AVFoundation
+    /// declining to say) — three completely different worlds with three completely different fixes. The domain +
+    /// code + symbolic name says WHICH; `running` / `preset` / `audioInputAttached` say what the graph looked like
+    /// at the instant it happened, which is the whole question when the suspect is a preset change made with a
+    /// microphone attached. The line also lands in `capture-audio-diag.txt`, because a device fault that reaches
+    /// only `os_log` is invisible to the tools this workline is actually read with.
     @objc private func sessionRuntimeError(_ note: Notification) {
         let error = note.userInfo?[AVCaptureSessionErrorKey] as? Error
-        log.error("AVCaptureSession runtime error: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+        let ns = error as NSError?
+        // ASK THE SESSION, NOT OUR OWN `audioInput` MIRROR. AVFoundation posts this on an internal queue, and
+        // `audioInput` is confined to the camera `queue` — reading it here would be a cross-queue read of the very
+        // variable the bracket mutates, which is both a race and the wrong answer: the mirror can be mid-update
+        // while the graph is not. `session.inputs` is the graph itself, is the object the notification is about,
+        // and is read here alongside `isRunning` and `sessionPreset` from the same thread for the same reason.
+        let audioInputAttached = session.inputs.contains {
+            ($0 as? AVCaptureDeviceInput)?.device.hasMediaType(.audio) ?? false
+        }
+        let line = Self.sessionRuntimeErrorDiagLine(
+            domain: ns?.domain ?? "none",
+            code: ns?.code,
+            description: error?.localizedDescription ?? "unknown",
+            isRunning: session.isRunning,
+            preset: session.sessionPreset.rawValue,
+            audioInputAttached: audioInputAttached)
+        log.error("\(line, privacy: .public)")
+        appendDiagFileLine(line)
         delegate?.cameraSession(self, didFailInputWith: .noInput)
+    }
+
+    /// The runtime-fault line, as a pure function — separated from the observer so the FORMAT can be pinned by a
+    /// test, for the same reason `captureAudioDiagLine` is: a diagnostic whose fields come and go cannot be diffed
+    /// between two device runs, and diffing runs is the entire use of the file.
+    ///
+    /// One line, in this fixed field order:
+    ///   session-runtime-error: domain=<s> code=<n|n/a> name=<s|n/a> running=<0|1> preset=<s>
+    ///   audioInputAttached=<0|1> description=<s>
+    ///
+    /// HOW TO READ IT. `name` is the decisive field and the reason the raw `code` is printed beside it rather than
+    /// instead of it — an unmapped code still prints its number, so a fault we have never seen is still identified.
+    ///   * `name=mediaServicesWereReset` — the OS media stack went down. Nothing about our graph caused it directly
+    ///     and nothing short of a full rebuild recovers it.
+    ///   * `name=sessionConfigurationChanged` / `sessionNotRunning` — the fault is about OUR reconfiguration, which
+    ///     is the suspect whenever `preset` is a video preset and `audioInputAttached=1`.
+    ///   * `name=deviceInUseByAnotherApplication` / `deviceAlreadyUsedByAnotherSession` — something else has the
+    ///     hardware; not our bug.
+    ///   * `name=unknown` (or `n/a` with a non-AVFoundation domain) — AVFoundation is declining to say, and the
+    ///     three surrounding fields are then all the evidence there is.
+    /// `running=0` with a video `preset` and `audioInputAttached=1` is the exact signature of the A23 defect.
+    ///
+    /// `description` is LAST because it is the one field that can contain spaces — every field before it stays
+    /// splittable on whitespace, which is what makes two device runs diffable by field.
+    ///
+    /// Trailing newline included: the caller appends it to the diag file verbatim.
+    ///
+    /// - Parameter code: nil when the notification carried no `NSError` at all (prints `n/a`, not `0` — a fault
+    ///   with no error attached must not read as error code zero).
+    static func sessionRuntimeErrorDiagLine(domain: String, code: Int?, description: String,
+                                            isRunning: Bool, preset: String,
+                                            audioInputAttached: Bool) -> String {
+        let codeText = code.map(String.init) ?? "n/a"
+        let name = code.flatMap { avErrorName(domain: domain, code: $0) } ?? "n/a"
+        return "session-runtime-error: domain=\(domain) code=\(codeText) name=\(name) "
+            + "running=\(isRunning ? "1" : "0") preset=\(preset) "
+            + "audioInputAttached=\(audioInputAttached ? "1" : "0") "
+            + "description=\(description)\n"
+    }
+
+    /// The symbolic name for an `AVFoundationErrorDomain` code, or nil for any other domain or an unmapped code.
+    ///
+    /// It exists so the NEXT device fault reads itself. A bare `-11819` sends whoever is holding the phone to a
+    /// header file; `mediaServicesWereReset` tells them on the spot. The cases are spelled with `AVError.Code`
+    /// rather than raw integers deliberately — the numbers are easy to misremember (this workline's own brief had
+    /// `sessionConfigurationChanged` at -11803, which is `sessionNotRunning`), and the compiler cannot check a
+    /// number. Unmapped codes return nil rather than a guess; the raw code is printed beside the name anyway, so
+    /// nothing is lost.
+    static func avErrorName(domain: String, code: Int) -> String? {
+        guard domain == AVFoundationErrorDomain else { return nil }
+        switch code {
+        case AVError.Code.unknown.rawValue: return "unknown"
+        case AVError.Code.outOfMemory.rawValue: return "outOfMemory"
+        case AVError.Code.sessionNotRunning.rawValue: return "sessionNotRunning"
+        case AVError.Code.deviceAlreadyUsedByAnotherSession.rawValue: return "deviceAlreadyUsedByAnotherSession"
+        case AVError.Code.noDataCaptured.rawValue: return "noDataCaptured"
+        case AVError.Code.sessionConfigurationChanged.rawValue: return "sessionConfigurationChanged"
+        case AVError.Code.deviceWasDisconnected.rawValue: return "deviceWasDisconnected"
+        case AVError.Code.mediaChanged.rawValue: return "mediaChanged"
+        case AVError.Code.mediaDiscontinuity.rawValue: return "mediaDiscontinuity"
+        case AVError.Code.deviceNotConnected.rawValue: return "deviceNotConnected"
+        case AVError.Code.deviceInUseByAnotherApplication.rawValue: return "deviceInUseByAnotherApplication"
+        case AVError.Code.deviceLockedForConfigurationByAnotherProcess.rawValue:
+            return "deviceLockedForConfigurationByAnotherProcess"
+        case AVError.Code.sessionWasInterrupted.rawValue: return "sessionWasInterrupted"
+        case AVError.Code.mediaServicesWereReset.rawValue: return "mediaServicesWereReset"
+        default: return nil
+        }
     }
 
     // MARK: - Audio session (the mute default that lets other audio keep playing)
@@ -888,6 +990,13 @@ final class CameraSession: NSObject {
     /// changes nothing until the NEXT clip. `beginConfiguration` on a running session mid-write is precisely the
     /// wedge `applyCaptureFormat` refuses for the same stated reason ("never beginConfiguration mid-clip"), and
     /// splicing an audio track into or out of a half-written movie is not a behaviour worth having.
+    ///
+    /// IT IS ALSO THE RESTORE HALF OF `applyCaptureFormat`'s PRESET BRACKET (AN4 A23), which changes nothing here
+    /// but adds one thing worth writing down: the recording lock above CANNOT strand that caller's microphone. The
+    /// bracket's detach runs in the same `queue.async` block, after that block's own `!recorder.isRecording` guard,
+    /// and every recording start and finish (`startVideoRecording` / `stopVideoRecording`) hops onto THIS queue —
+    /// so `recorder.isRecording` cannot go from false to true between the detach and this call. If a future change
+    /// ever lets a recording start from another queue, that invariant breaks and the bracket needs its own restore.
     private func syncAudioCaptureGraph() {
         guard isConfigured, !SimRig.active, !CameraSession.isHostedTest else { return }
         guard !recorder.isRecording else {
@@ -917,7 +1026,9 @@ final class CameraSession: NSObject {
     }
 
     /// Drop the mic input from the graph whatever the toggle says. Camera `queue` only (it configures the session).
-    /// Safe with nothing attached.
+    /// Safe with nothing attached — and the early return is load-bearing for `applyCaptureFormat`'s preset bracket
+    /// (AN4 A23), which calls this on EVERY format apply (camera open, mode switch, end of every clip) and must not
+    /// open an empty configuration transaction on the ordinary muted path.
     private func detachAudioInput() {
         guard let input = audioInput else { return }
         session.beginConfiguration()
@@ -1045,6 +1156,10 @@ final class CameraSession: NSObject {
     /// leaves the session graph untouched when a clip is rolling (or `allowReconfigure` is false). The
     /// desired config is still stashed so the next idle apply / recording start sees it. Session work
     /// runs on the camera `queue` (fire-and-forget, never blocks the caller).
+    ///
+    /// THE MICROPHONE COMES OFF ACROSS THE PRESET CHANGE (AN4 A23) — see the bracket in the `queue.async`
+    /// block below for why, and for why the restore calls `syncAudioCaptureGraph()` rather than re-adding a
+    /// saved input.
     @discardableResult
     func applyCaptureFormat(_ config: CaptureFormatSessionConfig, allowReconfigure: Bool = true) -> Bool {
         if SimRig.active || CameraSession.isHostedTest {
@@ -1078,6 +1193,38 @@ final class CameraSession: NSObject {
             }
             self.publishVideoQualityAvailability()
             guard self.isConfigured else { return }
+            // THE MICROPHONE COMES OFF ACROSS THE PRESET CHANGE (AN4 A23). Proven on an iPhone 12 mini, build
+            // 2240, at quality Good (1080p30 — the 4K theory is dead): with the mic ON, switching to Video mode
+            // faulted the session and the viewfinder showed "The camera isn't available". Do it the other way
+            // round — mic OFF, switch to Video, THEN turn the mic on — and the clip records with sound, every
+            // time. So the STEADY STATE of the video preset with an audio input attached is fine; what faults is
+            // CHANGING THE PRESET while the audio input is already attached.
+            //
+            // That reading is what the message itself forces. A preset the session simply refuses is not this:
+            // `canSetSessionPreset` returning false takes the "cannot set Format preset … leaving prior preset"
+            // branch just below, keeps the old preset and keeps frames flowing, so the photographer sees NOTHING.
+            // "The camera isn't available" needs the session state to be `.noInput` AND the last frame dropped,
+            // and on this path the only writer of `.noInput` is the `sessionRuntimeError` observer. It was a live
+            // `AVCaptureSessionRuntimeError`, not a refusal.
+            //
+            // The audio-session POSTURE is not the cause and is deliberately untouched here: in the working order
+            // the session goes record-capable AFTER the preset change, so a record-capable posture across a preset
+            // change is exactly the case that works.
+            //
+            // WHY THE BRACKET SITS HERE, BELOW BOTH EARLY-RETURN GUARDS. Above them, a `recorder.isRecording`
+            // abort or an `isConfigured == false` return would leave the microphone detached with the tile still
+            // reading ON — a silent clip with the mic UI lit, which is the exact failure AN4 A19 spent three
+            // builds on. Below them, every path from here reaches the restore. Everything in this block runs on
+            // the one serial camera `queue` that carries EVERY graph mutation in this file (`configure()`'s input
+            // retry, `swap(to:)`, `recoverInputIfNeeded()`, `syncAudioCaptureGraph`, `startVideoRecording`), so
+            // the bracket is atomic against all of them: nothing can attach an input between the detach and the
+            // restore, and no recording can start inside it either.
+            //
+            // A NO-OP WHEN NOTHING IS ATTACHED: `detachAudioInput()` guards on `audioInput`, so the muted case
+            // (the default) does not open a configuration transaction at all. That matters because this is not
+            // only a mode switch — `applyCaptureFormat` also runs at camera open and after every recording ends,
+            // so the bracket fires more often than the defect does.
+            self.detachAudioInput()
             self.session.beginConfiguration()
             let preferred = CaptureFormatPipeline.preferredSessionPreset(
                 mode: config.mode, videoQuality: config.videoQuality)
@@ -1091,6 +1238,16 @@ final class CameraSession: NSObject {
             self.applyPhotoQualityCeiling(config.photoQuality)
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
+            // RESTORE VIA THE SYNC, NOT VIA A SAVED FLAG, and that is the load-bearing half of the choice. A saved
+            // `wasAttached` Bool would re-add the input silently and would describe the GRAPH's old state; the sync
+            // reads `microphoneEnabled` — the photographer's setting — so the tile and the hardware agree whatever
+            // else happened. And it already announces its own failure through `announceMicrophoneFailure`, so a
+            // restore that cannot get the microphone back says so on screen instead of leaving a lit tile over a
+            // silent camera. No silent fallback.
+            //
+            // BEFORE `applyVideoFrameRate`, not after: the frame-rate pin is the last thing to touch the device,
+            // so a `commitConfiguration` from the restore can never clear the pin we just set.
+            self.syncAudioCaptureGraph()
             if config.mode == .video {
                 self.applyVideoFrameRate(config.videoQuality)
             }
@@ -2380,7 +2537,22 @@ final class CameraSession: NSObject {
         let line = Self.captureAudioDiagLine(start: start, delivery: delivery, videoDrops: videoDrops,
                                              track: track, outcome: outcome)
         log.error("capture-audio-diag: \(line, privacy: .public)")
+        appendDiagFileLine(line)
+    }
+
+    /// Append ONE already-formatted line to `<ApplicationSupport>/capture-audio-diag.txt`. Extracted from
+    /// `appendCaptureAudioDiag` (AN4 A23) so the session RUNTIME-FAULT line can reach the same file: the recipe at
+    /// the top of `appendCaptureAudioDiag` is how this workline actually gets evidence off a phone, and a fault that
+    /// reached `os_log` alone was invisible to it. Same file rather than a second one on purpose — a fault and the
+    /// clip it interrupted are only readable TOGETHER, in order.
+    ///
+    /// LOCKED, because it now has two writers on two queues: `appendCaptureAudioDiag` runs on the camera `queue`
+    /// and `sessionRuntimeError` runs on AVFoundation's internal queue. Seek-to-end plus write is not atomic, and
+    /// two interleaved appends would corrupt precisely the line a device reading depends on.
+    private func appendDiagFileLine(_ line: String) {
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        diagFileLock.lock()
+        defer { diagFileLock.unlock() }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("capture-audio-diag.txt")
         if let handle = try? FileHandle(forWritingTo: url) {

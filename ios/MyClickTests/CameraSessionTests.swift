@@ -413,6 +413,76 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertTrue(line.contains("audioSpan=n/a audioPTSSpan=n/a videoSpan=n/a"), line)
     }
 
+    // MARK: AN4 A23 — the session runtime-fault line
+    //
+    // WHAT IS AND IS NOT TESTABLE HERE. The A23 FIX is a bracket inside `applyCaptureFormat`'s `queue.async`
+    // block: detach the mic input, change the session preset, restore via `syncAudioCaptureGraph()`. Under the
+    // XCTest host `applyCaptureFormat` short-circuits at its first line (`CameraSession.isHostedTest`) and never
+    // reaches the queue block at all, and `syncAudioCaptureGraph` / `detachAudioInput` are private and no-op on
+    // the same gate — so the bracket is UNREACHABLE from a unit test, and there is no honest seam to give it one.
+    // Faking `AVCaptureSession` to manufacture one would assert against the fake's ordering rules, not the OS's,
+    // and it is precisely the OS's rules that are in question. It is verified on a phone or not at all.
+    //
+    // What IS testable is the fault line the next device reading depends on — same discipline, and same reason,
+    // as `captureAudioDiagLine` above it.
+
+    /// THE DEFECT AS IT WOULD NOW PRINT. Build 2240, iPhone 12 mini, quality Good: mic on, switch to Video mode,
+    /// "The camera isn't available". The old observer emitted `localizedDescription` alone, which is why placing
+    /// this cost a device round trip — the sentence is the same for a media-services reset, a seized camera and an
+    /// `unknown`. `running=0` with a video preset and `audioInputAttached=1` is the signature, in one line.
+    func test_sessionRuntimeErrorDiagLine_printsTheFaultsIdentity_notJustItsSentence() {
+        let line = CameraSession.sessionRuntimeErrorDiagLine(
+            domain: AVFoundationErrorDomain,
+            code: AVError.Code.mediaServicesWereReset.rawValue,
+            description: "Cannot Record",
+            isRunning: false,
+            preset: AVCaptureSession.Preset.hd1920x1080.rawValue,
+            audioInputAttached: true)
+
+        XCTAssertEqual(line,
+                       "session-runtime-error: domain=AVFoundationErrorDomain code=-11819 "
+                       + "name=mediaServicesWereReset running=0 preset=AVCaptureSessionPreset1920x1080 "
+                       + "audioInputAttached=1 description=Cannot Record\n")
+    }
+
+    /// A FAULT WITH NO `NSError` MUST NOT READ AS ERROR CODE ZERO. `AVCaptureSessionErrorKey` is documented as
+    /// optional, and a line saying `code=0 name=n/a` invites the next reader to look up a code that was never
+    /// there. `n/a` says the notification carried nothing.
+    func test_sessionRuntimeErrorDiagLine_saysNotAvailable_whenTheNotificationCarriedNoError() {
+        let line = CameraSession.sessionRuntimeErrorDiagLine(
+            domain: "none", code: nil, description: "unknown",
+            isRunning: true, preset: AVCaptureSession.Preset.photo.rawValue, audioInputAttached: false)
+
+        XCTAssertTrue(line.contains("domain=none code=n/a name=n/a"), line)
+        XCTAssertTrue(line.contains("running=1"), line)
+        XCTAssertTrue(line.contains("audioInputAttached=0"), line)
+        XCTAssertFalse(line.contains("code=0"), line)
+    }
+
+    /// THE NAMES MUST BE THE REAL ONES. The three codes this investigation has to tell apart put us in completely
+    /// different worlds, and their numbers are easy to misremember — `sessionConfigurationChanged` is -11806, NOT
+    /// the -11803 it is often written as, which is `sessionNotRunning`. Pin the mapping to the numbers so a
+    /// hand-typed constant can never quietly relabel a device fault as the wrong kind.
+    func test_avErrorName_mapsTheCodesThisInvestigationHasToTellApart() {
+        XCTAssertEqual(CameraSession.avErrorName(domain: AVFoundationErrorDomain, code: -11819),
+                       "mediaServicesWereReset")
+        XCTAssertEqual(CameraSession.avErrorName(domain: AVFoundationErrorDomain, code: -11806),
+                       "sessionConfigurationChanged")
+        XCTAssertEqual(CameraSession.avErrorName(domain: AVFoundationErrorDomain, code: -11803),
+                       "sessionNotRunning")
+        XCTAssertEqual(CameraSession.avErrorName(domain: AVFoundationErrorDomain, code: -11800), "unknown")
+        XCTAssertEqual(CameraSession.avErrorName(domain: AVFoundationErrorDomain, code: -11815),
+                       "deviceInUseByAnotherApplication")
+    }
+
+    /// AN UNMAPPED CODE OR A FOREIGN DOMAIN RETURNS NIL RATHER THAN A GUESS — the raw code prints beside the name
+    /// regardless, so a fault iOS adds later is still fully identified, just not yet named.
+    func test_avErrorName_declinesToGuess_forAForeignDomainOrAnUnknownCode() {
+        XCTAssertNil(CameraSession.avErrorName(domain: AVFoundationErrorDomain, code: -999_999))
+        XCTAssertNil(CameraSession.avErrorName(domain: NSOSStatusErrorDomain, code: -11819))
+        XCTAssertNil(CameraSession.avErrorName(domain: "", code: -11819))
+    }
+
     // MARK: AN4 A21 phase 3b — classifying a dropped video frame
 
     /// THE THREE REASONS ARE NOT INTERCHANGEABLE, which is the entire reason the drop callback records the
