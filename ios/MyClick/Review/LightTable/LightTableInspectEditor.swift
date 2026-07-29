@@ -1646,11 +1646,24 @@ struct LightTableInspectEditor: View {
         let bottomY = region.maxY - max(safeArea.bottom, 12) - 44
         ZStack {
             // THE BRUSH SURFACE — only while the erase brush is ARMED (the sub-menu's brush button; never auto —
-            // item 3), nothing is pending confirm, and no undo window is open. Dragging over the person paints the
-            // removal brush; on stroke-end it resolves (recognised -> refuse; stranger -> pending face; undetected
-            // -> pending trace). Reuses the shared `PersonBrushOverlay` family. When the brush is NOT armed the
-            // surface is absent, so pan/zoom stays free until the user reaches for the brush.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
+            // item 3) and no erase is mid-flight. Dragging over the person paints the removal brush; on stroke-end
+            // it resolves (recognised -> refuse; stranger -> pending face; undetected -> pending trace). Reuses the
+            // shared `PersonBrushOverlay` family. When the brush is NOT armed the surface is absent, so pan/zoom
+            // stays free until the user reaches for the brush.
+            //
+            // C-T33, build 2254 — THIS USED TO ALSO REQUIRE `pendingRemoval == nil`, AND THAT WAS A TRAP. The
+            // reason was purely physical: the arm-confirm ring used to be drawn ON THE GLASS, so you could not be
+            // allowed to paint underneath it, and the ring's Cancel was the documented "honest escape hatch (no
+            // silent trap)". C19/C45 moved the confirm into the toolbar and deleted that Cancel — but left this
+            // gate behind. So when the toolbar's arm window simply TIMED OUT, the target stayed pending, the brush
+            // surface stayed unmounted, and the user was left with a dead brush while the toolbar still read
+            // "Erase brush · On". Carl caught it on device.
+            //
+            // The gate is gone rather than replaced with another state sync: with the confirm off the picture
+            // there is nothing to paint underneath, so the brush simply stays live and painting again re-resolves
+            // to a new target. The timeout keeps its C20 meaning — the window elapsing DISARMS, it never cancels
+            // and never removes on its own, so the resolved target survives and Apply brush stays offered.
+            if session.removeBrushMode && !flow.isRemoving {
                 PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
                                    zoom: zoom, pan: pan,
                                    anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $removalBrush) { mask in
@@ -1679,9 +1692,11 @@ struct LightTableInspectEditor: View {
                     .accessibilityIdentifier("remove.hint")
             }
 
-            // The shared BRUSH-SIZE control (item 4) — only while the erase brush is armed + idle (no pending
-            // confirm, not mid-erase), so it never sits over the confirm card or the spinner.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
+            // The shared BRUSH-SIZE control (item 4) — while the erase brush is armed and no erase is mid-flight.
+            // It used to hide on a pending confirm too, for the same now-obsolete reason as the brush surface
+            // above: the confirm card it would have sat under is no longer on the glass. Hiding it after a resolve
+            // was half the dead-brush trap — the size control vanished with the brush that used the size.
+            if session.removeBrushMode && !flow.isRemoving {
                 brushSizeControl
                     .position(x: screen.width / 2, y: bottomY)
                     .transition(.opacity)
