@@ -3365,7 +3365,8 @@
             {
               "id": "C-T34",
               "text": "CONTROL - THE TOOLBAR MUST NOT HAVE SWALLOWED THE PHOTO. In the loupe with the erase brush on and no confirm showing, tap once on an empty part of the picture well away from the toolbar - the photo must behave exactly as it always did. Then tap directly on the new remove controls in the toolbar - the tap must do only what the control says, and NOTHING may happen to the photo underneath. This matters because the controls that used to sit over the picture had their own hand-written touch guards, and those were deleted rather than moved. [C19]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2254"
             },
             {
               "id": "C-T35",
@@ -3513,7 +3514,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fce40ca9",
+      "tip": "3463463d",
       "deviceBuild": null
     }
   ],
