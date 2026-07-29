@@ -3371,7 +3371,8 @@
             {
               "id": "C-T35",
               "text": "TAKE IT BACK. After removing someone in the loupe, use the Undo control on the toolbar. The person must come back, in the picture, immediately. This is C-T23 re-run against the new confirm path - the erase now runs from a different trigger, so the undo it lands on the stack needs re-proving. [C19/C18]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2254"
             }
           ],
           "stack": {
@@ -3514,7 +3515,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3463463d",
+      "tip": "3142f0fc",
       "deviceBuild": null
     }
   ],
