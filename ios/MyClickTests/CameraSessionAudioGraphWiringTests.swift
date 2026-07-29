@@ -52,10 +52,15 @@ final class CameraSessionAudioGraphWiringTests: XCTestCase {
 
     /// The body of the declaration whose line contains `marker`, from its opening `{` to the matching `}`.
     /// Brace-balanced rather than line-counted, so the guards do not drift as the method grows.
+    ///
+    /// The opening brace is searched for from the marker's START, not its end, so a marker that already includes
+    /// the brace (`func start() {`, needed to tell it from `func start(to url:`) finds its own rather than
+    /// silently latching onto the next one down and extracting a body that is not the subject at all. Every
+    /// caller also asserts something the real body must contain, so a mis-extraction fails loud either way.
     private func body(containing marker: String, in source: String) throws -> String {
         let start = try XCTUnwrap(source.range(of: marker),
                                   "\(marker) is gone from CameraSession.swift — the guard has lost its subject")
-        let openBrace = try XCTUnwrap(source.range(of: "{", range: start.upperBound..<source.endIndex),
+        let openBrace = try XCTUnwrap(source.range(of: "{", range: start.lowerBound..<source.endIndex),
                                       "no opening brace after \(marker)")
         var depth = 0
         var index = openBrace.lowerBound
@@ -103,5 +108,61 @@ final class CameraSessionAudioGraphWiringTests: XCTestCase {
         XCTAssertFalse(code.contains("syncAudioCaptureGraph()"),
                        "AN4 A24: applyCaptureFormat must not re-add the mic — that add, on a running session, is "
                        + "the operation the device probe caught faulting with -11800, twice")
+    }
+
+    // MARK: - start() must attach the mic before it starts the session
+
+    /// THE A24 REORDER, PINNED. `start()` enqueues both the mic graph sync and `startRunning()` onto the SERIAL
+    /// camera queue, so the enqueue order IS the execution order. Sync first means the attach lands on a STOPPED
+    /// session; the old order put it on a running one, four times across the probe's two cold launches, and that
+    /// is the operation the -11800 faults landed on.
+    func test_start_enqueuesTheMicGraphSync_beforeStartRunning() throws {
+        let source = try cameraSessionSource()
+        let code = codeOnly(try body(containing: "func start() {", in: source))
+
+        let sync = try XCTUnwrap(code.range(of: "syncAudioCaptureGraph()"),
+                                 "AN4 A19: start() must still restore the mic input that stop() tore down")
+        let run = try XCTUnwrap(code.range(of: "startRunning()"),
+                                "sanity: the extracted body is not start()")
+        XCTAssertTrue(sync.lowerBound < run.lowerBound,
+                      "AN4 A24: the mic graph sync must be enqueued BEFORE startRunning(), so the attach lands "
+                      + "on a stopped session — the reverse is what the -11800 faults landed on")
+    }
+
+    /// THE A10 ORDERING IS UNCHANGED BY THE A24 REORDER, and this is the guard that says so. A10 is about the
+    /// AUDIO SESSION versus the GRAPH: the session must be record-capable BEFORE the input joins, or the input
+    /// connects and never delivers a buffer — a silent clip with the mic UI lit. A24 only moved the graph attach
+    /// relative to `startRunning()`. Both must hold, so both are pinned: `applyAudioSession()` still comes first.
+    func test_start_appliesTheAudioSession_beforeTouchingTheGraph() throws {
+        let source = try cameraSessionSource()
+        let code = codeOnly(try body(containing: "func start() {", in: source))
+
+        let audioSession = try XCTUnwrap(code.range(of: "applyAudioSession()"),
+                                         "AN4 A19: start() must still re-raise the microphone demand stop() dropped")
+        let sync = try XCTUnwrap(code.range(of: "syncAudioCaptureGraph()"))
+        XCTAssertTrue(audioSession.lowerBound < sync.lowerBound,
+                      "AN4 A10 ON-direction: the audio session must be record-capable before the mic input joins "
+                      + "the graph, or the input connects and delivers nothing")
+    }
+
+    /// NO PATH THROUGH A CAMERA OPEN MAY PROMPT FOR MICROPHONE PERMISSION. Constructing an `AVCaptureDeviceInput`
+    /// on an audio device with `.notDetermined` permission pops the system mic prompt, so the only method that
+    /// does it — `syncAudioCaptureGraph` — must stay out of `configure()`, which runs before any permission check
+    /// and whose callers are entitled to open the camera without asking for the microphone. A24 was explicitly
+    /// designed around this: `start()` gets the attach onto a stopped session by REORDERING, not by moving it up
+    /// into `configure()` where the permission gate is not yet closed.
+    func test_configure_neverBuildsAnAudioInput_soACameraOpenCannotPromptForTheMicrophone() throws {
+        let source = try cameraSessionSource()
+        let code = codeOnly(try body(containing: "func configure() {", in: source))
+
+        XCTAssertTrue(code.contains("session.addOutput(audioOutput)"),
+                      "sanity: the extracted body is not configure() — it still adds the audio OUTPUT, which "
+                      + "claims no hardware and prompts for nothing")
+        XCTAssertFalse(code.contains("syncAudioCaptureGraph()"),
+                       "configure() runs before any permission check; attaching the mic input there prompts for "
+                       + "microphone permission on a plain camera open")
+        XCTAssertFalse(code.contains("AVCaptureDevice.default(for: .audio)"),
+                       "configure() must not resolve the microphone device — building an AVCaptureDeviceInput "
+                       + "from it is what pops the system permission prompt")
     }
 }

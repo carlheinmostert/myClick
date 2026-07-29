@@ -1937,7 +1937,7 @@ final class CameraSession: NSObject {
         // two known callers (as A18 did for the foreground return) fixes the instances and leaves the mechanism
         // — the next surface that stops the camera reintroduces the same silent clip.
         //
-        // ORDER IS THE ON-DIRECTION ORDER (A10): SESSION FIRST, GRAPH SECOND. A mic input attached to a
+        // ORDER IS THE ON-DIRECTION ORDER (A10): AUDIO SESSION FIRST, GRAPH SECOND. A mic input attached to a
         // still-`.ambient` session connects happily and never delivers a buffer — see `setMicrophoneEnabled`.
         // `applyAudioSession()` is `MainActor.assumeIsolated` and every caller of this method reaches it on main
         // (`ViewfinderModel.start` / `beginAuthorizedCameraSession`, `EnrolmentModel.beginPreview`, and the three
@@ -1945,10 +1945,32 @@ final class CameraSession: NSObject {
         // a future off-main caller would otherwise trap inside `AppAudioSession` with a far less obvious message.
         dispatchPrecondition(condition: .onQueue(.main))
         applyAudioSession()
-        queue.async { if !self.session.isRunning { self.session.startRunning() } }
-        // Graph second, hopped onto the camera queue like every other session-graph mutation in this file. A
-        // no-op in the (normal) muted case: `syncAudioCaptureGraph` detaches nothing that is not attached.
+        // AND THE GRAPH ATTACH GOES AHEAD OF `startRunning()`, SO IT LANDS ON A STOPPED SESSION (AN4 A24). These
+        // two lines used to be the other way round, which meant this restore — an ordinary re-open, four times
+        // across the probe's two cold launches — always added the mic input to a session that was already
+        // RUNNING. That is the operation the probe caught faulting with `AVFoundationErrorDomain -11800`, twice
+        // (see the note over the preset change in `applyCaptureFormat`). Configuring a graph before starting it
+        // is also just the ordinary AVFoundation shape; the old order had no reason behind it.
+        //
+        // IT DOES NOT DISTURB THE A10 ORDERING ABOVE. A10 is about the AUDIO SESSION versus the GRAPH, and
+        // `applyAudioSession()` still runs first, on main, before either hop. A24 is about the CAPTURE SESSION
+        // versus the GRAPH, which A10 never spoke to. Both constraints are now satisfied at once: record-capable
+        // posture, then attach, then run.
+        //
+        // NOR DOES IT WEAKEN A19. The restore still happens on every open, unconditionally — `stop()` tears the
+        // mic input down and this is what puts it back, which is the whole point of the block. Only its position
+        // relative to `startRunning()` moved.
+        //
+        // THE ATTACH IS NOT MOVED UP INTO `configure()`, which would give the same "not running" property. That
+        // was considered and rejected: `configure()` runs before any permission check, and building an
+        // `AVCaptureDeviceInput` on an audio device with `.notDetermined` permission pops the system microphone
+        // prompt — a camera open must never do that. Permission stays the caller's job.
+        //
+        // Two `queue.async` hops rather than one because `queue` is SERIAL, so FIFO already guarantees the
+        // ordering; keeping them separate keeps this the smallest revertable change. A no-op in the (normal)
+        // muted case: `syncAudioCaptureGraph` detaches nothing that is not attached.
         queue.async { self.syncAudioCaptureGraph() }
+        queue.async { if !self.session.isRunning { self.session.startRunning() } }
     }
     func stop()  {
         // DROP THE MICROPHONE DEMAND WITH THE CAMERA (AN4 Part 2 — fixing a Part 1 defect). Part 1 detached the
