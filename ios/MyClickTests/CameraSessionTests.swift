@@ -413,23 +413,29 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertTrue(line.contains("audioSpan=n/a audioPTSSpan=n/a videoSpan=n/a"), line)
     }
 
-    // MARK: AN4 A23 — the session runtime-fault line
+    // MARK: AN4 A23/A24 — the session runtime-fault line
     //
-    // WHAT IS AND IS NOT TESTABLE HERE. The A23 FIX is a bracket inside `applyCaptureFormat`'s `queue.async`
-    // block: detach the mic input, change the session preset, restore via `syncAudioCaptureGraph()`. Under the
-    // XCTest host `applyCaptureFormat` short-circuits at its first line (`CameraSession.isHostedTest`) and never
-    // reaches the queue block at all, and `syncAudioCaptureGraph` / `detachAudioInput` are private and no-op on
-    // the same gate — so the bracket is UNREACHABLE from a unit test, and there is no honest seam to give it one.
-    // Faking `AVCaptureSession` to manufacture one would assert against the fake's ordering rules, not the OS's,
-    // and it is precisely the OS's rules that are in question. It is verified on a phone or not at all.
+    // WHAT IS AND IS NOT TESTABLE HERE. A23 put a bracket inside `applyCaptureFormat`'s `queue.async` block —
+    // detach the mic input, change the session preset, re-add via `syncAudioCaptureGraph()` — and this comment
+    // recorded that no unit test could reach it: under the XCTest host `applyCaptureFormat` short-circuits at its
+    // first line (`CameraSession.isHostedTest`) and never reaches the queue block, and `syncAudioCaptureGraph` /
+    // `detachAudioInput` are private and no-op on the same gate. That is still true, and the device probe that
+    // followed proved the cost of it: the bracket's own re-add was the fault it was added to prevent.
     //
-    // What IS testable is the fault line the next device reading depends on — same discipline, and same reason,
-    // as `captureAudioDiagLine` above it.
+    // A24 DELETED THE BRACKET, and what a unit test can honestly hold is the SHAPE of the code that replaced it —
+    // that `applyCaptureFormat` no longer touches the audio graph at all, and that `start()` enqueues its mic sync
+    // BEFORE `startRunning()` so the attach lands on a stopped session. Those are structural facts about
+    // unreachable code, so `CameraSessionAudioGraphWiringTests` pins them by reading the source. Whether the
+    // -11800 fault actually stops is verified on a phone or not at all; no fake `AVCaptureSession` can answer it,
+    // because it is precisely the OS's ordering rules that are in question.
+    //
+    // What IS testable at runtime is the fault line the next device reading depends on — same discipline, and
+    // same reason, as `captureAudioDiagLine` above it.
 
-    /// THE DEFECT AS IT WOULD NOW PRINT. Build 2240, iPhone 12 mini, quality Good: mic on, switch to Video mode,
-    /// "The camera isn't available". The old observer emitted `localizedDescription` alone, which is why placing
-    /// this cost a device round trip — the sentence is the same for a media-services reset, a seized camera and an
-    /// `unknown`. `running=0` with a video preset and `audioInputAttached=1` is the signature, in one line.
+    /// THE FAULT AS IT NOW PRINTS. The old observer emitted `localizedDescription` alone, which is why placing the
+    /// A23 fault cost a device round trip — the sentence is the same for a media-services reset, a seized camera
+    /// and an `unknown`. This case pins the FORMAT with a fully-populated line; the measured A24 signature
+    /// (`code=-11800 running=1 audioInputAttached=0`) is pinned by the case below it.
     func test_sessionRuntimeErrorDiagLine_printsTheFaultsIdentity_notJustItsSentence() {
         let line = CameraSession.sessionRuntimeErrorDiagLine(
             domain: AVFoundationErrorDomain,
@@ -457,6 +463,25 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertTrue(line.contains("running=1"), line)
         XCTAssertTrue(line.contains("audioInputAttached=0"), line)
         XCTAssertFalse(line.contains("code=0"), line)
+    }
+
+    /// THE MEASURED A24 SIGNATURE, pinned so the next device trail can be diffed against it by eye. Two faults
+    /// were captured on device and both printed this: `-11800` / `unknown`, on a session that was RUNNING, with
+    /// NO audio input attached yet — the state a mic add sees at its `beginConfiguration`, one step before the
+    /// input joins. A23 had predicted the opposite in all three fields (`running=0`, `audioInputAttached=1`, a
+    /// preset change), which is what sent the fix at the wrong half of the bracket.
+    func test_sessionRuntimeErrorDiagLine_printsTheMeasuredA24Signature() {
+        let line = CameraSession.sessionRuntimeErrorDiagLine(
+            domain: AVFoundationErrorDomain,
+            code: -11800,
+            description: "The operation could not be completed",
+            isRunning: true,
+            preset: AVCaptureSession.Preset.hd1920x1080.rawValue,
+            audioInputAttached: false)
+
+        XCTAssertTrue(line.contains("code=-11800 name=unknown"), line)
+        XCTAssertTrue(line.contains("running=1"), line)
+        XCTAssertTrue(line.contains("audioInputAttached=0"), line)
     }
 
     /// THE NAMES MUST BE THE REAL ONES. The three codes this investigation has to tell apart put us in completely

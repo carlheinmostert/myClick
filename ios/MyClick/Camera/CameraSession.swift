@@ -745,17 +745,19 @@ final class CameraSession: NSObject {
     /// a `deviceInUseByAnotherApplication` (something else took the hardware) and an `unknown` (AVFoundation
     /// declining to say) — three completely different worlds with three completely different fixes. The domain +
     /// code + symbolic name says WHICH; `running` / `preset` / `audioInputAttached` say what the graph looked like
-    /// at the instant it happened, which is the whole question when the suspect is a preset change made with a
-    /// microphone attached. The line also lands in `capture-audio-diag.txt`, because a device fault that reaches
-    /// only `os_log` is invisible to the tools this workline is actually read with.
+    /// at the instant it happened, and those three fields are what let A24 read the fault off a device trail as an
+    /// audio-input ADD on a RUNNING session rather than the preset change A23 had assumed. The line also lands in
+    /// `capture-audio-diag.txt`, because a device fault that reaches only `os_log` is invisible to the tools this
+    /// workline is actually read with.
     @objc private func sessionRuntimeError(_ note: Notification) {
         let error = note.userInfo?[AVCaptureSessionErrorKey] as? Error
         let ns = error as NSError?
         // ASK THE SESSION, NOT OUR OWN `audioInput` MIRROR. AVFoundation posts this on an internal queue, and
-        // `audioInput` is confined to the camera `queue` — reading it here would be a cross-queue read of the very
-        // variable the bracket mutates, which is both a race and the wrong answer: the mirror can be mid-update
-        // while the graph is not. `session.inputs` is the graph itself, is the object the notification is about,
-        // and is read here alongside `isRunning` and `sessionPreset` from the same thread for the same reason.
+        // `audioInput` is confined to the camera `queue` — reading it here would be a cross-queue read of a
+        // variable an in-flight `syncAudioCaptureGraph` may be mutating, which is both a race and the wrong
+        // answer: the mirror can be mid-update while the graph is not. `session.inputs` is the graph itself, is
+        // the object the notification is about, and is read here alongside `isRunning` and `sessionPreset` from
+        // the same thread for the same reason.
         let audioInputAttached = session.inputs.contains {
             ($0 as? AVCaptureDeviceInput)?.device.hasMediaType(.audio) ?? false
         }
@@ -783,13 +785,19 @@ final class CameraSession: NSObject {
     /// instead of it — an unmapped code still prints its number, so a fault we have never seen is still identified.
     ///   * `name=mediaServicesWereReset` — the OS media stack went down. Nothing about our graph caused it directly
     ///     and nothing short of a full rebuild recovers it.
-    ///   * `name=sessionConfigurationChanged` / `sessionNotRunning` — the fault is about OUR reconfiguration, which
-    ///     is the suspect whenever `preset` is a video preset and `audioInputAttached=1`.
+    ///   * `name=sessionConfigurationChanged` / `sessionNotRunning` — the fault is about OUR reconfiguration.
     ///   * `name=deviceInUseByAnotherApplication` / `deviceAlreadyUsedByAnotherSession` — something else has the
     ///     hardware; not our bug.
     ///   * `name=unknown` (or `n/a` with a non-AVFoundation domain) — AVFoundation is declining to say, and the
     ///     three surrounding fields are then all the evidence there is.
-    /// `running=0` with a video `preset` and `audioInputAttached=1` is the exact signature of the A23 defect.
+    ///
+    /// WHAT THE DEFECT ACTUALLY LOOKED LIKE, measured (AN4 A24). This doc used to guess at the signature —
+    /// "`running=0` with a video `preset` and `audioInputAttached=1`" — and the guess was WRONG in every field
+    /// that mattered. Both captured faults read `code=-11800 name=unknown running=1 audioInputAttached=0`, on the
+    /// `beginConfiguration` of a mic ADD, not on a preset change. `audioInputAttached=0` is not the absence of
+    /// the suspect: it is the graph as it stands the instant BEFORE the add lands, which is precisely when the
+    /// fault fires. A guessed signature in a doc is how the wrong half of a bracket gets blamed for a day, so
+    /// this one now records what was seen rather than what was expected.
     ///
     /// `description` is LAST because it is the one field that can contain spaces — every field before it stays
     /// splittable on whitespace, which is what makes two device runs diffable by field.
@@ -1002,12 +1010,18 @@ final class CameraSession: NSObject {
     /// wedge `applyCaptureFormat` refuses for the same stated reason ("never beginConfiguration mid-clip"), and
     /// splicing an audio track into or out of a half-written movie is not a behaviour worth having.
     ///
-    /// IT IS ALSO THE RESTORE HALF OF `applyCaptureFormat`'s PRESET BRACKET (AN4 A23), which changes nothing here
-    /// but adds one thing worth writing down: the recording lock above CANNOT strand that caller's microphone. The
-    /// bracket's detach runs in the same `queue.async` block, after that block's own `!recorder.isRecording` guard,
-    /// and every recording start and finish (`startVideoRecording` / `stopVideoRecording`) hops onto THIS queue —
-    /// so `recorder.isRecording` cannot go from false to true between the detach and this call. If a future change
-    /// ever lets a recording start from another queue, that invariant breaks and the bracket needs its own restore.
+    /// ADDING THE INPUT TO A RUNNING SESSION IS THE EXPENSIVE, FAULT-PRONE HALF, so keep the callers few (AN4 A24).
+    /// A device probe caught two `AVFoundationErrorDomain -11800` session faults and both landed on the
+    /// `beginConfiguration` of the add below, on a session with `running=1` — see the note over the preset change
+    /// in `applyCaptureFormat`, which is where the bracket that supplied 8 of those 13 live adds used to be. The
+    /// three remaining callers each add on a session that is either stopped or genuinely being asked to change:
+    ///
+    ///   * `start()` — calls this BEFORE `startRunning()`, so its attach lands on a STOPPED session (A24). It is
+    ///     also the A19 restore: `stop()` tore the input down, and this is what puts it back.
+    ///   * `setMicrophoneEnabled` — the photographer tapped the mic tile with the camera up. This is the one add
+    ///     on a live session that the product actually asks for.
+    ///   * `startVideoRecording` — re-reads the graph on the shutter so a toggle from a moment ago is not stale.
+    ///     A no-op whenever the graph already matches the setting (`audioInput == nil` guard below).
     private func syncAudioCaptureGraph() {
         guard isConfigured, !SimRig.active, !CameraSession.isHostedTest else { return }
         guard !recorder.isRecording else {
@@ -1037,9 +1051,13 @@ final class CameraSession: NSObject {
     }
 
     /// Drop the mic input from the graph whatever the toggle says. Camera `queue` only (it configures the session).
-    /// Safe with nothing attached — and the early return is load-bearing for `applyCaptureFormat`'s preset bracket
-    /// (AN4 A23), which calls this on EVERY format apply (camera open, mode switch, end of every clip) and must not
-    /// open an empty configuration transaction on the ordinary muted path.
+    /// Safe with nothing attached — the early return means the ordinary muted case opens no configuration
+    /// transaction at all.
+    ///
+    /// TWO CALLERS SINCE AN4 A24: `syncAudioCaptureGraph` (the toggle went off) and `stop()` (hand the hardware
+    /// back with the camera). `applyCaptureFormat` was a third until the probe showed its detach/re-add bracket
+    /// was itself the session fault — see the note over the preset change there. Detaching never faulted in the
+    /// probe (12 clean transactions); it is the RE-ADD on a running session that did.
     private func detachAudioInput() {
         guard let input = audioInput else { return }
         session.beginConfiguration()
@@ -1168,9 +1186,9 @@ final class CameraSession: NSObject {
     /// desired config is still stashed so the next idle apply / recording start sees it. Session work
     /// runs on the camera `queue` (fire-and-forget, never blocks the caller).
     ///
-    /// THE MICROPHONE COMES OFF ACROSS THE PRESET CHANGE (AN4 A23) — see the bracket in the `queue.async`
-    /// block below for why, and for why the restore calls `syncAudioCaptureGraph()` rather than re-adding a
-    /// saved input.
+    /// IT DOES NOT TOUCH THE AUDIO GRAPH (AN4 A24). A23 wrapped the preset change below in a detach/re-add
+    /// bracket; the device probe that followed showed the bracket's OWN re-add was the fault, so the bracket
+    /// is gone — see the note above the preset change.
     @discardableResult
     func applyCaptureFormat(_ config: CaptureFormatSessionConfig, allowReconfigure: Bool = true) -> Bool {
         if SimRig.active || CameraSession.isHostedTest {
@@ -1204,38 +1222,34 @@ final class CameraSession: NSObject {
             }
             self.publishVideoQualityAvailability()
             guard self.isConfigured else { return }
-            // THE MICROPHONE COMES OFF ACROSS THE PRESET CHANGE (AN4 A23). Proven on an iPhone 12 mini, build
-            // 2240, at quality Good (1080p30 — the 4K theory is dead): with the mic ON, switching to Video mode
-            // faulted the session and the viewfinder showed "The camera isn't available". Do it the other way
-            // round — mic OFF, switch to Video, THEN turn the mic on — and the clip records with sound, every
-            // time. So the STEADY STATE of the video preset with an audio input attached is fine; what faults is
-            // CHANGING THE PRESET while the audio input is already attached.
+            // THE PRESET CHANGE STANDS ALONE — NO AUDIO BRACKET AROUND IT (AN4 A24). A23 put one here (detach the
+            // mic input, change the preset, re-add via `syncAudioCaptureGraph()`) on the theory that CHANGING a
+            // preset with an audio input attached is what faulted the session. A device probe then instrumented
+            // every `beginConfiguration`/`commitConfiguration` site in this file and caught two
+            // `AVFoundationErrorDomain -11800` faults. BOTH carry the same four-step signature, and it acquits
+            // the preset change and convicts the bracket's own restore:
             //
-            // That reading is what the message itself forces. A preset the session simply refuses is not this:
-            // `canSetSessionPreset` returning false takes the "cannot set Format preset … leaving prior preset"
-            // branch just below, keeps the old preset and keeps frames flowing, so the photographer sees NOTHING.
-            // "The camera isn't available" needs the session state to be `.noInput` AND the last frame dropped,
-            // and on this path the only writer of `.noInput` is the `sessionRuntimeError` observer. It was a live
-            // `AVCaptureSessionRuntimeError`, not a refusal.
+            //     detach-audio    commit   running=1  audioInputAttached=0
+            //     apply-format    begin    running=1  audioInputAttached=0
+            //     apply-format    commit   running=1  audioInputAttached=0
+            //     sync-audio-add  begin    running=1  audioInputAttached=0
+            //     session-runtime-error: AVFoundationErrorDomain -11800
             //
-            // The audio-session POSTURE is not the cause and is deliberately untouched here: in the working order
-            // the session goes record-capable AFTER the preset change, so a record-capable posture across a preset
-            // change is exactly the case that works.
+            // The preset change had already COMMITTED cleanly with no audio input attached; the fault landed on
+            // the mic RE-ADD that followed it. Over two cold launches the probe counted 8 `apply-format`
+            // transactions, all clean, and 12 `detach-audio` transactions, all clean — neither ever faulted. What
+            // faults is ADDING THE MIC INPUT TO A RUNNING SESSION, which is the one thing the bracket did that
+            // the code without it does not.
             //
-            // WHY THE BRACKET SITS HERE, BELOW BOTH EARLY-RETURN GUARDS. Above them, a `recorder.isRecording`
-            // abort or an `isConfigured == false` return would leave the microphone detached with the tile still
-            // reading ON — a silent clip with the mic UI lit, which is the exact failure AN4 A19 spent three
-            // builds on. Below them, every path from here reaches the restore. Everything in this block runs on
-            // the one serial camera `queue` that carries EVERY graph mutation in this file (`configure()`'s input
-            // retry, `swap(to:)`, `recoverInputIfNeeded()`, `syncAudioCaptureGraph`, `startVideoRecording`), so
-            // the bracket is atomic against all of them: nothing can attach an input between the detach and the
-            // restore, and no recording can start inside it either.
+            // AND THE BRACKET MULTIPLIED THAT OPERATION. `applyCaptureFormat` is not a rare mode switch: it runs
+            // on EVERY camera open (`ViewfinderModel.start`, immediately after `start()`) and after EVERY
+            // recording ends. So the bracket alone accounted for 8 of the 13 live-session mic adds the probe saw.
+            // Deleting it, plus the `start()` reorder that puts its own attach on a stopped session, takes the
+            // count from 13 to the one the photographer actually asks for: tapping the mic tile with the camera
+            // up.
             //
-            // A NO-OP WHEN NOTHING IS ATTACHED: `detachAudioInput()` guards on `audioInput`, so the muted case
-            // (the default) does not open a configuration transaction at all. That matters because this is not
-            // only a mode switch — `applyCaptureFormat` also runs at camera open and after every recording ends,
-            // so the bracket fires more often than the defect does.
-            self.detachAudioInput()
+            // DO NOT REINTRODUCE A BRACKET HERE to "protect" the preset change. The measurement says the preset
+            // change never needed protecting, and the protection was the fault.
             self.session.beginConfiguration()
             let preferred = CaptureFormatPipeline.preferredSessionPreset(
                 mode: config.mode, videoQuality: config.videoQuality)
@@ -1249,16 +1263,10 @@ final class CameraSession: NSObject {
             self.applyPhotoQualityCeiling(config.photoQuality)
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
-            // RESTORE VIA THE SYNC, NOT VIA A SAVED FLAG, and that is the load-bearing half of the choice. A saved
-            // `wasAttached` Bool would re-add the input silently and would describe the GRAPH's old state; the sync
-            // reads `microphoneEnabled` — the photographer's setting — so the tile and the hardware agree whatever
-            // else happened. And it already announces its own failure through `announceMicrophoneFailure`, so a
-            // restore that cannot get the microphone back says so on screen instead of leaving a lit tile over a
-            // silent camera. No silent fallback.
-            //
-            // BEFORE `applyVideoFrameRate`, not after: the frame-rate pin is the last thing to touch the device,
-            // so a `commitConfiguration` from the restore can never clear the pin we just set.
-            self.syncAudioCaptureGraph()
+            // NOTHING TO RESTORE. With no detach above there is no mic state this method owns, so the graph the
+            // photographer's `microphoneEnabled` setting describes is simply never disturbed — the tile and the
+            // hardware agree across a format apply because neither moved. `applyVideoFrameRate` below is now the
+            // last thing to touch the device on this path, so no later `commitConfiguration` can clear its pin.
             if config.mode == .video {
                 self.applyVideoFrameRate(config.videoQuality)
             }
