@@ -3000,7 +3000,8 @@
             {
               "id": "A-T28",
               "text": "Rotate the phone to landscape and record ~10s. PASS: plays the right way up, not sideways and not upside down. Then repeat rotated the OTHER way - both landscapes must be right. [A26]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T29",
@@ -3525,7 +3526,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f9142820",
+      "tip": "58b94293",
       "deviceBuild": null
     }
   ],
