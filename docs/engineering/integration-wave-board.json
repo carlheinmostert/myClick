@@ -3519,7 +3519,7 @@
             },
             {
               "id": "A-T8",
-              "text": "Seats and the Flow gauge match staging, the gauge leads with GB remaining, and a region that cannot be read says so rather than showing a zero [A2]",
+              "text": "Seats and the Flow gauge match staging, the gauge leads with GB remaining, and a region that cannot be read says so rather than showing zero [A2]",
               "status": "Pending"
             }
           ],
@@ -3563,7 +3563,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4a376ad1",
+      "tip": "f9bac0ae",
       "deviceBuild": null
     }
   ],
