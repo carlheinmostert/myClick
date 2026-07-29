@@ -3311,7 +3311,7 @@
             {
               "id": "C-T30",
               "text": "CONTROL - BIGGER TEXT. In the phones Settings turn the system text size UP two notches, then repeat C-T28. The sentence must still be complete at both edges. It may take more lines - that is fine and not a failure. Turn the text size back afterwards. [C47]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2253"
             }
           ],
@@ -3455,7 +3455,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9676b45d",
+      "tip": "f2f9d724",
       "deviceBuild": null
     }
   ],
