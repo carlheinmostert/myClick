@@ -5,7 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Organisation console - myClick</title>
   <meta name="robots" content="noindex" />
-  <link rel="stylesheet" href="console.css" />
+  <!-- Absolute paths, deliberately. vercel.json sets trailingSlash:false, so
+       /console/ redirects to /console -- and at that URL a relative "console.css"
+       resolves to /console.css, which does not exist. The page would load with no
+       styling and no script, silently. -->
+  <link rel="stylesheet" href="/console/console.css" />
 </head>
 <body>
   <div class="construction">Under construction - this console is not finished and is not open to the public.</div>
@@ -53,7 +57,7 @@
 
   <!-- Classic script, deliberately: the bundle is a top-level `var supabase`, so
        it must run before the deferred module graph that reads window.supabase. -->
-  <script src="../vendor/supabase-js/supabase.js"></script>
-  <script type="module" src="main.js"></script>
+  <script src="/vendor/supabase-js/supabase.js"></script>
+  <script type="module" src="/console/main.js"></script>
 </body>
 </html>
