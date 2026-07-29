@@ -14,6 +14,18 @@
       "port": 4174
     },
     {
+      "name": "portal-mockup",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/preview-server.mjs", "docs/engineering/org-portal-mockup.html", "4175"],
+      "port": 4175
+    },
+    {
+      "name": "console-mockup",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/preview-server.mjs", "docs/engineering/org-portal-console-mockup.html", "4176"],
+      "port": 4176
+    },
+    {
       "name": "testbench",
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "8080", "--directory", "ios/testbench"],
