@@ -13,6 +13,7 @@ import {
   renderFlowGauge,
   renderNotice,
 } from "./views.js";
+import { toRequestOptions, toAssertionJson } from "./webauthn.js";
 
 const SUPABASE_URL = "https://gjwsgizrruxhviuffhqj.supabase.co";
 // Publishable key. Safe in client code by design -- it identifies the project
@@ -27,11 +28,24 @@ const session = makeSession({
   functionsUrl: `${SUPABASE_URL}/functions/v1`,
   fetchFn: (...args) => fetch(...args),
   webauthn: {
-    get: async (options) => {
+    get: async (optionsJson) => {
       if (!window.PublicKeyCredential) {
         throw new Error("this browser does not support passkeys");
       }
-      return navigator.credentials.get({ publicKey: options });
+      // The server sends base64url strings; the API needs binary. Prefer the
+      // native conversions where the browser has them.
+      const options =
+        typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function"
+          ? PublicKeyCredential.parseRequestOptionsFromJSON(optionsJson)
+          : toRequestOptions(optionsJson);
+
+      const credential = await navigator.credentials.get({ publicKey: options });
+      if (!credential) return null;
+
+      // And back again: a PublicKeyCredential stringifies to "{}".
+      return typeof credential.toJSON === "function"
+        ? credential.toJSON()
+        : toAssertionJson(credential);
     },
   },
 });
@@ -142,11 +156,15 @@ el("signin-form").addEventListener("submit", async (event) => {
     await session.signIn(el("email").value);
     await afterSignIn();
   } catch (e) {
+    // Always append the underlying cause. The first live run reported
+    // "cancelled or timed out" for what was actually a type error, and the real
+    // message was discarded -- on a slice whose entire purpose is producing a
+    // diagnosis, that made the failure unreadable.
+    const known = SIGNIN_MESSAGES[e.step];
     el("signin-error").innerHTML = renderNotice(
-      SIGNIN_MESSAGES[e.step] || {
-        title: "We could not sign you in.",
-        body: e.message,
-      },
+      known
+        ? { title: known.title, body: `${known.body} (${e.message})` }
+        : { title: "We could not sign you in.", body: e.message },
     );
   } finally {
     button.disabled = false;
