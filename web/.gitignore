@@ -1,1 +1,4 @@
 .vercel
+
+# Generated at deploy time by scripts/deploy-console.sh
+console/version.js

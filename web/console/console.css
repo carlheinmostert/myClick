@@ -41,7 +41,12 @@
     line-height: 1.6;
   }
 
+  .construction #build-stamp { color: var(--muted); font-variant-numeric: tabular-nums; }
   .construction {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
     background: var(--tint);
     border-bottom: 1px solid var(--tint-edge);
     color: var(--fg);

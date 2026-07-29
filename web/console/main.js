@@ -51,6 +51,14 @@ const session = makeSession({
 });
 
 const el = (id) => document.getElementById(id);
+
+// Show which build is on screen, so a stale page is visible rather than
+// suspected. version.js is written at deploy time and git-ignored, so it is
+// absent when the page is served locally.
+(() => {
+  const b = window.__CONSOLE_BUILD;
+  el("build-stamp").textContent = b ? `build ${b.build} · ${b.sha} · ${b.deployed}` : "dev";
+})();
 const show = (id) => {
   for (const s of ["screen-signin", "screen-picker", "screen-org"]) {
     el(s).hidden = s !== id;

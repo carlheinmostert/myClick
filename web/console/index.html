@@ -12,7 +12,10 @@
   <link rel="stylesheet" href="/console/console.css" />
 </head>
 <body>
-  <div class="construction">Under construction - this console is not finished and is not open to the public.</div>
+  <div class="construction">
+    <span>Under construction - this console is not finished and is not open to the public.</span>
+    <span id="build-stamp"></span>
+  </div>
 
   <div class="wrap">
     <section id="screen-signin">
@@ -57,6 +60,9 @@
 
   <!-- Classic script, deliberately: the bundle is a top-level `var supabase`, so
        it must run before the deferred module graph that reads window.supabase. -->
+  <!-- Generated at deploy time and git-ignored. Absent locally, which is why the
+       stamp falls back to "dev" rather than assuming it is there. -->
+  <script src="/console/version.js"></script>
   <script src="/vendor/supabase-js/supabase.js"></script>
   <script type="module" src="/console/main.js"></script>
 </body>
