@@ -3506,6 +3506,11 @@
               "id": "A-T5",
               "text": "Console sign-in reaches the Organisation page - open myclick.camera/console, enter your staging address, complete Face ID, and the Organisation appears with its real name. If it instead says the sign-in ticket was refused, THAT is the finding - send the exact words [A2]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T6",
+              "text": "A refresh keeps you signed in with no second Face ID prompt, and Sign out then refresh does NOT restore the session [A2]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3548,7 +3553,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b60a6251",
+      "tip": "01a2cbc6",
       "deviceBuild": null
     }
   ],
