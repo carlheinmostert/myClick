@@ -3343,6 +3343,11 @@
               "text": "CONTROL - BIGGER TEXT. In the phones Settings turn the system text size UP two notches, then repeat C-T28. The sentence must still be complete at both edges. It may take more lines - that is fine and not a failure. Turn the text size back afterwards. [C47]",
               "status": "Pass",
               "notes": "build 2253"
+            },
+            {
+              "id": "C-T31",
+              "text": "THE LOUPE ERASE, THE THING BEING FIXED. Use an ordinary photo - not a Live Photo, not a video, erase is refused on those. Open it full-screen. From the toolbar go Edit then Remove, turn on the erase brush, paint over a person and LIFT YOUR FINGER. Every control you now need must be attached to the TOOLBAR - the round remove button, the countdown that runs on it, the words naming who you are about to remove, and the way out. NOTHING new may appear floating over the picture. Tap the round button once, then again, and the person goes. [C19/C20/C45]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3485,7 +3490,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "14f5fcf7",
+      "tip": "2404fb73",
       "deviceBuild": null
     }
   ],
