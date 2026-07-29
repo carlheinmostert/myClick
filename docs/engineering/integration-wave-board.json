@@ -3540,6 +3540,11 @@
               "text": "Seats and the Flow gauge match staging, the gauge leads with GB remaining, and a region that cannot be read says so rather than showing zero [A2]",
               "status": "Pass",
               "notes": "build 2238 - Greenfield Preparatory, 3 seats, 200 GB allowance from the one assigned photographer seat"
+            },
+            {
+              "id": "A-T9",
+              "text": "A sponsorship withdrawal sends the parent exactly one email from support@myclick.camera within a minute, naming the Organisation and never a person; the row reads sent; a second withdrawal after a re-sponsor sends a second email; an unconfirmed or closed address is marked failed with a reason rather than skipped [A6]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3582,7 +3587,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a2cb9b7b",
+      "tip": "60c473df",
       "deviceBuild": null
     }
   ],
