@@ -3063,6 +3063,11 @@
               "id": "A-T41",
               "text": "Mic ON. Open the Light Table, then come back to the camera. Record 5 seconds talking and play it back. PASS: sound. [A23]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T42",
+              "text": "Mic tile OFF with the camera open - look at the top-right of the screen. PASS: NO orange dot. Now tap the mic ON. PASS: the orange dot appears. Tap it OFF again. PASS: the dot goes away within a second or two. The dot must tell the truth about whether we are listening. [A23]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3465,7 +3470,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "96eb2d4e",
+      "tip": "0d12c987",
       "deviceBuild": null
     }
   ],
