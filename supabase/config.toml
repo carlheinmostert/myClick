@@ -258,6 +258,7 @@ sql_paths = [
   "./schema/functions/list_guardianship_requests_for_me.sql",
   "./schema/functions/list_live_activity_tokens_for_recipient.sql",
   "./schema/functions/list_my_clicks.sql",
+  "./schema/functions/list_my_organisations.sql",
   "./schema/functions/list_my_people_click_exposure.sql",
   "./schema/functions/list_my_premises.sql",
   "./schema/functions/list_organisation_invitations.sql",
