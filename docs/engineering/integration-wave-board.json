@@ -3089,7 +3089,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Build 2245 = the A23 graph-transaction PROBE (diag-only, branch diag/an4-graph-txn-probe, 6bd821c7). Installed to Phone B, NOT launched. Premise confirmed: the mic-on open runs FIVE configuration commits cold / FOUR warm, with two mic acquires and a release between them, all inside the window start() opens. Four false comments claiming all graph mutations run on the camera queue were corrected - configure() opens its transactions on MAIN, and one comment drew an explicit safety conclusion from the false claim. CORRECTION to the handover: the phone carries FOUR faults, not three, and two read running=1 not running=0 - so a live session faults too, not only one mid-start. Diag file watermark is 13 lines; anything past that is from 2245.",
+          "notes": "A24 wave complete on branch, awaiting device build. Two fixes: (1) deferred rotate+crop off the real-time capture path (c594631a, 4 commits) - render output pixel-identical, geometry sealed in the pocket sidecar, legacy clips refused with a one-time migration that stamps pre-existing records; (2) the A23 mic fault (3bbba567, 2 commits) - MEASURED root cause was the applyCaptureFormat bracket's mic RE-ADD on a running session, both faults identical 4-step signature. Bracket deleted, start() reordered so the attach lands on a stopped session. Mic adds on a live session go 13 to 2. Recovery net HELD by Carl deliberately. 20 board tests owed: A-T25..A-T45.",
           "onDeviceBuild": "Not merged",
           "build": "2245",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
@@ -3485,7 +3485,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ce6a4260",
+      "tip": "18cf0907",
       "deviceBuild": null
     }
   ],
