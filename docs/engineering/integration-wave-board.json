@@ -3078,7 +3078,8 @@
             {
               "id": "A-T41",
               "text": "Mic ON. Open the Light Table, then come back to the camera. Record 5 seconds talking and play it back. PASS: sound. [A23]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T42",
@@ -3538,7 +3539,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f3d32f1f",
+      "tip": "d9955976",
       "deviceBuild": null
     }
   ],
