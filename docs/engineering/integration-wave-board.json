@@ -3048,7 +3048,7 @@
             {
               "id": "A-T36",
               "text": "Open the video you developed BEFORE the upgrade in the Light Table loupe. Find a person the app has blurred and tap Show anyway to reveal them. PASS: the clip re-renders and comes back correctly framed, upright, with sound, and that person is now visible. This is NOT a video edit - it is the unblur override, and it is the cheapest way to force a pre-upgrade clip through the new render code. A 'Couldnt finish this video' tile here means the migration missed it. [A26]",
-              "status": "Pending",
+              "status": "Fail",
               "notes": "build 2250"
             },
             {
@@ -3563,7 +3563,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3642f28e",
+      "tip": "cb32c267",
       "deviceBuild": null
     }
   ],
