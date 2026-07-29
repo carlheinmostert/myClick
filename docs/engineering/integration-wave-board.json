@@ -3068,6 +3068,11 @@
               "id": "A-T42",
               "text": "Mic tile OFF with the camera open - look at the top-right of the screen. PASS: NO orange dot. Now tap the mic ON. PASS: the orange dot appears. Tap it OFF again. PASS: the dot goes away within a second or two. The dot must tell the truth about whether we are listening. [A23]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T43",
+              "text": "Start a song in another app, mic tile OFF, open the camera. PASS: the music does not stop. [A23]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3470,7 +3475,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0d12c987",
+      "tip": "04eec5f9",
       "deviceBuild": null
     }
   ],
