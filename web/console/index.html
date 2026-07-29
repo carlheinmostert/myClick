@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Organisation console - myClick</title>
+  <meta name="robots" content="noindex" />
+  <link rel="stylesheet" href="console.css" />
+</head>
+<body>
+  <div class="construction">Under construction - this console is not finished and is not open to the public.</div>
+
+  <div class="wrap">
+    <section id="screen-signin">
+      <h1>Organisation console</h1>
+      <p class="lede">Sign in with the passkey on your device.</p>
+      <form id="signin-form" novalidate>
+        <label for="email">Email address</label>
+        <input id="email" name="email" type="email" required autocomplete="username webauthn" placeholder="you@example.org" />
+        <div><button class="btn" id="signin-button" type="submit">Continue</button></div>
+      </form>
+      <p class="hint">Your email tells us which passkey to ask for. Nothing is sent to you.</p>
+      <div id="signin-error"></div>
+    </section>
+
+    <section id="screen-picker" hidden>
+      <h1>Your Organisations</h1>
+      <p class="lede">Pick one to continue.</p>
+      <ul class="orglist" id="orglist"></ul>
+    </section>
+
+    <section id="screen-org" hidden>
+      <div class="topbar">
+        <h1 id="org-name"></h1>
+        <span class="role" id="org-role"></span>
+      </div>
+      <p class="lede" id="org-sub"></p>
+
+      <h2>Seats</h2>
+      <div id="seats-region">
+        <table>
+          <thead><tr><th>Seat</th><th>Type</th><th>Held by</th></tr></thead>
+          <tbody id="seat-rows"></tbody>
+        </table>
+      </div>
+
+      <h2>Flow</h2>
+      <div class="gauge" id="flow-region"></div>
+
+      <div style="margin-top:48px"><button class="btn quiet" id="signout-button" type="button">Sign out</button></div>
+    </section>
+  </div>
+
+  <!-- Classic script, deliberately: the bundle is a top-level `var supabase`, so
+       it must run before the deferred module graph that reads window.supabase. -->
+  <script src="../vendor/supabase-js/supabase.js"></script>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
