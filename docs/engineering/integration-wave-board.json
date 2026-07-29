@@ -3048,7 +3048,8 @@
             {
               "id": "A-T36",
               "text": "On the new build, open the old clip that developed fine before the upgrade and do a Show-anyway or a loupe correction. PASS: it re-renders and comes back correctly framed. A 'Couldnt finish this video' tile here means the migration missed it. [A26]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T37",
@@ -3533,7 +3534,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fff3f3d0",
+      "tip": "ee54b608",
       "deviceBuild": null
     }
   ],
