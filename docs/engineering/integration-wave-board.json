@@ -3036,7 +3036,8 @@
             {
               "id": "A-T34",
               "text": "Record with the mic ON. PASS: the clip has sound end to end, and the diagnostic shows audioSpan, audioPTSSpan and videoSpan all matching with maxAudioGapMs in the tens. This is the audio regression check. [A26]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T35",
@@ -3531,7 +3532,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "88e13ffb",
+      "tip": "0327323b",
       "deviceBuild": null
     }
   ],
