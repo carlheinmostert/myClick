@@ -3358,6 +3358,11 @@
               "id": "C-T33",
               "text": "CONTROL - IT MUST STILL BE HARD TO ERASE SOMEBODY BY ACCIDENT. In the loupe, paint over a person, tap the round remove button ONCE, then take your hands off and wait about five seconds. The countdown must run out and NOTHING may be removed - the button goes back to how it was. Then paint over a person again and use the way-out control instead. The confirm must disappear, the person must be untouched, and the brush must still be on so you can carry straight on. [C20]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T34",
+              "text": "CONTROL - THE TOOLBAR MUST NOT HAVE SWALLOWED THE PHOTO. In the loupe with the erase brush on and no confirm showing, tap once on an empty part of the picture well away from the toolbar - the photo must behave exactly as it always did. Then tap directly on the new remove controls in the toolbar - the tap must do only what the control says, and NOTHING may happen to the photo underneath. This matters because the controls that used to sit over the picture had their own hand-written touch guards, and those were deleted rather than moved. [C19]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3500,7 +3505,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "03fb874f",
+      "tip": "f3569fed",
       "deviceBuild": null
     }
   ],
