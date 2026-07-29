@@ -2994,7 +2994,8 @@
             {
               "id": "A-T27",
               "text": "Same again at aspect 1:1. PASS: square and correctly framed. This is the most aggressive crop, so it fails loudest if the crop was lost. [A26]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T28",
@@ -3524,7 +3525,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "76390bb4",
+      "tip": "f9142820",
       "deviceBuild": null
     }
   ],
