@@ -2029,19 +2029,32 @@ var body: some View {
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.toggleRemoveBrushMode()
             },
+            // C42 — the cue's name, from whichever surface owns the photo. Same predicate on both sides, so the
+            // two surfaces cannot name the same person differently.
+            removalTargetName: { inspecting != nil ? session.loupeRemovalTargetName : stripRemovalTargetName },
             pendingRemoveBrush: { session.hasPendingRemoveBrush },
             applyRemoveBrush: {
-                // The pill's arm-confirm ring already gated this — the confirming SECOND tap is the approval,
-                // so resolve the brush and ERASE directly. No centre confirm card (Carl: never a modal confirm).
-                // `commitStripRemoveBrush` resolves the brush to a pending target (or leaves a rejection notice
-                // when nothing recognised-free is under it); a resolved target is executed immediately.
-                guard let brush = session.takePendingRemoveBrushForCommit(),
+                // The pill's arm-confirm ring already gated this — the confirming SECOND tap is the approval, so
+                // ERASE directly. No centre confirm card (Carl: never a modal confirm). The target is already
+                // resolved by now on BOTH surfaces: the strip resolves in `handleStripBrushStroke` (C42) and the
+                // loupe in `resolveRemovalBrush`.
+                //
+                // C19/C45 — ONE TILE, TWO SURFACES. This closure is the shared toolbar's Apply brush, so it must
+                // dispatch on which surface owns the photo. In the loupe the erase runs against `editFaces`, the
+                // editor's own working copy, so the host cannot do the work itself — it raises a token the loupe
+                // observes. On the strip nothing changed. Before this, the loupe drew its own ring on the glass
+                // because it had no way to be reached from here at all.
+                if inspecting != nil {
+                    session.requestLoupeRemovalConfirm()
+                    return
+                }
+                guard session.takePendingRemoveBrushForCommit() != nil,
                       let id = styleTargetFrameID,
                       let frame = session.frames.first(where: { $0.id == id }),
                       // Stills only — the last host-side stop before the erase runs. `confirmStripRemoval`'s
                       // decrypt failure stays the final backstop below it.
                       StillOnlyEditAvailability.allows(frame) else { return }
-                commitStripRemoveBrush(brush, on: frame)
+                _ = frame
                 if session.stripPendingRemoval != nil {
                     Task { @MainActor in await session.confirmStripRemoval() }
                 }
@@ -3054,7 +3067,35 @@ var body: some View {
         session.lastError = nil
         session.previewRemoveBrushStroke(brush)
         stripBrush = brush
+        // C42 — RESOLVE ON FINGER-LIFT, the loupe's timing, now on both surfaces (founder decision 2026-07-27).
+        // The strip used to resolve inside `commitStripRemoveBrush`, i.e. AFTER the confirming tap. Two things
+        // fell out of that: the confirm cue could not name the person (it read the generic "This paints them out
+        // of the photo…" while the loupe said "Tap again to remove Alex"), and a stroke that hit nobody only said
+        // so after you had already armed and confirmed. Resolving here fixes both, and is what lets one shared
+        // tile carry one cue for both surfaces.
+        resolveStripRemovalTarget(brush, on: frame)
         Haptics.tap()
+    }
+
+    /// Resolve a finished strip erase stroke to a target (C42). Mirrors the loupe's `resolveRemovalBrush`: same
+    /// resolver, same three outcomes, same moment. Execution stays in `confirmStripRemoval`.
+    private func resolveStripRemovalTarget(_ brush: PersonBrushMask, on frame: LightTableFrame) {
+        let faces = frame.faces.map(FaceBridge.face)
+        let imageSize = CGSize(width: (frame.render ?? frame.displayRender).width,
+                               height: (frame.render ?? frame.displayRender).height)
+        let candidates = session.removalCandidates(from: faces)
+        switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: imageSize) {
+        case .targetFace(let id):
+            session.stripPendingRemoval = .face(photoID: frame.id, faceID: id)
+        case .traceRegion:
+            session.stripPendingRemoval = .trace(photoID: frame.id, brush: brush)
+        case .empty:
+            // Say so NOW rather than after the user has armed and confirmed a target that was never there.
+            stripBrush = PersonBrushMask()
+            session.discardPendingRemoveBrush()
+            session.stripPendingRemoval = nil
+            session.removalRejectionNotice = "Brush over the person to remove"
+        }
     }
 
     /// X27 Apply brush — commit the pending erase preview via the existing strip confirm path.

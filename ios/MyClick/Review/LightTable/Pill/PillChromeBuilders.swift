@@ -305,6 +305,10 @@ enum PillChromeBuilders {
         var disarmRemovePerson: () -> Void
         var removeBrushOn: () -> Bool
         var toggleRemoveBrush: () -> Void
+        /// The recognised person's name under the pending removal, or nil for a stranger / an undetected trace.
+        /// Supplied by whichever surface owns the photo — the strip reads `stripPendingRemoval`, the loupe
+        /// publishes through `session.loupeRemovalTargetName`. One tile, one cue, either way.
+        var removalTargetName: () -> String? = { nil }
         var pendingRemoveBrush: () -> Bool = { false }
         var applyRemoveBrush: () -> Void = {}
         var discardRemoveBrush: () -> Void = {}
@@ -499,8 +503,15 @@ enum PillChromeBuilders {
                     // reversible here: it lands on the photo's edit stack as an `EditOp.removal`, so the Undo
                     // control takes it back (ADR-0035). What Undo cannot reach is a copy already developed to
                     // Photos — that copy left the pocket and is gone from our hands. Say both, plainly.
+                    // C42 — NAMED, on both surfaces. The target is resolved on finger-lift now (the loupe always
+                    // did; the strip was changed to match), so by the time this cue is read we know WHO. The
+                    // loupe's named confirm was the one thing the strip's toolbar hosting could not carry, and
+                    // it was the reason for keeping a second confirm affordance alive on the glass.
                     confirmCueText: {
-                        "This paints them out of the photo. Undo puts them back here, but not in a copy you already developed."
+                        let who = i.removalTargetName()
+                        let lead = who.map { "This paints \($0) out of the photo." }
+                            ?? "This paints them out of the photo."
+                        return lead + " Undo puts them back here, but not in a copy you already developed."
                     },
                     disabledHintText: removalRefusal,
                     isEnabled: removalAllowed,

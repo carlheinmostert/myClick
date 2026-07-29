@@ -1625,6 +1625,49 @@ final class LightTableSession: ObservableObject {
 
     var hasPendingRemoveBrush: Bool { removeBrushPending }
 
+    // MARK: - C19/C45 — the LOUPE's pending removal, published so the SHARED toolbar can host its confirm
+
+    /// WHY THIS EXISTS. Carl on device, 2026-07-27: "If I'm in the strip and I erase somebody, I get the correct
+    /// floating toolbar behavior — all the action buttons are in the actual menu. If I do it in the loupe, the
+    /// button is outside of the menu." The strip was already right; the loupe raised its own arm-confirm ring and
+    /// a Cancel ON THE GLASS, positioned by `RemovalFlowController.confirmFrame`.
+    ///
+    /// The root of that divergence was structural, not cosmetic: the loupe's resolved target lived in the
+    /// editor's private `@State`, and the toolbar is hosted by `LightTableView` — so the shared Apply-brush tile
+    /// could not confirm a target it could not see, and the loupe had no choice but to draw its own. These three
+    /// properties are the seam that removes the choice. The PAYLOAD stays in the editor (it resolves against
+    /// `editFaces`, the loupe's own working copy); only the facts the toolbar needs are published.
+    ///
+    /// This is the fifth defect of one shape on this branch — a fix applied where the bug was reported, with
+    /// nobody checking the sibling surface (the stills-only gate, the tap leaks, the edit target, the erase
+    /// confirm). `EraseConfirmHostingParityTests` asserts the two surfaces now answer the same.
+
+    /// Something is resolved and awaiting confirm IN THE LOUPE. Distinct from `removeBrushPending`, which only
+    /// says a stroke exists — this says the stroke resolved to a target.
+    @Published private(set) var loupeRemovalPending: Bool = false
+
+    /// The recognised person's name under that pending removal, or nil for a stranger / an undetected trace.
+    /// Feeds the toolbar's named cue ("Tap again to remove Alex") so the loupe keeps the named confirm it always
+    /// had — the strip now gets it too, because it resolves on finger-lift as well (C42).
+    @Published private(set) var loupeRemovalTargetName: String?
+
+    /// Raised by the toolbar's confirming tap; the loupe observes it and runs its own `confirmRemoval`. A token
+    /// rather than a bool so two confirms in a row are distinguishable, and so the loupe cannot miss an edge.
+    @Published private(set) var loupeRemovalConfirmToken: UUID?
+
+    /// The loupe reports a resolved target (on finger-lift). `name` is nil for a stranger or a trace.
+    func setLoupeRemovalPending(_ pending: Bool, targetName name: String?) {
+        loupeRemovalPending = pending
+        loupeRemovalTargetName = pending ? name : nil
+        if !pending { loupeRemovalConfirmToken = nil }
+    }
+
+    /// The toolbar's confirming tap. Never erases here — the loupe owns the working copy and does the work.
+    func requestLoupeRemovalConfirm() {
+        guard loupeRemovalPending else { return }
+        loupeRemovalConfirmToken = UUID()
+    }
+
     /// Hand pending erase brush to the host for the existing resolve/confirm commit path.
     func takePendingRemoveBrushForCommit() -> PersonBrushMask? {
         guard removeBrushPending, let mask = pendingRemoveBrushMask, !mask.strokes.isEmpty else { return nil }

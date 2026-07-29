@@ -984,9 +984,16 @@ struct LightTableInspectEditor: View {
         // tool off, brush disarm, or a page change), tear down the armed state + its countdown so no orphaned
         // timer can fire against a stale target. The confirm/cancel paths also disarm eagerly; this is the
         // belt-and-braces catch-all for the clears that happen elsewhere.
-        .onChange(of: pendingRemoval) { _, pending in
-            if pending == nil { disarmRemoval() }
-        }
+        .onChange(of: pendingRemoval) { _, pending in handlePendingRemovalChange(pending) }
+        // C19/C45 — the toolbar's confirming tap arrives HERE. The shared Apply-brush tile lives in the host's
+        // pill, but the erase must run against `editFaces`, this view's own working copy — so the host raises a
+        // token and the loupe does the work. Nothing erases on the token alone: `confirmRemoval` still checks it
+        // has a resolved target, and the entanglement gate still refuses inside `attemptRemoval`.
+        //
+        // Both handlers are METHODS, not inline closures, deliberately: this body is at the Swift type-checker's
+        // complexity ceiling and adding two inline `.onChange` bodies tipped it into "unable to type-check this
+        // expression in reasonable time". Keep new work in methods.
+        .onChange(of: session.loupeRemovalConfirmToken) { _, token in handleRemovalConfirmToken(token) }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
         .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }
@@ -1018,8 +1025,7 @@ struct LightTableInspectEditor: View {
         // original); "Show anyway" reveals it without identifying (the old toggle). A plain list of names matches
         // the review screen's minimal style — the SAME dialog `ReviewView` shows, now on the live surface.
         .confirmationDialog("Who is this?",
-                            isPresented: Binding(get: { whoIsThisFaceId != nil },
-                                                 set: { if !$0 { whoIsThisFaceId = nil } }),
+                            isPresented: whoIsThisPresented,
                             titleVisibility: .visible) {
             ForEach(session.rosterMembers(), id: \.id) { member in
                 // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
@@ -1690,33 +1696,15 @@ struct LightTableInspectEditor: View {
             // `confirmRemoval`. A plain Cancel sits below — the brush surface is hidden while a removal is pending,
             // so this is the honest escape hatch (no silent trap). Centred by the UNIT-TESTED pure
             // `RemovalFlowController.confirmFrame`. Carl: NO modal confirms anywhere.
-            if pendingRemoval != nil {
-                let ringCentre = RemovalFlowController.confirmFrame(
-                    cardSize: CGSize(width: 120, height: 150), container: screen, safeArea: safeArea)
-                VStack(spacing: 12) {
-                    ActionTile(tool: removalActionTile,
-                               isArmed: removalArmed,
-                               armProgress: removalArmProgress,
-                               reduceMotion: reduceMotion,
-                               onTap: handleRemovalTileTap)
-                    Button { cancelRemoval() } label: {
-                        Text("Cancel")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .padding(.horizontal, 18).padding(.vertical, 8)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    // C24 — the escape hatch beside the arm-confirm ring. Its label is drawn on the picture, so
-                    // cancelling a removal must not also place a mask under the word "Cancel". (The ring itself
-                    // claims inside `ActionTile`.)
-                    .claimsChromeTouches("loupe.remove.cancel")
-                    .accessibilityIdentifier("remove.cancel")
-                }
-                .position(x: ringCentre.midX, y: ringCentre.midY)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                .accessibilityIdentifier("remove.confirmRing")
-            }
+            // (No confirm ring here any more — C19/C45, founder on device 2026-07-27.) The arm-confirm ring and
+            // its Cancel used to be drawn HERE, mid-glass, positioned by `RemovalFlowController.confirmFrame`.
+            // The filmstrip never did that: it vends an "Apply brush" tile into the toolbar's own two-tap
+            // arm-confirm, and Carl's rule is that a tool's controls belong IN the toolbar, not on the picture.
+            // The loupe now publishes its resolved target to the session (`setLoupeRemovalPending`), so the SAME
+            // shared tile serves both surfaces and there is one confirm affordance in the app rather than two.
+            //
+            // Deleting this also retires two on-glass touch claims ("loupe.remove.cancel" and `ActionTile`'s own)
+            // rather than re-homing them: chrome that no longer sits over the picture cannot leak a tap into it.
 
             // (b) PROCESSING SPINNER (item 2) — while the erase runs, a centre-screen spinner replaces the confirm
             // card so the user sees the app is working, not frozen. `pendingRemoval` is already cleared by the time
@@ -1822,14 +1810,61 @@ struct LightTableInspectEditor: View {
         case .targetFace(let id):
             removalHintDismissed = true
             pendingRemoval = .face(id)
+            // C19/C45 — TELL THE SESSION, so the SHARED toolbar hosts the confirm instead of this view drawing
+            // its own ring on the glass. `previewRemoveBrushStroke` is what makes the pill vend its Apply-brush
+            // tile; it is the same call the strip already makes, which is why the strip was already correct.
+            session.previewRemoveBrushStroke(brush)
+            session.setLoupeRemovalPending(true, targetName: removalTargetName(for: id))
         case .traceRegion:
             removalHintDismissed = true
             pendingRemoval = .trace(brush)
+            session.previewRemoveBrushStroke(brush)
+            // A trace has no detected face, so no name — the cue falls back to its unnamed wording.
+            session.setLoupeRemovalPending(true, targetName: nil)
         case .empty:
             // A stroke that painted nothing (a stray tap while armed): clear it and re-show the gentle nudge
             // rather than a silent nothing (item 3 — no silent no-op).
             removalBrush = PersonBrushMask()
             removalHintDismissed = false
+            session.discardPendingRemoveBrush()
+            session.setLoupeRemovalPending(false, targetName: nil)
+        }
+    }
+
+    /// The "Who is this?" dialog's presentation binding, lifted OUT of `body`. Inline, its two closures were the
+    /// expression the Swift type-checker gave up on once this body grew — the error it reports names THIS line
+    /// while the actual cost is the whole body's budget, so it points nowhere near whatever was just added. This
+    /// body is at the ceiling: put new work in methods and lift compound expressions out.
+    private var whoIsThisPresented: Binding<Bool> {
+        Binding(get: { whoIsThisFaceId != nil }, set: { if !$0 { whoIsThisFaceId = nil } })
+    }
+
+    /// X54 teardown + C19/C45 publication, in one place. Whenever the pending removal clears — confirm, cancel,
+    /// tool off, brush disarm, or a page change — tear down the armed state and its countdown so no orphaned
+    /// timer can fire against a stale target, AND retract what the toolbar was told, so it cannot keep offering
+    /// Apply brush for a target this view has already forgotten.
+    private func handlePendingRemovalChange(_ pending: PendingRemoval?) {
+        guard pending == nil else { return }
+        disarmRemoval()
+        if session.loupeRemovalPending {
+            session.discardPendingRemoveBrush()
+            session.setLoupeRemovalPending(false, targetName: nil)
+        }
+    }
+
+    /// The shared toolbar's confirming tap, relayed through the session. See the `.onChange` note in `body`.
+    private func handleRemovalConfirmToken(_ token: UUID?) {
+        guard token != nil, pendingRemoval != nil else { return }
+        confirmRemoval()
+    }
+
+    /// The recognised person's name for a resolved face target, or nil for a stranger. Mirrors the strip's
+    /// `stripRemovalTargetName` exactly — same predicate, so the two surfaces cannot name the same person
+    /// differently.
+    private func removalTargetName(for id: UUID) -> String? {
+        editFaces.first(where: { $0.id == id }).flatMap { face -> String? in
+            let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
         }
     }
 
@@ -1839,6 +1874,10 @@ struct LightTableInspectEditor: View {
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
         session.removalRejectionNotice = nil
+        // Keep the toolbar in step — a cancelled removal must un-vend the Apply-brush tile, not leave a live
+        // confirm pointing at a target this view has already dropped.
+        session.discardPendingRemoveBrush()
+        session.setLoupeRemovalPending(false, targetName: nil)
     }
 
     // MARK: X54 — the removal ARM-CONFIRM ring handlers (the SHARED ActionGate/ActionTile two-tap gate)
@@ -3205,6 +3244,10 @@ struct LightTableInspectEditor: View {
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
         session.lastError = nil
+        // The toolbar's tile has fired; retire it and the published target before the erase runs, so the tile
+        // cannot be tapped a second time against a target that is already being consumed.
+        session.discardPendingRemoveBrush()
+        session.setLoupeRemovalPending(false, targetName: nil)
         guard pending != nil else { return }
         // ITEM 2 / build 1568 F2 — PROCESSING FEEDBACK. The LaMa erase is real, seconds-long work; hold the
         // processing flag over it (the removal overlay shows a spinner while it's set) so the user isn't left
