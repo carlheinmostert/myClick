@@ -255,6 +255,16 @@
           "file": "docs/engineering/org-portal-mockup.html",
           "title": "Organisation portal — landing, sign-in and help mockup",
           "desc": "Four blue treatments over the public landing page, the passkey-first sign-in, and the help centre re-shelled into the same site. Interactive: switch treatment and light or dark."
+        },
+        {
+          "file": "docs/engineering/org-portal-console-mockup.html",
+          "title": "Organisation portal — console mockup",
+          "desc": "Interactive mockup of the Organisation console: sign-in, picker, Organisation page, and every failure state. Drawn against the splash's tokens with the app's own #2F6BFF accent, and switchable light or dark."
+        },
+        {
+          "file": "docs/engineering/org-portal-notice-treatments.html",
+          "title": "Organisation portal — notice treatments compared",
+          "desc": "Eight ways of drawing attention, compared — the decision record behind the console's notice component. A left rule, a hairline box, an inverted block and pure typographic hierarchy among the candidates; the tinted block with a solid accent mark won. Kept because the reasoning matters more than the outcome."
         }
       ]
     },
@@ -1014,6 +1024,11 @@
           "file": "docs/organisation-portal-slice-1-plan.md",
           "title": "Organisation portal — slice 1 implementation plan",
           "desc": "Eight TDD tasks across migrations 0099-0103: organisation and membership, org-owned seats with a product axis, the shared Flow pool, sponsored receive, and the immutable commission ledger. Opens with three corrections to the design found by reading the code."
+        },
+        {
+          "file": "docs/organisation-portal-console-design.md",
+          "title": "Organisation portal — the console",
+          "desc": "The Organisation portal console — what an administrator sees, the browser passkey seam, and the three tranches that get there. Specifies tranche A only: the vendored Supabase SDK, passkey sign-in at myclick.camera/console/, one new read (list_my_organisations), and a read-only Organisation page. Names the step no browser in the repo has ever run — exchanging the passkey one-time ticket for a real session — and ships it alone so a failure is legible. Carries the constraints that cannot move (RP_ID is myclick.camera, so there is no preview origin and the console deploys to production pointed at staging data), the visual language and its two accent tokens, and the privacy widening the People screen would require."
         }
       ]
     },
