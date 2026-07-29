@@ -3289,7 +3289,7 @@
             {
               "id": "C-T28",
               "text": "THE MESSAGE MUST FIT ON THE SCREEN. On the FILMSTRIP, tap a face on a VIDEO, choose Who is this, then choose Blur. A grey rounded box appears near the top saying Photos only for now - a blur you add here would not reach a video, or a Live Photos motion. READ IT OUT LOUD. Every word must be whole - the first word must start with its own first letter and the last word must end with its own last letter. Nothing cut off at the LEFT edge and nothing at the RIGHT. If it is too long for one line it must fold onto a second line INSIDE the grey box, never run past the sides. Then check the box is CENTRED - the gap to the left edge and the gap to the right edge must look the same. [C47]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2253"
             },
             {
@@ -3445,7 +3445,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "49c59f8a",
+      "tip": "5bbb7882",
       "deviceBuild": null
     }
   ],
