@@ -3295,7 +3295,7 @@
             {
               "id": "C-T29",
               "text": "CONTROL - A SHORT MESSAGE MUST BE UNCHANGED. Save one photo to My Photos. A short grey box appears saying it was saved. It must still be SMALL, hugging its few words, NOT stretched across the whole screen. It must still be CENTRED, same gap left and right. It must still sit in the SAME PLACE near the top, the same distance down. This test exists to catch the fix being over-applied - if the short box has grown to full width, or slid towards one side, that is a FAIL even if C-T28 passed. A slide to one side is the specific way this fix goes wrong, and it is INVISIBLE on the simulator, so it can only be caught here. [C47]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2253"
             },
             {
@@ -3445,7 +3445,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5bbb7882",
+      "tip": "1ba3dd69",
       "deviceBuild": null
     }
   ],
