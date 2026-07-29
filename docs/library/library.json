@@ -1026,6 +1026,11 @@
           "desc": "Eight TDD tasks across migrations 0099-0103: organisation and membership, org-owned seats with a product axis, the shared Flow pool, sponsored receive, and the immutable commission ledger. Opens with three corrections to the design found by reading the code."
         },
         {
+          "file": "docs/organisation-portal-console-tranche-a-plan.md",
+          "title": "Organisation portal console, tranche A — implementation plan",
+          "desc": "The seven-task plan that builds tranche A of the Organisation console: the new read (list_my_organisations), the vendored Supabase SDK, the browser passkey seam, and the read-only Organisation page. Test-first throughout, with the tests living outside web/ so they are never deployed, and no bundler, framework or package manager anywhere."
+        },
+        {
           "file": "docs/organisation-portal-console-design.md",
           "title": "Organisation portal — the console",
           "desc": "The Organisation portal console — what an administrator sees, the browser passkey seam, and the three tranches that get there. Specifies tranche A only: the vendored Supabase SDK, passkey sign-in at myclick.camera/console/, one new read (list_my_organisations), and a read-only Organisation page. Names the step no browser in the repo has ever run — exchanging the passkey one-time ticket for a real session — and ships it alone so a failure is legible. Carries the constraints that cannot move (RP_ID is myclick.camera, so there is no preview origin and the console deploys to production pointed at staging data), the visual language and its two accent tokens, and the privacy widening the People screen would require."
