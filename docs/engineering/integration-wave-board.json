@@ -3514,7 +3514,7 @@
             },
             {
               "id": "A-T7",
-              "text": "An address with no passkey says so without revealing whether that account exists [A2]",
+              "text": "An address with no passkey says so without revealing whether the account exists [A2]",
               "status": "Pending"
             },
             {
@@ -3563,7 +3563,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "60bfe8fd",
+      "tip": "4a376ad1",
       "deviceBuild": null
     }
   ],
