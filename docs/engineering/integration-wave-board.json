@@ -3110,7 +3110,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "A24 wave complete on branch, awaiting device build. Two fixes: (1) deferred rotate+crop off the real-time capture path (c594631a, 4 commits) - render output pixel-identical, geometry sealed in the pocket sidecar, legacy clips refused with a one-time migration that stamps pre-existing records; (2) the A23 mic fault (3bbba567, 2 commits) - MEASURED root cause was the applyCaptureFormat bracket's mic RE-ADD on a running session, both faults identical 4-step signature. Bracket deleted, start() reordered so the attach lands on a stopped session. Mic adds on a live session go 13 to 2. Recovery net HELD by Carl deliberately. 20 board tests owed: A-T25..A-T45.",
+          "notes": "Build 2250 INSTALLED to Phone B 2026-07-28, not launched. Carries both A24 fixes: deferred rotate+crop (c594631a) and the measured mic-attach fault fix (3bbba567). 21 tests owed A-T25..A-T45. Upgrade fixtures F1/F2/F3 laid on 2245 and confirmed intact by Carl before install.",
           "onDeviceBuild": "Not merged",
           "build": "2250",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
@@ -3543,7 +3543,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "50631aa0",
+      "tip": "0355b7f3",
       "deviceBuild": null
     }
   ],
