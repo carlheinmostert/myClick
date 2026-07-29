@@ -17,6 +17,7 @@ export {
   buildAccountNoticeEmail,
   buildResendRequest,
   buildSponsorshipWithdrawnEmail,
+  canonicalOccurredAt,
   classifyEmailFailure,
   idempotencyKeyFor,
   isRetryableEmailStatus,

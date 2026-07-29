@@ -83,46 +83,95 @@ function requireOrganisationName(name) {
 // someone distrust everything else the product says.
 //
 // Resend's Idempotency-Key header collapses a repeat send into the original
-// message. The delivery row's id is the correct key because its lifetime is
-// exactly the lifetime of "this notice":
+// message. The key is the delivery row's id PLUS its occurred_at, and it needs
+// both halves because there are two situations that look identical from the row
+// id alone and must NOT be treated the same:
 //
-//   * a re-arm (_enqueue_account_notice's ON CONFLICT ... DO UPDATE) keeps the
-//     SAME row and therefore the same id, so a retry is deduplicated;
-//   * a genuinely new later notice cannot reuse a live row -- the partial unique
-//     index in 0108 only covers 'pending' and 'sending' -- so it gets a new row,
-//     a new id, and is NOT deduplicated against the old one.
+//   * A RETRY OF THE SAME EVENT. The crash window above: the row is reclaimed
+//     fifteen minutes later with occurred_at UNCHANGED, so the key is identical
+//     and Resend collapses the repeat. This is the case the key exists for, and
+//     it is fully covered.
 //
-// KNOWN TENSION WITH THE NEWER-EVENT GUARD, recorded rather than papered over.
-// mark_account_notice_delivery refuses to mark 'sent' when a re-arm landed
-// mid-send, and pushes the row back to pending so it is sent AGAIN. That re-send
-// carries the SAME key, so Resend collapses it into the first message and the
-// parent receives one email, not two.
+//   * A GENUINELY DIFFERENT EVENT ON THE SAME ROW. A parent is re-sponsored and
+//     then dropped a second time. _enqueue_account_notice RE-ARMS the live row
+//     rather than inserting a new one (0108's partial unique index covers only
+//     'pending' and 'sending'), so the id is unchanged -- but it updates
+//     occurred_at. That is a second lapse and the parent is owed a second email.
+//     The changed occurred_at changes the key, so it sends.
 //
-// That is survivable, and deliberately left as it is:
-//   * the body is byte-identical either way -- it carries no date and no event
-//     id, it says "they were paying, they've stopped" -- so the single email the
-//     parent already has still describes the current truth exactly;
-//   * there is no retry loop. The re-send returns 2xx from Resend's replay, the
-//     row is marked sent, and occurred_at is now behind locked_at so the guard
-//     does not fire a second time;
-//   * the guard is still doing real work: it stops the outbox recording an event
-//     as delivered when the send that "delivered" it began before that event
-//     existed, and it forces at least one more real attempt.
-// Keying on the id ALONE is what makes the crash window safe, and the crash
-// window is the failure that actually reaches a parent twice. If the copy ever
-// grows a date, a licence reference, or anything else event-specific, this key
-// must grow occurred_at with it -- at that point the two mechanisms genuinely do
-// conflict and the key is the half that has to move.
+// This is the half that makes mark_account_notice_delivery's newer-event guard
+// mean something. That guard pushes a mid-send re-arm back to pending precisely
+// so it is sent again; keying on the id alone would have let Resend swallow that
+// re-send, and the guard would have been decorative.
+//
+// A genuinely new NOTICE (rather than a re-arm) gets a new row and a new id
+// anyway, so it is never deduplicated against an older one.
+//
+// WHY occurred_at IS NORMALISED RATHER THAN INTERPOLATED RAW.
+// The key must not vary for the same logical event because of formatting drift.
+// A timestamptz can legitimately reach us as '2026-07-29T09:00:00+00:00',
+// '...Z', or with a different number of fractional digits depending on the
+// serialiser and on whether the stored value has trailing zeros. Interpolating
+// the raw string would make two reads of ONE event produce two keys and send a
+// duplicate -- the exact failure this header exists to prevent. Normalising to
+// epoch MICROSECONDS collapses every such spelling to one value while keeping
+// full timestamptz precision (Postgres stores microseconds, so nothing is lost
+// and two events a microsecond apart still differ).
 //
 // Resend expires idempotency keys after 24 hours. Every retry path here is
 // bounded well inside that (five attempts, backoff capped at an hour), so the
 // window that matters is always covered.
 // ---------------------------------------------------------------------------
+
+// Accepts the ISO-8601 shapes Postgres/PostgREST emit for a timestamptz.
+const TIMESTAMPTZ = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|z|[+-]\d{2}(?::?\d{2})?)?$/;
+
+// -> epoch microseconds as a decimal string. Deterministic for one instant, no
+// matter how that instant was spelled on the wire.
+export function canonicalOccurredAt(value) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    // No silent fallback to the bare id: that would quietly re-merge the two
+    // cases above and swallow a second lapse.
+    throw new Error("email: account notice requires an occurred_at to build an idempotency key");
+  }
+  const m = TIMESTAMPTZ.exec(value.trim());
+  if (!m) {
+    throw new Error(`email: unparseable occurred_at ${value}`);
+  }
+  const [, year, month, day, hour, minute, second, fraction = "", offset] = m;
+
+  // setUTCFullYear rather than Date.UTC: Date.UTC maps a two-digit-looking year
+  // like 0026 into 1926.
+  const at = new Date(0);
+  at.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  at.setUTCHours(Number(hour), Number(minute), Number(second), 0);
+  let seconds = BigInt(Math.floor(at.getTime() / 1000));
+
+  // A missing offset is treated as UTC. Postgres always sends one for a
+  // timestamptz; this is the documented reading, not a guess left implicit.
+  if (offset && offset !== "Z" && offset !== "z") {
+    const sign = offset[0] === "-" ? -1n : 1n;
+    const digits = offset.slice(1).replace(":", "");
+    const offsetSeconds =
+      BigInt(Number(digits.slice(0, 2))) * 3600n +
+      BigInt(Number(digits.slice(2) || "0")) * 60n;
+    seconds -= sign * offsetSeconds;
+  }
+
+  // Pad/truncate the fraction to exactly 6 digits so '.1' and '.100000' agree.
+  const micros = BigInt((fraction + "000000").slice(0, 6));
+  return (seconds * 1000000n + micros).toString();
+}
+
 export function idempotencyKeyFor(delivery) {
   if (!delivery?.delivery_id) {
     throw new Error("email: cannot build an idempotency key without a delivery id");
   }
-  return delivery.delivery_id;
+  // A uuid contains no colon, so the pair cannot be ambiguous. Left readable
+  // rather than hashed: the key is short and bounded, and being able to read the
+  // row and the event straight off Resend's dashboard is worth more than the
+  // fixed length a hash would buy.
+  return `${delivery.delivery_id}:${canonicalOccurredAt(delivery.occurred_at)}`;
 }
 
 export function buildResendRequest(delivery, apiKey) {

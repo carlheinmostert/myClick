@@ -11,6 +11,7 @@ import {
   buildAccountNoticeEmail,
   buildResendRequest,
   buildSponsorshipWithdrawnEmail,
+  canonicalOccurredAt,
   classifyEmailFailure,
   idempotencyKeyFor,
   isRetryableEmailStatus,
@@ -87,29 +88,125 @@ test("an unrecognised kind fails loud instead of sending something generic", () 
 // The duplicate-send guard
 // ---------------------------------------------------------------------------
 
-test("the idempotency key is the delivery row id, so a crash-window retry is deduplicated", () => {
-  assert.equal(idempotencyKeyFor(delivery), delivery.delivery_id);
-  // Stable across re-arms: a re-arm keeps the same row, so the key is unchanged.
+// BOTH HALVES. These two assertions are the reason the key is a pair, and they
+// are what should stop anyone "simplifying" it back to the bare row id.
+
+test("SAME row and SAME occurred_at yields the SAME key, so a crash-window retry is deduplicated", () => {
+  // The crash window: sender died between "Resend accepted" and "mark committed",
+  // the row is reclaimed fifteen minutes later, occurred_at is untouched.
   assert.equal(
-    idempotencyKeyFor({ ...delivery, occurred_at: "2026-07-29T11:00:00Z" }),
-    delivery.delivery_id,
+    idempotencyKeyFor({ ...delivery }),
+    idempotencyKeyFor({ ...delivery }),
   );
-  // A genuinely new later notice is a NEW row, so it is not deduplicated.
+});
+
+test("SAME row and a LATER occurred_at yields a DIFFERENT key, so a second lapse is not swallowed", () => {
+  // A re-arm: re-sponsored, then dropped again. Same row (0108 re-arms rather
+  // than inserting), new occurred_at, and the parent is owed a second email.
+  const rearmed = { ...delivery, occurred_at: "2026-07-29T11:00:00Z" };
+  assert.notEqual(idempotencyKeyFor(rearmed), idempotencyKeyFor(delivery));
+});
+
+test("a different row is never deduplicated against an older one", () => {
   assert.notEqual(
     idempotencyKeyFor({ ...delivery, delivery_id: "66666666-6666-4666-8666-666666666666" }),
-    delivery.delivery_id,
+    idempotencyKeyFor(delivery),
   );
+});
+
+test("the key carries both halves and stays short enough to send as a header", () => {
+  const key = idempotencyKeyFor(delivery);
+  assert.match(key, /^44444444-4444-4444-8444-444444444444:\d+$/);
+  assert.ok(key.length < 256, `key is ${key.length} chars`);
+});
+
+// FORMATTING DRIFT. One instant spelled several ways must collapse to one key --
+// otherwise two reads of a single event send the parent two emails, which is the
+// exact failure the header exists to prevent.
+test("the same instant spelled differently yields the same key", () => {
+  const spellings = [
+    "2026-07-29T09:00:00Z",
+    "2026-07-29T09:00:00z",
+    "2026-07-29T09:00:00+00:00",
+    "2026-07-29T09:00:00+0000",
+    "2026-07-29T09:00:00.0Z",
+    "2026-07-29T09:00:00.000000Z",
+    "2026-07-29 09:00:00+00",
+    // Same instant, expressed in another zone.
+    "2026-07-29T11:00:00+02:00",
+    "2026-07-29T06:00:00-03:00",
+  ];
+  const keys = new Set(
+    spellings.map((occurred_at) => idempotencyKeyFor({ ...delivery, occurred_at })),
+  );
+  assert.equal(keys.size, 1, `expected one key, got ${[...keys].join(", ")}`);
+});
+
+// Grounded in reality rather than in invented spellings: these four strings are
+// what `to_json` on staging actually produced for a timestamptz on 2026-07-29.
+// Note the first one -- Postgres TRIMS trailing zeros, so now() came back with
+// four fractional digits, not six. That is the drift this normalisation exists
+// for, and '.6181' must read as 618100 microseconds rather than 6181.
+test("the real PostgREST timestamptz renderings all parse", () => {
+  assert.equal(canonicalOccurredAt("2026-07-29T15:41:55.6181+00:00"), "1785339715618100");
+  assert.equal(canonicalOccurredAt("2026-07-29T09:00:00+00:00"), "1785315600000000");
+  assert.equal(canonicalOccurredAt("2026-07-29T09:00:00.5+00:00"), "1785315600500000");
+  assert.equal(canonicalOccurredAt("2026-07-29T09:00:00.000001+00:00"), "1785315600000001");
+
+  // A trimmed fraction and its padded twin are the same instant.
+  assert.equal(
+    canonicalOccurredAt("2026-07-29T15:41:55.6181+00:00"),
+    canonicalOccurredAt("2026-07-29T15:41:55.618100+00:00"),
+  );
+});
+
+test("microsecond precision is preserved, so two near-simultaneous events still differ", () => {
+  assert.notEqual(
+    canonicalOccurredAt("2026-07-29T09:00:00.000001Z"),
+    canonicalOccurredAt("2026-07-29T09:00:00Z"),
+  );
+  // ...and the fraction is read as a fraction, not as an integer count.
+  assert.equal(
+    canonicalOccurredAt("2026-07-29T09:00:00.5Z"),
+    canonicalOccurredAt("2026-07-29T09:00:00.500000Z"),
+  );
+});
+
+test("canonicalOccurredAt returns epoch microseconds", () => {
+  // 2026-07-29T09:00:00Z as seconds, verified independently of the implementation.
+  const seconds = Math.floor(Date.parse("2026-07-29T09:00:00Z") / 1000);
+  assert.equal(canonicalOccurredAt("2026-07-29T09:00:00Z"), `${seconds}000000`);
 });
 
 test("a delivery with no id cannot produce a key", () => {
   assert.throws(() => idempotencyKeyFor({}), /idempotency key/);
 });
 
+test("a missing or unparseable occurred_at fails loud instead of falling back to the bare id", () => {
+  // A fallback to the id alone would silently re-merge the retry and the re-arm,
+  // and swallow a second lapse.
+  assert.throws(() => idempotencyKeyFor({ delivery_id: delivery.delivery_id }), /occurred_at/);
+  assert.throws(
+    () => idempotencyKeyFor({ ...delivery, occurred_at: "" }),
+    /occurred_at/,
+  );
+  assert.throws(
+    () => idempotencyKeyFor({ ...delivery, occurred_at: "last Tuesday" }),
+    /unparseable occurred_at/,
+  );
+});
+
 test("the Resend request carries the idempotency header, the from address and the recipient", () => {
   const request = buildResendRequest(delivery, "re_test_key");
   assert.equal(request.url, RESEND_ENDPOINT);
   assert.equal(request.init.method, "POST");
-  assert.equal(request.init.headers["Idempotency-Key"], delivery.delivery_id);
+  assert.equal(request.init.headers["Idempotency-Key"], idempotencyKeyFor(delivery));
+  // Spelled out once here too, so this test fails if the pair silently becomes
+  // the bare row id again.
+  assert.match(
+    request.init.headers["Idempotency-Key"],
+    /^44444444-4444-4444-8444-444444444444:\d+$/,
+  );
   assert.equal(request.init.headers.authorization, "Bearer re_test_key");
 
   const body = JSON.parse(request.init.body);
