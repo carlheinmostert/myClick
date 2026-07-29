@@ -760,38 +760,84 @@ final class LightTableSession: ObservableObject {
         do {
             try store.setVideoTracks(id: id, timeline: timeline)
             frames[i].videoTracks = timeline
-            // Update poster faces immediately so the loupe reflects the editorial reveal.
-            let faces = timeline.tracks.compactMap { track -> FaceRecord? in
-                guard track.id == trackID || track.editorialReveal == true || track.verdict == .keep else {
-                    return frames[i].faces.first(where: { $0.id == track.id })
-                }
-                let first = track.observations.min(by: { $0.frameIndex < $1.frameIndex })
-                guard let obs = first else { return nil }
-                let editorial = track.editorialReveal == true
-                return FaceRecord(id: track.id, rect: obs.rect, isMatch: !editorial && track.verdict == .keep,
-                                  isHidden: false, source: "detected", shape: "rect",
-                                  name: editorial ? nil : track.personName,
-                                  personID: editorial ? nil : track.personID,
-                                  editorialReveal: editorial ? true : nil,
-                                  // AI4 dev diagnostic: the track's cosine, match-gated like the name/personID,
-                                  // so a reopened video marker shows the score after the name in a dev build.
-                                  similarity: (!editorial && track.verdict == .keep) ? obs.similarity : nil)
-            }
-            // Merge: replace matching track faces, keep others.
-            var byID = Dictionary(uniqueKeysWithValues: frames[i].faces.compactMap { f -> (UUID, FaceRecord)? in
-                guard let id = f.id else { return nil }
-                return (id, f)
-            })
-            for f in faces {
-                if let id = f.id { byID[id] = f }
-            }
-            frames[i].faces = Array(byID.values)
+            // Update poster faces immediately so the strip + loupe reflect the editorial reveal.
+            frames[i].faces = Self.refreshedPosterFaces(frames[i].faces, from: timeline)
             reRender?(id)
             return true
         } catch {
             lastError = "Couldn't apply Show anyway on that clip. Nothing was changed."
             print("[LightTable] showAnywayTrack failed for \(id): \(error)")
             return false
+        }
+    }
+
+    /// The REVERSE of `showAnywayTrack` — re-blur a whole track the photographer had revealed (#669 / AH33
+    /// parity). Mirrors it exactly: persist the updated timeline, refresh the poster faces, re-enqueue the
+    /// re-render from the sealed original.
+    ///
+    /// THIS SHIPS BECAUSE A ONE-WAY REVEAL IS A TRAP. `VideoTrackTimeline.applyingEditorialObscure` existed with
+    /// no wrapper and no caller, so once a clip's track was revealed there was no way back to blurred — in a
+    /// privacy product, an action you cannot undo is worse than one you cannot reach.
+    ///
+    /// Like stills AH33, re-blurring DROPS identity: `applyingEditorialObscure` clears `personID` / `personName`
+    /// along with the reveal, so a blurred-then-revealed-then-blurred track never silently re-asserts who
+    /// somebody was.
+    @discardableResult
+    func obscureTrack(id: UUID, trackID: UUID, reRender: ((UUID) -> Void)? = nil) -> Bool {
+        guard let i = frames.firstIndex(where: { $0.id == id }),
+              var timeline = frames[i].videoTracks else { return false }
+        timeline = timeline.applyingEditorialObscure(trackID: trackID)
+        do {
+            try store.setVideoTracks(id: id, timeline: timeline)
+            frames[i].videoTracks = timeline
+            frames[i].faces = Self.refreshedPosterFaces(frames[i].faces, from: timeline)
+            reRender?(id)
+            return true
+        } catch {
+            lastError = "Couldn't blur that person again in this clip. Nothing was changed."
+            print("[LightTable] obscureTrack failed for \(id): \(error)")
+            return false
+        }
+    }
+
+    /// Re-state the POSTER face set after a whole-track edit (#669 reveal / re-blur), so the strip marker and the
+    /// loupe reflect the new decision immediately rather than at the end of the background re-render.
+    ///
+    /// RECTS ARE NEVER RE-DERIVED HERE, and that is the whole point. The persisted poster faces live in the
+    /// POSTER's pixel space: `VideoRenderWorker` maps them out of native movie space through `posterFaces` and,
+    /// for a Live Photo, scales them again onto the full-res shutter still. A `VideoTrackObservation.rect` is raw
+    /// NATIVE movie space, so rebuilding a face from `observations.first.rect` — which `showAnywayTrack` did
+    /// while it had no callers, and nothing caught because nothing called it — drops a 90-degree-wrong box on
+    /// every portrait clip and a wrong-scale box on every Live Photo. Nobody MOVED, so each existing poster rect
+    /// is already exactly right; only the decision fields change.
+    ///
+    /// Faces with no matching track pass through UNTOUCHED (a manual mask, or a legacy nil-id face), and a track
+    /// with no poster face — one first observed mid-clip — is not invented here: it was never on the poster, and
+    /// the re-render is what produces it.
+    ///
+    /// The field rules are `VideoTrackTimeline.faces(onFrame:)`'s, read at the same poster frame index
+    /// `posterFaces` uses, so the two can only ever agree.
+    private static func refreshedPosterFaces(_ existing: [FaceRecord],
+                                             from timeline: VideoTrackTimeline) -> [FaceRecord] {
+        let posterFrame = timeline.tracks.flatMap(\.observations).map(\.frameIndex).min() ?? 0
+        return existing.map { face in
+            guard let faceID = face.id,
+                  let track = timeline.tracks.first(where: { $0.id == faceID }) else { return face }
+            let editorial = track.editorialReveal == true
+            let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: posterFrame)
+            let identified = kept && !editorial && track.verdict == .keep
+            var updated = face
+            updated.isHidden = !kept
+            updated.isMatch = identified
+            updated.name = identified ? track.personName : nil
+            updated.personID = identified ? track.personID : nil
+            updated.editorialReveal = editorial ? true : nil
+            // AI4 dev diagnostic: the track's cosine on the poster frame, match-gated like the name/personID,
+            // so a video marker shows the score after the name in a developer build.
+            updated.similarity = identified
+                ? track.observations.first(where: { $0.frameIndex == posterFrame })?.similarity
+                : nil
+            return updated
         }
     }
 
@@ -2286,14 +2332,8 @@ final class LightTableSession: ObservableObject {
                   + "on video \(id). No change (fail-loud, never a rect guess).")
             return false
         }
-        guard !hidden else {
-            // Blurring a revealed track again is the NEXT commit's wrapper (`obscureTrack`). Until it lands this
-            // refuses loudly rather than silently doing nothing or falling into the still path.
-            lastError = "Blurring someone again in a clip isn't wired up yet. Nothing was changed."
-            print("[LightTable] strip blur toggle: re-blur on video \(id) is not wired yet. No change.")
-            return false
-        }
-        return showAnywayTrack(id: id, trackID: faceID, reRender: requestReRender)
+        return hidden ? obscureTrack(id: id, trackID: faceID, reRender: requestReRender)
+                      : showAnywayTrack(id: id, trackID: faceID, reRender: requestReRender)
     }
 
     /// STRIP "Who is this?" identify on a DETECTED face (AH34a) — teach the member's profile and un-blur the face

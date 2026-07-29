@@ -150,6 +150,112 @@ final class StripVideoBlurToggleTests: XCTestCase {
                        "a clip must never be described as a photo: \(session.lastError ?? "")")
     }
 
+    // MARK: - the reverse: a reveal you cannot take back is a trap
+
+    /// REVEAL then RE-BLUR returns the clip to where it started, judged by the thing that actually governs the
+    /// render: `shouldObscure(onFrame:)`. The stored `editorialReveal` lands on `false` rather than back on
+    /// `nil`, which is the same state by the field's own contract (`nil` = false) and the same bytes Pass 2 acts
+    /// on. The poster face follows it back to hidden, so the strip menu reads "Unblur" again.
+    func test_revealThenReBlur_returnsTheClipToObscured() throws {
+        let s = try store()
+        let a = track(rect: CGRect(x: 2, y: 2, width: 8, height: 8), verdict: .obscure)
+        let (id, faces) = try makeVideoFrame(tracks: [a], in: s)
+        let session = try self.session(s)
+        let posterRect = faces[0].rect
+
+        XCTAssertTrue(session.setDetectedFaceHidden(false, faceRect: posterRect, faceID: a.id, on: id))
+        XCTAssertFalse(try timeline(of: session, id).tracks[0].shouldObscure(onFrame: 0))   // revealed
+        XCTAssertFalse(try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first).isHidden)
+
+        XCTAssertTrue(session.setDetectedFaceHidden(true, faceRect: posterRect, faceID: a.id, on: id))
+        let back = try timeline(of: session, id).tracks[0]
+        XCTAssertTrue(back.shouldObscure(onFrame: 0))        // blurred again — what Pass 2 reads
+        XCTAssertEqual(back.verdict, .obscure)
+        XCTAssertNotEqual(back.editorialReveal, true)
+        XCTAssertNil(back.personID)                          // AH33 parity: re-blurring drops identity
+        XCTAssertNil(back.personName)
+        XCTAssertTrue(try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first).isHidden)
+        XCTAssertNil(session.lastError)
+
+        let reopened = LightTableSession(store: s, obscurer: StripVideoPassthroughObscurer())
+        try reopened.load()
+        XCTAssertTrue(try XCTUnwrap(timeline(of: reopened, id).tracks.first).shouldObscure(onFrame: 0))
+    }
+
+    /// AH33 parity on a RECOGNISED track: re-blurring a kept, named person clears the identity outright rather
+    /// than leaving a name attached to a blurred box.
+    func test_reBlurOnARecognisedTrack_clearsTheIdentity() throws {
+        let s = try store()
+        var a = track(rect: CGRect(x: 2, y: 2, width: 8, height: 8), verdict: .keep)
+        a.personID = UUID()
+        a.personName = "Alice"
+        let (id, faces) = try makeVideoFrame(tracks: [a], in: s)
+        let session = try self.session(s)
+
+        XCTAssertTrue(session.setDetectedFaceHidden(true, faceRect: faces[0].rect, faceID: a.id, on: id))
+        let after = try timeline(of: session, id).tracks[0]
+        XCTAssertEqual(after.verdict, .obscure)
+        XCTAssertNil(after.personID)
+        XCTAssertNil(after.personName)
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertTrue(face.isHidden)
+        XCTAssertFalse(face.isMatch)
+        XCTAssertNil(face.name)
+    }
+
+    // MARK: - the poster face set after a whole-track edit
+
+    /// THE MARKER MUST NOT MOVE. Persisted poster faces live in the POSTER's pixel space; a track observation's
+    /// rect is raw NATIVE movie space. Rebuilding the face from the observation (which `showAnywayTrack` did
+    /// while nothing called it) put a rotated box on every portrait clip. Nobody moved, so the rect is held.
+    func test_reveal_holdsThePosterRect_andDoesNotSubstituteTheNativeObservationRect() throws {
+        let s = try store()
+        // A PORTRAIT clip: a quarter-turn preferredTransform makes native and poster space genuinely differ, so
+        // a native-space rect would be visibly and measurably wrong rather than coincidentally equal.
+        let native = CGSize(width: 32, height: 16)
+        let transform = CGAffineTransform(rotationAngle: .pi / 2)
+        let a = track(rect: CGRect(x: 4, y: 2, width: 8, height: 6), verdict: .obscure)
+        let timelineIn = VideoTrackTimeline(tracks: [a])
+        let posterFaces = timelineIn.posterFaces(nativeSize: native, transform: transform)
+        XCTAssertNotEqual(posterFaces[0].rect, a.observations[0].rect,
+                          "fixture must actually distinguish poster space from native space")
+
+        let id = try s.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32), placeholderThumbnail: img())
+        try s.setVideoRender(id: id, renderMovie: Data(repeating: 2, count: 32), posterRender: img(),
+                             faces: posterFaces, videoTracks: timelineIn)
+        let session = try self.session(s)
+
+        XCTAssertTrue(session.setDetectedFaceHidden(false, faceRect: posterFaces[0].rect, faceID: a.id, on: id))
+        let face = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first)
+        XCTAssertEqual(face.rect, posterFaces[0].rect)                     // held, in poster space
+        XCTAssertNotEqual(face.rect, a.observations[0].rect)               // never the native observation rect
+        XCTAssertEqual(face.editorialReveal, true)
+        XCTAssertFalse(face.isHidden)
+        XCTAssertNil(face.personID)                                        // a reveal asserts no identity
+    }
+
+    /// A MANUAL MASK the photographer placed is not a track and must survive a whole-track edit untouched. The
+    /// old merge rebuilt the face set from the tracks alone and dropped every nil-id face on the floor.
+    func test_trackEdit_leavesNonTrackFacesAlone() throws {
+        let s = try store()
+        let a = track(rect: CGRect(x: 2, y: 2, width: 8, height: 8), verdict: .obscure)
+        let timelineIn = VideoTrackTimeline(tracks: [a])
+        let manual = FaceRecord(id: nil, rect: CGRect(x: 12, y: 12, width: 3, height: 3), isMatch: false,
+                                isHidden: true, source: "manual", shape: "rect")
+        let posterFaces = timelineIn.posterFaces(nativeSize: CGSize(width: 16, height: 16),
+                                                 transform: .identity) + [manual]
+        let id = try s.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32), placeholderThumbnail: img())
+        try s.setVideoRender(id: id, renderMovie: Data(repeating: 2, count: 32), posterRender: img(),
+                             faces: posterFaces, videoTracks: timelineIn)
+        let session = try self.session(s)
+
+        XCTAssertTrue(session.setDetectedFaceHidden(false, faceRect: posterFaces[0].rect, faceID: a.id, on: id))
+        let after = try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces)
+        let survivor = try XCTUnwrap(after.first { $0.source == "manual" })
+        XCTAssertEqual(survivor, manual, "a manual mask is not a track and must come through untouched")
+        XCTAssertEqual(after.count, 2)
+    }
+
     /// A STILL is untouched by all of this: no timeline, so the rect-matched still path still runs and still
     /// persists. The branch must not have stolen the stills' behaviour.
     func test_stillFrame_stillUsesTheRectMatchedPath() throws {
