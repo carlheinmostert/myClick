@@ -3012,7 +3012,8 @@
             {
               "id": "A-T30",
               "text": "Format > Live. Take a Live Photo of a person. PASS: the Light Table tile shows a SHARP full-resolution key photo (not a soft video-grade frame), press-and-hold plays the little movie, movie and key photo show the SAME framing, and any blur sits on the same faces in both. [A26]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T31",
@@ -3527,7 +3528,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "64504da5",
+      "tip": "b86362a6",
       "deviceBuild": null
     }
   ],
