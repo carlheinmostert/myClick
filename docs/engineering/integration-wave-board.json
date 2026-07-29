@@ -3018,7 +3018,8 @@
             {
               "id": "A-T31",
               "text": "Develop the Live Photo from the previous test. PASS: in Apple Photos it is a real Live Photo with the badge, press-and-hold animates, and the still and movie framing match. [A26]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T32",
@@ -3528,7 +3529,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b86362a6",
+      "tip": "2eecfc01",
       "deviceBuild": null
     }
   ],
