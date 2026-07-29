@@ -3054,7 +3054,8 @@
             {
               "id": "A-T37",
               "text": "Force-quit and relaunch twice. PASS: no clip flips to a failure tile on either launch, and nothing re-renders that had already finished. [A26]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2250"
             },
             {
               "id": "A-T38",
@@ -3534,7 +3535,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ee54b608",
+      "tip": "45ddaac8",
       "deviceBuild": null
     }
   ],
