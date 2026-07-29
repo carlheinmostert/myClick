@@ -597,7 +597,7 @@ final class LightTableSession: ObservableObject {
     /// while this session has been alive. Absent means "the one it was loaded from the pocket with" (revision 0).
     ///
     /// WHY THIS EXISTS. A frame's obscured render movie is not written once. `applyVideoRender` also lands after
-    /// a Retry (A13) and after a loupe Show-anyway re-render (`showAnywayTrack` → `requestReRender` →
+    /// a Retry (A13) and after a STRIP Show-anyway re-render (`showAnywayTrack` → `requestReRender` →
     /// `VideoRenderWorker` → `setVideoRender`), and each of those replaces the movie bytes under the SAME frame
     /// id. Every playback surface guarded purely on the frame id (`loadedFrameID == frame.id`), so once a movie
     /// was loaded a NEWER render of that same frame could never replace it: the surface kept playing the
@@ -748,6 +748,10 @@ final class LightTableSession: ObservableObject {
     /// parity). Does NOT assert roster identity — Stream publish re-obscures (Layer-2 consent hard).
     /// Persists the updated timeline and re-enqueues a re-render from the sealed original when a worker
     /// is available; otherwise updates the poster faces only (tests / headless).
+    ///
+    /// REACHED FROM the strip's "Who is this?" menu via `setDetectedFaceHidden` -> `setVideoTrackHidden`. It was
+    /// written for #669 and left unwired for several builds, which is why revealing a person in a clip was
+    /// unreachable on every surface.
     @discardableResult
     func showAnywayTrack(id: UUID, trackID: UUID, reRender: ((UUID) -> Void)? = nil) -> Bool {
         guard let i = frames.firstIndex(where: { $0.id == id }),
@@ -2206,11 +2210,24 @@ final class LightTableSession: ObservableObject {
     ///
     /// FAIL-CLOSED, end to end: a decrypt failure or a re-obscure failure changes NOTHING and persists NOTHING —
     /// the clear original is never surfaced, the frame keeps its previous obscured render, and `lastError` carries
-    /// the reason. Faces are matched by RECT (CGRect equality) so the strip menu need not thread a face id; returns
-    /// true on a successful persist, false (fail-closed, or no detected face at that rect) otherwise.
+    /// the reason. Returns true on a successful persist, false (fail-closed, or no detected face at that rect)
+    /// otherwise.
+    ///
+    /// STILL faces are matched by RECT (CGRect equality). A VIDEO frame is a different thing entirely and is
+    /// branched off FIRST, before any still work: a clip has no still original to decrypt (`decryptOriginal`
+    /// would throw on every video, which is exactly the defect this branch closes — the strip offered a
+    /// photo-worded "Couldn't open that photo" on every clip), and its blur decisions live on whole TRACKS in
+    /// the sealed `videoTracks` timeline, not on one poster rect. The video path therefore needs `faceID` — the
+    /// poster `FaceRecord.id`, which for a track-backed face IS the track id (`VideoTrackTimeline.faces(onFrame:)`
+    /// and `posterFaces` both mint `FaceRecord(id: track.id)`). `faceID` stays optional so every still call site
+    /// is unchanged; on a video a nil / unresolvable id FAILS LOUD rather than guessing.
     @discardableResult
-    func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, on id: UUID) -> Bool {
+    func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, faceID: UUID? = nil, on id: UUID) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
+        // VIDEO FIRST — before `decryptOriginal`, which has no still original to hand back for a clip.
+        if frames.first(where: { $0.id == id })?.videoTracks != nil {
+            return setVideoTrackHidden(hidden, faceID: faceID, on: id)
+        }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
@@ -2244,6 +2261,39 @@ final class LightTableSession: ObservableObject {
             print("[LightTable] strip blur toggle: applyFaceFix failed for \(id): \(error). No change persisted.")
             return false
         }
+    }
+
+    /// The VIDEO half of `setDetectedFaceHidden` — a clip's blur decisions are whole-TRACK, not per-poster-rect.
+    ///
+    /// THE ID IS THE ONLY KEY, AND THAT IS DELIBERATE. `faceID` is the tapped poster `FaceRecord.id`, which for a
+    /// track-backed face IS the track id — `VideoTrackTimeline.faces(onFrame:)` and `posterFaces` both mint
+    /// `FaceRecord(id: track.id)`, and the loupe's marker router leans on the same equality. There is NO rect
+    /// fallback here and there must never be one: a legacy sidecar can carry `FaceRecord.id == nil`, in which case
+    /// `FaceBridge.face` mints a fresh unrelated id, so rect-matching a nil-id face against a track would be a
+    /// guess. In a product whose whole promise is that the wrong child is never revealed, a guess is the worst
+    /// possible outcome — so an unresolvable id FAILS LOUD and changes nothing.
+    ///
+    /// The reveal is `showAnywayTrack` (#669) — an EDITORIAL whole-clip reveal that does NOT assert identity: it
+    /// nulls `personID` / `personName`, so the person is clear in this phone's copy and in a develop-to-Photos
+    /// export, and `DestinationRender.verdicts` re-obscures them in any Stream publish. See the strip menu's
+    /// video copy, which says exactly that in the user's words.
+    @discardableResult
+    private func setVideoTrackHidden(_ hidden: Bool, faceID: UUID?, on id: UUID) -> Bool {
+        guard let timeline = frames.first(where: { $0.id == id })?.videoTracks else { return false }
+        guard let faceID, timeline.tracks.contains(where: { $0.id == faceID }) else {
+            lastError = "Couldn't tell which person that marker belongs to in this clip. Nothing was changed."
+            print("[LightTable] strip blur toggle: no track resolves for face id \(String(describing: faceID)) "
+                  + "on video \(id). No change (fail-loud, never a rect guess).")
+            return false
+        }
+        guard !hidden else {
+            // Blurring a revealed track again is the NEXT commit's wrapper (`obscureTrack`). Until it lands this
+            // refuses loudly rather than silently doing nothing or falling into the still path.
+            lastError = "Blurring someone again in a clip isn't wired up yet. Nothing was changed."
+            print("[LightTable] strip blur toggle: re-blur on video \(id) is not wired yet. No change.")
+            return false
+        }
+        return showAnywayTrack(id: id, trackID: faceID, reRender: requestReRender)
     }
 
     /// STRIP "Who is this?" identify on a DETECTED face (AH34a) — teach the member's profile and un-blur the face

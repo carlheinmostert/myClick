@@ -1349,7 +1349,8 @@ var body: some View {
                     // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals
                     // a hidden face, Blur re-hides a revealed one (mirrors the loupe).
                     Button(target.isHidden ? "Unblur" : "Blur") {
-                        session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
+                        session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect,
+                                                      faceID: target.faceID, on: target.frameId)
                         stripFaceMenu = nil
                     }
                     .accessibilityIdentifier("strip-who-is-this-blur-toggle")
@@ -2200,7 +2201,13 @@ var body: some View {
                     $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(imagePoint)
                 }) {
                     let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
-                    stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect,
+                    // CARRY THE FACE ID, not just the rect. On a VIDEO the poster face id IS the track id
+                    // (`VideoTrackTimeline.posterFaces` mints `FaceRecord(id: track.id)`), and the session's video
+                    // branch resolves the tapped marker to its track by that id alone — there is no rect fallback,
+                    // because a legacy nil-id face would rect-match a track it has nothing to do with. Throwing the
+                    // id away here was why the strip could only ever act on stills.
+                    stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect, faceID: hit.id,
+                                                        isVideo: frame.videoTracks != nil,
                                                         isHidden: hit.isHidden, currentName: currentName)
                     return
                 }
@@ -4844,14 +4851,24 @@ var body: some View {
     /// What the strip's in-place "Who is this?" menu needs to act on a detected face WITHOUT zooming into the
     /// loupe (AH34a). A single tap on a detected-face marker sets one of these (instead of `openInspect`); the
     /// `confirmationDialog` then mirrors the loupe's menu and calls the session's `identifyDetectedFace` /
-    /// `setDetectedFaceHidden` against this target. Faces are matched by RECT (no face id needed) — the same
-    /// full-res rect the strip hit-test read.
+    /// `setDetectedFaceHidden` against this target.
+    ///
+    /// A STILL face is matched by RECT — the same full-res rect the strip hit-test read. A VIDEO face is matched
+    /// by `faceID` instead: a clip's blur decisions are whole-track, and the poster face id IS the track id, so
+    /// the rect alone cannot address one. Both are carried; the session picks by frame kind.
     private struct StripFaceMenuTarget: Identifiable {
         let id = UUID()
         /// The frame the tapped face lives on (the strip plate's id).
         let frameId: UUID
-        /// The detected face's full-res image rect — the key the session matches the face by (CGRect equality).
+        /// The detected face's full-res image rect — the key the session matches a STILL face by (CGRect equality).
         let faceRect: CGRect
+        /// The tapped face record's own id — on a VIDEO frame this is the TRACK id the session resolves the whole
+        /// clip's blur decision against. Nil for a legacy sidecar face written before `FaceRecord.id` existed; the
+        /// session's video branch then fails loud rather than guessing which track was meant.
+        let faceID: UUID?
+        /// Whether the tapped frame is a CLIP (it carries a sealed `videoTracks` timeline). Drives the honest
+        /// video wording on the reveal action — a clip reveal is editorial and does not assert who anyone is.
+        let isVideo: Bool
         /// Whether the face is currently hidden (obscured), so the menu labels its toggle Unblur (hidden) vs
         /// Blur (shown), exactly as the loupe does.
         let isHidden: Bool
