@@ -2029,6 +2029,15 @@ var body: some View {
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.toggleRemoveBrushMode()
             },
+            // The BRUSH-SIZE ROW is a LOUPE control (Carl, 2026-07-28) — `inspecting != nil` is the same
+            // predicate this file already uses to decide which surface owns the photo (see `removalTargetName`
+            // and `applyRemoveBrush` below). The strip never vends it: it has no brush-size control today and
+            // its toolbar has no row budget for one.
+            loupeActive: { inspecting != nil },
+            brushRadiusFraction: { Double(session.brushRadiusFraction) },
+            // The session clamps on write (`brushRadiusFraction`'s didSet), so this is a plain seam.
+            setBrushRadiusFraction: { session.brushRadiusFraction = CGFloat($0) },
+            brushRadiusBounds: PersonBrushOverlay.radiusFractionBounds,
             // C42 — the cue's name, from whichever surface owns the photo. Same predicate on both sides, so the
             // two surfaces cannot name the same person differently.
             removalTargetName: { inspecting != nil ? session.loupeRemovalTargetName : stripRemovalTargetName },

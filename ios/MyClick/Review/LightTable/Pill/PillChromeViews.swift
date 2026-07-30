@@ -145,6 +145,11 @@ struct PillL2Tile: View {
     var armed: Bool = false
     var armProgress: CGFloat = 0
     var isRecording: Bool = false
+    /// Whether the caption + status lines draw beneath the disc. Always true in the grid. The loupe's bespoke
+    /// one-row brush panel (`PillL2Row.accessoryBody`) turns it OFF when a caption would starve the slider
+    /// beside it — the disc, its on/off fill, its arm ring and its VoiceOver label are all unchanged, so the
+    /// chip is still the same control, just without the drawn word. See `LoupeBrushRowLayout`.
+    var captioned: Bool = true
     let onTap: () -> Void
 
     private let glyphSize: CGFloat = 46
@@ -194,17 +199,19 @@ struct PillL2Tile: View {
                     }
                 }
 
-                VStack(spacing: 2) {
-                    Text(node.label)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(1)
-                    Text(node.statusLine(armed: armed))
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .lineLimit(1)
+                if captioned {
+                    VStack(spacing: 2) {
+                        Text(node.label)
+                            .font(.system(size: LoupeBrushRowLayout.captionPointSize, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
+                        Text(node.statusLine(armed: armed))
+                            .font(.system(size: LoupeBrushRowLayout.statusPointSize, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
             }
             // 2026-07-15 grid redesign — the tile FILLS its grid cell (the `LazyVGrid` track sets the width)
             // rather than pinning a fixed 88pt; the glyph disc stays centred and the caption gets the cell's
@@ -403,6 +410,16 @@ struct PillL2MultiSelectCloud: View {
     }
 }
 
+/// THE OPEN BRANCH'S BESPOKE L2 ROW, resolved for the view layer: which accessory it asked for, plus the value
+/// seam its control reads and writes. Built by `FloatingToolPill` from the branch `PillNode`'s plain closures —
+/// the model never sees a `Binding`, and this never becomes part of the testable chrome tree.
+struct PillL2AccessorySpec {
+    let kind: PillL2Accessory
+    let value: () -> Double
+    let bounds: ClosedRange<Double>
+    let onValue: (Double) -> Void
+}
+
 /// L2 row: optional back chevron + captionStatus tiles OR multiSelectCloud OR Format clouds.
 /// Width is capped to `maxWidth` — content wraps / stacks vertically (l2-no-widen).
 struct PillL2Row: View {
@@ -422,6 +439,11 @@ struct PillL2Row: View {
     /// AF23 — optional "Clear all filters" action for the top-left slot of this L2 (Stream Filters). Shown
     /// only at the un-drilled captionStatus L2 (where there's no back button); nil = no such control.
     var onClear: (() -> Void)? = nil
+    /// The BESPOKE ROW this branch is asking for instead of its tile grid (`PillL2Accessory`), or nil for the
+    /// grid. Only `captionStatus` branches vend one.
+    var accessory: PillL2AccessorySpec? = nil
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Group {
@@ -429,12 +451,109 @@ struct PillL2Row: View {
             case .multiSelectCloud:
                 cloudBody
             case .captionStatus:
-                captionBody
+                captionStatusBody
             case .formatClouds:
                 formatCloudsBody
             }
         }
         .frame(width: maxWidth, alignment: .topLeading)
+    }
+
+    /// The default caption GRID, unless the branch asked for a bespoke row AND that row's own budget says it
+    /// can be drawn. The `fits` check is the fail-safe, not a formality: if a future text size or a longer
+    /// caption ever left the slider below `LoupeBrushRowLayout.minimumSliderWidth`, the panel falls back to the
+    /// grid — the tiles are all still there and still work — rather than drawing a stub slider nobody can aim.
+    @ViewBuilder
+    private var captionStatusBody: some View {
+        if let resolved = resolvedAccessory {
+            accessoryBody(spec: resolved.spec, plan: resolved.plan)
+        } else {
+            captionBody
+        }
+    }
+
+    /// The accessory and its resolved width budget, or nil when the grid should be drawn.
+    private var resolvedAccessory: (spec: PillL2AccessorySpec, plan: LoupeBrushRowLayout.Plan)? {
+        guard let accessory, accessory.kind == .brushSize else { return nil }
+        let plan = LoupeBrushRowLayout.plan(
+            contentWidth: max(0, maxWidth - 20),        // 20 = the .horizontal padding the row applies below
+            chips: nodes.map {
+                LoupeBrushRowLayout.Chip(label: $0.label,
+                                         status: $0.statusLine(armed: armedActionID == $0.id))
+            },
+            showsBack: canGoBack,
+            sizeCategory: LoupeBrushRowLayout.contentSizeCategory(for: dynamicTypeSize))
+        guard plan.fits, plan.chipWidths.count == nodes.count else { return nil }
+        return (accessory, plan)
+    }
+
+    /// THE BESPOKE ONE-ROW BRUSH PANEL (Carl, 2026-07-28). Back chevron, the branch's chips, and the brush-size
+    /// slider — on ONE line, in the loupe's Remove branch while the erase brush is armed.
+    ///
+    /// It is a hand-laid `HStack` and not grid cells because `LazyVGrid` has no column spanning: a slider
+    /// dropped into the caption grid would be handed one ~92pt track and about 46pt of usable track, which is
+    /// not a control. Everything to the left of the slider is a fixed or MEASURED width (`LoupeBrushRowLayout`)
+    /// and the slider takes `maxWidth: .infinity`, so it absorbs whatever is left rather than pushing the row
+    /// onto a second line as the text size grows.
+    private func accessoryBody(spec: PillL2AccessorySpec, plan: LoupeBrushRowLayout.Plan) -> some View {
+        HStack(spacing: LoupeBrushRowLayout.spacing) {
+            if canGoBack { backButton(glyphSize: 20.8) }
+            ForEach(nodes) { node in
+                PillL2Tile(
+                    node: node,
+                    armed: armedActionID == node.id,
+                    armProgress: armProgress,
+                    isRecording: isRecording,
+                    captioned: plan.showsCaptions,
+                    onTap: { onTap(node) }
+                )
+                .frame(width: chipWidth(for: node, in: plan))
+            }
+            brushSizeAssembly(spec: spec, plan: plan)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .accessibilityIdentifier("toolbar.l2.brushRow")
+    }
+
+    /// The width the plan budgeted for this chip. Looked up by node id (rather than by enumerating alongside
+    /// the `ForEach`) so the tiles keep their own identity for SwiftUI's diffing when Apply brush appears and
+    /// disappears. Falls back to the bare disc, which is the narrowest form and so can never overspend.
+    private func chipWidth(for node: PillNode, in plan: LoupeBrushRowLayout.Plan) -> CGFloat {
+        guard let index = nodes.firstIndex(where: { $0.id == node.id }),
+              plan.chipWidths.indices.contains(index) else { return LoupeBrushRowLayout.discDiameter }
+        return plan.chipWidths[index]
+    }
+
+    /// The slider and its two magnitude dots. No capsule background and no padding of its own — it used to
+    /// float over the PHOTO and needed to draw itself a plate to be legible; inside the panel the panel is the
+    /// plate, and dropping that chrome is also where ~32pt of the row's width came from.
+    ///
+    /// The dots are drawn at the point sizes the PLAN already scaled, so the subtree pins `dynamicTypeSize` to
+    /// the neutral `.large` — otherwise SwiftUI would scale an already-scaled number a second time and the
+    /// drawn row would be wider than the row that was budgeted.
+    private func brushSizeAssembly(spec: PillL2AccessorySpec,
+                                   plan: LoupeBrushRowLayout.Plan) -> some View {
+        let binding = Binding<Double>(get: spec.value, set: spec.onValue)
+        return HStack(spacing: LoupeBrushRowLayout.sliderGlyphSpacing) {
+            sizeDot(pointSize: plan.smallGlyphPointSize, width: plan.smallGlyphWidth)
+            Slider(value: binding, in: spec.bounds)
+                .tint(.white)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("toolbar.l2.brushSize")
+                .accessibilityLabel("Brush size")
+            sizeDot(pointSize: plan.largeGlyphPointSize, width: plan.largeGlyphWidth)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func sizeDot(pointSize: CGFloat, width: CGFloat) -> some View {
+        Image(systemName: "circle.fill")
+            .font(.system(size: pointSize))
+            .foregroundStyle(.white.opacity(0.8))
+            .frame(width: width)
+            .dynamicTypeSize(DynamicTypeSize.large)
+            .accessibilityHidden(true)
     }
 
     /// Format variant B — title + hint, then Aspect / Quality labeled chip clouds.

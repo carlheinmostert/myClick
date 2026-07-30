@@ -417,6 +417,21 @@ struct FloatingToolPill: View {
         return node.l2ClearAction
     }
 
+    /// The BESPOKE L2 ROW the open branch is asking for (`PillL2Accessory`), or nil for the ordinary tile grid.
+    /// Resolved from the DEEPEST drilled node, exactly as `openBranchL2Chrome` is: the loupe's brush-size row
+    /// belongs to Remove, which is itself drilled under Edit, so reading the open L1 id would never find it.
+    ///
+    /// The `PillNode` carries only a tag and two plain closures; the `Binding` the slider needs is built HERE,
+    /// in the view layer, and never enters the model.
+    private var openBranchAccessory: PillL2AccessorySpec? {
+        guard let id = drillPath.last ?? openBranchID,
+              let node = chrome.flatMap({ PillComposition.find(id: id, in: $0.nodes) }),
+              let kind = node.accessory,
+              let value = node.accessoryValue,
+              let onValue = node.onAccessoryValue else { return nil }
+        return PillL2AccessorySpec(kind: kind, value: value, bounds: node.accessoryBounds, onValue: onValue)
+    }
+
     /// Format sheet (#72) meta — title is always "Format"; hint/lock come from the open branch.
     private var openFormatBranch: PillNode? {
         guard let id = openBranchID, id.contains(".format"),
@@ -1018,7 +1033,8 @@ struct FloatingToolPill: View {
                 onTap: { handleChromeL2Tap($0) },
                 // AF23 — reset in place: the menu stays open so the tiles visibly return to their default
                 // (off) state; the scrim tap remains the way out. Haptic mirrors the other L2 taps.
-                onClear: openBranchClearAction.map { action in { Haptics.tap(); action() } }
+                onClear: openBranchClearAction.map { action in { Haptics.tap(); action() } },
+                accessory: openBranchAccessory
             )
             .frame(width: l1CapsuleWidth)
             .background(

@@ -79,6 +79,23 @@ enum PillStatusKind: Equatable {
     case contrastOnly
 }
 
+/// A BESPOKE L2 ROW a branch can ask for INSTEAD of its caption-tile grid, for a state whose control is not a
+/// tile at all. `LazyVGrid` gives every child exactly one cell and has no column spanning, so a continuous
+/// control (a slider) placed as a grid item would be handed one ~92pt track — roughly 46pt of usable track,
+/// which is not a control. A branch in such a state vends this TAG and the view layer renders the whole row
+/// itself (`PillL2Row.accessoryBody`), keeping the same L2 container, background and touch-swallowing.
+///
+/// A TAG, deliberately — a plain enum case with no SwiftUI in it. `PillNode` is pure data (strings + closures)
+/// and that purity is what lets the entire chrome tree be driven by tests with no host; a `View` or a `Binding`
+/// stored here would end that. The VALUE the control reads and writes rides the node's ordinary closures
+/// (`accessoryValue` / `onAccessoryValue`), exactly as `isOn` / `activate` carry a toggle's state.
+enum PillL2Accessory: Equatable {
+    /// Loupe erase brush (Carl, 2026-07-28) — the brush-size slider moved OFF the photo and into this panel,
+    /// on ONE row beside the back chevron and the brush chips. Loupe only: the filmstrip has no brush-size
+    /// control and must not gain one.
+    case brushSize
+}
+
 /// L2 presentation chrome (model `presentation.l2.chrome`).
 enum PillL2Chrome: Equatable {
     /// Default — icon + caption + status line (ToolCard-style tiles).
@@ -115,6 +132,17 @@ struct PillNode: Identifiable {
     var statusExample: String? = nil
     /// L2 chrome for this branch (children inherit the parent's chrome when rendering the open row).
     var l2Chrome: PillL2Chrome = .captionStatus
+    /// THE BESPOKE L2 ROW this branch is asking for right now, or nil for the ordinary caption-tile grid. Set
+    /// by the host builder from live truth (the loupe's Remove branch sets `.brushSize` only while the erase
+    /// brush is armed), so the grid returns the moment the state ends. See `PillL2Accessory`.
+    var accessory: PillL2Accessory? = nil
+    /// The accessory control's current value, and the closed range it may take. Plain `Double`s through plain
+    /// closures — the same shape as `isOn` / `badge` — so the view can build its own local `Binding` without
+    /// this model ever importing SwiftUI. nil when the node vends no accessory.
+    var accessoryValue: (() -> Double)? = nil
+    var accessoryBounds: ClosedRange<Double> = 0...1
+    /// Write-back for the accessory control. The host clamps; this is only the seam.
+    var onAccessoryValue: ((Double) -> Void)? = nil
     var badge: (() -> Int)? = nil
     var requiresConfirm: Bool = false
     /// AK9 — the ARMED CONSEQUENCE HINT for a `requiresConfirm` action: plain-English copy naming what the

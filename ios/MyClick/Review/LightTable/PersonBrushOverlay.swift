@@ -100,6 +100,11 @@ struct PersonBrushOverlay: View {
     static let defaultRadiusFraction: CGFloat = 0.025
     static let minRadiusFraction: CGFloat = 0.01
     static let maxRadiusFraction: CGFloat = 0.08
+    /// The same two bounds as the `Double` range a size control offers, so the slider in the toolbar's brush
+    /// panel and the clamp in `LightTableSession` can never drift apart (a slider whose ends the session
+    /// clamped away reads on device as a control that stops responding near its extremes).
+    static let radiusFractionBounds: ClosedRange<Double>
+        = Double(minRadiusFraction)...Double(maxRadiusFraction)
 
     /// The photo's pixel size — strokes are normalised against the fitted frame of this size.
     let imageSize: CGSize

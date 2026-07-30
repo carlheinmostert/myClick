@@ -305,6 +305,18 @@ enum PillChromeBuilders {
         var disarmRemovePerson: () -> Void
         var removeBrushOn: () -> Bool
         var toggleRemoveBrush: () -> Void
+        /// WHETHER THE LOUPE IS THE SURFACE THAT OWNS THE PHOTO right now. The two Light Table surfaces share
+        /// ONE chrome tree (`LightTableView.lightTablePillChrome` builds it once for the strip and the loupe
+        /// alike), so anything that belongs to only one of them has to be asked for. This gates the brush-size
+        /// accessory row: it is a LOUPE control (Carl, 2026-07-28) and the filmstrip must not grow one — the
+        /// strip has no brush-size control today and its toolbar has no row budget for one.
+        var loupeActive: () -> Bool = { false }
+        /// The shared brush radius, as a fraction of the frame — the same value both brush surfaces paint with
+        /// (`LightTableSession.brushRadiusFraction`, clamped there). Read and written through plain closures so
+        /// the vended `PillNode` stays pure data; the slider's `Binding` is built in the view layer.
+        var brushRadiusFraction: () -> Double = { 0 }
+        var setBrushRadiusFraction: (Double) -> Void = { _ in }
+        var brushRadiusBounds: ClosedRange<Double> = 0...1
         /// The recognised person's name under the pending removal, or nil for a stranger / an undetected trace.
         /// Supplied by whichever surface owns the photo — the strip reads `stripPendingRemoval`, the loupe
         /// publishes through `session.loupeRemovalTargetName`. One tile, one cue, either way.
@@ -519,6 +531,22 @@ enum PillChromeBuilders {
                 )
             )
         }
+        // THE BRUSH-SIZE ROW (Carl, 2026-07-28) — the loupe's brush-size slider used to float on the PHOTO, on a
+        // drawn capsule, with its own chrome-touch claim to stop a tap leaking through to the picture. Carl's
+        // standing rule is that a tool's controls belong IN the toolbar, so it moved here, into the Remove
+        // branch's own L2 panel, on ONE row (a two-row panel was rejected).
+        //
+        // Vended as a TAG, not a view: `PillNode` is pure data and the whole chrome tree is driven by tests
+        // with no host. The view layer (`PillL2Row.accessoryBody`) switches on the tag and lays the row out.
+        //
+        // TWO gates, both live:
+        //   - LOUPE ONLY. One tree serves both Light Table surfaces, and the filmstrip has no brush-size
+        //     control today and must not gain one.
+        //   - ARMED ONLY. With the brush off there is no brush to size, and the panel returns to its ordinary
+        //     tile grid. Note the armed state SURVIVES a resolved stroke (X64 keeps this L2 open so Apply brush
+        //     stays reachable, and C-T33 keeps the brush live underneath it), so the size control stays put
+        //     through the whole erase — vanishing on resolve was half of the old dead-brush trap.
+        let armsBrushSizeRow = i.loupeActive() && i.removeBrushOn()
         let remove = PillNode(
             id: "pill.surface.lightTable.shared.l1.remove",
             kind: .branch,
@@ -529,6 +557,10 @@ enum PillChromeBuilders {
             // reason here ("Photos only") and the full founder-voice sentence rides the transient hint capsule
             // on the refused tap. Both come from the same verdict, so they cannot say different things.
             statusExample: removalVerdict.statusWord(for: .personRemoval) ?? "Erase",
+            accessory: armsBrushSizeRow ? .brushSize : nil,
+            accessoryValue: armsBrushSizeRow ? i.brushRadiusFraction : nil,
+            accessoryBounds: i.brushRadiusBounds,
+            onAccessoryValue: armsBrushSizeRow ? i.setBrushRadiusFraction : nil,
             disabledHintText: removalRefusal,
             children: removeChildren,
             isOn: { i.removeOn() || i.hasAppliedRemovals() },

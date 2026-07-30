@@ -1607,11 +1607,17 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// THE BRUSH-SIZE CONTROL (item 4) — a compact slider that sets the shared `session.brushRadiusFraction`
-    /// (clamped in the session). Used by BOTH brush surfaces (DoF refine + removal) so the "brush to indicate
-    /// people" family has one size the user tunes. A minus/plus glyph flanks the slider so the direction reads at
-    /// a glance; the track is narrow so it never covers the photo. DEVICE-TRUTH: the on-photo feel is judged on
-    /// the iPhone; the mask-radius plumbing is unit-tested.
+    /// THE ON-GLASS BRUSH-SIZE CONTROL (item 4) — a compact slider that sets the shared
+    /// `session.brushRadiusFraction` (clamped in the session). A minus/plus glyph flanks the slider so the
+    /// direction reads at a glance; the track is narrow so it never covers the photo. DEVICE-TRUTH: the
+    /// on-photo feel is judged on the iPhone; the mask-radius plumbing is unit-tested.
+    ///
+    /// ONE CALLER LEFT: the DoF / Refine brush (`dofBrushOverlay`). The REMOVAL brush's copy of this control
+    /// moved into the floating toolbar's Remove L2 panel on 2026-07-28 (Carl — a tool's controls belong in the
+    /// toolbar), and took its "loupe.brushSize" claim with it. This mount keeps the capsule, the padding and
+    /// the claim, all of which it still needs: it floats over the picture, and `LoupeTapCatcher` is
+    /// window-level and never hit-tests, so without the claim a tap here also lands on the photo. Both surfaces
+    /// still share ONE radius, so a size tuned in either place is the size the other brush paints with.
     private var brushSizeControl: some View {
         HStack(spacing: 10) {
             Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.white.opacity(0.8))
@@ -1642,8 +1648,8 @@ struct LightTableInspectEditor: View {
         // The aperture (rebate/gutter are 0 in the loupe, so aperture == region) in screen-local coords. The
         // brush overlay COVERS the aperture so a touch lands anywhere the zoomed photo can reach; the coordinate
         // map folds in the live zoom/pan/anchor so a stroke maps to the right pixels at any zoom (item 1).
+        // (`bottomY` retired with the on-glass brush-size control — it was that capsule's only caller.)
         let topY = region.minY + 46
-        let bottomY = region.maxY - max(safeArea.bottom, 12) - 44
         ZStack {
             // THE BRUSH SURFACE — only while the erase brush is ARMED (the sub-menu's brush button; never auto —
             // item 3) and no erase is mid-flight. Dragging over the person paints the removal brush; on stroke-end
@@ -1692,15 +1698,22 @@ struct LightTableInspectEditor: View {
                     .accessibilityIdentifier("remove.hint")
             }
 
-            // The shared BRUSH-SIZE control (item 4) — while the erase brush is armed and no erase is mid-flight.
-            // It used to hide on a pending confirm too, for the same now-obsolete reason as the brush surface
-            // above: the confirm card it would have sat under is no longer on the glass. Hiding it after a resolve
-            // was half the dead-brush trap — the size control vanished with the brush that used the size.
-            if session.removeBrushMode && !flow.isRemoving {
-                brushSizeControl
-                    .position(x: screen.width / 2, y: bottomY)
-                    .transition(.opacity)
-            }
+            // (No brush-size control here any more — Carl, 2026-07-28.) The shared slider used to float HERE,
+            // on a drawn capsule over the bottom of the picture, whenever the erase brush was armed. It now
+            // lives in the floating toolbar's Remove L2 panel, on one row beside the back chevron and the brush
+            // chips (`PillChromeBuilders` vends the `.brushSize` accessory; `PillL2Row.accessoryBody` draws it).
+            // Same standing rule that moved the erase confirm off the glass in C19/C45: a tool's controls belong
+            // IN the toolbar, not on the photo.
+            //
+            // Its "loupe.brushSize" chrome-touch claim is RETIRED with it rather than re-homed. That claim
+            // existed only because the control floated over the picture and a tap on it leaked through to the
+            // photo — `LoupeTapCatcher` is window-level and never hit-tests, so no `contentShape` could outrank
+            // it. Inside the panel it inherits `.floatingToolbarSwallowsTouches()`, and chrome that no longer
+            // sits over the picture cannot leak a tap into it.
+            //
+            // The DoF / Refine brush still mounts `brushSizeControl` on the glass (`dofBrushOverlay`) and keeps
+            // its capsule, its padding and that claim — it is a different surface with a different problem, and
+            // this move deliberately did not touch it.
 
             // (c) ARM-CONFIRM RING (X54) — REPLACES the retired centre-screen modal confirm CARD. Once a removal
             // target resolves, the SHARED `ActionTile` ring appears centred (the SAME two-tap arm→confirm the
