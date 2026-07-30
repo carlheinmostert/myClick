@@ -2292,8 +2292,29 @@ var body: some View {
 
     // MARK: error banner (a quiet, on-theme surface for a failed action — currently Develop only)
 
+    /// THE WIDTH A TOP BANNER MUST LAY OUT IN — the device-true glass, never the container it is mounted in.
+    ///
+    /// Both banners hang off the ZStack that is pinned to `geo.size.width`, and on device that reader is
+    /// PHANTOM-INFLATED (documented at the `refH` full-glass frame and in `stripFaces`' neighbours: ~583.5 where
+    /// the real glass is ~402, a ~181pt divergence). A banner laid out against the phantom width fits its whole
+    /// sentence on one line at ~535pt, then centres inside a 583pt container that is itself centred on 402pt of
+    /// real screen — so the message is cut off at BOTH horizontal edges and unreadable, which is exactly what
+    /// Carl's screenshot showed. `deviceScreenSize` is the host-captured true size already threaded in for this
+    /// purpose (the LaserCurtain frame uses the same ladder).
+    ///
+    /// `.infinity` for a non-host caller (previews / rigs) whose `deviceScreenSize` is `.zero` — those fall back
+    /// to the nested reader, where the phantom divergence does not arise. The decision itself lives in
+    /// `LightTableBannerLayout` so it is provable without a device, which the phantom width otherwise is not.
+    private var bannerMaxWidth: CGFloat {
+        LightTableBannerLayout.hostMaxWidth(deviceScreenWidth: deviceScreenSize.width)
+    }
+
     /// A frosted capsule at the top that names what went wrong in plain language. Auto-dismisses after a
     /// few seconds, or on tap — both just clear `session.lastError`.
+    ///
+    /// `lastError` carries full sentences (a dozen-plus of them live on `LightTableSession`), so the capsule must
+    /// WRAP rather than run: bounded by `bannerMaxWidth` and `.fixedSize(vertical:)` so the text takes the two or
+    /// three lines it needs instead of being clipped to one.
     private func errorBanner(_ message: String) -> some View {
         VStack {
             Text(message)
@@ -2303,6 +2324,9 @@ var body: some View {
                 // white-on-solid. `.secondary` is the established adaptive grey on the dark theme.
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                // Take every line the sentence needs. Without this the Text can be handed a height that truncates
+                // it to one line, which re-creates the unreadable banner from the other direction.
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.horizontal, 24)
@@ -2314,11 +2338,15 @@ var body: some View {
                 }
             Spacer()
         }
+        .frame(maxWidth: bannerMaxWidth)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     /// MODE B — the post-import banner (Mode B). Same frosted chrome as `errorBanner` so the table's notices read
     /// as one surface; tap to dismiss, auto-clears after 4s. Drives `importBanner` (nil at rest).
+    ///
+    /// Same width bound and same wrap as `errorBanner`, for the same reason: it mounts on the same
+    /// phantom-inflated container and carries the same kind of full sentence.
     private func importBannerView(_ message: String) -> some View {
         VStack {
             Text(message)
@@ -2326,6 +2354,7 @@ var body: some View {
                 // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.horizontal, 24)
@@ -2337,6 +2366,7 @@ var body: some View {
                 }
             Spacer()
         }
+        .frame(maxWidth: bannerMaxWidth)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 

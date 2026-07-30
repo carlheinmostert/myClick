@@ -1674,19 +1674,7 @@ struct LightTableInspectEditor: View {
             // `session.lastError` under the full-screen inspect overlay — Carl saw "nothing happened". Surface it
             // here too (tap to dismiss). The host banner is also remounted above the loupe as belt-and-braces.
             if let message = session.lastError, !flow.isRemoving, pendingRemoval == nil {
-                Text(message)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16).padding(.vertical, 11)
-                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(.white.opacity(0.2), lineWidth: 1))
-                    .padding(.horizontal, 28)
-                    .position(x: screen.width / 2, y: topY)
-                    .transition(.opacity)
-                    .onTapGesture { session.lastError = nil }
-                    .accessibilityIdentifier("remove.refusal")
+                refusalBanner(message, screen: screen, topY: topY)
             }
 
             // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only
@@ -1696,6 +1684,39 @@ struct LightTableInspectEditor: View {
         .animation(.easeOut(duration: 0.2), value: pendingRemoval)
         .animation(.easeOut(duration: 0.2), value: session.removalFlow.isRemoving)
         .animation(.easeOut(duration: 0.2), value: session.removalRejectionNotice)
+    }
+
+    /// The loupe's own fail-loud refusal capsule, seated at the top of the film region.
+    ///
+    /// HOISTED OUT of `removalOverlay` rather than fixed inline. It needed a width bound it never had: `.position`
+    /// hands its child the child's IDEAL size, so a full `session.lastError` sentence laid out on ONE unbounded
+    /// line and was then centred — running off both edges of the glass, the same unreadable banner the host's
+    /// `errorBanner` showed. The `.padding(.horizontal, 28)` under the old chain could not help: it sat OUTSIDE
+    /// the capsule, so it padded a view that was already far too wide.
+    ///
+    /// `screen` is the loupe's device-true size (`resolvedScreen`), never the phantom nested reader, so the
+    /// `- 56` bound leaves the 28pt inset the old padding was reaching for on each side of the real glass.
+    /// `.fixedSize(vertical:)` then lets the wrapped text claim the height it needs.
+    ///
+    /// The bound sits OUTSIDE the capsule chrome on purpose: it caps the width the text may wrap within while the
+    /// capsule itself still hugs the text, so a short refusal stays a snug pill and only a long sentence widens
+    /// to the limit and wraps. Putting the bound on the Text instead would stretch every capsule to full width.
+    @ViewBuilder
+    private func refusalBanner(_ message: String, screen: CGSize, topY: CGFloat) -> some View {
+        Text(message)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16).padding(.vertical, 11)
+            .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(.white.opacity(0.2), lineWidth: 1))
+            .frame(maxWidth: LightTableBannerLayout.loupeRefusalMaxWidth(screenWidth: screen.width))
+            .position(x: screen.width / 2, y: topY)
+            .transition(.opacity)
+            .onTapGesture { session.lastError = nil }
+            .accessibilityIdentifier("remove.refusal")
     }
 
     /// The recognised person's name under the pending removal, or nil (a stranger, an undetected trace, or
