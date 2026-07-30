@@ -3630,6 +3630,11 @@
               "text": "CONTROL - THE OTHER BRUSH MUST NOT HAVE MOVED (build 2256). Go back out, choose Focus instead of Remove, and turn on its touch-up brush. THAT sliders must still be sitting ON THE PHOTO near the bottom, exactly where it has always been. Tapping it must not make the photo react. Only ONE of the two brush-size controls moved into the toolbar; if this one moved too, or if tapping it now paints, that is a FAIL. [C19]",
               "status": "Pending",
               "notes": "build 2256"
+            },
+            {
+              "id": "C-T38",
+              "text": "LIVE PHOTO MANUAL-BLUR REFUSAL (the headline fix). Portrait. Take a Live Photo, land on the Light Table, tap the photo to open it full-screen (the loupe). Turn Blur on in the floating toolbar and tap on an empty part of the picture to try to place a blur. PASS: a dark rounded message appears near the top of the photo naming the rule (something like \"can't add a blur to a Live Photo\"), fades in rather than snapping, and fades away on its own about 6 seconds later. FAIL: nothing at all happens (that is the bug this whole change exists to kill). [C49]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3828,7 +3833,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "99809b5b",
+      "tip": "e285e01a",
       "deviceBuild": null
     }
   ],
