@@ -17,6 +17,13 @@
     <span id="build-stamp"></span>
   </div>
 
+  <!-- Visible on every signed-in screen, so who you are and how to leave are
+       never more than a glance away. Hidden until there is a session. -->
+  <div class="sessionbar" id="session-bar" hidden>
+    <span id="session-who"></span>
+    <button class="btn quiet" id="signout-button" type="button">Sign out</button>
+  </div>
+
   <div class="wrap">
     <section id="screen-signin">
       <h1>Organisation console</h1>
@@ -53,8 +60,6 @@
 
       <h2>Flow</h2>
       <div class="gauge" id="flow-region"></div>
-
-      <div style="margin-top:48px"><button class="btn quiet" id="signout-button" type="button">Sign out</button></div>
     </section>
   </div>
 

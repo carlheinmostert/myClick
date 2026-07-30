@@ -58,6 +58,34 @@ test("an unassigned seat reads as spare rather than showing an empty cell", () =
   assert.ok(html.includes("Streaming"));
 });
 
+test("the signed-in person's own seat reads as You, not as a raw id", () => {
+  const html = renderSeatRows(
+    [
+      { licence_id: "l1", product: "photographer", assignee_id: "acc-me" },
+      { licence_id: "l2", product: "photographer", assignee_id: "acc-other" },
+      { licence_id: "l3", product: "streaming", assignee_id: null },
+    ],
+    "acc-me",
+  );
+  assert.ok(html.includes("You"), "the caller's own row must read You");
+  assert.ok(!html.includes("acc-me"), "the caller's own id must not be rendered");
+  assert.ok(html.includes("acc-other"), "somebody else's id is still shown, unchanged");
+  assert.ok(html.includes("Spare"));
+});
+
+test("with no viewer id nothing is mistakenly labelled You", () => {
+  const html = renderSeatRows([{ licence_id: "l1", product: "photographer", assignee_id: "acc-me" }]);
+  assert.ok(!html.includes(">You<"), "a missing viewer id must not match an assignee");
+  assert.ok(html.includes("acc-me"));
+});
+
+test("a null assignee never matches a null viewer id", () => {
+  // The trap: if both are null, a loose equality check labels an EMPTY seat "You".
+  const html = renderSeatRows([{ licence_id: "l1", product: "streaming", assignee_id: null }], null);
+  assert.ok(html.includes("Spare"), "an unassigned seat must stay Spare");
+  assert.ok(!html.includes(">You<"));
+});
+
 test("an unknown product label passes through rather than rendering blank", () => {
   const html = renderSeatRows([{ licence_id: "l1", product: "future_product", assignee_id: null }]);
   assert.ok(html.includes("future_product"));

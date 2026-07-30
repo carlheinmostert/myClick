@@ -41,6 +41,18 @@
     line-height: 1.6;
   }
 
+  .sessionbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 14px;
+    padding: 10px 24px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .sessionbar .btn { margin-top: 0; padding: 6px 13px; font-size: 13px; }
+  td.you { color: var(--fg); }
   .construction #build-stamp { color: var(--muted); font-variant-numeric: tabular-nums; }
   .construction {
     display: flex;

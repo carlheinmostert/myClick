@@ -63,7 +63,19 @@ const show = (id) => {
   for (const s of ["screen-signin", "screen-picker", "screen-org"]) {
     el(s).hidden = s !== id;
   }
+  // The session bar belongs to every signed-in screen and to none of the
+  // signed-out one.
+  el("session-bar").hidden = id === "screen-signin";
 };
+
+// Who is signed in. Read off the session itself rather than kept separately, so
+// it cannot drift from the session actually authorising the reads.
+let viewer = { id: null, email: null };
+
+function setViewer(session) {
+  viewer = { id: session?.user?.id ?? null, email: session?.user?.email ?? null };
+  el("session-who").textContent = viewer.email ? `Signed in as ${viewer.email}` : "";
+}
 
 // The four sign-in failures read differently to a person, and "exchange" is the
 // one this slice exists to detect -- so it says so, rather than hiding behind a
@@ -97,7 +109,7 @@ async function openOrganisation(row) {
   // and neither may render a plausible-looking zero.
   try {
     const seats = await api.listOrganisationSeats(row.organisation_id);
-    el("seat-rows").innerHTML = renderSeatRows(seats);
+    el("seat-rows").innerHTML = renderSeatRows(seats, viewer.id);
   } catch (e) {
     el("seats-region").innerHTML = renderNotice({
       title: "We could not read your seats.",
@@ -161,7 +173,7 @@ el("signin-form").addEventListener("submit", async (event) => {
   button.disabled = true;
   button.innerHTML = `<span class="spinner"></span>Waiting for your device`;
   try {
-    await session.signIn(el("email").value);
+    setViewer(await session.signIn(el("email").value));
     await afterSignIn();
   } catch (e) {
     // Always append the underlying cause. The first live run reported
@@ -184,6 +196,7 @@ el("signout-button").addEventListener("click", async () => {
   try {
     await session.signOut();
   } finally {
+    setViewer(null);
     el("email").value = "";
     el("signin-error").innerHTML = "";
     show("screen-signin");
@@ -193,7 +206,11 @@ el("signout-button").addEventListener("click", async () => {
 // A refresh must not demand Face ID again.
 (async () => {
   try {
-    if (await session.getSession()) await afterSignIn();
+    const existing = await session.getSession();
+    if (existing) {
+      setViewer(existing);
+      await afterSignIn();
+    }
   } catch {
     show("screen-signin");
   }

@@ -31,15 +31,29 @@ export function renderOrganisationList(rows) {
 
 const PRODUCT_LABELS = { photographer: "Photographer", streaming: "Streaming" };
 
-export function renderSeatRows(seats) {
+// viewerAccountId lets the caller's own seat read "You" instead of a raw id. It
+// discloses nothing -- the browser already knows who it is signed in as. Every
+// OTHER holder still shows as an id, because an Organisation has no readable
+// name for its members and no email is reachable from an Organisation context.
+// That gap closes when the member-email read ships, not here.
+export function renderSeatRows(seats, viewerAccountId) {
   return seats
     .map((s, i) => {
       // An unrecognised product shows its raw label rather than a blank cell --
       // a new product added server-side should look odd, not invisible.
       const product = PRODUCT_LABELS[s.product] || s.product;
-      const held = s.assignee_id
-        ? `<td class="id">${escapeHtml(s.assignee_id)}</td>`
-        : `<td class="spare">Spare</td>`;
+      let held;
+      if (!s.assignee_id) {
+        held = `<td class="spare">Spare</td>`;
+      } else if (viewerAccountId && s.assignee_id === viewerAccountId) {
+        // Guarded on viewerAccountId being truthy as well as equal: an
+        // unassigned seat has a null assignee, and a signed-out or unknown
+        // viewer has a null id, so a bare equality check would label an EMPTY
+        // seat "You".
+        held = `<td class="you">You</td>`;
+      } else {
+        held = `<td class="id">${escapeHtml(s.assignee_id)}</td>`;
+      }
       return `<tr><td>${i + 1}</td><td>${escapeHtml(product)}</td>${held}</tr>`;
     })
     .join("");
