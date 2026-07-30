@@ -61,11 +61,24 @@ begin
         return true;
     end if;
 
-    -- A free_personal licence applies only to a family-category Click.
-    if v_category = 'family' and exists (
+    -- THE SIGNUP TRIAL. ADR-0042: the free licence auto-issued at signup is a
+    -- time-limited PHOTOGRAPHER licence, so during its window it applies to ANY
+    -- Click -- the point is that a new account experiences the whole product.
+    -- When the window closes it applies to none and the account pays.
+    --
+    -- This REPLACES the old rule, which was "family-category Click, forever".
+    -- Two things changed and both are deliberate: the trial is wider while it
+    -- runs (any Click, not just the family one), and it ends. There is no
+    -- permanent free capture right any more.
+    --
+    -- created_at is the trial's start because create_account issues this licence
+    -- exactly once per account, at signup. No expiry column exists and none is
+    -- wanted -- see _signup_trial_window.
+    if exists (
         select 1 from public.licence l
         where l.kind = 'free_personal'
           and l.owner_id = p_account_id
+          and l.created_at + public._signup_trial_window() > now()
     ) then
         return true;
     end if;

@@ -252,6 +252,7 @@ sql_paths = [
   "./schema/functions/_organisation_flow_admits_publish.sql",
   "./schema/functions/_organisation_flow_bundled_gb.sql",
   "./schema/functions/_organisation_flow_pack_available.sql",
+  "./schema/functions/_signup_trial_window.sql",
   "./schema/functions/_stream_entitlement_admits.sql",
   "./schema/functions/current_account_id.sql",
   "./schema/functions/fetch_my_persons.sql",
