@@ -765,4 +765,88 @@ final class CameraSessionTests: XCTestCase {
         session.noteMicApplyRoute(.toggle)
         XCTAssertEqual(session.lastMicApplyRoute, .toggle)
     }
+
+    // MARK: AN4 A24 — a stale audio hand-back must not land after a fresh acquire
+    //
+    // THE DEFECT. `stop()` hands the audio channel back on a MAIN-THREAD HOP taken from inside a camera-queue
+    // block. `start()` raises the demand SYNCHRONOUSLY on main and only then enqueues its own camera-queue work. So
+    // on a close-and-reopen flick — a Light Table round trip, a foreground return — `start()`'s raise lands first
+    // and `stop()`'s drop arrives afterwards and takes it back down, leaving an OPEN camera on a session that was
+    // just resolved to `.ambient` by a close that already finished.
+    //
+    // WHAT THESE TESTS DO AND DO NOT COVER. The release itself sits inside two nested async hops on a live
+    // `AVCaptureSession`, and no unit test can reach it — the same limitation as the A22 accumulators and the
+    // A23/A24 graph bracket. So the ordering DECISION was factored out as a pure function and the counter it reads
+    // was made readable, and those two are what is pinned here. The async hop ordering itself is architecture, not
+    // an assertion: it rests on `queue` being serial and on the release being enqueued from it.
+    //
+    // THE POLITENESS PROMISE IS NOT WHAT CHANGED. myClick still hands the channel back on close and still tells the
+    // photographer when a hand-back fails. Only staleness is new.
+
+    /// THE WHOLE RULE, and it is deliberately this small: a release belongs to the close that scheduled it, and is
+    /// only still valid if no OPEN has happened since.
+    func test_shouldReleaseAudioSession_onlyWhenNoOpenHappenedSince() {
+        // The ordinary close: nothing opened between scheduling the release and it landing.
+        XCTAssertTrue(CameraSession.shouldReleaseAudioSession(generationAtClose: 0, generationNow: 0))
+        XCTAssertTrue(CameraSession.shouldReleaseAudioSession(generationAtClose: 7, generationNow: 7))
+        // The flick: an open landed in between, so this release is stale and would undo it.
+        XCTAssertFalse(CameraSession.shouldReleaseAudioSession(generationAtClose: 0, generationNow: 1))
+        XCTAssertFalse(CameraSession.shouldReleaseAudioSession(generationAtClose: 7, generationNow: 9))
+    }
+
+    /// WHY A COUNTER AND NOT A FLAG. `stop(); start(); stop()` is an ordinary flick, and the two closes must resolve
+    /// OPPOSITELY: the first release is stale and must be suppressed, the second is current and must land. A boolean
+    /// "was reopened" cannot express that — it would suppress both, and closing the camera would stop handing the
+    /// channel back at all, which is the promise this workline exists to keep.
+    func test_shouldReleaseAudioSession_distinguishesTwoClosesAroundOneOpen() {
+        let firstClose: UInt64 = 4          // stop() — captured before the open
+        let afterOpen: UInt64 = 5           // start() bumped it
+        let secondClose: UInt64 = 5         // stop() again — captured after the open
+        XCTAssertFalse(CameraSession.shouldReleaseAudioSession(generationAtClose: firstClose,
+                                                              generationNow: afterOpen),
+                       "the release scheduled BEFORE the open is stale")
+        XCTAssertTrue(CameraSession.shouldReleaseAudioSession(generationAtClose: secondClose,
+                                                             generationNow: afterOpen),
+                      "the release scheduled AFTER the open must still hand the channel back")
+    }
+
+    /// THE COUNTER MUST ADVANCE ON A CAMERA-LESS HOST, and this is the assertion that does the real work.
+    ///
+    /// `start()` returns early under both `SimRig.active` and `CameraSession.isHostedTest`, while `stop()` is gated
+    /// on NEITHER. So the bump has to sit ABOVE both returns: below either one, an open would not be counted, a
+    /// stale release would still look current, and the gate would quietly stop working — with nothing able to see
+    /// it, because the release lives where no test can go. Bumping above the returns is safe precisely because it is
+    /// bookkeeping: it touches no session, no capture graph and no audio posture.
+    func test_start_countsEveryOpen_evenOnACameraLessHost() {
+        let session = CameraSession()
+        let before = session.cameraStartGeneration
+        session.start()
+        XCTAssertEqual(session.cameraStartGeneration, before + 1,
+                       "an open that is not counted leaves a stale hand-back looking current")
+        session.start()
+        XCTAssertEqual(session.cameraStartGeneration, before + 2, "every open counts, not just the first")
+    }
+
+    /// THE TWO HALVES COMPOSED — the real counter driving the real decision, which is as close to the live gate as
+    /// anything without a camera gets. A close, then an open: the close's release is stale.
+    func test_closeThenReopen_makesTheClosesReleaseStale() {
+        let session = CameraSession()
+        // What `stop()` captures, on the caller's thread, at the instant the close is requested.
+        let generationAtClose = session.cameraStartGeneration
+        session.start()
+        XCTAssertFalse(CameraSession.shouldReleaseAudioSession(generationAtClose: generationAtClose,
+                                                              generationNow: session.cameraStartGeneration),
+                       "the camera is open again — dropping the demand now would undo the fresh open's posture")
+    }
+
+    /// AND THE CASE THAT MUST NOT REGRESS: a plain close with no reopen still releases. This is the behaviour
+    /// device tests A-T16 and A-T21 cover (music hands back on close; the mic is reclaimed on a foreground return),
+    /// and a gate that suppressed this would leave the photographer's music dead — the exact defect AN4 Part 2 fixed.
+    func test_closeWithNoReopen_stillReleases() {
+        let session = CameraSession()
+        let generationAtClose = session.cameraStartGeneration
+        XCTAssertTrue(CameraSession.shouldReleaseAudioSession(generationAtClose: generationAtClose,
+                                                             generationNow: session.cameraStartGeneration),
+                      "nothing reopened the camera, so the hand-back is this close's to make")
+    }
 }

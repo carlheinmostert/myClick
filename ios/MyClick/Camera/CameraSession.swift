@@ -1094,6 +1094,68 @@ final class CameraSession: NSObject {
         session.commitConfiguration()
     }
 
+    // MARK: - Audio-session hand-back ordering (AN4 A24)
+
+    /// HOW MANY TIMES THE CAMERA HAS BEEN OPENED, so a queued hand-back can tell whether it is still the current
+    /// one. Bumped by `start()`; read by `stop()`'s release.
+    ///
+    /// THE RACE IT CLOSES. `stop()` hands the audio channel back on a MAIN-THREAD HOP taken from inside a
+    /// `queue.async` block — camera queue first (stop the session, detach the mic input), then back to main to drop
+    /// the demand. `start()` raises the demand SYNCHRONOUSLY on main and only then enqueues its own two camera-queue
+    /// hops. So on a close-and-reopen flick — a Light Table round trip, a foreground return — the ordering is:
+    /// `start()`'s raise lands on main, and THEN `stop()`'s drop arrives from the queue and takes it straight back
+    /// down. The camera is open, `microphoneEnabled` is true, and the session has just been resolved to `.ambient`
+    /// by a close that already finished.
+    ///
+    /// IT IS PURELY AN ORDERING PROBLEM AND THE FIX IS ONLY ORDERING. myClick still hands the channel back on
+    /// close, and still tells the photographer when a hand-back fails — that is the politeness promise, and it is
+    /// not up for negotiation here. All that changes is that a STALE release no longer lands after a FRESH acquire.
+    ///
+    /// WHY A COUNTER AND NOT A FLAG. A flag cannot distinguish "no open happened" from "an open happened and then
+    /// another close" — `stop(); start(); stop()` is an ordinary flick, and the first stop's release must be
+    /// suppressed while the second's must land. A monotonic count answers both.
+    ///
+    /// GUARDED BY A LOCK because `stop()` may be reached off main while `start()` asserts it is on main; two
+    /// threads and a counter is not a place to leave memory visibility to argument. Neither path is hot.
+    private let audioReleaseLock = NSLock()
+    private var _cameraStartGeneration: UInt64 = 0
+
+    /// INTERNAL, not private, and only so a test can prove the counter actually advances under the XCTest host.
+    /// That is not a detail: `start()` returns early on a camera-less host, so if the bump ever slid below either
+    /// early return the gate would silently stop counting opens — and the release it guards lives inside two async
+    /// hops on a live session that no test can reach. This read is the one place the placement is checkable.
+    /// Nothing in the app reads it except `stop()`.
+    var cameraStartGeneration: UInt64 {
+        audioReleaseLock.lock()
+        defer { audioReleaseLock.unlock() }
+        return _cameraStartGeneration
+    }
+
+    /// Count this open and return the generation it created. Called from `start()` ABOVE both of its early returns
+    /// (see there for why that placement is load-bearing).
+    @discardableResult
+    private func beginCameraStartGeneration() -> UInt64 {
+        audioReleaseLock.lock()
+        defer { audioReleaseLock.unlock() }
+        _cameraStartGeneration += 1
+        return _cameraStartGeneration
+    }
+
+    /// SHOULD A QUEUED AUDIO-SESSION RELEASE STILL BE APPLIED? Pure, so the ordering decision this class turns on
+    /// can be pinned by a test with no `AVCaptureSession`, no audio hardware and no timing.
+    ///
+    /// The whole rule: a release belongs to the close that scheduled it, and is only still valid if no OPEN has
+    /// happened since. `generationAtClose` is the counter as `stop()` saw it; `generationNow` is the counter when
+    /// the release finally reaches main.
+    ///
+    /// PURE AND SEPARATE FOR THE SAME REASON `videoDropReason` AND `audioInputWouldRecordSilently` ARE. The release
+    /// itself lives inside two nested async hops on a live session, which no unit test can reach — so a decision
+    /// made inline there would be a load-bearing branch nothing could exercise. (The A12 scar: never instrument one
+    /// arm of a branch.)
+    static func shouldReleaseAudioSession(generationAtClose: UInt64, generationNow: UInt64) -> Bool {
+        generationAtClose == generationNow
+    }
+
     /// Log a microphone failure and hand its already-user-ready sentence to the owner on the MAIN thread. One
     /// funnel so the log line and the on-screen line can never describe different failures.
     private func announceMicrophoneFailure(_ message: String) {
@@ -1939,6 +2001,14 @@ final class CameraSession: NSObject {
     }
 
     func start() {
+        // COUNT THIS OPEN FIRST, ABOVE BOTH EARLY RETURNS, AND THE PLACEMENT IS LOAD-BEARING (AN4 A24). A queued
+        // hand-back from a previous `stop()` reads this counter to decide whether it is still the current one — see
+        // `cameraStartGeneration` for the race — and `stop()` is NOT gated on the camera-less hosts while the two
+        // returns below are. So an open that bailed out at the SimRig or XCTest return without bumping the counter
+        // would leave a stale release looking current, and (the practical half) would put the whole gate out of
+        // reach of the one test that can exercise it. This is bookkeeping only: it touches no session, no graph and
+        // no audio posture, so bumping it before the rig returns cannot change what a camera-less host does.
+        beginCameraStartGeneration()
         // CAMERA-LESS SIMULATOR RIG (issue #153 item 55 revert): no real session to run — instead push the seeded
         // device-shaped frame to the detection delegate (so the preview renders under the shutter button). One push
         // is enough for a static rig; `capturePhoto` returns the same seed for the press path.
@@ -1972,7 +2042,30 @@ final class CameraSession: NSObject {
         // dev probes, all from `onAppear` or a main-queue hop), so ASSERT that rather than merely documenting it:
         // a future off-main caller would otherwise trap inside `AppAudioSession` with a far less obvious message.
         dispatchPrecondition(condition: .onQueue(.main))
-        applyAudioSession()
+        // THE RESULT IS NO LONGER DISCARDED (AN4 A24), and that is a no-silent-fallback fix rather than tidiness.
+        // Two things made the old bare call wrong:
+        //
+        //   * It was the ONLY posture-applying call site in the file that said nothing on refusal.
+        //     `setMicrophoneEnabled` announces in both directions (the mute path in-place, the ON path through its
+        //     return value); this one threw the Bool away, so a refused re-open was a log line and nothing else.
+        //   * The A24 release gate below makes that hole worse, not merely visible. When this raise is REFUSED the
+        //     session is left in the unknown posture `AppAudioSession.apply` documents — and the gate then
+        //     SUPPRESSES the stale hand-back that used to be the only thing that told the photographer anything.
+        //     Suppressing a stale release must not mean suppressing a live failure.
+        //
+        // THE DIRECTION PICKS THE SENTENCE, and both already exist — no new copy. Muted means this call was a DROP,
+        // so a refusal is literally the hand-back failing, which is the same fact and the same sentence `stop()` and
+        // the mute path use. Mic-on means it was a RAISE, so a refusal is "the tile says ON and the phone's audio is
+        // not set up to record" — which is exactly what the shutter's own posture guard would refuse on a moment
+        // later, said now instead of after a lost clip.
+        //
+        // IT WILL NOT FIRE ON A HEALTHY OPEN. `AppAudioSession.apply` returns true for an unchanged plan and true
+        // under the XCTest host, so false here means the shared session genuinely threw.
+        if !applyAudioSession() {
+            announceMicrophoneFailure(microphoneEnabled
+                                      ? Self.microphoneSessionNotRecordCapableMessage
+                                      : Self.microphoneHandBackFailedMessage)
+        }
         // AND THE GRAPH ATTACH GOES AHEAD OF `startRunning()`, SO IT LANDS ON A STOPPED SESSION (AN4 A24). These
         // two lines used to be the other way round, which meant this restore — an ordinary re-open, four times
         // across the probe's two cold launches — always added the mic input to a session that was already
@@ -2025,14 +2118,51 @@ final class CameraSession: NSObject {
         // teardown below with no matching setup. The claim is what licensed the asymmetry, so it is corrected
         // here rather than removed: a comment that asserts a symmetry the code does not have will license the
         // same defect again.
+        //
+        // THE HAND-BACK IS NOW ORDERED AGAINST A FRESH OPEN (AN4 A24), and NOTHING ELSE ABOUT IT CHANGES. The
+        // release still happens, and a refused release still tells the photographer — the two device-verified
+        // behaviours (music hands back on close; the mic is reclaimed on a foreground return) are exactly what must
+        // not regress. What is fixed is a pure ordering defect: the drop below reaches main on a hop taken from
+        // inside the queue block, while `start()` raises the demand synchronously on main and only then enqueues
+        // its own work. So on a close-and-reopen flick this drop can land AFTER the new open's raise and undo it.
+        // `cameraStartGeneration` records which open the release belongs to; `shouldReleaseAudioSession` decides.
+        //
+        // CAPTURED HERE, ON THE CALLER'S THREAD, not inside the block. This is the instant the close was REQUESTED,
+        // which is the moment the release belongs to; reading it later would be reading it after the very `start()`
+        // the gate exists to notice.
+        let generationAtClose = cameraStartGeneration
         queue.async { [weak self] in
             guard let self else { return }
             if self.session.isRunning { self.session.stopRunning() }
             // Hand the microphone back WITH the camera (workline AN4). Holding a live mic INPUT on a stopped
             // session would leave the app claiming the hardware with nothing to record it into — the impolite
             // posture the mute default exists to avoid, just with the camera shut.
+            //
+            // DELIBERATELY NOT GATED, unlike the drop below. `queue` is SERIAL and this block was enqueued before
+            // `start()`'s `syncAudioCaptureGraph()` hop, so FIFO already orders the two correctly: detach, then the
+            // fresh open re-attaches. There is no stale-detach problem to solve, and a generation check here would
+            // be a guard with no failure behind it.
             self.detachAudioInput()
             DispatchQueue.main.async {
+                // IS THIS RELEASE STILL THE CURRENT ONE? A fresh `start()` between the close and this hop has
+                // already applied the posture the camera wants, and dropping the demand now would take it away
+                // from a camera that is open. Suppress, and say so — the log is how a device reading tells this
+                // apart from a hand-back that simply never ran.
+                //
+                // THIS IS NOT A SWALLOWED FAILURE. The fresh open's own `applyAudioSession()` announces its
+                // refusal at the point it happens (see `start()`), so the photographer is told about a posture
+                // that did not land whether or not this release is suppressed. Suppressing a STALE release must
+                // never mean suppressing a LIVE failure, which is the trap this gate walked into as first drafted.
+                guard Self.shouldReleaseAudioSession(generationAtClose: generationAtClose,
+                                                     generationNow: self.cameraStartGeneration) else {
+                    self.log.info("""
+                        camera: skipping a stale audio hand-back — the camera was reopened after this close \
+                        (closeGeneration=\(generationAtClose, privacy: .public) \
+                        now=\(self.cameraStartGeneration, privacy: .public)); \
+                        the fresh open owns the posture
+                        """)
+                    return
+                }
                 // Dropping the demand resolves the union back to the polite `.ambient` default and hands the
                 // channel back, so anything we interrupted resumes. LOUD on refusal: a user whose music stays
                 // dead after closing the camera is owed the sentence, not a swallowed Bool.

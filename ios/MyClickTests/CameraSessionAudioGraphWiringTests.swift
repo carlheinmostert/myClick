@@ -145,6 +145,72 @@ final class CameraSessionAudioGraphWiringTests: XCTestCase {
                       + "the graph, or the input connects and delivers nothing")
     }
 
+    // MARK: - start() must not swallow a refused audio posture
+
+    /// THE REFUSAL MUST REACH THE PHOTOGRAPHER, and this guard exists because the branch that tells them CANNOT be
+    /// reached at runtime from a test: `AppAudioSession.apply()` returns true unconditionally under the XCTest host
+    /// (and for an unchanged plan), so `applyAudioSession()` never returns false here. The shape is therefore the
+    /// only thing checkable — the same bargain the guards above strike, for the same reason.
+    ///
+    /// WHY IT MATTERS MORE THAN IT LOOKS. `start()` used to DISCARD the Bool, alone among the posture-applying call
+    /// sites: `setMicrophoneEnabled` announces in both directions, and this one logged and moved on. The A24 release
+    /// gate then made that hole load-bearing rather than merely untidy — when a re-open's raise is REFUSED, the gate
+    /// SUPPRESSES the stale hand-back that was previously the only thing that said anything at all, so the
+    /// photographer would be left with an unknown audio posture and complete silence about it. Suppressing a STALE
+    /// release must never mean suppressing a LIVE failure. A bare `applyAudioSession()` on its own line here
+    /// reintroduces exactly that, which is why the discarded form is asserted absent rather than the announce merely
+    /// asserted present.
+    func test_start_announcesARefusedAudioPosture_ratherThanDiscardingTheResult() throws {
+        let source = try cameraSessionSource()
+        let code = codeOnly(try body(containing: "func start() {", in: source))
+
+        XCTAssertTrue(code.contains("startRunning()"), "sanity: the extracted body is not start()")
+        // The discarded form: `applyAudioSession()` as a whole statement, its Bool thrown away.
+        let discarded = code.split(separator: "\n", omittingEmptySubsequences: false)
+            .contains { $0.trimmingCharacters(in: .whitespaces) == "applyAudioSession()" }
+        XCTAssertFalse(discarded,
+                       "AN4 A24: start() must not discard applyAudioSession()'s result — with the stale-release "
+                       + "gate in place, a refused raise would otherwise tell the photographer nothing at all")
+        XCTAssertTrue(code.contains("announceMicrophoneFailure("),
+                      "AN4 A24: a refused audio posture on a camera open must be announced, consistent with the "
+                      + "two call sites in setMicrophoneEnabled — no silent fallback")
+    }
+
+    // MARK: - stop()'s hand-back is gated; its graph detach is not
+
+    /// THE GATE GUARDS THE RELEASE AND NOTHING ELSE. `stop()` must still hand the audio channel back — that is the
+    /// politeness promise, device-verified by A-T16 and A-T21 — so the gate's only job is to stop a STALE release
+    /// landing after a fresh acquire. It has to sit between the close and `AppAudioSession.shared.drop`.
+    func test_stop_gatesTheAudioReleaseOnTheStartGeneration() throws {
+        let source = try cameraSessionSource()
+        let code = codeOnly(try body(containing: "func stop()", in: source))
+
+        let gate = try XCTUnwrap(code.range(of: "shouldReleaseAudioSession("),
+                                 "AN4 A24: stop()'s hand-back must be ordered against a fresh open, or a stale "
+                                 + "release lands after it and undoes the reopened camera's posture")
+        let drop = try XCTUnwrap(code.range(of: "AppAudioSession.shared.drop("),
+                                 "AN4 Part 2: stop() must still DROP the microphone demand — removing the release "
+                                 + "leaves the photographer's music dead after they close the camera")
+        XCTAssertTrue(gate.lowerBound < drop.lowerBound,
+                      "the staleness check must come BEFORE the drop, or it decides nothing")
+    }
+
+    /// THE DETACH MUST STAY UNGATED. It is enqueued on the SERIAL camera queue ahead of `start()`'s own
+    /// `syncAudioCaptureGraph()` hop, so FIFO already orders the two correctly — detach, then the fresh open
+    /// re-attaches. There is no stale-detach failure to prevent, and gating it would be a guard with nothing behind
+    /// it; worse, on a flick it would leave the previous open's input attached across a close.
+    func test_stop_leavesTheGraphDetachUngated() throws {
+        let source = try cameraSessionSource()
+        let code = codeOnly(try body(containing: "func stop()", in: source))
+
+        let detach = try XCTUnwrap(code.range(of: "detachAudioInput()"),
+                                   "AN4: stop() must still hand the microphone hardware back with the camera")
+        let gate = try XCTUnwrap(code.range(of: "shouldReleaseAudioSession("))
+        XCTAssertTrue(detach.lowerBound < gate.lowerBound,
+                      "the graph detach must precede the staleness gate, so the gate cannot skip it — FIFO on the "
+                      + "serial queue already orders the detach against a fresh open's re-attach")
+    }
+
     /// NO PATH THROUGH A CAMERA OPEN MAY PROMPT FOR MICROPHONE PERMISSION. Constructing an `AVCaptureDeviceInput`
     /// on an audio device with `.notDetermined` permission pops the system mic prompt, so the only method that
     /// does it — `syncAudioCaptureGraph` — must stay out of `configure()`, which runs before any permission check
