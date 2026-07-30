@@ -3303,6 +3303,11 @@
               "id": "A-T46",
               "text": "GREEDY TEST. Format > Video > Better (1080p60). Record ~10 seconds with the mic ON, then tell Claude to pull the diagnostic. PASS: at or near 60 fps with videoDropOutOfBuffers still zero. A rate near 30 with heavy late-drops means the freed budget was not enough for 60 - useful either way. [A26]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T47",
+              "text": "GREEDY TEST. Format > Video > Best (4K30). Record ~10 seconds with the mic ON, then tell Claude to pull the diagnostic. PASS: at or near 30 fps with videoDropOutOfBuffers still zero. This is the ONLY tier that actually changes the session preset, so it also re-tests the mic fix under the exact condition the deleted bracket was written for. [A26+A23]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3786,7 +3791,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d466a660",
+      "tip": "7084777c",
       "deviceBuild": null
     }
   ],
