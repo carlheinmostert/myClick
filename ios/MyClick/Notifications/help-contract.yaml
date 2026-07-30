@@ -24,7 +24,24 @@ implemented:
       - ios/MyClick/Notifications/NotifKeyCacheRefresher.swift
       tests:
       - ios/MyClickTests/Stream/StreamLivePokeTests.swift
+      - ios/MyClickTests/Stream/StreamEnvelopeCryptoTests.swift
       - ios/NotificationCryptoKit/Tests/NotificationCryptoKitTests/NotificationCryptoKitTests.swift
+  - id: notification-preview-deployment-check
+    statement: The key material cached for notifications records which deployment it belongs to, so a preview
+      image on a Stream notification is only ever opened with keys from that same deployment. When the
+      deployment is not recorded yet, the notification arrives without its preview rather than opening the
+      image with the check quietly skipped, and the next app launch fills the record in.
+    load_bearing: true
+    roles:
+    - receiver
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/Notifications/NotifKeyCacheRefresher.swift
+      - ios/MyClick/Crypto/World.swift
+      tests:
+      - ios/MyClickTests/Notifications/NotifCacheWorldIDTests.swift
   - id: approval-deep-link
     statement: Approval notifications can route an administrator to the relevant pending approval surface.
     load_bearing: true
