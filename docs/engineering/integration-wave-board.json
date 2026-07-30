@@ -3476,6 +3476,11 @@
               "id": "C-T45",
               "text": "REGRESSION — EXACTLY ONE MESSAGE AT A TIME. Portrait. On the film strip, trigger a refusal, then immediately tap the photo to open it full-screen. PASS: you see one message, over the photo, and no second grey capsule at the top of the screen. Close it again with the chevron. PASS: still exactly one message, never two at once, at any point during the open or the close.",
               "status": "Pending"
+            },
+            {
+              "id": "C-T46",
+              "text": "REGRESSION — THE FOCUS BRUSH STILL PAINTS UNDER THE MESSAGE. Portrait, full-screen on a normal photo with Apply Focus already on. Arm Refine focus, then brush over a stranger so the coaching line \"Their body's back — the face stays blurred.\" appears. Now trigger a real refusal while the brush is still armed (e.g. tap Undo repeatedly until it fails, or Develop and let it fail). PASS: the coaching line is REPLACED by the dark refusal message, and you can still brush strokes right through the band where the message sits — the brush is not dead there. FAIL: the coaching line stays up and the failure is invisible, or strokes starting under the message do nothing.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3674,7 +3679,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "040b9e44",
+      "tip": "a7c81eaf",
       "deviceBuild": null
     }
   ],
