@@ -3471,6 +3471,11 @@
               "id": "C-T44",
               "text": "TAPPING THE MESSAGE DISMISSES IT AND NEVER MARKS THE PHOTO. Portrait, full-screen on a Live Photo, Blur ON. Trigger the refusal, then tap directly ON the dark message. PASS: the message goes away immediately AND no blur mask appears on the photo underneath it. FAIL: a blur blob lands on the picture where you tapped. Repeat the same tap-on-the-message check on the strip's frosted grey banner and on the Publish caption while a photo is open full-screen — same PASS. [C49]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T45",
+              "text": "REGRESSION — EXACTLY ONE MESSAGE AT A TIME. Portrait. On the film strip, trigger a refusal, then immediately tap the photo to open it full-screen. PASS: you see one message, over the photo, and no second grey capsule at the top of the screen. Close it again with the chevron. PASS: still exactly one message, never two at once, at any point during the open or the close.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3669,7 +3674,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "db2a930b",
+      "tip": "040b9e44",
       "deviceBuild": null
     }
   ],
