@@ -3496,6 +3496,11 @@
               "id": "C-T49",
               "text": "REGRESSION — PUBLISH STATUS STILL SHOWS WHILE A PHOTO IS OPEN. Portrait. Trigger a Publish status caption on the strip, then immediately open a photo full-screen. PASS: the publish caption is still readable over the open photo (it is deliberately not hidden by the loupe).",
               "status": "Pending"
+            },
+            {
+              "id": "C-T50",
+              "text": "REGRESSION — THE MESSAGE IS LEGIBLE AND NOT LOST UNDER THE PILL. Portrait. Trigger the longest refusal you can (try Remove person on someone standing right next to a person you are keeping, so you get the long \"too close to someone you're keeping\" message) on a Live Photo, on a plain video, and on a still the instant you open it. PASS: the message wraps inside the screen, is fully readable, and is not hidden behind the small provenance pill in the top-left corner. FAIL: text runs off either edge, or the first line is buried under the pill.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3694,7 +3699,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5374c6a0",
+      "tip": "9806ef04",
       "deviceBuild": null
     }
   ],
