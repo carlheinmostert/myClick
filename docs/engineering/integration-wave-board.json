@@ -3491,6 +3491,11 @@
               "id": "C-T48",
               "text": "REGRESSION — THE COACHING HINTS STILL APPEAR NORMALLY. Portrait. Arm the erase brush with no refusal on screen. PASS: \"Brush over a stranger to remove them\" shows as before. Arm Refine focus with no refusal on screen. PASS: \"Brush the people to keep sharp\" shows as before. FAIL: either hint has gone missing entirely.",
               "status": "Pending"
+            },
+            {
+              "id": "C-T49",
+              "text": "REGRESSION — PUBLISH STATUS STILL SHOWS WHILE A PHOTO IS OPEN. Portrait. Trigger a Publish status caption on the strip, then immediately open a photo full-screen. PASS: the publish caption is still readable over the open photo (it is deliberately not hidden by the loupe).",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3689,7 +3694,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "45749103",
+      "tip": "5374c6a0",
       "deviceBuild": null
     }
   ],
