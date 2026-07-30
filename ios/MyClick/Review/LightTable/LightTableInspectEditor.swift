@@ -463,9 +463,11 @@ struct LightTableInspectEditor: View {
     /// tool rather than by rule. Same answer — one predicate, never two.
     private var removalAvailable: Bool { stillOnlyEditsAvailable }
 
-    /// Refuse a MANUAL BLUR edit on motion media and say why (founder decision 2026-07-27). The loupe surfaces
-    /// `session.lastError` in its own banner, so this is the loupe's equivalent of the toolbar's transient hint
-    /// capsule. Returns true when the edit may proceed. Manual blur is the fallback for a person the DETECTOR
+    /// Refuse a MANUAL BLUR edit on motion media and say why (founder decision 2026-07-27). The loupe
+    /// surfaces `session.lastError` in `loupeRefusalBanner` — and as of C49 it genuinely does. Before
+    /// that the banner was nested inside `removalOverlay`, which cannot mount for a `.livePhoto` or
+    /// `.video` verdict: exactly the verdicts this function refuses on. The claim was aspirational and
+    /// every refusal raised here was silent. Returns true when the edit may proceed. Manual blur is the fallback for a person the DETECTOR
     /// MISSED: missed on the still means no track on the render movie, so a mask that only reaches `renderBlob`
     /// leaves them fully visible in the published motion. See `StillOnlyEditAvailability`.
     private func allowManualBlurEdit() -> Bool {
@@ -884,6 +886,16 @@ struct LightTableInspectEditor: View {
                                     imageSize: CGSize(width: original.width, height: original.height))
                         .frame(width: screen.width, height: screen.height)
                 }
+
+                // THE REFUSAL BANNER — LOUPE-LEVEL, ALWAYS MOUNTED (C49). It used to be nested
+                // inside `removalOverlay`, so it could not draw on a Live Photo, a plain video, a
+                // still mid-decrypt, or in any mode but remove — every refusal in those cases
+                // looked like a silent no-op. Sized + centred exactly like `removalOverlay`, so
+                // its seat is unchanged on the paths where it already worked. `.zIndex(22)` lives
+                // inside the builder (one above the key-photo prompt's 21). It cannot cover the
+                // floating toolbar or the loupe provenance pill — both are HOST-level overlays
+                // applied AFTER this ZStack, so no internal zIndex outranks them.
+                loupeRefusalBanner(screen: screen, region: region)
             }
             // Production: widen the transport row's SEAT when the mounted row measures taller than the composed
             // floor (AN-T4 A — measured 72.33 vs a composed 65). Always on, not diagnostic-gated. Nothing else
@@ -1567,19 +1579,29 @@ struct LightTableInspectEditor: View {
             .frame(width: region.width, height: region.height)
             .position(x: region.midX, y: region.midY)
 
-            // Hint / stranger-refusal / keeps-nobody notice (build 1572 D2 — fail-closed must not look silent).
+            // Hint / stranger-refusal / keeps-nobody notice (build 1572 D2 — fail-closed must not
+            // look silent).
+            //
+            // C49 — THE `?? session.lastError` FALLBACK IS GONE, and its removal is the point. This
+            // capsule preferred `dofBrushRejectionNotice`, which SHADOWS a refusal and has no dwell
+            // of its own (cleared only when the brush disarms or the surface powers down). So one
+            // stranger-refine stroke pinned a coaching line here, and every later refusal — a failed
+            // save, a failed undo, a failed Develop — was invisible behind it for its whole life,
+            // on a capsule that is `.allowsHitTesting(false)` and could not be dismissed. Refusals
+            // now belong to `loupeRefusalBanner` alone, and this capsule stands down while one is up.
             VStack {
-                Text(session.dofBrushRejectionNotice
-                     ?? session.lastError
-                     ?? "Brush the people to keep sharp")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16).padding(.vertical, 9)
-                    .background(.black.opacity(0.62), in: Capsule())
-                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("dofBrush.hint")
+                if session.lastError == nil {
+                    Text(session.dofBrushRejectionNotice
+                         ?? "Brush the people to keep sharp")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(.black.opacity(0.62), in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("dofBrush.hint")
+                }
                 Spacer()
                 brushSizeControl                                   // item 4 — adjust the brush thickness
                     .padding(.bottom, max(safeArea.bottom, 12) + 8)
@@ -1595,7 +1617,7 @@ struct LightTableInspectEditor: View {
     /// overlay strokes CLEAR (the photo change is the feedback — leaving the blue path looked like a no-op).
     /// On failure, restore the auto-kept seed dabs and surface the reason in the hint.
     private func applyDoFBrushStroke(_ mask: PersonBrushMask, imageSize: CGSize) {
-        session.lastError = nil
+        session.dismissNotice()
         // X25 — Refine strokes are preview-only until Apply refinements.
         let ok = session.previewDoFBrush(mask, for: frame.id)
         if ok {
@@ -1628,6 +1650,81 @@ struct LightTableInspectEditor: View {
         // C24 — a real `Slider` on a drawn capsule, floating over the picture. Dragging it is safe (the loupe's
         // observer only recognises a stationary tap), but a TAP on it also reached the photo. Claimed.
         .claimsChromeTouches("loupe.brushSize")
+    }
+
+    /// FAIL-LOUD REFUSAL IN THE LOUPE — the loupe's ONLY refusal surface (C49; originally build
+    /// 1568 F3).
+    ///
+    /// This lived INSIDE `removalOverlay`, which mounts only under `session.removeMode`,
+    /// `removalAvailable` AND a decrypted `original`. `removalAvailable` is
+    /// `stillOnlyEditsAvailable`, i.e. `StillOnlyEditAvailability.allows(frame)`, and
+    /// `verdict(_:)` answers `.livePhoto` FIRST — so on a Live Photo, on a plain video, and on a
+    /// still whose `original` has not finished decrypting, the slab could not mount IN ANY MODE.
+    /// Every refusal that names a media rule (`allowManualBlurEdit`, Apply Focus) is raised for
+    /// exactly those verdicts: the loupe was silent precisely when it had the most to say. It is
+    /// now mounted at the top of the loupe's own ZStack — always available, every mode, every
+    /// media type. Its two old gates (`!flow.isRemoving`, `pendingRemoval == nil`) are GONE:
+    /// both predate the confirm ring moving off the glass (C19/C45), and both were live
+    /// fail-closed holes, because `confirmRemoval` raises its refusals from inside `withRemoving`.
+    ///
+    /// The host's table banner is NO LONGER a backstop: `LightTableView` genuinely does not mount
+    /// it while the loupe presents. It must not be `.opacity(0)` there — `errorBanner` carries no
+    /// `claimsChromeTouches`, so a mounted-but-invisible capsule would still let the window-level
+    /// `LoupeTapCatcher` take the tap and place a manual blur mask on the photo (C24).
+    ///
+    /// Gated on `session.noticeSurface`, not on "am I mounted": `closeInspect` flips the surface to
+    /// `.table` in the same synchronous turn it nils `inspecting`, so during the ~0.2s close
+    /// animation this banner is already off while the loupe is still fading and the table's is on —
+    /// exactly one banner, never two. ACCEPTED (Carl, C49): a refusal raised inside that window draws
+    /// on the table over the fading loupe. No state is added for it.
+    ///
+    /// THE TOP NOTICE SLOT HAS ONE OCCUPANT, AND A HARD REFUSAL OWNS IT. The DoF brush hint and
+    /// the erase brush activation hint both stand down while this is up (see their gates). Not
+    /// for a geometric reason — this slab is `.position`ed (a CENTRE) and the DoF hint is
+    /// `.padding(.top,)`ed (a TOP EDGE), so they are not actually co-located — but because a
+    /// refusal outranks coaching. Yielding the other way would be silent-refusal by construction:
+    /// `dofBrushRejectionNotice` SHADOWS `lastError` in that capsule's chain and has no dwell.
+    ///
+    /// HIT-TESTING IS CONDITIONAL, ON PURPOSE. This slab sits ABOVE `PersonBrushOverlay`, which
+    /// covers the whole region — and a `.onTapGesture` swallows any drag that BEGINS inside it.
+    /// So while a brush is armed the banner goes hit-transparent and the band stays paintable;
+    /// tap-to-dismiss is then unavailable and the dwell is the message's only exit. The
+    /// `claimsChromeTouches` plate is hit-transparent by construction (it registers on
+    /// `didMoveToWindow`, not on hit-testing), so the "a tap here never places a mask" guarantee
+    /// holds in BOTH states — the same shape the erase brush's own hint already uses.
+    ///
+    /// Kept as a `@ViewBuilder` func, never inline in `body` — that body is at the Swift
+    /// type-checker's complexity ceiling and the error it emits names an unrelated line (see the
+    /// notes at :993 and :1849).
+    @ViewBuilder
+    private func loupeRefusalBanner(screen: CGSize, region: CGRect) -> some View {
+        // The ZStack is ALWAYS mounted and the `if` is INSIDE it, so `.animation(value:)` has a
+        // persistent host to animate against. A conditionally-mounted view cannot fade in — a
+        // fresh mount inside an animated transaction pops.
+        ZStack {
+            if session.noticeSurface == .loupe, let message = session.lastError {
+                Text(message)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(.white.opacity(0.2), lineWidth: 1))
+                    // C24 — claimed on the SLAB (before the outer padding + `.position`), so the
+                    // 28pt gutters either side of it stay the picture's.
+                    .claimsChromeTouches("loupe.refusal")
+                    .padding(.horizontal, 28)
+                    .position(x: screen.width / 2, y: region.minY + 46)
+                    .allowsHitTesting(!session.dofBrushMode && !session.removeBrushMode)
+                    .transition(.opacity)
+                    .onTapGesture { session.dismissNotice() }
+                    .accessibilityIdentifier("remove.refusal")
+            }
+        }
+        .frame(width: screen.width, height: screen.height)
+        .animation(.easeOut(duration: 0.2), value: session.lastError)
+        .zIndex(22)
     }
 
     /// THE REMOVE-PERSON OVERLAY (design spec section 4.2, brush-to-trace). Laid out in TRUE-glass (`screen`)
@@ -1675,7 +1772,11 @@ struct LightTableInspectEditor: View {
 
             // (a) ACTIVATION HINT / recognised-refusal notice — shown while the brush is armed + brushing (nothing
             // pending). Founder voice, subtle. The refusal notice replaces the hint text when it fires.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving && !removalHintDismissed {
+            //
+            // C49 — stands down while a hard refusal is up. A refusal outranks coaching, and this
+            // capsule renders `removalRejectionNotice` only: it would never have shown the refusal
+            // itself, so leaving it up would put a coaching line where the failure belongs.
+            if session.removeBrushMode, pendingRemoval == nil, !flow.isRemoving, !removalHintDismissed, session.lastError == nil {
                 Text(session.removalRejectionNotice ?? "Brush over a stranger to remove them")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
@@ -1746,33 +1847,18 @@ struct LightTableInspectEditor: View {
                 .accessibilityIdentifier("remove.spinner")
             }
 
-            // FAIL-LOUD REFUSAL IN THE LOUPE (build 1568 F3 follow-up). A Confirm that refuse-closed used to set
-            // `session.lastError` under the full-screen inspect overlay — Carl saw "nothing happened". Surface it
-            // here too (tap to dismiss). The host banner is also remounted above the loupe as belt-and-braces.
-            if let message = session.lastError, !flow.isRemoving, pendingRemoval == nil {
-                Text(message)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16).padding(.vertical, 11)
-                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(.white.opacity(0.2), lineWidth: 1))
-                    // C24 — tapping the refusal banner DISMISSES it, and that is all it may do. Claimed on the
-                    // slab (before the outer padding + `.position`), so the 28pt gutters either side of it stay
-                    // the picture's.
-                    .claimsChromeTouches("loupe.remove.refusal")
-                    .padding(.horizontal, 28)
-                    .position(x: screen.width / 2, y: topY)
-                    .transition(.opacity)
-                    .onTapGesture { session.lastError = nil }
-                    .accessibilityIdentifier("remove.refusal")
-            }
+            // The fail-loud refusal used to be drawn HERE, and was therefore mode-gated, media-gated
+            // and flow-gated. C49 promoted it to loupe level (`loupeRefusalBanner`). Do not re-add a
+            // second copy on this overlay.
 
             // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only; it calls
             // `session.undoEdit` directly and this view adopts the result via `resyncFromSession`.
             // Brush-size slider stays above.
         }
+        // C49 — no `value: session.lastError` here on purpose: the refusal banner LEFT this overlay
+        // for loupe level and carries its own `.animation(.easeOut(duration: 0.2), value:
+        // session.lastError)`. While the banner lived here this list omitted `lastError` entirely,
+        // which is why it POPPED in and out with no fade at all.
         .animation(.easeOut(duration: 0.2), value: session.removeMode)
         .animation(.easeOut(duration: 0.2), value: pendingRemoval)
         .animation(.easeOut(duration: 0.2), value: session.removalFlow.isRemoving)
@@ -1819,7 +1905,7 @@ struct LightTableInspectEditor: View {
         // video at all, so this is defence in depth on the stroke seam. See `StillOnlyEditAvailability`.
         guard removalAvailable else { return }
         session.removalRejectionNotice = nil
-        session.lastError = nil
+        session.dismissNotice()
         let candidates = session.removalCandidates(from: editFaces)
         switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: displayedImageSize) {
         case .targetFace(let id):
@@ -3258,7 +3344,7 @@ struct LightTableInspectEditor: View {
         let pending = pendingRemoval
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
-        session.lastError = nil
+        session.dismissNotice()
         // The toolbar's tile has fired; retire it and the published target before the erase runs, so the tile
         // cannot be tapped a second time against a target that is already being consumed.
         session.discardPendingRemoveBrush()
@@ -3490,7 +3576,9 @@ struct LightTableInspectEditor: View {
     /// Stills only (founder decision 2026-07-27): this IS manual blur — the same hand edit
     /// `LightTableSession.setDetectedFaceHidden` runs on the strip, and gated identically. Both directions are
     /// refused, because letting the unblur half through would leave an incoherent tool rather than a smaller
-    /// gate. The refusal names the rule in the loupe's error banner. See `StillOnlyEditAvailability`.
+    /// gate. The refusal names the rule in `loupeRefusalBanner`, which since C49 mounts at LOUPE level
+    /// rather than inside `removalOverlay` — before that this path refused silently on exactly the
+    /// media it refuses for. See `StillOnlyEditAvailability`.
     private func toggleDetected(id: UUID) {
         guard allowManualBlurEdit() else { return }
         guard let i = editFaces.firstIndex(where: { $0.id == id }) else { return }
@@ -3716,6 +3804,10 @@ struct LightTableInspectEditor: View {
             original = nil
             decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
             dofBrush = PersonBrushMask()
+            // C49 — NOTE: this path raises no `session.lastError`, so `loupeRefusalBanner` has nothing
+            // to draw. That is deliberate and is not a silent refusal: `decryptFailed` hides the action
+            // buttons (AH25), so the loupe presents as view-only rather than offering tools that would
+            // fail. The Help contract's refusal fact is worded for a REFUSED EDIT, not for this.
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
         }
         loadLiveAperture()

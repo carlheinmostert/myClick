@@ -477,6 +477,19 @@
           "statement": "On the Light Table, a recognised face's marker shows the match score (0 to 1) and a plain strength word after the person's name, and tapping it opens a short explanation of what the number means."
         },
         {
+          "hash": "b00b80c7bf05f95c1c4413bc9b750f6c19e279690b3c4729e18de148bcfc8de3",
+          "id": "refusal-shows-where-you-are",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A refused edit says so on the surface you are actually on. On the film strip the message appears over the table; with a photo open in the loupe it appears over that photo, for every kind of item and whatever tool is armed, rather than only while the erase brush happens to be up. It stays long enough to read, fades in and out rather than snapping, and clears on a tap or on its own. A Publish notice arriving alongside it no longer covers it or takes it away early, and the same message raised twice in a row gets its own full turn instead of inheriting the first one's remaining time."
+        },
+        {
           "hash": "25cc0897e3bb43354fa70a9b8b7b6c7f2673973b9b1784bdba1119857354636f",
           "id": "undo-and-burn",
           "load_bearing": true,
@@ -495,6 +508,7 @@
       ],
       "help": {
         "atoms": [
+          "fail-closed",
           "finished-photo-and-originals",
           "post-shutter-review",
           "where-photos-go"

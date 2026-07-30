@@ -1339,19 +1339,14 @@ var body: some View {
                         }
                 }
 
-                // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
-                // full-screen; mounting these UNDER it buried removal refusals (`session.lastError`) so a
-                // Confirm that fail-closed looked like a silent no-op. Same chrome, now on top of everything.
-                if let message = session.lastError {
-                    errorBanner(message, glassWidth: pillLayoutSize(geo: geo).width)
-                }
-
-                // §13 — the Publish status / fail-loud caption ("Pick a stream to publish to", "Published → …",
-                // "Caught it — retracted from …"). Reuses the same frosted banner chrome as the session error so
-                // the table's notices read as one. Auto-clears (the model holds the timer).
-                if let publishStatus = publishHost.model?.status {
-                    errorBanner(publishStatus, glassWidth: pillLayoutSize(geo: geo).width)
-                }
+                // C49 — THE TABLE'S NOTICE LAYER. Build 1568 F3 mounted the refusal banner ABOVE the
+                // loupe because a refusal raised under the full-screen inspect overlay was invisible
+                // (Carl: "nothing happened"). That is now fixed on the loupe's own side —
+                // `LightTableInspectEditor.loupeRefusalBanner` draws at loupe level, for every media
+                // type and every mode — so the table's copy genuinely does NOT MOUNT while the loupe
+                // presents. It must not be `.opacity(0)` or `.allowsHitTesting(false)` instead: the
+                // window-level `LoupeTapCatcher` would still be handed the tap.
+                noticeLayer(glassWidth: pillLayoutSize(geo: geo).width)
 
                 // Hit sink mounts as an OUTER overlay (after the pill) — see `.overlay` below. Keeping
                 // it out of this ZStack avoids racing the pill / Streams overlays for hit ownership.
@@ -2433,10 +2428,48 @@ var body: some View {
                  bottomInset: keepHintBottomInset)
     }
 
-    // MARK: error banner (a quiet, on-theme surface for a failed action — currently Develop only)
+    // MARK: notice banner (a quiet, on-theme surface for a refused or failed action — Develop, every Light Table edit refusal, and the Publish status caption)
 
-    /// A frosted capsule at the top that names what went wrong in plain language. Auto-dismisses after a
-    /// few seconds, or on tap — both just clear `session.lastError`.
+    /// WHO OWNS THE REFUSAL RIGHT NOW, from the table's side. Deliberately permissive rather than
+    /// strict: the loupe's banner is the ONLY thing that can suppress this one, and only while the
+    /// session says the loupe is presenting. If a future open path ever forgets
+    /// `setNoticeSurface(.loupe)`, the failure mode is a table banner drawn over the loupe (loud,
+    /// what HEAD did) rather than no banner at all (silent). Fail-closed cuts that way.
+    private var tableOwnsNotice: Bool {
+        inspecting == nil || session.noticeSurface != .loupe
+    }
+
+    /// The table's top notices, in ONE stack so they can never draw on top of each other. Before C49
+    /// the refusal and the Publish status were two independent mounts with byte-identical geometry:
+    /// the Publish capsule drew second, so a refusal arriving behind a flash sat underneath a
+    /// translucent capsule and read as mush — a second way for a refusal to be effectively silent.
+    /// The refusal takes the slot; Publish sits below it.
+    ///
+    /// The Publish status is DELIBERATELY NOT gated on the loupe (Carl, C49 decision 3): the loupe
+    /// renders no publish status anywhere and publishing is strip-only, so a status raised before the
+    /// loupe opened must stay visible while it is up.
+    @ViewBuilder
+    private func noticeLayer(glassWidth: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if tableOwnsNotice, let message = session.lastError {
+                errorBanner(message, glassWidth: glassWidth, onDismiss: { session.dismissNotice() })
+            }
+            if let publishStatus = publishHost.model?.status {
+                errorBanner(publishStatus, glassWidth: glassWidth, onDismiss: { publishHost.model?.status = nil })
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(.easeOut(duration: 0.2), value: session.lastError)
+    }
+
+    /// A frosted capsule at the top that names what went wrong in plain language. RENDER ONLY — it does
+    /// NOT own the dwell any more. C49 moved auto-clear onto the session (one cancel-and-replace `Task`
+    /// behind a generation token), because a view-owned `.task` had three defects: no `isCancelled`
+    /// guard, so `try?` swallowed `CancellationError` and the next line still ran — UNMOUNTING the view
+    /// DESTROYED the message; no `id:`, so an identical repeated string kept view identity and inherited
+    /// the first countdown; and the body nilled `session.lastError` unconditionally regardless of WHICH
+    /// string it had been handed, so a 2.4s Publish flash wiped a live refusal. Dismissal is now injected
+    /// (`onDismiss`), which is what makes the Publish copy structurally unable to touch the refusal.
     ///
     /// `glassWidth` IS LOAD-BEARING, not decoration. This banner lives in the body ZStack, which is pinned to
     /// `geo.size.width` — and on device that reader reports a PHANTOM container ~45% wider than the real glass
@@ -2450,33 +2483,35 @@ var body: some View {
     /// DELIBERATELY kept: anchoring this `.leading` (as the pill does) would slide every banner ~90pt off centre
     /// on device — and that regression is INVISIBLE on the simulator, where the two readers agree.
     ///
-    /// The loupe's own banners (`LightTableInspectEditor` :1749 and :1564) already lay out against the
-    /// device-true width and were never affected; this brings the table's copy onto the same basis rather than
-    /// inventing a second one.
-    private func errorBanner(_ message: String, glassWidth: CGFloat) -> some View {
-        VStack {
-            Text(message)
-                .font(.subheadline.weight(.medium))
-                // Grey, not white: this text sits on a frosted `.ultraThinMaterial` capsule (a
-                // transparent surface that lets the scene through), and the app rule is grey-on-frosted /
-                // white-on-solid. `.secondary` is the established adaptive grey on the dark theme.
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 18).padding(.vertical, 12)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.horizontal, 24)
-                .padding(.top, 60)
-                .onTapGesture { session.lastError = nil }
-                .task {
-                    try? await Task.sleep(for: .seconds(4))
-                    session.lastError = nil
-                }
-            Spacer()
-        }
-        // The real glass, not the phantom the enclosing reader proposes. Centre alignment is the VStack's
-        // default and must stay — see the note on this function.
-        .frame(width: glassWidth)
-        .transition(.move(edge: .top).combined(with: .opacity))
+    /// The loupe's own notices — `LightTableInspectEditor.loupeRefusalBanner` and the hint capsule inside
+    /// `dofBrushOverlay` — already lay out against the device-true width and were never affected; this
+    /// brings the table's copy onto the same basis rather than inventing a second one. Named by SYMBOL,
+    /// not by line: C49 lifted the refusal banner out of `removalOverlay` and the old `:1749` reference
+    /// went stale.
+    private func errorBanner(_ message: String, glassWidth: CGFloat,
+                             onDismiss: @escaping () -> Void) -> some View {
+        Text(message)
+            .font(.subheadline.weight(.medium))
+            // Grey, not white: this text sits on a frosted `.ultraThinMaterial` capsule (a
+            // transparent surface that lets the scene through), and the app rule is grey-on-frosted /
+            // white-on-solid. `.secondary` is the established adaptive grey on the dark theme.
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            // C24 — a DRAWN capsule owns every tap that lands on it, including the ones the loupe's
+            // window-level observer would otherwise also route to the photo. This banner had no claim
+            // at all, and the Publish copy of it stays mounted over the loupe (C49 decision 3), so a
+            // tap on it placed a manual blur mask on the picture underneath. Claimed on the capsule,
+            // before the outer padding, so the gutters either side stay the picture's.
+            .claimsChromeTouches("lightTable.notice")
+            .padding(.horizontal, 24)
+            .padding(.top, 60)
+            .onTapGesture(perform: onDismiss)
+            // The real glass, not the phantom the enclosing reader proposes. Centre alignment comes from
+            // `noticeLayer`'s VStack and must stay — see the note on this function.
+            .frame(width: glassWidth)
+            .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     /// MODE B — the post-import banner (Mode B). Same frosted chrome as `errorBanner` so the table's notices read
@@ -3048,7 +3083,7 @@ var body: some View {
     private func handleStripBrushStroke(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         BrushGestureDiag.log("strip-drag.brush claimed=true")
         if session.dofBrushMode, session.isDepthOfField(frame.id) {
-            session.lastError = nil
+            session.dismissNotice()
             let img = frame.render ?? frame.displayRender
             let size = CGSize(width: img.width, height: img.height)
             if session.previewDoFBrush(brush, for: frame.id) {
@@ -3064,7 +3099,7 @@ var body: some View {
         guard session.removeMode, session.removeBrushMode,
               StillOnlyEditAvailability.allows(frame) else { return }
         session.removalRejectionNotice = nil
-        session.lastError = nil
+        session.dismissNotice()
         session.previewRemoveBrushStroke(brush)
         stripBrush = brush
         // C42 — RESOLVE ON FINGER-LIFT, the loupe's timing, now on both surfaces (founder decision 2026-07-27).
@@ -3101,7 +3136,7 @@ var body: some View {
     /// X27 Apply brush — commit the pending erase preview via the existing strip confirm path.
     private func commitStripRemoveBrush(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         session.removalRejectionNotice = nil
-        session.lastError = nil
+        session.dismissNotice()
         let faces = frame.faces.map(FaceBridge.face)
         let imageSize = CGSize(width: (frame.render ?? frame.displayRender).width,
                                height: (frame.render ?? frame.displayRender).height)
@@ -3513,10 +3548,18 @@ var body: some View {
         stripVideoSurface.tearDown()
         stripLiveAperture.tearDown()
         inspecting = frame
+        // C49 — the notice surface follows the loupe. Set HERE and in `closeInspect`, the only two
+        // writers of `inspecting`, and deliberately NOT in the loupe view's own `onAppear`/`onDisappear`:
+        // the loupe is `.id`-reminted on every page, so its lifecycle hooks would toggle this mid-page.
+        session.setNoticeSurface(.loupe)
     }
 
     private func closeInspect() {
         inspecting = nil
+        // C49 — hand the notice back to the table. Synchronous with `inspecting = nil`, which is what
+        // makes the ~0.2s close animation show exactly ONE banner. A live message keeps the dwell it was
+        // raised with; the surface change re-points the owner, never the clock.
+        session.setNoticeSurface(.table)
         loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
         // Reset the mirrored loupe zoom to fit on close, so the floating-tool-pill surface settles back to its
         // resting (table) posture rather than holding a stale `.loupeZoomed` value (the loupe is unmounted now,

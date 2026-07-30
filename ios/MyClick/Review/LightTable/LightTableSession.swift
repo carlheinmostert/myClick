@@ -58,6 +58,13 @@ final class LightTableSession: ObservableObject {
             // each frame's render remain — only the tool mode + its transient notice reset.
             dofBrushMode = false
             dofBrushRejectionNotice = nil
+            // C49 — the refusal notice is transient by definition, and powering the table down
+            // removes BOTH render sites. Drop it and hand ownership back to the table, so a
+            // re-open can never start holding a stale refusal or pointing at a loupe that is no
+            // longer up, and no clear-task dangles. (This is not a behaviour change: the old
+            // view-owned `.task` already nilled the string on unmount.)
+            dismissNotice()
+            noticeSurface = .table
             pendingFocusRefineIDs.removeAll()
             focusRefineBaseline.removeAll()
             focusRefinePending = false
@@ -68,9 +75,95 @@ final class LightTableSession: ObservableObject {
             // written on every change). Carl: "if I kill the app it must remember my settings."
         }
     }
-    /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
-    /// The view shows it as a banner and clears it (tap or auto-dismiss).
-    @Published var lastError: String?
+
+    // MARK: - The refusal notice (C49 — the session owns the message AND its clock)
+
+    /// THE LIVE REFUSAL. Carries its own owner and raise-instant so a message can never exist
+    /// without a surface to draw it on. Read by exactly two banners; written only through
+    /// `raiseNotice` / `dismissNotice`.
+    @Published private(set) var notice: LightTableNotice?
+
+    /// WHICH SURFACE IS PRESENTING. Set by `LightTableView.openInspect` / `closeInspect` — the
+    /// only two writers of `inspecting` — and NOT by the loupe view's own lifecycle hooks: the
+    /// loupe is `.id`-reminted on every page, so `onAppear`/`onDisappear` would toggle this
+    /// spuriously mid-page. `@Published` because both banners gate on it; it changes only when
+    /// the loupe opens or closes, moments at which both bodies re-render anyway.
+    @Published private(set) var noticeSurface: LightTableNoticeSurface = .table
+
+    /// Monotonic token. Every raise/dismiss bumps it; a sleeping clear compares before acting,
+    /// so a stale completion is inert. This is what fixes "an identical string raised twice
+    /// inherits the first countdown" — re-raising the same text bumps the generation, so the
+    /// first clear can never take the second raise down.
+    private var noticeGeneration: UInt64 = 0
+    private var noticeTask: Task<Void, Never>?
+    private let noticeClock = ContinuousClock()
+
+    /// A user-facing message for the most recent failed or REFUSED action; nil when there's
+    /// nothing to surface. FAÇADE over `notice` (C49) — kept under this name so all ~67 raise
+    /// sites read exactly as they did, and so no refusal site can raise a message WITHOUT
+    /// arming a dwell. It is no longer `@Published` itself, and that is safe: `notice` is, every
+    /// reader observes the session, so `objectWillChange` still fires and
+    /// `.animation(…, value: session.lastError)` still sees the change. Verified repo-wide at
+    /// the time of writing: no `$lastError` binding, no `onChange(of: session.lastError)`, and
+    /// nothing in production BRANCHES on it — all four reads are display reads.
+    ///
+    /// The DWELL is the session's: 4s raised on the table, 6s raised in the loupe. The banners
+    /// only draw and (where they are tappable) dismiss.
+    var lastError: String? {
+        get { notice?.text }
+        set {
+            if let newValue { raiseNotice(newValue) } else { dismissNotice() }
+        }
+    }
+
+    /// Raise a refusal on the surface that is currently presenting, and arm its dwell.
+    func raiseNotice(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { dismissNotice(); return }
+        notice = LightTableNotice(text: trimmed, surface: noticeSurface, raisedAt: noticeClock.now)
+        scheduleNoticeClear(after: LightTableNoticeDwell.dwell(for: noticeSurface))
+    }
+
+    /// Clear the notice AND cancel its pending auto-clear. Cancelling is the point: the old
+    /// tap-to-dismiss only nilled the string, leaving a live task that would later clear a
+    /// message it was never armed for.
+    func dismissNotice() {
+        noticeGeneration &+= 1
+        noticeTask?.cancel()
+        noticeTask = nil
+        notice = nil
+    }
+
+    /// Re-point the OWNER without touching the clock. Opening or closing the loupe changes
+    /// which banner draws a live message; it does NOT restart or shorten its life. (Re-arming
+    /// against the new surface was considered and rejected: it deleted a 6s loupe refusal on
+    /// the spot if the loupe closed past 4s, and flashed a table refusal for 0.1s if the loupe
+    /// opened at 3.9s.)
+    func setNoticeSurface(_ surface: LightTableNoticeSurface) {
+        noticeSurface = surface
+    }
+
+    /// ONE cancel-and-replace timer, main-actor by construction (`LightTableSession` is
+    /// `@MainActor`, so this Task is a same-actor enqueue — no hop, no off-main `@Published`
+    /// mutation). `do/catch { return }` rather than `try?` is deliberate: `try?` was the
+    /// cancellation fallthrough that let an UNMOUNT destroy the message.
+    private func scheduleNoticeClear(after dwell: Duration) {
+        noticeGeneration &+= 1
+        let generation = noticeGeneration
+        noticeTask?.cancel()
+        guard dwell > .zero else { notice = nil; noticeTask = nil; return }
+        noticeTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: dwell) } catch { return }
+            guard !Task.isCancelled else { return }
+            guard let self, self.noticeGeneration == generation else { return }
+            self.notice = nil
+            self.noticeTask = nil
+        }
+    }
+
+    /// Test seam — whether an auto-clear is currently armed. Lets the unit tests assert
+    /// cancellation structurally instead of racing a 6s wall clock.
+    var noticeAutoClearIsArmed: Bool { noticeTask != nil }
 
     /// Light Table "manual obscure mode" — the floating tool pill's MANUAL OBSCURE toggle. SHARED across the
     /// strip and the loupe (one mode for the whole Light Table, NOT one per surface), which is why it lives
@@ -1859,7 +1952,7 @@ final class LightTableSession: ObservableObject {
     func confirmStripRemoval() async {
         let pending = stripPendingRemoval
         stripPendingRemoval = nil
-        lastError = nil
+        dismissNotice()
         guard let pending else { return }
         await removalFlow.withRemoving {
             switch pending {
