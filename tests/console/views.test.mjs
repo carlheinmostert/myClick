@@ -14,6 +14,7 @@ import {
   renderNotice,
   invitationState,
   seatLabel,
+  roleLabel,
 } from "../../web/console/views.js";
 
 // Markup that escapes an attribute if anything is interpolated raw.
@@ -54,7 +55,7 @@ test("the Organisation list shows the member count, the role and the id", () => 
   ]);
   assert.ok(html.includes("Greenfield Preparatory"));
   assert.ok(html.includes("84"));
-  assert.ok(html.includes("admin"));
+  assert.ok(html.includes("Seat Admin"), "the role is labelled, not the raw database value");
   assert.ok(html.includes('data-organisation-id="o1"'));
 });
 
@@ -455,4 +456,45 @@ test("confirmation copy is escaped -- it interpolates ids and Organisation names
   assert.ok(!html.includes("<img"));
   assert.ok(!html.includes("<b>go</b>"));
   assert.ok(html.includes("&lt;img"));
+});
+
+// ---------------------------------------------------------------------------
+// What "admin" is called on screen.
+//
+// The database value stays `admin`. The label does not, because "Admin" in a
+// school reads as broad authority over the institution -- and this role grants
+// none. An Organisation admin can spend the Organisation's seats and money and
+// nothing else: no organisation function touches a Click, a person, an opt-in or
+// a photo. "Seat Admin" says what it is.
+// ---------------------------------------------------------------------------
+
+test("the admin role is called Seat Admin on screen, never just Admin", () => {
+  assert.equal(roleLabel("admin"), "Seat Admin");
+});
+
+test("a plain member is called Member", () => {
+  assert.equal(roleLabel("member"), "Member");
+});
+
+test("an unknown role passes through rather than rendering blank", () => {
+  assert.equal(roleLabel("future_role"), "future_role");
+  assert.equal(roleLabel(null), "");
+});
+
+test("no screen renders the bare word Admin for the role", () => {
+  const picker = renderOrganisationList([
+    { organisation_id: "o1", name: "Greenfield", role: "admin", member_count: 2 },
+  ]);
+  const members = renderMemberRows(
+    [{ account_id: "acc-1", role: "admin", state: "active", joined_at: "2026-07-01" }],
+    null,
+    {},
+  );
+  for (const [name, html] of [["picker", picker], ["members", members]]) {
+    assert.ok(html.includes("Seat Admin"), `${name} must say Seat Admin`);
+    assert.ok(
+      !/>\s*admin\s*</i.test(html.replace(/Seat Admin/g, "")),
+      `${name} still renders a bare "admin" somewhere`,
+    );
+  }
 });

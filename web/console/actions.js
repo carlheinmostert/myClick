@@ -273,7 +273,7 @@ export function makeActions({ api, confirm, reload }) {
 }
 
 function roleWord(role) {
-  return role === "admin" ? "an admin" : "a member";
+  return role === "admin" ? "a Seat Admin" : "a Member";
 }
 
 // A count we do not have must never be reported as zero. "They hold no seats" is

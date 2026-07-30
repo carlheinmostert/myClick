@@ -25,6 +25,7 @@ import {
   renderFlowGauge,
   renderNotice,
   seatLabel,
+  roleLabel,
 } from "./views.js";
 import { toRequestOptions, toAssertionJson } from "./webauthn.js";
 
@@ -157,7 +158,7 @@ function clearNotice(id) {
 
 function paintHeader(row) {
   el("org-name").textContent = row.name;
-  el("org-role").textContent = row.role;
+  el("org-role").textContent = roleLabel(row.role);
   el("org-sub").textContent = `${row.member_count} members - ${row.seat_count} seats`;
 }
 

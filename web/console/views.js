@@ -38,12 +38,29 @@ export function organisationSurface(row) {
   return row.state === "active" ? "admin" : "inactive";
 }
 
+// WHAT "ADMIN" IS CALLED ON SCREEN.
+//
+// The database value stays `admin`; only the label changes. "Admin" in a school
+// reads as broad authority over the institution, and this role grants none of
+// that: no organisation function touches a Click, a person, an opt-in, a
+// guardianship or a photo. What it grants is the ability to spend the
+// Organisation's seats and money. "Seat Admin" says that, and stops a head
+// teacher assuming the button hands somebody access to children's photos.
+//
+// One function, so there is one place to change it and no screen can drift.
+const ROLE_LABELS = { admin: "Seat Admin", member: "Member" };
+
+export function roleLabel(role) {
+  if (role === null || role === undefined) return "";
+  return ROLE_LABELS[role] || String(role);
+}
+
 export function renderOrganisationList(rows) {
   return rows
     .map(
       (r) => `<li><button type="button" data-organisation-id="${escapeHtml(r.organisation_id)}">
       <span class="name">${escapeHtml(r.name)}</span>
-      <span class="meta">${escapeHtml(r.role)} &middot; ${escapeHtml(r.member_count)} members</span>
+      <span class="meta">${escapeHtml(roleLabel(r.role))} &middot; ${escapeHtml(r.member_count)} members</span>
     </button></li>`,
     )
     .join("");
@@ -194,7 +211,7 @@ export function renderMemberRows(members, viewerAccountId, options = {}) {
       const actions = canAdmin
         ? `<td class="actions">${memberActions(m, isYou, removed)}</td>`
         : "";
-      return `<tr>${who}<td>${escapeHtml(m.role)}</td>${state}<td class="when">${escapeHtml(
+      return `<tr>${who}<td>${escapeHtml(roleLabel(m.role))}</td>${state}<td class="when">${escapeHtml(
         asDate(m.joined_at),
       )}</td>${actions}</tr>`;
     })
@@ -210,8 +227,8 @@ function memberActions(member, isYou, removed) {
     return `<span class="muted">Change your own role from another admin's account</span>`;
   }
   const nextRole = member.role === "admin" ? "member" : "admin";
-  const roleLabel = member.role === "admin" ? "Make a member" : "Make an admin";
-  return `<button type="button" class="btn small quiet" data-act="role" data-account="${id}" data-role="${nextRole}">${roleLabel}</button>
+  const buttonLabel = member.role === "admin" ? "Make a Member" : "Make a Seat Admin";
+  return `<button type="button" class="btn small quiet" data-act="role" data-account="${id}" data-role="${nextRole}">${buttonLabel}</button>
     <button type="button" class="btn small quiet" data-act="remove" data-account="${id}">Remove</button>`;
 }
 

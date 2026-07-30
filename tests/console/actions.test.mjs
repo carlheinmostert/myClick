@@ -115,7 +115,7 @@ test("a REUSABLE invitation stops first and says it is a durable bearer credenti
 test("the reusable confirmation names the role the link hands out", async () => {
   const h = harness({ returns: { createOrganisationInvitation: "tok-1" } });
   await h.actions.mintInvitation({ ...ORG, role: "admin", expiry: "2026-08-06", maxUses: null });
-  assert.match(h.confirms[0].body, /as an admin/);
+  assert.match(h.confirms[0].body, /as a Seat Admin/);
 });
 
 test("revoking an invitation fires without a confirmation", async () => {
