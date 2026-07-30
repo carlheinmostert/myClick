@@ -3119,6 +3119,11 @@
               "id": "A-T48",
               "text": "Trigger any Light Table error - easiest is to tap a face marker on a VIDEO and pick a roster name, which still fails on purpose. PASS: the grey message at the top reads as a COMPLETE sentence with both ends on screen, wrapping to two lines if it needs to. FAIL: it runs off the edges like it did on 2250. [A32]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T49",
+              "text": "Record a clip with TWO people, one recognised and one not. PAUSE it at the first frame on the strip, tap the blurred person's marker, choose 'Show them in this clip'. PASS: they become visible and STAY visible for the whole clip, the OTHER person's blur is unchanged, and nobody else flickers clear. Then tap them again and choose 'Blur them again' - PASS: re-obscured for the whole clip. Tap while PAUSED at the poster frame; on a playing clip the marker can drift and the tap falls through (known, pre-existing). [A31]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3614,7 +3619,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1a65fbdf",
+      "tip": "8e49b723",
       "deviceBuild": null
     }
   ],
