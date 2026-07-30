@@ -3466,6 +3466,11 @@
               "id": "C-T43",
               "text": "A PUBLISH NOTICE CANNOT KILL OR COVER A REFUSAL. Portrait, on the film strip. Trigger a refusal message (Blur on, tap an empty area of a Live Photo in the strip), and within a second or two also trigger a Publish status caption (tap Publish with no stream picked, so it says \"Pick a stream to publish to\"). PASS: BOTH are readable — the refusal on top, the publish caption stacked below it, neither on top of the other — and the refusal still lives out its own ~4 seconds. FAIL: the refusal disappears early, or the two overlap into unreadable mush. [C49]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T44",
+              "text": "TAPPING THE MESSAGE DISMISSES IT AND NEVER MARKS THE PHOTO. Portrait, full-screen on a Live Photo, Blur ON. Trigger the refusal, then tap directly ON the dark message. PASS: the message goes away immediately AND no blur mask appears on the photo underneath it. FAIL: a blur blob lands on the picture where you tapped. Repeat the same tap-on-the-message check on the strip's frosted grey banner and on the Publish caption while a photo is open full-screen — same PASS. [C49]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3664,7 +3669,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5c75d0fd",
+      "tip": "db2a930b",
       "deviceBuild": null
     }
   ],
