@@ -2267,11 +2267,18 @@ final class LightTableSession: ObservableObject {
     /// poster `FaceRecord.id`, which for a track-backed face IS the track id (`VideoTrackTimeline.faces(onFrame:)`
     /// and `posterFaces` both mint `FaceRecord(id: track.id)`). `faceID` stays optional so every still call site
     /// is unchanged; on a video a nil / unresolvable id FAILS LOUD rather than guessing.
+    ///
+    /// THE BRANCH ASKS `isVideo`, NOT "does it have a timeline" (A35). Those diverge on a LEGACY clip, and the
+    /// timeline test sent that clip down the still path — where a plain legacy clip threw the photo-worded error
+    /// again, and a legacy LIVE PHOTO was worse than a wrong word: it HAS a decryptable still original
+    /// (`setLivePhotoShutterStill`), so the still path succeeded and wrote a poster-only blur change the movie
+    /// never honoured and the next re-render discarded. Asking the frame's real media kind routes every clip to
+    /// the track path, which then refuses loudly when there are no tracks to act on.
     @discardableResult
     func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, faceID: UUID? = nil, on id: UUID) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
         // VIDEO FIRST — before `decryptOriginal`, which has no still original to hand back for a clip.
-        if frames.first(where: { $0.id == id })?.videoTracks != nil {
+        if frames.first(where: { $0.id == id })?.isVideo == true {
             return setVideoTrackHidden(hidden, faceID: faceID, on: id)
         }
         let original: CGImage
@@ -2323,9 +2330,20 @@ final class LightTableSession: ObservableObject {
     /// nulls `personID` / `personName`, so the person is clear in this phone's copy and in a develop-to-Photos
     /// export, and `DestinationRender.verdicts` re-obscures them in any Stream publish. See the strip menu's
     /// video copy, which says exactly that in the user's words.
+    ///
+    /// A LEGACY CLIP (no timeline at all) REFUSES OUT LOUD (A35). It used to `return false` in silence, which is
+    /// the silent fallback this house does not allow: the user tapped a button and nothing happened, with nothing
+    /// said. The strip no longer offers the toggle there at all (`StripFaceMenuOffer.offersBlurToggle`), so this
+    /// is defence in depth for any other caller — but a refusal nobody can see is how a defect survives a fix.
     @discardableResult
     private func setVideoTrackHidden(_ hidden: Bool, faceID: UUID?, on id: UUID) -> Bool {
-        guard let timeline = frames.first(where: { $0.id == id })?.videoTracks else { return false }
+        guard let timeline = frames.first(where: { $0.id == id })?.videoTracks else {
+            lastError = "This clip was made before myClick could follow people through a video, "
+                      + "so nothing was changed."
+            print("[LightTable] strip blur toggle: video \(id) carries no track timeline (legacy clip). "
+                  + "No change (fail-loud — a clip's blur is a whole-track decision).")
+            return false
+        }
         guard let faceID, timeline.tracks.contains(where: { $0.id == faceID }) else {
             lastError = "Couldn't tell which person that marker belongs to in this clip. Nothing was changed."
             print("[LightTable] strip blur toggle: no track resolves for face id \(String(describing: faceID)) "
@@ -2352,9 +2370,27 @@ final class LightTableSession: ObservableObject {
     /// NOTHING is changed and the clear original is never surfaced (fail-closed; `lastError` set on a real
     /// failure). Returns the outcome so the strip surfaces the SAME honest note the loupe does. Faces are matched
     /// by RECT (CGRect equality) — robust and matching the shared `identify` signature; the face id is not relied on.
+    ///
+    /// STILLS ONLY, AND IT SAYS SO OUT LOUD (A35). Naming a person in a CLIP is separate, unbuilt work, and this
+    /// orchestration cannot fake it: a plain clip has no still original to decrypt, so `decryptOriginal` threw and
+    /// the user got "Couldn't open that photo to identify that face." about a video; a LIVE PHOTO is worse,
+    /// because it does have one (`setLivePhotoShutterStill`) — so the teach succeeded and stamped an identity onto
+    /// the POSTER while the movie's `videoTracks` timeline, the only thing that decides who is blurred in a clip,
+    /// ignored it and overwrote the poster faces on the next re-render. The strip no longer offers roster names on
+    /// a clip at all (`StripFaceMenuOffer.offersRosterNames`), so nothing reaches this guard today; it exists
+    /// because an unreachable path that would emit photo-worded copy for a clip is exactly how this class of
+    /// defect survives being fixed once. Mirrors `setDetectedFaceHidden`, which branches on the same question.
     @discardableResult
     func identifyDetectedFace(faceRect: CGRect, on id: UUID, asPersonID personID: UUID) -> ReviewQueue.IdentifyOutcome {
         guard frames.contains(where: { $0.id == id }) else { return .noop }
+        // VIDEO FIRST — before `decryptOriginal`, exactly as the blur toggle does. `.noop` is the honest outcome:
+        // nothing was taught, nothing was persisted, and the strip adds no correction note on top of the banner.
+        if frames.first(where: { $0.id == id })?.isVideo == true {
+            lastError = "Naming someone in a clip isn't something myClick can do yet. Nothing was changed."
+            print("[LightTable] strip identify: refused on video \(id) — naming a person in a clip is not built "
+                  + "(a clip's identity lives on its track timeline, not a poster rect). No change.")
+            return .noop
+        }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)

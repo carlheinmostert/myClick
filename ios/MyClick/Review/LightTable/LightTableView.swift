@@ -1325,41 +1325,27 @@ var body: some View {
             // THE STANDALONE BULK-SHRED UNDO DISC IS GONE (this wave, part 4). The bulk-shred take-back now rides
             // the bar's temporary undo chip + the card's gated Undo action (both backed by `undoAvailable` /
             // `performUndo`, which handle the single AND the bulk pending sets), so there is no separate corner disc.
-            // AH34a — the STRIP "Who is this?" menu, popped IN PLACE on a detected-face tap (NO zoom). Mirrors the
-            // loupe's `confirmationDialog` (`LightTableInspectEditor`): the EXISTING roster members (never an "add a
-            // new person" entry — the never-mint guarantee, §4.7), the current identity marked "(identified)", a
-            // Blur / Unblur action, and Cancel. Picking a member teaches their profile + un-blurs the face through
-            // the session's `identifyDetectedFace`; Blur / Unblur flips the obscure state through
-            // `setDetectedFaceHidden` (AH33 — blurring a recognised face clears its identity). The same dialog the
-            // loupe shows, now reachable without ever leaving the strip.
+            // AH34a — the STRIP "Who is this?" menu, popped IN PLACE on a detected-face tap (NO zoom). On a PHOTO
+            // it mirrors the loupe's `confirmationDialog` (`LightTableInspectEditor`): the EXISTING roster members
+            // (never an "add a new person" entry — the never-mint guarantee, §4.7), the current identity marked
+            // "(identified)", a Blur / Unblur action, and Cancel. Picking a member teaches their profile + un-blurs
+            // the face through the session's `identifyDetectedFace`; Blur / Unblur flips the obscure state through
+            // `setDetectedFaceHidden` (AH33 — blurring a recognised face clears its identity).
+            //
+            // A35 — WHAT IT OFFERS NARROWS ON A CLIP, and every part of the menu narrows together off ONE value:
+            // `StripFaceMenuTarget.offer`, computed once from the frame. A clip offers the reveal but no names
+            // (video identity is unbuilt); a LEGACY clip with no track timeline offers neither, only the honest
+            // reason. See `StripFaceMenuOffer` for why each case can or cannot work. The actions are hoisted into
+            // `stripFaceMenuActions` so the conditionals stay out of this already-enormous body.
             .confirmationDialog("Who is this?",
                                 isPresented: Binding(get: { stripFaceMenu != nil },
                                                      set: { if !$0 { stripFaceMenu = nil } }),
                                 titleVisibility: .visible) {
-                if let target = stripFaceMenu {
-                    ForEach(session.rosterMembers(), id: \.id) { member in
-                        // The member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
-                        // shows its current identity, not just the bare list — exactly as the loupe does (AH21).
-                        let isCurrent = (target.currentName == member.name)
-                        Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
-                            identifyStripFace(target, asPersonID: member.id)
-                        }
-                        .accessibilityIdentifier("strip-who-is-this-member-\(member.id.uuidString)")
-                    }
-                    // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals
-                    // a hidden face, Blur re-hides a revealed one (mirrors the loupe). A CLIP words it narrowly
-                    // on purpose — see `stripFaceToggleLabel`.
-                    Button(stripFaceToggleLabel(target)) {
-                        session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect,
-                                                      faceID: target.faceID, on: target.frameId)
-                        stripFaceMenu = nil
-                    }
-                    .accessibilityIdentifier("strip-who-is-this-blur-toggle")
-                    Button("Cancel", role: .cancel) { stripFaceMenu = nil }
-                        .accessibilityIdentifier("strip-who-is-this-cancel")
-                }
+                if let target = stripFaceMenu { stripFaceMenuActions(target) }
             } message: {
-                if let target = stripFaceMenu { Text(stripFaceMenuMessage(target)) }
+                if let target = stripFaceMenu {
+                    Text(target.offer.message(currentName: target.currentName))
+                }
             }
             // AH34a — the honest note when a strip identify did not fully land (§4.7 / spec §14 — never silently
             // swallowed): the tapped face could not be confirmed (proximity guard — then it also stayed blurred).
@@ -2203,8 +2189,12 @@ var body: some View {
                     // branch resolves the tapped marker to its track by that id alone — there is no rect fallback,
                     // because a legacy nil-id face would rect-match a track it has nothing to do with. Throwing the
                     // id away here was why the strip could only ever act on stills.
+                    //
+                    // A35 — and derive the OFFER here, once, from the frame. This is the only place the frame's
+                    // kind is read for the menu; everything the dialog shows follows from the stored value, so no
+                    // two parts of it can disagree about whether the user tapped a photo, a clip, or a legacy clip.
                     stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect, faceID: hit.id,
-                                                        isVideo: frame.videoTracks != nil,
+                                                        offer: StripFaceMenuOffer.of(frame),
                                                         isHidden: hit.isHidden, currentName: currentName)
                     return
                 }
@@ -4873,49 +4863,59 @@ var body: some View {
     private func positionBottom(at index: Int) -> String { "" }
     private func positionBottom(_ f: LightTableFrame) -> String { "" }
 
-    // MARK: AH34a — the strip "Who is this?" menu copy (a clip promises less than a photo, and says so)
+    // MARK: AH34a / A35 — the strip "Who is this?" menu actions (a clip offers less than a photo, and says so)
 
-    /// The toggle's label. A STILL says "Unblur" / "Blur", and that is the whole truth there: the face is
-    /// revealed in the photo, and if it was recognised the reveal carries an identity with it.
+    /// The menu's action set, hoisted out of the view body (which is at the type-checker's ceiling). Every
+    /// conditional here reads the SAME `target.offer` — the one value derived from the frame at hit-test time —
+    /// so the names, the toggle, and the message can never describe different kinds of thing. The copy itself
+    /// lives on `StripFaceMenuOffer`, not here.
     ///
-    /// A CLIP delivers something narrower, so it must promise something narrower. A video reveal is EDITORIAL —
-    /// `VideoTrackTimeline.applyingEditorialReveal` nulls `personID` / `personName` on purpose, and
-    /// `DestinationRender.verdicts` maps `editorialReveal == true` straight back to `.obscure`. The person
-    /// becomes visible in this phone's copy and in a develop to Photos, and stays blurred in any Stream publish.
-    /// "Unblur" would over-promise that; "Show them in this clip" says exactly what happens.
-    private func stripFaceToggleLabel(_ target: StripFaceMenuTarget) -> String {
-        guard target.isVideo else { return target.isHidden ? "Unblur" : "Blur" }
-        return target.isHidden ? "Show them in this clip" : "Blur them again"
-    }
-
-    /// The menu's message line. Photos keep the identity-first wording. A clip gets the honest limit instead.
-    ///
-    /// It describes THE REVEAL, deliberately, rather than the whole menu: a video reveal asserts no identity at
-    /// all (`applyingEditorialReveal` nulls `personID` / `personName`), so there is no person for a Click's
-    /// distribution consent to be keyed against and the publish path re-obscures them. Saying that plainly is
-    /// what stops "Show them in this clip" from reading as a promise it cannot keep.
-    private func stripFaceMenuMessage(_ target: StripFaceMenuTarget) -> String {
-        if target.isVideo {
-            return "Showing someone unblurs them in this clip, and in the copy you develop to Photos. "
-                 + "They stay blurred in anything you publish — a reveal on video doesn't say who they are, "
-                 + "so it can't travel with their consent."
+    /// A LEGACY clip (`.clipWithoutTracks`) therefore leaves ONLY Cancel standing, with the message carrying the
+    /// reason. That is the intended shape, not an oversight: neither naming nor revealing can work without a
+    /// track timeline, and a visibly broken control is worse than not offering one.
+    @ViewBuilder
+    private func stripFaceMenuActions(_ target: StripFaceMenuTarget) -> some View {
+        // The EXISTING roster members — PHOTOS ONLY (`offersRosterNames`). Naming a person in a clip is separate,
+        // unbuilt work, and the session refuses it independently; this is why the names are not there to tap.
+        if target.offer.offersRosterNames {
+            ForEach(session.rosterMembers(), id: \.id) { member in
+                // The member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
+                // shows its current identity, not just the bare list — exactly as the loupe does (AH21).
+                let isCurrent = (target.currentName == member.name)
+                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
+                    identifyStripFace(target, asPersonID: member.id)
+                }
+                .accessibilityIdentifier("strip-who-is-this-member-\(member.id.uuidString)")
+            }
         }
-        if let name = target.currentName {
-            return "Identified as \(name). Pick a different name, or blur / unblur."
+        // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals a hidden
+        // face, Blur re-hides a revealed one (mirrors the loupe). A CLIP words it narrowly on purpose, and a
+        // LEGACY clip does not draw it at all — see `StripFaceMenuOffer.offersBlurToggle` / `toggleLabel`.
+        if target.offer.offersBlurToggle {
+            Button(target.offer.toggleLabel(isHidden: target.isHidden)) {
+                session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect,
+                                              faceID: target.faceID, on: target.frameId)
+                stripFaceMenu = nil
+            }
+            .accessibilityIdentifier("strip-who-is-this-blur-toggle")
         }
-        return "Identify this person, or unblur to reveal them."
+        Button("Cancel", role: .cancel) { stripFaceMenu = nil }
+            .accessibilityIdentifier("strip-who-is-this-cancel")
     }
 
     // MARK: AH34a — the strip "Who is this?" menu target (the detected face a strip tap opened the menu over)
 
     /// What the strip's in-place "Who is this?" menu needs to act on a detected face WITHOUT zooming into the
     /// loupe (AH34a). A single tap on a detected-face marker sets one of these (instead of `openInspect`); the
-    /// `confirmationDialog` then mirrors the loupe's menu and calls the session's `identifyDetectedFace` /
-    /// `setDetectedFaceHidden` against this target.
+    /// `confirmationDialog` then calls the session's `identifyDetectedFace` / `setDetectedFaceHidden` against this
+    /// target — whichever of them the frame's `offer` actually lets it show.
     ///
     /// A STILL face is matched by RECT — the same full-res rect the strip hit-test read. A VIDEO face is matched
     /// by `faceID` instead: a clip's blur decisions are whole-track, and the poster face id IS the track id, so
     /// the rect alone cannot address one. Both are carried; the session picks by frame kind.
+    ///
+    /// A35 — it also carries `offer`, the ONE value that decides what the menu may show. Computed once from the
+    /// frame at hit-test time so no part of the dialog re-derives the frame's kind from a different field.
     private struct StripFaceMenuTarget: Identifiable {
         let id = UUID()
         /// The frame the tapped face lives on (the strip plate's id).
@@ -4926,9 +4926,12 @@ var body: some View {
         /// clip's blur decision against. Nil for a legacy sidecar face written before `FaceRecord.id` existed; the
         /// session's video branch then fails loud rather than guessing which track was meant.
         let faceID: UUID?
-        /// Whether the tapped frame is a CLIP (it carries a sealed `videoTracks` timeline). Drives the honest
-        /// video wording on the reveal action — a clip reveal is editorial and does not assert who anyone is.
-        let isVideo: Bool
+        /// What this frame's menu can honestly OFFER — photo, clip, or legacy clip with no track timeline. The
+        /// single predicate behind the roster names, the toggle's presence, its wording, and the message; see
+        /// `StripFaceMenuOffer`. Replaces the old `isVideo` flag, which was set from `videoTracks != nil` and so
+        /// answered "does it have a timeline" while being read as "is it a video" — two different questions, and
+        /// a legacy clip is exactly where they part company.
+        let offer: StripFaceMenuOffer
         /// Whether the face is currently hidden (obscured), so the menu labels its toggle Unblur (hidden) vs
         /// Blur (shown), exactly as the loupe does.
         let isHidden: Bool
