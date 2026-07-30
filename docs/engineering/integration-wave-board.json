@@ -3501,6 +3501,11 @@
               "id": "C-T50",
               "text": "REGRESSION — THE MESSAGE IS LEGIBLE AND NOT LOST UNDER THE PILL. Portrait. Trigger the longest refusal you can (try Remove person on someone standing right next to a person you are keeping, so you get the long \"too close to someone you're keeping\" message) on a Live Photo, on a plain video, and on a still the instant you open it. PASS: the message wraps inside the screen, is fully readable, and is not hidden behind the small provenance pill in the top-left corner. FAIL: text runs off either edge, or the first line is buried under the pill.",
               "status": "Pending"
+            },
+            {
+              "id": "C-T51",
+              "text": "REGRESSION — NOTHING STICKS AROUND AFTER LEAVING THE TABLE. Portrait. Trigger a refusal, then immediately leave the Light Table (swipe back to the camera). Come back to the Light Table. PASS: no stale message is waiting for you on arrival.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3699,7 +3704,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9806ef04",
+      "tip": "bc18eef7",
       "deviceBuild": null
     }
   ],
