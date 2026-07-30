@@ -270,6 +270,14 @@ struct PersonClickExposureID: Equatable {
 /// It is a pure translation layer: opaque `Data` ⇄ base64 string ⇄ RPC. It performs no
 /// cryptography and holds no key — all sealing happens in `VaultCryptoService` before the
 /// bytes reach the port, which is exactly why the port can be "opaque ciphertext only".
+/// Thrown by `ApiClientStoragePort` when a base64 field returned by the server cannot be
+/// decoded. A well-formed backend never produces this; encountering it means either a
+/// schema mismatch or server-side data corruption — fail loud rather than silently
+/// substituting empty data that causes cryptic downstream crypto failures.
+struct MalformedServerBase64Error: Error {
+    let context: String
+}
+
 struct ApiClientStoragePort: StoragePort {
     private let api: KeyDistributionApi
 
@@ -458,22 +466,31 @@ struct ApiClientStoragePort: StoragePort {
 
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapEntry] {
         try await api.fetchMyGroupKeyWraps(clickID: clickID).map { row in
-            GroupKeyWrapEntry(
+            guard let key = Self.decodeServerBase64(row.wrappedGroupKeyBase64) else {
+                throw MalformedServerBase64Error(context: "fetchMyGroupKeyWraps.wrappedGroupKey")
+            }
+            return GroupKeyWrapEntry(
                 groupKeyVersionID: row.groupKeyVersionID,
                 version: row.version,
-                wrappedGroupKey: Self.decodeServerBase64(row.wrappedGroupKeyBase64) ?? Data())
+                wrappedGroupKey: key)
         }
     }
 
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextEntry] {
         try await api.fetchRosterCiphertext(clickID: clickID).map { row in
-            RosterCiphertextEntry(
+            guard let embedding = Self.decodeServerBase64(row.embeddingCiphertextBase64) else {
+                throw MalformedServerBase64Error(context: "fetchRosterCiphertext.embeddingCiphertext(person:\(row.personID))")
+            }
+            guard let contentKey = Self.decodeServerBase64(row.wrappedContentKeyBase64) else {
+                throw MalformedServerBase64Error(context: "fetchRosterCiphertext.wrappedContentKey(person:\(row.personID))")
+            }
+            return RosterCiphertextEntry(
                 personID: row.personID,
                 templateIndex: row.templateIndex,
-                embeddingCiphertext: Self.decodeServerBase64(row.embeddingCiphertextBase64) ?? Data(),
+                embeddingCiphertext: embedding,
                 modelVersion: row.modelVersion,
                 groupKeyVersionID: row.groupKeyVersionID,
-                wrappedContentKey: Self.decodeServerBase64(row.wrappedContentKeyBase64) ?? Data())
+                wrappedContentKey: contentKey)
         }
     }
 
@@ -487,12 +504,15 @@ struct ApiClientStoragePort: StoragePort {
 
     func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapEntry] {
         try await api.fetchMyGroupKeyVaultWraps(clickID: clickID).map { row in
-            GroupKeyVaultWrapEntry(
+            // Same `.ignoreUnknownCharacters` discipline as every server-base64 read (Postgres
+            // `encode(bytea,'base64')` inserts newlines every 64 chars).
+            guard let key = Self.decodeServerBase64(row.wrappedGroupKeyBase64) else {
+                throw MalformedServerBase64Error(context: "fetchMyGroupKeyVaultWraps.wrappedGroupKey")
+            }
+            return GroupKeyVaultWrapEntry(
                 groupKeyVersionID: row.groupKeyVersionID,
                 version: row.version,
-                // Same `.ignoreUnknownCharacters` discipline as every server-base64 read (Postgres
-                // `encode(bytea,'base64')` inserts newlines every 64 chars).
-                wrappedGroupKey: Self.decodeServerBase64(row.wrappedGroupKeyBase64) ?? Data())
+                wrappedGroupKey: key)
         }
     }
 

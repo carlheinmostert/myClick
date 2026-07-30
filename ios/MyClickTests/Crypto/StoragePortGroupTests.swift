@@ -237,4 +237,70 @@ final class StoragePortGroupTests: XCTestCase {
         XCTAssertEqual(got[0].groupKeyVersionID, versionID)
         XCTAssertEqual(got[0].wrappedContentKey, ck)
     }
+
+    // MARK: - Malformed base64: fail loud, never substitute empty Data (regression)
+    //
+    // Prior to the fix, a row whose base64 field was truly malformed (not just Postgres
+    // newline-wrapped) would silently produce `Data()` for the affected field. The downstream
+    // crypto would then fail with a cryptic AES-GCM tag-mismatch error rather than an
+    // actionable "server returned malformed data" error. The fix throws `MalformedServerBase64Error`.
+
+    func test_fetchMyGroupKeyWraps_malformedBase64_throws() async {
+        let mock = MockKeyDistributionApi()
+        mock.groupKeyRows = [GroupKeyWrapRow(
+            groupKeyVersionID: UUID(), version: 1,
+            wrappedGroupKeyBase64: "!!!not-valid-base64!!!")]
+        let port = ApiClientStoragePort(api: mock)
+
+        do {
+            _ = try await port.fetchMyGroupKeyWraps(clickID: UUID())
+            XCTFail("Expected MalformedServerBase64Error — not silently returning Data()")
+        } catch is MalformedServerBase64Error {
+            // Pass: fail loud, not silent empty-data substitution.
+        } catch {
+            XCTFail("Expected MalformedServerBase64Error but got \(error)")
+        }
+    }
+
+    func test_fetchRosterCiphertext_malformedEmbeddingBase64_throws() async {
+        let mock = MockKeyDistributionApi()
+        let validCK = Data((0..<48).map { _ in UInt8.random(in: 0...255) })
+        mock.rosterRows = [RosterCiphertextRow(
+            personID: UUID(), templateIndex: 0,
+            embeddingCiphertextBase64: "!!!not-valid-base64!!!",
+            modelVersion: "mfn-v1",
+            groupKeyVersionID: UUID(),
+            wrappedContentKeyBase64: validCK.base64EncodedString())]
+        let port = ApiClientStoragePort(api: mock)
+
+        do {
+            _ = try await port.fetchRosterCiphertext(clickID: UUID())
+            XCTFail("Expected MalformedServerBase64Error — not silently returning Data()")
+        } catch is MalformedServerBase64Error {
+            // Pass.
+        } catch {
+            XCTFail("Expected MalformedServerBase64Error but got \(error)")
+        }
+    }
+
+    func test_fetchRosterCiphertext_malformedContentKeyBase64_throws() async {
+        let mock = MockKeyDistributionApi()
+        let validCT = Data((0..<64).map { _ in UInt8.random(in: 0...255) })
+        mock.rosterRows = [RosterCiphertextRow(
+            personID: UUID(), templateIndex: 0,
+            embeddingCiphertextBase64: validCT.base64EncodedString(),
+            modelVersion: "mfn-v1",
+            groupKeyVersionID: UUID(),
+            wrappedContentKeyBase64: "!!!not-valid-base64!!!")]
+        let port = ApiClientStoragePort(api: mock)
+
+        do {
+            _ = try await port.fetchRosterCiphertext(clickID: UUID())
+            XCTFail("Expected MalformedServerBase64Error — not silently returning Data()")
+        } catch is MalformedServerBase64Error {
+            // Pass.
+        } catch {
+            XCTFail("Expected MalformedServerBase64Error but got \(error)")
+        }
+    }
 }

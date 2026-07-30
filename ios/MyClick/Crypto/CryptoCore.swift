@@ -178,7 +178,7 @@ final class CryptoCore {
     /// goes up as ciphertext, never a plaintext enum.
     func sealEnrolment(templates: [Data], displayName: String, ageBand: AgeBand) throws -> SealedEnrolment {
         let vault = try vaultCrypto()
-        let contentKey = try vault.newPersonContentKey()
+        let contentKey = vault.newPersonContentKey()
         let templateCiphertexts = try vault.resealTemplateSet(templates, under: contentKey)
         let nameCiphertext = try vault.sealField(Data(displayName.utf8), with: contentKey)
         let ageBandCiphertext = try vault.sealField(Data(ageBand.rawValue.utf8), with: contentKey)
