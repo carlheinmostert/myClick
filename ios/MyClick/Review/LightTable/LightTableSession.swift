@@ -765,7 +765,7 @@ final class LightTableSession: ObservableObject {
             reRender?(id)
             return true
         } catch {
-            lastError = "Couldn't apply Show anyway on that clip. Nothing was changed."
+            lastError = "Couldn't show that person in this clip. Nothing was changed."
             print("[LightTable] showAnywayTrack failed for \(id): \(error)")
             return false
         }

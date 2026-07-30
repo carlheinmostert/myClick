@@ -1347,8 +1347,9 @@ var body: some View {
                         .accessibilityIdentifier("strip-who-is-this-member-\(member.id.uuidString)")
                     }
                     // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals
-                    // a hidden face, Blur re-hides a revealed one (mirrors the loupe).
-                    Button(target.isHidden ? "Unblur" : "Blur") {
+                    // a hidden face, Blur re-hides a revealed one (mirrors the loupe). A CLIP words it narrowly
+                    // on purpose — see `stripFaceToggleLabel`.
+                    Button(stripFaceToggleLabel(target)) {
                         session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect,
                                                       faceID: target.faceID, on: target.frameId)
                         stripFaceMenu = nil
@@ -1358,11 +1359,7 @@ var body: some View {
                         .accessibilityIdentifier("strip-who-is-this-cancel")
                 }
             } message: {
-                if let name = stripFaceMenu?.currentName {
-                    Text("Identified as \(name). Pick a different name, or blur / unblur.")
-                } else {
-                    Text("Identify this person, or unblur to reveal them.")
-                }
+                if let target = stripFaceMenu { Text(stripFaceMenuMessage(target)) }
             }
             // AH34a — the honest note when a strip identify did not fully land (§4.7 / spec §14 — never silently
             // swallowed): the tapped face could not be confirmed (proximity guard — then it also stayed blurred).
@@ -4845,6 +4842,39 @@ var body: some View {
     // `positionTop`'s `index / total`). Kept so the existing call sites compile with no argument reshuffle.
     private func positionBottom(at index: Int) -> String { "" }
     private func positionBottom(_ f: LightTableFrame) -> String { "" }
+
+    // MARK: AH34a — the strip "Who is this?" menu copy (a clip promises less than a photo, and says so)
+
+    /// The toggle's label. A STILL says "Unblur" / "Blur", and that is the whole truth there: the face is
+    /// revealed in the photo, and if it was recognised the reveal carries an identity with it.
+    ///
+    /// A CLIP delivers something narrower, so it must promise something narrower. A video reveal is EDITORIAL —
+    /// `VideoTrackTimeline.applyingEditorialReveal` nulls `personID` / `personName` on purpose, and
+    /// `DestinationRender.verdicts` maps `editorialReveal == true` straight back to `.obscure`. The person
+    /// becomes visible in this phone's copy and in a develop to Photos, and stays blurred in any Stream publish.
+    /// "Unblur" would over-promise that; "Show them in this clip" says exactly what happens.
+    private func stripFaceToggleLabel(_ target: StripFaceMenuTarget) -> String {
+        guard target.isVideo else { return target.isHidden ? "Unblur" : "Blur" }
+        return target.isHidden ? "Show them in this clip" : "Blur them again"
+    }
+
+    /// The menu's message line. Photos keep the identity-first wording. A clip gets the honest limit instead.
+    ///
+    /// It describes THE REVEAL, deliberately, rather than the whole menu: a video reveal asserts no identity at
+    /// all (`applyingEditorialReveal` nulls `personID` / `personName`), so there is no person for a Click's
+    /// distribution consent to be keyed against and the publish path re-obscures them. Saying that plainly is
+    /// what stops "Show them in this clip" from reading as a promise it cannot keep.
+    private func stripFaceMenuMessage(_ target: StripFaceMenuTarget) -> String {
+        if target.isVideo {
+            return "Showing someone unblurs them in this clip, and in the copy you develop to Photos. "
+                 + "They stay blurred in anything you publish — a reveal on video doesn't say who they are, "
+                 + "so it can't travel with their consent."
+        }
+        if let name = target.currentName {
+            return "Identified as \(name). Pick a different name, or blur / unblur."
+        }
+        return "Identify this person, or unblur to reveal them."
+    }
 
     // MARK: AH34a — the strip "Who is this?" menu target (the detected face a strip tap opened the menu over)
 
