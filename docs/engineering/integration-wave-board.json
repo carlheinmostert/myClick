@@ -3441,6 +3441,11 @@
               "id": "C-T38",
               "text": "LIVE PHOTO MANUAL-BLUR REFUSAL (the headline fix). Portrait. Take a Live Photo, land on the Light Table, tap the photo to open it full-screen (the loupe). Turn Blur on in the floating toolbar and tap on an empty part of the picture to try to place a blur. PASS: a dark rounded message appears near the top of the photo naming the rule (something like \"can't add a blur to a Live Photo\"), fades in rather than snapping, and fades away on its own about 6 seconds later. FAIL: nothing at all happens (that is the bug this whole change exists to kill). [C49]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T39",
+              "text": "APPLY FOCUS ON A PLAIN VIDEO. Portrait. Record a short video, open it full-screen from the strip, and tap Apply Focus in the floating toolbar. PASS: a dark message appears over the video naming the rule and clears itself after about 6 seconds. FAIL: the button does nothing visible. [C49]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3639,7 +3644,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e285e01a",
+      "tip": "3805aa22",
       "deviceBuild": null
     }
   ],
