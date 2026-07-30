@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-29",
+    "updatedAt": "2026-07-30",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -3030,7 +3030,7 @@
             {
               "id": "A-T33",
               "text": "Record a clip, then tell Claude to pull the capture diagnostic. PASS: videoFrames over videoSpan AT OR NEAR 30 (it was ~22), videoDropLate near zero, AND videoDropOutOfBuffers still zero. That last one is the new risk - if it moved off zero, say so before anything ships. [A26]",
-              "status": "Pending",
+              "status": "Pass",
               "notes": "build 2250"
             },
             {
@@ -3587,7 +3587,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e5954825",
+      "tip": "401d5932",
       "deviceBuild": null
     }
   ],
