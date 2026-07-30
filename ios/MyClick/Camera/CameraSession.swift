@@ -477,6 +477,34 @@ final class CameraSession: NSObject {
     private var videoDropsDiscontinuity = 0
     private var videoDropsOther = 0
 
+    /// THE ARRIVAL AND PREVIEW LANES OF THE FRAME BUDGET (AN4 A22). The append lane lives in
+    /// `VideoSampleRecorder`; these two are this class's own, and `frameTimings(preview:)` merges the three into
+    /// one `CaptureFrameTimings`. Read that type first — it is where the design, the three separate denominators
+    /// and the reason there is no `queueMsPerFrame` are recorded.
+    ///
+    /// CAMERA-`queue`-CONFINED AND LOCK-FREE, exactly like the five drop counters above and for the same reason:
+    /// every one of them is written only in the VIDEO branch of `didOutput`, which is delivered on `queue`, and
+    /// read only by `stopVideoRecording`, which runs on `queue` too. The audio branch moved to `audioQueue` in A21
+    /// and touches none of these. Nothing here is worth a lock, and adding one would put contention into the very
+    /// per-frame path being measured.
+    ///
+    /// SECONDS, NOT MILLISECONDS, in the accumulators: `CACurrentMediaTime()` is seconds, so keeping the raw unit
+    /// through the additions and converting once at the snapshot avoids a per-frame multiply and keeps the
+    /// arithmetic in one place.
+    private var videoArrivals = 0
+    private var firstVideoArrival: CFTimeInterval = 0
+    private var lastVideoArrival: CFTimeInterval = 0
+    private var maxVideoArrivalGap: CFTimeInterval = 0
+    private var previewFramesTimed = 0
+    private var previewRenderSeconds: CFTimeInterval = 0
+    private var previewRenderMaxSeconds: CFTimeInterval = 0
+    private var previewDeliverSeconds: CFTimeInterval = 0
+    private var previewDeliverMaxSeconds: CFTimeInterval = 0
+    /// The first timed preview frame's render + deliver, held out of both maxima above. See
+    /// `CaptureFrameTimings.previewFirstMs` for why the exclusion is load-bearing rather than tidy.
+    private var previewFirstSeconds: CFTimeInterval = 0
+    private var didTimeAPreviewFrame = false
+
     // MARK: - Camera Format (aspect + quality)
 
     /// Frozen Format snapshot applied to photo prioritization / video preset / recording crop.
@@ -2246,6 +2274,22 @@ final class CameraSession: NSObject {
             self.videoDropsOutOfBuffers = 0
             self.videoDropsDiscontinuity = 0
             self.videoDropsOther = 0
+            // AND THE A22 ARRIVAL + PREVIEW LANES, for the same reason and on the same queue. The recorder zeroes
+            // its own append lane in both `start` and `reset`; these two are this class's, and they are cleared HERE
+            // rather than only in the recorder because they keep running between clips — the camera delivers frames
+            // and the preview renders them whether or not anything is recording, so without this a clip would
+            // inherit the whole idle stretch before it as arrival span.
+            self.videoArrivals = 0
+            self.firstVideoArrival = 0
+            self.lastVideoArrival = 0
+            self.maxVideoArrivalGap = 0
+            self.previewFramesTimed = 0
+            self.previewRenderSeconds = 0
+            self.previewRenderMaxSeconds = 0
+            self.previewDeliverSeconds = 0
+            self.previewDeliverMaxSeconds = 0
+            self.previewFirstSeconds = 0
+            self.didTimeAPreviewFrame = false
             // AUDIO SETTINGS COME FROM AVFOUNDATION, NEVER FROM US (workline AN4). The stranded prototype
             // hand-derived 44.1 kHz against a built-in mic delivering 48 kHz and sealed a silent track;
             // `recommendedAudioSettingsForAssetWriter` already matches whatever hardware is attached, and follows a
@@ -2272,7 +2316,7 @@ final class CameraSession: NSObject {
                         route=\(diagStart.route.rawValue, privacy: .public)) — not recording
                         """)
                     self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
-                                                track: .none, outcome: "refused-session-not-record-capable")
+                                                frameTimings: .none, track: .none, outcome: "refused-session-not-record-capable")
                     self.announceMicrophoneFailure(Self.microphoneSessionNotRecordCapableMessage)
                     return
                 }
@@ -2282,7 +2326,7 @@ final class CameraSession: NSObject {
                     // that did.
                     self.log.error("camera: mic is ON but no audio input is attached — not recording")
                     self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
-                                                track: .none, outcome: "refused-no-audio-input")
+                                                frameTimings: .none, track: .none, outcome: "refused-no-audio-input")
                     self.announceMicrophoneFailure(
                         "myClick couldn't start recording with the microphone on. Nothing was recorded — switch the mic off to record without sound.")
                     return
@@ -2293,7 +2337,7 @@ final class CameraSession: NSObject {
                     // record NOTHING rather than guess an encoder configuration the hardware never agreed to.
                     self.log.error("camera: no recommended audio settings for the attached microphone — not recording")
                     self.appendCaptureAudioDiag(start: diagStart, delivery: .none, videoDrops: .none,
-                                                track: .none, outcome: "refused-no-audio-settings")
+                                                frameTimings: .none, track: .none, outcome: "refused-no-audio-settings")
                     self.announceMicrophoneFailure(
                         "myClick couldn't work out how to record from this microphone. Nothing was recorded — switch the mic off to record without sound.")
                     return
@@ -2365,11 +2409,16 @@ final class CameraSession: NSObject {
                                                     outOfBuffers: self.videoDropsOutOfBuffers,
                                                     discontinuity: self.videoDropsDiscontinuity,
                                                     other: self.videoDropsOther)
+            // THE FRAME BUDGET (A22), and it MUST be read before `recorder.finish`. `finish` ends in `reset()`,
+            // which zeroes the append lane — so asking afterwards returns zeroes for a clip that measured fine.
+            // Exact to the frame here for the same reason the drop counters are: both lanes are written on THIS
+            // queue, and this block holds it.
+            let frameTimings = self.recorder.frameTimings(preview: self.previewLaneTimings())
             self.recorder.finish { [weak self] url, error, audioWarning, track, geometry in
                 guard let self else { return }
                 if let diagStart {
                     self.appendCaptureAudioDiag(start: diagStart, delivery: delivery, videoDrops: videoDrops,
-                                                track: track, outcome: "sealed")
+                                                frameTimings: frameTimings, track: track, outcome: "sealed")
                 }
                 if let audioWarning { self.announceMicrophoneFailure(audioWarning) }
                 self.delegate?.cameraSession(self, didFinishRecordingTo: url, error: error,
@@ -2483,6 +2532,173 @@ final class CameraSession: NSObject {
                                                  discontinuity: 0, other: 0)
     }
 
+    /// WHERE THE CAMERA QUEUE'S TIME ACTUALLY WENT during one recording (AN4 A22). Three lanes, three separate
+    /// denominators, and deliberately NO single per-frame mean over the lot.
+    ///
+    /// WHY THE ROUND EXISTS. A24 moved the per-frame CoreImage pass off the camera queue and the ceiling moved with
+    /// it: six clips on build 2250 gave three at a true 30.0 / 30.2 / 30.1 fps with 0-2 late drops, and one at 24.0
+    /// with a competing render. But TWO came back at 21.4 and 23.0 fps with 61 and 49 late drops and nothing
+    /// rendering at all, on zero out-of-buffers across all six. So the starvation is gone and something ELSE
+    /// intermittently takes a third of the frames — and `CaptureVideoDropTotals` structurally cannot say what. A
+    /// drop count bounds how OFTEN we overran the ~33.3 ms slot; it can never bound by HOW MUCH, nor say which of
+    /// the two remaining pieces of per-frame work did it. This splits the surviving budget between them, because
+    /// after A24 there are only two: the recorder's append, and the live preview.
+    ///
+    /// THE THREE LANES DO NOT SHARE A DENOMINATOR, and that is the design rather than an omission:
+    ///
+    ///   * ARRIVAL — every video `didOutput`, ~30 Hz. Clocked at the TOP of the branch, before the recorder is
+    ///     handed anything, so it describes the camera's DELIVERY and never our response to it.
+    ///   * APPEND — the arrivals a recording was actually live for. Also ~30 Hz, but not the same count: a clip's
+    ///     first arrivals can land before `start` and its last after `finish`.
+    ///   * PREVIEW — ~15 Hz, and the arithmetic is the trap. `minFrameInterval` is 1/18 s and it is a MINIMUM
+    ///     SPACING, not a rate: against 33.3 ms arrivals a 55.6 ms gate passes every OTHER frame, so this lane runs
+    ///     at HALF the arrival rate, not at 18 Hz. Divide preview milliseconds by `videoArrivals` and you halve the
+    ///     true per-frame cost — which is exactly why each lane carries its own count instead of one total being
+    ///     divided by one number.
+    ///
+    /// THERE IS NO `queueMsPerFrame` HERE, AND IT MUST NOT BE RESTORED. The earlier A22 instrument (`af19ae13`)
+    /// carried one — mean camera-queue milliseconds per delivered frame — and it was wrong by construction the
+    /// moment the lanes ran at different rates: it added append time (every frame) to preview time (every other
+    /// frame) and divided by a single denominator, understating a preview stall by half while reporting an append
+    /// stall in full. `queueBusyPct` replaces it and makes no per-frame claim at all. That commit's
+    /// `appendRenderMs`, `appendPoolMs`, `outSize`, `cropIdentity` and `fitIdentity` are gone for a plainer reason:
+    /// A24 deleted the code they measured (`makePixelBuffer`, the pixel-buffer pool, `CaptureAspectCrop.crop`,
+    /// `fittedEvenDimensions`). It is a structural reference, never a patch to re-apply.
+    ///
+    /// PER-SEGMENT MAXIMA ARE THE POINT, not the means. A mean over 200 frames hides a single 300 ms stall
+    /// completely, and an intermittent stall is precisely what the two bad clips have and the four good ones do
+    /// not. Each maximum costs one `Double` compare per frame — no allocation, no lock, all of it confined to the
+    /// camera queue.
+    struct CaptureFrameTimings {
+
+        // MARK: arrival lane — the camera's own cadence
+
+        /// Video buffers that reached `didOutput`, counted whether or not a recording was live for them.
+        let videoArrivals: Int
+        /// Wall-clock milliseconds from the FIRST arrival to the LAST. The denominator of `queueBusyPct`, and the
+        /// honest one: it is real elapsed time, so a busy figure derived from it cannot exceed 100% by accident.
+        let arrivalSpanMs: Double
+        /// The widest wall-clock gap between two consecutive arrivals. `arrivalSpanMs / (videoArrivals - 1)` is the
+        /// MEAN spacing; this is the worst one, and the pair together separate "the camera delivered evenly and we
+        /// were slow" from "delivery itself stuttered". Carries the same trap `CaptureAudioDelivery.maxGapMs` does:
+        /// a gap can only be seen BETWEEN two arrivals, so delivery that stops dead and never resumes leaves this
+        /// looking healthy.
+        let arrivalMaxGapMs: Double
+
+        // MARK: append lane — the recorder's share
+
+        /// Arrivals that entered `VideoSampleRecorder.append` past its data-ready guard. The append lane's own
+        /// denominator; do not divide append milliseconds by `videoArrivals`.
+        let appendFrames: Int
+        /// Total milliseconds inside `append`, summed over `appendFrames`. INCLUDES the writer-creating first call —
+        /// so this plus the preview sums is genuinely all the time the queue spent, which is what makes
+        /// `queueBusyPct` meaningful. Subtract `appendSetupMs` to get the steady-state total.
+        let appendTotalMs: Double
+        /// The single slowest `append`, EXCLUDING the first. Without that exclusion the maximum is always the
+        /// known one-off writer creation and an intermittent mid-clip stall stays invisible behind it — which
+        /// defeats the entire round.
+        let appendMaxMs: Double
+        /// The FIRST `append` on its own: build the video input, `canAdd`, `startWriting`, `startSession`. A large
+        /// one-off here is expected and is not a per-frame problem; it is reported separately precisely so it
+        /// cannot be mistaken for one.
+        let appendSetupMs: Double
+
+        // MARK: preview lane — the live viewfinder's share
+
+        /// Arrivals that PASSED the `minFrameInterval` gate and were rendered for the preview. About half of
+        /// `videoArrivals`, for the reason spelled out on the type.
+        let previewFrames: Int
+        /// Total milliseconds in `cgImage(from:)` — the CoreImage orient-and-rasterise that produces the preview
+        /// frame. Includes the first timed frame.
+        let previewRenderMs: Double
+        /// The slowest single `cgImage(from:)`, EXCLUDING the first timed frame (see `previewFirstMs`).
+        let previewRenderMaxMs: Double
+        /// Total milliseconds in the SYNCHRONOUS delegate hand-off, `ViewfinderModel.cameraSession(_:didOutput:)` —
+        /// the obscure-only composite. It runs on the camera queue and blocks it, so it is part of the per-frame
+        /// budget whether or not it belongs to this class. ML detection is already suspended mid-clip, so this is
+        /// the composite alone and not a recognition pass.
+        let previewDeliverMs: Double
+        /// The slowest single delegate hand-off, EXCLUDING the first timed frame.
+        let previewDeliverMaxMs: Double
+        /// The FIRST timed preview frame, render plus deliver together — the CoreImage context warm-up and the
+        /// viewfinder's first composite. Excluded from both maxima above for the same reason `appendSetupMs` is
+        /// excluded from `appendMaxMs`: a one-off that is always the largest sample would mask every real stall.
+        let previewFirstMs: Double
+
+        // MARK: the source the whole lane is fed from
+
+        /// The source buffers' pixel format, as a FourCC, or nil when no frame ever reached the writer-creating
+        /// path — a refused shutter, or a clip that ended before a single buffer arrived. NIL PRINTS `n/a`, and it
+        /// is optional rather than zero-defaulted on purpose: a space-delimited ledger with an empty field emits a
+        /// double space and becomes unparseable, which is the one failure this file must never have. A YUV format
+        /// means every preview frame pays a colour conversion a BGRA source would not.
+        let srcPixelFormat: OSType?
+        /// Source frame dimensions, or nil on the same paths and printed the same way.
+        let srcWidth: Int?
+        let srcHeight: Int?
+
+        /// THE ONE COMBINED FIGURE, and it is a duty cycle rather than a per-frame mean: the percentage of the
+        /// arrival span the camera queue spent doing the work measured above.
+        ///
+        ///   `(appendTotalMs + previewRenderMs + previewDeliverMs) / arrivalSpanMs`, as a percentage.
+        ///
+        /// Dimensionally honest in the way `queueMsPerFrame` was not — milliseconds over milliseconds, both
+        /// measured over the same window, with no denominator borrowed from a lane that runs at a different rate.
+        /// Near 100 means the queue is saturated and late drops are arithmetic, not jitter. Well under 100 with
+        /// late drops on the line means the queue has headroom ON AVERAGE and the losses are BURSTS — read the
+        /// three maxima, which is what they are there for. Returns NaN when the span is not positive; the
+        /// formatter prints `n/a` rather than claiming a number.
+        var queueBusyPct: Double {
+            guard arrivalSpanMs > 0 else { return .nan }
+            return (appendTotalMs + previewRenderMs + previewDeliverMs) / arrivalSpanMs * 100
+        }
+
+        /// The all-zero timings for a recording that never started (a refused shutter). Spelled out field by
+        /// field, for the same reason `CaptureAudioTrackTotals.none` and `CaptureVideoDropTotals.none` are: a
+        /// diagnostic whose producer can forget a field is how `audioDropped=0` came to mean two different things.
+        /// The three source fields are nil, so they print `n/a` and never a zero that reads like a measurement.
+        static let none = CaptureFrameTimings(
+            videoArrivals: 0, arrivalSpanMs: 0, arrivalMaxGapMs: 0,
+            appendFrames: 0, appendTotalMs: 0, appendMaxMs: 0, appendSetupMs: 0,
+            previewFrames: 0, previewRenderMs: 0, previewRenderMaxMs: 0,
+            previewDeliverMs: 0, previewDeliverMaxMs: 0, previewFirstMs: 0,
+            srcPixelFormat: nil, srcWidth: nil, srcHeight: nil)
+    }
+
+    /// A `CMFormatDescription` media subtype as its printable FourCC (`420v`, `BGRA`), or the raw decimal when the
+    /// four bytes are not all printable ASCII. Pure, and static so the diag line's formatter stays testable.
+    static func fourCCString(_ code: OSType) -> String {
+        let bytes = [UInt8((code >> 24) & 0xFF), UInt8((code >> 16) & 0xFF),
+                     UInt8((code >> 8) & 0xFF), UInt8(code & 0xFF)]
+        guard bytes.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) else { return String(code) }
+        return String(bytes: bytes, encoding: .ascii) ?? String(code)
+    }
+
+    /// This class's two lanes of the frame budget (AN4 A22) — arrival and preview — with the recorder's append lane
+    /// left at zero for `VideoSampleRecorder.frameTimings(preview:)` to fill in. ONE struct travels between them
+    /// rather than two, so there is no second shape a reader has to reconcile with the diag line.
+    ///
+    /// CAMERA `queue` ONLY: every field it reads is written in the video branch of `didOutput`, which is delivered
+    /// there. Its one caller, `stopVideoRecording`, already runs on it.
+    ///
+    /// SPAN IS FIRST-TO-LAST ARRIVAL, so a clip with fewer than two arrivals has a span of zero — and
+    /// `queueBusyPct` then reports `n/a` rather than dividing by it. Milliseconds are converted once, here.
+    private func previewLaneTimings() -> CaptureFrameTimings {
+        let span = (videoArrivals > 1) ? (lastVideoArrival - firstVideoArrival) : 0
+        return CaptureFrameTimings(
+            videoArrivals: videoArrivals,
+            arrivalSpanMs: span * 1000,
+            arrivalMaxGapMs: maxVideoArrivalGap * 1000,
+            appendFrames: 0, appendTotalMs: 0, appendMaxMs: 0, appendSetupMs: 0,
+            previewFrames: previewFramesTimed,
+            previewRenderMs: previewRenderSeconds * 1000,
+            previewRenderMaxMs: previewRenderMaxSeconds * 1000,
+            previewDeliverMs: previewDeliverSeconds * 1000,
+            previewDeliverMaxMs: previewDeliverMaxSeconds * 1000,
+            previewFirstMs: previewFirstSeconds * 1000,
+            srcPixelFormat: nil, srcWidth: nil, srcHeight: nil)
+    }
+
     /// What the recorder actually put through the audio track. Mirrored out of `VideoSampleRecorder` so the diag
     /// line can carry it without the recorder knowing anything about diagnostics.
     struct CaptureAudioTrackTotals {
@@ -2509,11 +2725,15 @@ final class CameraSession: NSObject {
         let audioPTSSpan: Double
         let videoSpan: Double
         /// Video frames actually APPENDED. Divided by `videoSpan` it gives the effective frame rate against the
-        /// `.good` target of 30. It used to be the ONLY evidence that frames had been lost at all, because
-        /// `alwaysDiscardsLateVideoFrames` is at its default `true` and `captureOutput(_:didDrop:from:)` was not
-        /// implemented — so the loss had to be inferred from a rate below target. A21 phase 3b implements that
-        /// callback, and `CaptureVideoDropTotals` beside this field is now the direct measurement: this says how
-        /// many frames landed, that says how many were thrown away and why.
+        /// `.good` target of 30.
+        ///
+        /// IT IS NOW THE LEAST DIRECT OF THREE MEASUREMENTS, and reading it as the headline is how two rounds were
+        /// spent. It was once the ONLY evidence a frame had been lost at all — `alwaysDiscardsLateVideoFrames` is at
+        /// its default `true` and `captureOutput(_:didDrop:from:)` was unimplemented, so loss had to be INFERRED
+        /// from a rate below target. A21 phase 3b implemented the callback, so `CaptureVideoDropTotals` says
+        /// directly how many were thrown away and why. A22 adds `CaptureFrameTimings`, which says how much of the
+        /// per-frame budget each lane spent. So the order to read them in is: this says how many frames LANDED, the
+        /// drop totals say how many were LOST, and the timings say WHY.
         let videoFrames: Int
         /// The all-zero totals for a recording that never started (a refused shutter). Spelled out rather than
         /// defaulted per-field: a diagnostic ledger whose producer can forget a field is how `audioDropped=0`
@@ -2546,15 +2766,26 @@ final class CameraSession: NSObject {
     ///   audioSpan=<s.ss> audioPTSSpan=<s.ss> videoSpan=<s.ss> videoFrames=<n>
     ///   videoDropped=<n> videoDropLate=<n> videoDropOutOfBuffers=<n> videoDropDiscontinuity=<n>
     ///   videoDropOther=<n>
+    ///   videoArrivals=<n> arrivalSpanMs=<n.n> arrivalMaxGapMs=<n.n>
+    ///   appendFrames=<n> appendTotalMs=<n.n> appendMaxMs=<n.n> appendSetupMs=<n.n>
+    ///   previewFrames=<n> previewRenderMs=<n.n> previewRenderMaxMs=<n.n>
+    ///   previewDeliverMs=<n.n> previewDeliverMaxMs=<n.n> previewFirstMs=<n.n>
+    ///   queueBusyPct=<n.n|n/a> srcFmt=<FourCC|n/a> srcSize=<WxH|n/a>
     ///   OUTCOME=<sealed|refused-session-not-record-capable|refused-no-audio-input|refused-no-audio-settings>
     ///
-    /// WHAT A HEALTHY A21 CLIP LOOKS LIKE, so a device run can be read at a glance:
+    /// WHAT A HEALTHY CLIP LOOKS LIKE, so a device run can be read at a glance:
     ///   * `videoFrames / videoSpan` at or near 30 (a `.good` clip's target);
     ///   * `maxAudioGapMs` in the TENS, not the hundreds;
     ///   * `audioSpan` ≈ `audioPTSSpan` ≈ `videoSpan`;
-    ///   * every `videoDrop*` at ZERO, and the four `audioDrop*` at zero bar one or two on `preSession`.
+    ///   * every `videoDrop*` at ZERO, and the four `audioDrop*` at zero bar one or two on `preSession`;
+    ///   * `videoArrivals` ≈ 30 × `arrivalSpanMs`/1000 — the camera itself delivering on cadence;
+    ///   * `previewFrames` ≈ half `videoArrivals` (see `CaptureFrameTimings` for why HALF and not 18 Hz);
+    ///   * `queueBusyPct` well under 100, with `appendMaxMs` and both preview maxima in the SINGLE DIGITS.
+    ///
     /// Build 2235's failing line, for contrast: `videoFrames=212 videoSpan=11.60` (18.3 fps) with
-    /// `maxAudioGapMs=871`.
+    /// `maxAudioGapMs=871`. And build 2250's, which is what A22 exists for: two clips of six at 21.4 and 23.0 fps
+    /// with 61 and 49 `videoDropLate`, zero `videoDropOutOfBuffers`, and no render competing — a shape none of the
+    /// fields above this line can explain.
     ///
     /// HOW TO READ THE A20 FIELDS (build 2234 lost ~40% of its mic buffers with `audioDropped=0`, two runs):
     ///   * `videoFrames / videoSpan` against 30 is the decisive one. Near 30 means the sample-buffer queue kept
@@ -2581,13 +2812,33 @@ final class CameraSession: NSObject {
     ///   * `videoDropped` is the total and always equals the four beside it. Before A21 there was no callback at
     ///     all, so every one of these frames vanished and the loss could only be inferred from the frame rate.
     ///   * `renderInFlight=1` NO LONGER MEANS THE PHONE WAS RENDERING through the clip — since A21 a render is
-    ///     PARKED at its next frame boundary. Read it as "a render was outstanding" and judge the contention
-    ///     from the frame rate and the drop counters instead.
+    ///     PARKED at its next frame boundary. Read it as "a render was outstanding". THE CONTENTION ITSELF IS NOW
+    ///     MEASURED DIRECTLY (A22) — `queueBusyPct` and the three maxima below — so do not infer it from the frame
+    ///     rate and the drop counters any more. That inference is exactly what left build 2250's two slow clips
+    ///     unexplained: the same 21-23 fps can come from a saturated queue or from a handful of long stalls, and
+    ///     the drop counters read identically for both.
+    ///
+    /// HOW TO READ THE A22 FIELDS (they answer the question the drop counters cannot: WHERE the time went):
+    ///   * `queueBusyPct` FIRST, and it is a DUTY CYCLE, never a per-frame mean. Near 100 means the camera queue is
+    ///     saturated and late drops follow as arithmetic. Well under 100 while `videoDropLate` is high means the
+    ///     queue has headroom on average and the loss is BURSTS — go to the maxima.
+    ///   * THE THREE MAXIMA ARE THE POINT: `appendMaxMs`, `previewRenderMaxMs`, `previewDeliverMaxMs`. Whichever is
+    ///     large names the lane that stalls, and the ~33.3 ms slot is the line to read each against. All three
+    ///     EXCLUDE their known one-off (`appendSetupMs`, `previewFirstMs`) so a warm-up cannot masquerade as a
+    ///     stall — and, just as importantly, so a real stall cannot hide behind a warm-up that is always larger.
+    ///   * NEVER DIVIDE A PREVIEW FIGURE BY `videoArrivals`. `previewFrames` is about HALF of it, so that division
+    ///     halves the answer. Each lane's own count is on the line for this reason.
+    ///   * `arrivalMaxGapMs` well above the ~33 ms mean spacing points UPSTREAM — the camera stuttered before we
+    ///     touched anything — which is a different owner from a lane maximum being large.
+    ///   * `srcFmt` says whether the preview render is paying a colour conversion at all: a YUV source (`420v`,
+    ///     `420f`) converts on every frame where a BGRA one would not. `n/a` on both source fields means no buffer
+    ///     ever reached the writer-creating path, which is the honest reading for a refused shutter.
     private func appendCaptureAudioDiag(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
                                         videoDrops: CaptureVideoDropTotals,
+                                        frameTimings: CaptureFrameTimings,
                                         track: CaptureAudioTrackTotals, outcome: String) {
         let line = Self.captureAudioDiagLine(start: start, delivery: delivery, videoDrops: videoDrops,
-                                             track: track, outcome: outcome)
+                                             frameTimings: frameTimings, track: track, outcome: outcome)
         log.error("capture-audio-diag: \(line, privacy: .public)")
         appendDiagFileLine(line)
     }
@@ -2626,10 +2877,26 @@ final class CameraSession: NSObject {
     /// non-finite value prints the fixed token `n/a` and says outright that the measurement is missing.
     static func captureAudioDiagLine(start: CaptureAudioDiagStart, delivery: CaptureAudioDelivery,
                                      videoDrops: CaptureVideoDropTotals,
+                                     frameTimings: CaptureFrameTimings,
                                      track: CaptureAudioTrackTotals, outcome: String) -> String {
         func flag(_ b: Bool) -> String { b ? "1" : "0" }
         func secs(_ s: Double) -> String { s.isFinite ? String(format: "%.2f", s) : "n/a" }
         func millis(_ m: Double) -> String { m.isFinite ? String(format: "%.0f", m) : "n/a" }
+        // ONE DECIMAL for the A22 lane figures. A per-frame maximum that matters lives in the single-digit
+        // milliseconds against a 33.3 ms slot, and `%.0f` would round a 0.4 ms preview render and a 1.4 ms one to
+        // the same `0` and `1` — which is the resolution the whole round turns on. Same `n/a` discipline as the
+        // formatters above: a non-finite value says the measurement is missing rather than printing `nan`.
+        func msFine(_ m: Double) -> String { m.isFinite ? String(format: "%.1f", m) : "n/a" }
+        // An UNSAMPLED source field prints the token, never an empty string. An empty value in a space-delimited
+        // ledger emits a double space and the line stops being parseable, which is the one failure this file
+        // cannot have — see `CaptureFrameTimings.srcPixelFormat`.
+        let srcFmt = frameTimings.srcPixelFormat.map(fourCCString) ?? "n/a"
+        let srcSize: String
+        if let w = frameTimings.srcWidth, let h = frameTimings.srcHeight {
+            srcSize = "\(w)x\(h)"
+        } else {
+            srcSize = "n/a"
+        }
         return "micEnabled=\(flag(start.micEnabled)) route=\(start.route.rawValue) "
             + "inputBeforeSync=\(flag(start.inputBeforeSync)) inputAfterSync=\(flag(start.inputAfterSync)) "
             + "demandRaised=\(flag(start.demandRaised)) recordCapable=\(flag(start.recordCapable)) "
@@ -2648,6 +2915,24 @@ final class CameraSession: NSObject {
             + "videoDropped=\(videoDrops.dropped) videoDropLate=\(videoDrops.late) "
             + "videoDropOutOfBuffers=\(videoDrops.outOfBuffers) "
             + "videoDropDiscontinuity=\(videoDrops.discontinuity) videoDropOther=\(videoDrops.other) "
+            // A22, appended AFTER every A19/A20/A21 field and BEFORE `OUTCOME`, for the same reason A21's fields
+            // were: a build-2250 line still diffs field-for-field against a new one up to `videoDropOther`, and
+            // `OUTCOME` stays the terminator.
+            + "videoArrivals=\(frameTimings.videoArrivals) "
+            + "arrivalSpanMs=\(msFine(frameTimings.arrivalSpanMs)) "
+            + "arrivalMaxGapMs=\(msFine(frameTimings.arrivalMaxGapMs)) "
+            + "appendFrames=\(frameTimings.appendFrames) "
+            + "appendTotalMs=\(msFine(frameTimings.appendTotalMs)) "
+            + "appendMaxMs=\(msFine(frameTimings.appendMaxMs)) "
+            + "appendSetupMs=\(msFine(frameTimings.appendSetupMs)) "
+            + "previewFrames=\(frameTimings.previewFrames) "
+            + "previewRenderMs=\(msFine(frameTimings.previewRenderMs)) "
+            + "previewRenderMaxMs=\(msFine(frameTimings.previewRenderMaxMs)) "
+            + "previewDeliverMs=\(msFine(frameTimings.previewDeliverMs)) "
+            + "previewDeliverMaxMs=\(msFine(frameTimings.previewDeliverMaxMs)) "
+            + "previewFirstMs=\(msFine(frameTimings.previewFirstMs)) "
+            + "queueBusyPct=\(msFine(frameTimings.queueBusyPct)) "
+            + "srcFmt=\(srcFmt) srcSize=\(srcSize) "
             + "OUTCOME=\(outcome)\n"
     }
 
@@ -3032,17 +3317,71 @@ extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
             return
         }
         // VIDEO from here down. Anything that is neither output is not ours to interpret.
-        // VIDEO SPINE (Stage B): feed the recorder the FULL-RATE sample buffers, BEFORE the ~18fps preview
-        // throttle, so a recording is smooth rather than capped to the preview cadence. A no-op unless a recording
-        // is active (guarded inside `append`). This runs on the sample-buffer `queue`, the same queue
+        //
+        // ARRIVAL LANE (AN4 A22). The clock goes HERE, at the very top, before the recorder is handed anything: the
+        // question this lane answers is when the camera DELIVERED the buffer, which is a different fact — with a
+        // different owner — from what we then did with it. A separate read from the `now` below on purpose; see the
+        // note over that line. Three integer/Double updates, no allocation and no lock (all of it is confined to
+        // this queue — see `videoArrivals`).
+        let arrival = CACurrentMediaTime()
+        videoArrivals += 1
+        if lastVideoArrival > 0 {
+            let gap = arrival - lastVideoArrival
+            if gap > maxVideoArrivalGap { maxVideoArrivalGap = gap }
+        } else {
+            firstVideoArrival = arrival
+        }
+        lastVideoArrival = arrival
+        // VIDEO SPINE (Stage B): feed the recorder the FULL-RATE sample buffers, BEFORE the preview throttle, so a
+        // recording is smooth rather than capped to the preview cadence. A no-op unless a recording is active
+        // (guarded inside `append`). This runs on the sample-buffer `queue`, the same queue
         // `startVideoRecording`/`stopVideoRecording` route the recorder's start/finish onto, so its writer state is
-        // never touched from two queues. It does NOT block the preview: `append` only hands the buffer to the
-        // writer input when it is ready, otherwise drops it.
+        // never touched from two queues.
+        //
+        // IT DOES BLOCK THE PREVIEW, and the old claim that it "does NOT" was only ever true of the WRITER: `append`
+        // hands the buffer over when the input is ready and drops it otherwise, so it never WAITS. But it is a
+        // synchronous call on this queue, so whatever it costs, the preview below pays too — and everything else on
+        // this queue pays it as well, which is what makes an intermittent stall in either lane look identical from
+        // the drop counters. A22 measures both lanes separately for exactly that reason.
         recorder.append(buffer)
+        // UNCHANGED, AND DELIBERATELY A SECOND CLOCK READ. This is the throttle's own gate and A22 did not touch
+        // it: `lastFrameTime`/`minFrameInterval` decide whether a frame reaches the preview, and re-using
+        // `arrival` above would be a behaviour change (it is taken before `append`, so the measured interval would
+        // silently shrink by the append cost). A `CACurrentMediaTime()` is a `mach_absolute_time` read; two of them
+        // per frame is not a cost worth trading a behaviour change for.
         let now = CACurrentMediaTime()
         guard now - lastFrameTime >= minFrameInterval else { return }
         lastFrameTime = now
-        if let img = cgImage(from: buffer) { delegate?.cameraSession(self, didOutput: img) }
+        // PREVIEW LANE (AN4 A22), split into its two halves because they have different owners and different fixes.
+        // `cgImage(from:)` is OUR CoreImage orient-and-rasterise; the delegate call is the VIEWFINDER's obscure-only
+        // composite, and it is SYNCHRONOUS on this queue, so it is part of the per-frame budget whether or not it
+        // belongs to this class. (ML detection is already suspended mid-clip, so nothing here is a recognition pass.)
+        //
+        // ~15 Hz, NOT 18. `minFrameInterval` is 1/18 s as a MINIMUM SPACING, so against 33.3 ms arrivals it passes
+        // every OTHER frame. `previewFramesTimed` is the denominator for these figures; `videoArrivals` is not.
+        let renderStarted = CACurrentMediaTime()
+        let img = cgImage(from: buffer)
+        let renderElapsed = CACurrentMediaTime() - renderStarted
+        var deliverElapsed: CFTimeInterval = 0
+        if let img {
+            let deliverStarted = CACurrentMediaTime()
+            delegate?.cameraSession(self, didOutput: img)
+            deliverElapsed = CACurrentMediaTime() - deliverStarted
+        }
+        previewFramesTimed += 1
+        previewRenderSeconds += renderElapsed
+        previewDeliverSeconds += deliverElapsed
+        // THE FIRST TIMED FRAME IS HELD OUT OF BOTH MAXIMA. It carries the CoreImage context warm-up and the
+        // viewfinder's first composite, so it is always the largest sample — and a maximum that is always the same
+        // known one-off cannot reveal an intermittent stall, which is the only thing this round is looking for. It
+        // is still in the SUMS, so `queueBusyPct` stays a true account of the queue's time.
+        if didTimeAPreviewFrame {
+            if renderElapsed > previewRenderMaxSeconds { previewRenderMaxSeconds = renderElapsed }
+            if deliverElapsed > previewDeliverMaxSeconds { previewDeliverMaxSeconds = deliverElapsed }
+        } else {
+            didTimeAPreviewFrame = true
+            previewFirstSeconds = renderElapsed + deliverElapsed
+        }
     }
 
     /// A VIDEO FRAME WAS DISCARDED BEFORE IT REACHED US (AN4 A21 phase 3b). This method did not exist before
@@ -3179,9 +3518,11 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
 ///
 /// TWO QUEUES, AND EXACTLY WHERE THE LINE FALLS:
 ///
-///   * VIDEO LANE — `start`, `append`, `finish`, `reset` and `audioTrackTotals` run on the camera sample-buffer
-///     `queue`. `writer`, `input`, `outputURL`, `uprightOrientation`, `format`, `firstVideoPTS`, `lastVideoPTS`
-///     and `appendedVideoFrames` are confined to it and stay lock-free.
+///   * VIDEO LANE — `start`, `append`, `finish`, `reset`, `audioTrackTotals` and `frameTimings(preview:)` run on the
+///     camera sample-buffer `queue`. `writer`, `input`, `outputURL`, `uprightOrientation`, `format`,
+///     `firstVideoPTS`, `lastVideoPTS`, `appendedVideoFrames` and the A22 append-lane accumulators
+///     (`appendFrames`, `appendTotalSeconds`, `appendMaxSeconds`, `appendSetupSeconds`, `srcPixelFormat`,
+///     `srcWidth`, `srcHeight`) are confined to it and stay lock-free.
 ///     (`reset` is additionally reached from the writer's own completion queue — see its note.)
 ///   * AUDIO LANE — `appendAudio` runs on `CameraSession.audioQueue`, concurrently with anything on the video
 ///     lane. Everything it touches that the video lane also touches is guarded by `audioLock`: `audioWriterInput`,
@@ -3267,6 +3608,34 @@ private final class VideoSampleRecorder {
     /// measurement until A21 phase 3b implemented `captureOutput(_:didDrop:from:)`; the drop counters over in
     /// `CameraSession` now say directly what this could only imply.
     private var appendedVideoFrames = 0
+
+    // MARK: A22 append lane — how long `append` itself takes
+
+    /// THE RECORDER'S SHARE OF THE PER-FRAME BUDGET (AN4 A22). `CaptureFrameTimings` over in `CameraSession` holds
+    /// the design; these are the raw accumulators behind its append-lane fields, and `frameTimings(preview:)` is
+    /// what turns them into it.
+    ///
+    /// Seconds (`CACurrentMediaTime()`'s own unit) and converted once at the snapshot, so the per-frame path is
+    /// three compares and two adds with no multiply, no allocation and no lock — the video lane is confined to the
+    /// camera queue (see the THREADING CONTRACT).
+    ///
+    /// `appendFrames` IS NOT `appendedVideoFrames`. This counts every buffer that got past the data-ready guard,
+    /// including ones the writer input then refused; that one counts only what actually landed in the file. The two
+    /// answer different questions and a clip where they differ is itself informative.
+    private var appendFrames = 0
+    private var appendTotalSeconds: CFTimeInterval = 0
+    /// The slowest append EXCLUDING the first, writer-creating one — which is reported separately as
+    /// `appendSetupSeconds`. See `CaptureFrameTimings.appendMaxMs` for why that exclusion is the whole point.
+    private var appendMaxSeconds: CFTimeInterval = 0
+    private var appendSetupSeconds: CFTimeInterval = 0
+    /// The source format, sampled where the first buffer's format description is already being read. OPTIONAL, and
+    /// that is deliberate: a refused shutter or a clip that ended before any buffer arrived never reaches that
+    /// path, and the diag line prints `n/a` for a nil rather than a zero that would read as a measurement — or, far
+    /// worse, an empty field that would put a double space into a space-delimited ledger.
+    private var srcPixelFormat: OSType?
+    private var srcWidth: Int?
+    private var srcHeight: Int?
+
     /// Mic buffers dropped because the audio input was not ready. Counted rather than logged per buffer — the mic
     /// delivers roughly 48 buffers a second, so a per-buffer log line would flood the console exactly when it is
     /// least useful. Reported once, at `finish`.
@@ -3347,6 +3716,18 @@ private final class VideoSampleRecorder {
             firstVideoPTS = nil
             lastVideoPTS = nil
             appendedVideoFrames = 0
+            // THE A22 APPEND LANE, ZEROED IN BOTH `start` AND `reset`, on purpose. `reset` alone is not enough:
+            // it lands from `finishWriting`'s completion on the WRITER's queue, so on a fast re-shutter the next
+            // clip's `start` can run first and the new clip would open on the previous one's totals — the exact
+            // cross-clip carry-over the four `droppedAudio*` counters were added to make visible. Belt and braces
+            // at both boundaries is cheaper than reasoning about which one wins.
+            appendFrames = 0
+            appendTotalSeconds = 0
+            appendMaxSeconds = 0
+            appendSetupSeconds = 0
+            srcPixelFormat = nil
+            srcWidth = nil
+            srcHeight = nil
             // THE AUDIO LANE, UNDER ITS LOCK (A21). No append can be in flight here — `isRecording` is still false
             // and `appendAudio` gates on it first — so this is about memory visibility across the two queues
             // rather than about mutual exclusion. Taking the lock anyway is the cheap half of the contract.
@@ -3387,9 +3768,36 @@ private final class VideoSampleRecorder {
     /// The scratch original is consequently the camera's own raw framing, slightly softer than the quality
     /// ceiling would have made it. That is accepted: it lives in the encrypted pocket, is never developed, and
     /// the movie the photographer actually gets comes out of the render at the same dimensions as before.
+    ///
+    /// AND IT IS NOW TIMED (AN4 A22), because "it should be cheap after A24" is a prediction and build 2250 broke
+    /// it: two clips of six came back at 21.4 and 23.0 fps with nothing rendering. What is left in here is a format
+    /// read and a writer append, which SHOULD cost microseconds — so if `appendMaxMs` says otherwise, that is the
+    /// answer, and if it says single digits then the preview lane owns the stall and this one is exonerated. Either
+    /// way it is measured rather than argued.
     func append(_ sampleBuffer: CMSampleBuffer) {
         guard isRecording, let writer else { return }
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        // THE CLOCK STARTS AFTER THE DATA-READY GUARD, NOT AFTER THE `isRecording` ONE. Both guards above are
+        // no-op rejects — a buffer arriving while nothing records, or one whose data is not ready — and letting
+        // either into the sums, the maximum OR the denominator would dilute all three with frames this method did
+        // no work for. `appendFrames` is the denominator, so it has to count the same set the timings do.
+        let appendStarted = CACurrentMediaTime()
+        // Sampled BEFORE the block below runs, because that block is what sets `input` — so asking afterwards
+        // would never identify the writer-creating call at all.
+        let isFirstAppend = (input == nil)
+        // A `defer`, so a frame that leaves by ANY of the five early returns below is still measured. An
+        // unmeasured slow path is how a lane gets exonerated by accident: every one of those returns happens
+        // AFTER work this method has already done.
+        defer {
+            let elapsed = CACurrentMediaTime() - appendStarted
+            appendFrames += 1
+            appendTotalSeconds += elapsed
+            if isFirstAppend {
+                appendSetupSeconds = elapsed
+            } else if elapsed > appendMaxSeconds {
+                appendMaxSeconds = elapsed
+            }
+        }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
         if input == nil {
@@ -3402,6 +3810,13 @@ private final class VideoSampleRecorder {
                 return
             }
             let dimensions = CMVideoFormatDescriptionGetDimensions(formatDescription)
+            // THE SOURCE, RECORDED WHILE WE ARE ALREADY HOLDING IT (AN4 A22). Free here — the format description is
+            // read for the encode settings regardless — and it is what says whether the preview's CoreImage pass is
+            // paying a colour conversion on every frame: a YUV subtype (`420v`, `420f`) converts where a `BGRA`
+            // source would not. Sampled once per clip, on the one path that has the answer.
+            srcPixelFormat = CMFormatDescriptionGetMediaSubType(formatDescription)
+            srcWidth = Int(dimensions.width)
+            srcHeight = Int(dimensions.height)
             let settings: [String: Any] = [
                 AVVideoCodecKey: AVVideoCodecType.h264,
                 AVVideoWidthKey: Int(dimensions.width),
@@ -3649,6 +4064,36 @@ private final class VideoSampleRecorder {
             videoFrames: appendedVideoFrames)
     }
 
+    /// THE WHOLE FRAME BUDGET FOR THIS CLIP (AN4 A22): the caller's arrival and preview lanes with this class's
+    /// append lane and source fields filled in. One struct rather than two, merged here because this is the side
+    /// that owns the append numbers and `CameraSession` owns the other two.
+    ///
+    /// CALL ON THE SAMPLE-BUFFER QUEUE, AND BEFORE `finish`. Every field it reads is written by `append` on that
+    /// queue, so no lock; and `finish` ends in `reset()`, which zeroes them — so a read afterwards reports a clean
+    /// clip as an empty one. `stopVideoRecording` does both, next to its `videoDrops` snapshot.
+    ///
+    /// `preview` ARRIVES WITH THE APPEND FIELDS AT ZERO and they are REPLACED, not added to. The parameter is the
+    /// caller's half of the same struct; nothing here reads its append lane.
+    func frameTimings(preview: CameraSession.CaptureFrameTimings) -> CameraSession.CaptureFrameTimings {
+        CameraSession.CaptureFrameTimings(
+            videoArrivals: preview.videoArrivals,
+            arrivalSpanMs: preview.arrivalSpanMs,
+            arrivalMaxGapMs: preview.arrivalMaxGapMs,
+            appendFrames: appendFrames,
+            appendTotalMs: appendTotalSeconds * 1000,
+            appendMaxMs: appendMaxSeconds * 1000,
+            appendSetupMs: appendSetupSeconds * 1000,
+            previewFrames: preview.previewFrames,
+            previewRenderMs: preview.previewRenderMs,
+            previewRenderMaxMs: preview.previewRenderMaxMs,
+            previewDeliverMs: preview.previewDeliverMs,
+            previewDeliverMaxMs: preview.previewDeliverMaxMs,
+            previewFirstMs: preview.previewFirstMs,
+            srcPixelFormat: srcPixelFormat,
+            srcWidth: srcWidth,
+            srcHeight: srcHeight)
+    }
+
     /// The plain-English warning for a mic-on recording whose audio did not come out, or nil when there is nothing
     /// to say. Also emits the diagnostic log line with the real numbers behind the verdict.
     ///
@@ -3696,6 +4141,15 @@ private final class VideoSampleRecorder {
     /// flight while this runs. The audio-lane clears still take `audioLock` (A21): the fields are written on
     /// `audioQueue` and a clip boundary is precisely where a stale value would carry into the next recording's
     /// accounting, which is the failure the four drop counters exist to make visible.
+    ///
+    /// IT IS NOT THE ONLY PLACE THE COUNTERS ARE CLEARED, AND MUST NOT BECOME IT (A22). Because this can arrive
+    /// from the writer's queue AFTER the next clip's `start` has already run on the camera queue, `start` zeroes the
+    /// same accumulators — otherwise a fast re-shutter would have the new clip's numbers wiped mid-flight by the old
+    /// clip's teardown. Anything added here must be added there too.
+    ///
+    /// THE A22 SNAPSHOT MUST ALREADY HAVE BEEN TAKEN. `finish` ends in this method, so `stopVideoRecording` reads
+    /// `frameTimings(preview:)` BEFORE calling `finish` — reading it from the completion would report zeroes for a
+    /// clip that measured perfectly well.
     private func reset() {
         writer = nil
         input = nil
@@ -3703,6 +4157,13 @@ private final class VideoSampleRecorder {
         firstVideoPTS = nil
         lastVideoPTS = nil
         appendedVideoFrames = 0
+        appendFrames = 0
+        appendTotalSeconds = 0
+        appendMaxSeconds = 0
+        appendSetupSeconds = 0
+        srcPixelFormat = nil
+        srcWidth = nil
+        srcHeight = nil
         audioLock.lock()
         audioWriterInput = nil
         audioWriterRef = nil
