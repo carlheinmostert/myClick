@@ -3456,6 +3456,11 @@
               "id": "C-T41",
               "text": "THE 4-SECOND TABLE DWELL. Portrait. On the film strip (NOT full-screen), do something that gets refused — e.g. with Blur on, tap an empty area of a Live Photo in the strip. PASS: the frosted grey message appears at the top of the screen and clears after roughly 4 seconds (3-5 is fine). FAIL: it lingers to 6 seconds or longer. [C49]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T42",
+              "text": "THE SAME MESSAGE TWICE IN A ROW RESTARTS ITS TURN. Portrait, full-screen on a Live Photo with Blur on. Tap to place a blur (message appears). Wait about 4 seconds, then tap again to trigger the identical message. PASS: the message is still up a further ~6 seconds after the SECOND tap — it gets a fresh full turn. FAIL: it disappears about 2 seconds after the second tap (it inherited the first countdown). [C49]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3654,7 +3659,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9bdb1c06",
+      "tip": "acb5ce82",
       "deviceBuild": null
     }
   ],
