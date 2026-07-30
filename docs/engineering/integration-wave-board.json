@@ -3120,9 +3120,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Build 2250 INSTALLED to Phone B 2026-07-28, not launched. Carries both A24 fixes: deferred rotate+crop (c594631a) and the measured mic-attach fault fix (3bbba567). 21 tests owed A-T25..A-T45. Upgrade fixtures F1/F2/F3 laid on 2245 and confirmed intact by Carl before install.",
+          "notes": "Build 2255 INSTALLED to Phone B 2026-07-28 (Carl away, he asked for a testable state on return). HEAD 1f5d899a, 11 commits on the branch, 714 tests 0 failures. Carries: deferred rotate+crop, the measured mic-attach fix, and the three unblur defects (video reveal + re-blur wired, honest video copy, banner overflow, loupe taps). VERDICTS SO FAR on 2250, all still valid on 2255: A-T33 Pass (30.0/30.2/30.1 fps on 3 of 6 clips, up from 22; zero out-of-buffers on all six), A-T34 Pass, A-T35 Pass (upgrade migration works), A-T39 Pass (camera fault gone over six mode switches). A-T36 was Fail on 2250 because its ROUTE was broken - retest on 2255. THREE ITEMS REFUSED BY AN ADVERSARIAL GATE and awaiting Carl: A22 frame-budget metric (scope + a misleading denominator), A24 stop() audio race (holding playAndRecord across a flick is a brand-voice call), A29 enrol prompt (copy is his, and permanent suppression would hole a fail-closed surface).",
           "onDeviceBuild": "Not merged",
-          "build": "2250",
+          "build": "2255",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
           "branches": [
             {
@@ -3609,7 +3609,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "648960d0",
+      "tip": "ff8eb6e4",
       "deviceBuild": null
     }
   ],
