@@ -698,21 +698,12 @@ struct LightTableInspectEditor: View {
                 // Sibling of `trueGlass` (not a descendant) so the loupe's highPriorityGesture cannot starve
                 // the control. Mount in TRUE-GLASS space (item 22) — same frame + `.position` as
                 // `LoupeTapCatcher` — so the glyph lands on the video aperture and matches
-                // `EmbeddedVideoPlayPauseChrome.loupeControlCenter` for tap swallowing.
+                // `EmbeddedVideoPlayPauseChrome.loupeControlCenter` for tap swallowing. It claims only its own
+                // 56pt target and nothing else: see `loupePlayPauseControl`.
                 if EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(
                     isEmbeddedVideo: isEmbeddedVideo,
                     surfaceReady: videoSurface.isReady) {
-                    Color.clear
-                        .frame(width: screen.width, height: screen.height)
-                        .overlay {
-                            EmbeddedVideoPlayPauseControl(
-                                isPlaying: videoSurface.isPlaying,
-                                surface: .loupe,
-                                onToggle: { videoSurface.togglePlayPause() }
-                            )
-                        }
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                        .allowsHitTesting(true)
+                    loupePlayPauseControl(screen: screen, geo: geo)
                         .zIndex(20)
 
                     // The play/scrub transport is the TOP row of the bottom chrome stack, seated against the
@@ -1006,6 +997,40 @@ struct LightTableInspectEditor: View {
         // renders identically in portrait + landscape); the copy is the shared `RecognitionScoreExplanation`.
         // Factored into `scoreExplanationAlert` so this large body stays under the type-checker's ceiling.
         .scoreExplanationAlert($scoreExplanation)
+    }
+
+    // MARK: the loupe's play/pause glyph (X8 — visible everywhere, hit-testable only at its own 56pt target)
+
+    /// THE LOUPE'S PLAY / PAUSE AFFORDANCE, centred on the video aperture.
+    ///
+    /// IT USED TO EAT EVERY TAP ON THE GLASS. The glyph was mounted as the `.overlay` of a FULL-SCREEN
+    /// `Color.clear` — `screen.width` x `screen.height`, `.allowsHitTesting(true)`, `.zIndex(20)`. `Color` is a
+    /// hit-testable shape in SwiftUI, not a transparent hole, so that clear rectangle owned the entire loupe at
+    /// the top of the z-order: every tap on a face marker, every tap meant for `LoupeTapCatcher`, went to it. The
+    /// control itself was never the problem — it is a 56pt frame plus `.contentShape(Rectangle())`, and this
+    /// file's own stated law is a 56pt target (`EmbeddedVideoPlayPauseChrome.shouldSwallowTap`, and
+    /// `minimumHitSize == 56`). The `Color.clear` contradicted that law; it is gone.
+    ///
+    /// WHY A BARE OVERSIZED FRAME WORKS. `.frame(width:height:)` is a LAYOUT container, not a shape: it positions
+    /// its child and claims no hit area of its own. So the glyph still lands in exactly the same place — centred
+    /// in a `screen`-sized box whose centre is re-anchored at the phantom geo centre, the same ladder
+    /// `LoupeTapCatcher` and `EmbeddedVideoPlayPauseChrome.loupeControlCenter` use — while only the button's own
+    /// 56pt `contentShape` is touchable. Nothing about the picture moved; only the hit area shrank to the law.
+    ///
+    /// This is Z-ORDER HIT OWNERSHIP, not gesture starvation — `.highPriorityGesture` has no bearing on it. The
+    /// starvation problem is a different one, already solved by mounting this as a SIBLING of `trueGlass`.
+    ///
+    /// Hoisted out of `body` because that body is AT the SwiftUI type-checker ceiling: one call replacing five
+    /// chained modifiers takes load OFF it rather than adding any.
+    @ViewBuilder
+    private func loupePlayPauseControl(screen: CGSize, geo: GeometryProxy) -> some View {
+        EmbeddedVideoPlayPauseControl(
+            isPlaying: videoSurface.isPlaying,
+            surface: .loupe,
+            onToggle: { videoSurface.togglePlayPause() }
+        )
+        .frame(width: screen.width, height: screen.height)
+        .position(x: geo.size.width / 2, y: geo.size.height / 2)
     }
 
     // MARK: the true-glass container (issue #153 item 22 wave-6 — the single coordinate basis)
