@@ -3446,6 +3446,11 @@
               "id": "C-T39",
               "text": "APPLY FOCUS ON A PLAIN VIDEO. Portrait. Record a short video, open it full-screen from the strip, and tap Apply Focus in the floating toolbar. PASS: a dark message appears over the video naming the rule and clears itself after about 6 seconds. FAIL: the button does nothing visible. [C49]",
               "status": "Pending"
+            },
+            {
+              "id": "C-T40",
+              "text": "THE 6-SECOND LOUPE DWELL. Portrait. Repeat the Live Photo refusal above with a stopwatch. PASS: the message stays readable for roughly 6 seconds (5-7 is fine) and then fades out. FAIL: it vanishes in about 4 seconds, or never goes away. [C49]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3644,7 +3649,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3805aa22",
+      "tip": "5da20a2d",
       "deviceBuild": null
     }
   ],
