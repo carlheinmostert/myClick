@@ -1041,6 +1041,11 @@
           "desc": "What got built in tranche A of the Organisation console, what is already proven, the decisions taken unattended, and the seven-test plan for verifying it on a device."
         },
         {
+          "file": "docs/organisation-console-tranche-c-report.md",
+          "title": "Organisation portal console, tranche C — the write surface",
+          "desc": "What got built in the console's write surface — invitations, photographer seats, sponsored streaming and member management — the seven decisions taken unattended, the two bugs caught before they shipped, and the fourteen-test plan for verifying it."
+        },
+        {
           "file": "docs/organisation-portal-console-design.md",
           "title": "Organisation portal — the console",
           "desc": "The Organisation portal console — what an administrator sees, the browser passkey seam, and the three tranches that get there. Specifies tranche A only: the vendored Supabase SDK, passkey sign-in at myclick.camera/console/, one new read (list_my_organisations), and a read-only Organisation page. Names the step no browser in the repo has ever run — exchanging the passkey one-time ticket for a real session — and ships it alone so a failure is legible. Carries the constraints that cannot move (RP_ID is myclick.camera, so there is no preview origin and the console deploys to production pointed at staging data), the visual language and its two accent tokens, and the privacy widening the People screen would require."
