@@ -3114,6 +3114,11 @@
               "id": "A-T47",
               "text": "GREEDY TEST. Format > Video > Best (4K30). Record ~10 seconds with the mic ON, then tell Claude to pull the diagnostic. PASS: at or near 30 fps with videoDropOutOfBuffers still zero. This is the ONLY tier that actually changes the session preset, so it also re-tests the mic fix under the exact condition the deleted bracket was written for. [A26+A23]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T48",
+              "text": "Trigger any Light Table error - easiest is to tap a face marker on a VIDEO and pick a roster name, which still fails on purpose. PASS: the grey message at the top reads as a COMPLETE sentence with both ends on screen, wrapping to two lines if it needs to. FAIL: it runs off the edges like it did on 2250. [A32]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3609,7 +3614,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ff8eb6e4",
+      "tip": "1a65fbdf",
       "deviceBuild": null
     }
   ],
