@@ -3413,7 +3413,7 @@
           "notes": "",
           "onDeviceBuild": "Not merged",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_lt-ui-string-optimise.md",
-          "build": "2255",
+          "build": "2256",
           "branches": [
             {
               "branch": "feat/lt-ui-string-optimise",
@@ -3597,7 +3597,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e34e02f7",
+      "tip": "76f9f526",
       "deviceBuild": null
     }
   ],
