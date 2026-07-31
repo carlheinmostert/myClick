@@ -3525,7 +3525,8 @@
             {
               "id": "C-T49",
               "text": "REGRESSION — PUBLISH STATUS STILL SHOWS WHILE A PHOTO IS OPEN. Portrait. Trigger a Publish status caption on the strip, then immediately open a photo full-screen. PASS: the publish caption is still readable over the open photo (it is deliberately not hidden by the loupe).",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2259"
             },
             {
               "id": "C-T50",
@@ -3734,7 +3735,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9840575a",
+      "tip": "8729428f",
       "deviceBuild": null
     }
   ],
