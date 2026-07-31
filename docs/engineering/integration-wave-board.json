@@ -3144,7 +3144,8 @@
             {
               "id": "A-T53",
               "text": "Tap a face marker on a VIDEO in the film strip. PASS: NO roster names are offered, the reveal and re-blur actions ARE offered and work, and nothing anywhere says the word photo about a clip. On a PHOTO the menu is unchanged - names, Unblur/Blur, the usual message. [A35]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2259"
             }
           ],
           "stack": {
@@ -3724,7 +3725,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "af0e89f3",
+      "tip": "a89cca12",
       "deviceBuild": null
     }
   ],
