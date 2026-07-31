@@ -3139,6 +3139,11 @@
               "id": "A-T52",
               "text": "Record a 10-second clip with the mic ON, then tell Claude to pull the diagnostic. This is THE measurement that answers why 2 clips in 6 ran at 22 fps instead of 30. PASS is not a number - it is that the three lanes now report separately (arrival, append, preview) with their own per-segment MAXIMA, so an intermittent stall is visible where a clip average hid it. Record one clip that runs at 30 and one that does not, if you can. [A22]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T53",
+              "text": "Tap a face marker on a VIDEO in the film strip. PASS: NO roster names are offered, the reveal and re-blur actions ARE offered and work, and nothing anywhere says the word photo about a clip. On a PHOTO the menu is unchanged - names, Unblur/Blur, the usual message. [A35]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3718,7 +3723,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "07f351d3",
+      "tip": "232eba1b",
       "deviceBuild": null
     }
   ],
