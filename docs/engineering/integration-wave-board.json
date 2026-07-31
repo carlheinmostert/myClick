@@ -3140,9 +3140,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Build 2255 INSTALLED to Phone B 2026-07-28 (Carl away, he asked for a testable state on return). HEAD 1f5d899a, 11 commits on the branch, 714 tests 0 failures. Carries: deferred rotate+crop, the measured mic-attach fix, and the three unblur defects (video reveal + re-blur wired, honest video copy, banner overflow, loupe taps). VERDICTS SO FAR on 2250, all still valid on 2255: A-T33 Pass (30.0/30.2/30.1 fps on 3 of 6 clips, up from 22; zero out-of-buffers on all six), A-T34 Pass, A-T35 Pass (upgrade migration works), A-T39 Pass (camera fault gone over six mode switches). A-T36 was Fail on 2250 because its ROUTE was broken - retest on 2255. THREE ITEMS REFUSED BY AN ADVERSARIAL GATE and awaiting Carl: A22 frame-budget metric (scope + a misleading denominator), A24 stop() audio race (holding playAndRecord across a flick is a brand-voice call), A29 enrol prompt (copy is his, and permanent suppression would hole a fail-closed surface).",
+          "notes": "Build 2259 INSTALLED to Phone B 2026-07-31, NOT launched. Device-verified as 0.2 / 2259. HEAD 464e229f = origin. Adds since 2255: the frame-budget instrument (three lanes, three denominators, per-segment maxima - 408d0487), the audio ordering gate with the refused-raise announce the refuter caught (230c4bc9), and the roster-names-on-clips fix merged from its own branch (5714e863). 306 + 96 tests green, every mutation killed. VERDICTS SO FAR: A-T33/34/35/39 Pass, A-T36 Fail on a blocked route (retest), A-T22 Fail predates its fix (retest). NO DEVICE TEST EXISTS for the audio ordering gate - unit-proven only, stated openly. AWAITING CARL: the enrol prompt (his answer rested on a false premise - emptyRoster also means all Clicks muted, and keys absent on a new phone), four strings to veto, and the 'Nothing was recorded' wording on the new announce.",
           "onDeviceBuild": "Not merged",
-          "build": "2255",
+          "build": "2259",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
           "branches": [
             {
@@ -3712,7 +3712,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "514474cb",
+      "tip": "245e0228",
       "deviceBuild": null
     }
   ],
