@@ -3537,7 +3537,8 @@
             {
               "id": "C-T51",
               "text": "REGRESSION — NOTHING STICKS AROUND AFTER LEAVING THE TABLE. Portrait. Trigger a refusal, then immediately leave the Light Table (swipe back to the camera). Come back to the Light Table. PASS: no stale message is waiting for you on arrival.",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2259"
             }
           ],
           "stack": {
@@ -3736,7 +3737,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "35615b7a",
+      "tip": "8963bd7f",
       "deviceBuild": null
     }
   ],
