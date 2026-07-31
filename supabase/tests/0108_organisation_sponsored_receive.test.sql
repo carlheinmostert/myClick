@@ -10,10 +10,10 @@
 --   D. Precedence: sponsorship does NOT overwrite an existing own_subscription.
 --   E. Withdrawal RESTORES the pre-sponsorship state, frees the seat, and leaves
 --      exactly ONE owed notice naming the organisation and the actor. The parent
---      here never started a trial, so they go back to the LATENT arm — 'none'
---      with a null trial_started_at — and the delivery gate still admits them.
---      Hard-coding 'lapsed' here would burn a free trial the school never gave
---      them (founder decision D2).
+--      here never started a streaming trial, so they go back to 'none' with a
+--      null trial_started_at, and — being still inside their SIGNUP trial — the
+--      delivery gate still admits them. Hard-coding 'lapsed' here would burn a
+--      free trial the school never gave them (founder decision D2).
 --   E3. The other two restore paths: a trial still in window comes back as
 --      'trial', and a trial that has genuinely expired comes back as 'lapsed'.
 --   F. Withdrawal does NOT lapse a parent who has their own subscription, and
@@ -113,6 +113,8 @@ declare
     v_source public.stream_entitlement_source;
     v_prestat public.stream_entitlement_status;
     v_started timestamptz;
+    -- Case G parks the parent's signup-trial licence here while it runs. See there.
+    v_freeat timestamptz;
     v_sporg  uuid;
     v_assg   uuid;
     v_actor  uuid;
@@ -241,10 +243,35 @@ begin
     select e.source into v_source from public.stream_entitlement e where e.account_id = v_payer;
     assert v_source = 'own_subscription', 'D: sponsorship overwrote an own subscription';
 
-    -- G. ESCALATION. The parent holds a paid STREAMING seat (case A). Put them in
-    --    a SCHOOL Click so the free_personal arm cannot mask the result, and
-    --    assert accept_capture REFUSES. Before the product predicate landed in
-    --    _licence_applies_to_click this succeeded: kind='paid' was the whole test.
+    -- G. ESCALATION. The parent holds a paid STREAMING seat (case A). Admitted to a
+    --    Click, they must still be REFUSED capture. Before the product predicate
+    --    landed in _licence_applies_to_click this succeeded: kind='paid' was the
+    --    whole test.
+    --
+    --    HOW THIS CASE WENT BLIND, AND WHY THE BACKDATE BELOW IS LOAD-BEARING.
+    --    It used to isolate itself with a SCHOOL Click, on the reasoning that
+    --    free_personal only ever applied to a family-category Click. ADR-0042
+    --    voided that reasoning: the signup trial applies to ANY Click while its
+    --    window is open, and create_account minted v_par a free_personal
+    --    photographer licence seconds ago at the top of this file. So
+    --    accept_capture now succeeds on the TRIAL arm, and the assertion below
+    --    fails while the protection it names is perfectly intact.
+    --
+    --    Age that licence out of its window and the trial arm cannot answer, which
+    --    leaves the sponsored STREAMING seat as the only licence in play — exactly
+    --    the thing under test. DO NOT DELETE THIS UPDATE as noise: without it this
+    --    case passes whether or not the product predicate exists.
+    --
+    --    It is restored immediately afterwards because case E asserts what the
+    --    delivery gate does for this same account, and that gate reads this same
+    --    licence: leaving v_par outside their signup window would turn case E's
+    --    subject into someone whose trial has genuinely expired.
+    select l.created_at into v_freeat from public.licence l
+      where l.kind = 'free_personal' and l.owner_id = v_par;
+    update public.licence l
+       set created_at = now() - (public._signup_trial_window() + interval '1 day')
+     where l.kind = 'free_personal' and l.owner_id = v_par;
+
     perform pg_temp.become(v_admin);
     v_click := public.create_click(encode('greenfield-3b'::bytea, 'base64'), 'school');
     v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
@@ -260,14 +287,24 @@ begin
                         where m.click_id = v_click and m.account_id = v_par and m.can_capture),
         'G: can_capture was set despite the raise';
 
+    update public.licence l set created_at = v_freeat
+     where l.kind = 'free_personal' and l.owner_id = v_par;
+
     -- E. Withdrawal RESTORES the pre-sponsorship state, frees the seat, owes ONE
-    --    notice. v_par had NO entitlement row before case A sponsored them, so
-    --    the state being restored is the LATENT-TRIAL arm: status 'none' with
-    --    trial_started_at still null. _stream_entitlement_admits admits exactly
-    --    that, and denies 'lapsed' — which is why hard-coding 'lapsed' here would
-    --    have left the parent WORSE OFF than if the school had never touched
-    --    them, with no way back except paying. That is founder decision D2, and
-    --    this pair of assertions is what pins it.
+    --    notice. v_par had NO entitlement row before case A sponsored them, so the
+    --    state being restored is ('none', trial_started_at null) — what used to be
+    --    called the latent-trial arm. Withdrawal must put that back and must not
+    --    hard-code 'lapsed', which would leave the parent WORSE OFF than if the
+    --    school had never touched them, with no way back except paying. That is
+    --    founder decision D2 and these assertions pin it.
+    --
+    --    WHAT THE LAST ASSERTION NOW MEANS. ADR-0042 removed the latent arms from
+    --    _stream_entitlement_admits, so ('none', null) no longer admits by itself.
+    --    v_par is admitted because their signup trial is still open — which is the
+    --    honest statement of D2 under the new model: withdrawal returns them to
+    --    exactly where they stood, and where they stood is inside their trial. It
+    --    is no longer an isolated test of the latent arm, because there is no
+    --    latent arm to isolate.
     perform pg_temp.become(v_admin);
     perform public.withdraw_stream_sponsorship(v_seat);
     select e.status, e.source, e.trial_started_at, e.sponsoring_organisation_id,

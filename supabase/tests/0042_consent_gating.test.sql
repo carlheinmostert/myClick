@@ -126,11 +126,25 @@ begin
         'CASE C pre: a school-Click member must be admitted with can_capture = false (asymmetric ACL)';
 
     -- Seed a PAID licence owned by v_member so accept_capture''s licence rule passes
-    -- (paid -> any Click). This isolates the test on the CONSENT mechanics, not billing.
+    -- (paid photographer -> any Click). This isolates the test on the CONSENT
+    -- mechanics, not billing.
     insert into public.subscription (id, owner_id, provider, external_ref, paid_seat_count, tier)
     values (v_sub, v_member, 'apple_iap', 'ext-ref-test', 1, 'pro');
     insert into public.licence (id, kind, owner_id, assignee_id, subscription_id)
     values (v_lic, 'paid', v_member, v_member, v_sub);
+
+    -- AND AGE OUT THE SIGNUP TRIAL, or the paid seat above is decoration. ADR-0042
+    -- made the free_personal licence create_account mints at signup a time-limited
+    -- PHOTOGRAPHER licence that applies to ANY Click, school ones included. So
+    -- v_member would pass accept_capture on that arm alone and CASE C would stay
+    -- green even if the paid seat were never seeded and the licence rule were
+    -- deleted. This is a CONSENT test, and it can only be a consent test if the
+    -- licence half is settled and unambiguous — which means exactly one licence
+    -- answering, the paid one. Not restored afterwards: CASE C is the last case in
+    -- this file.
+    update public.licence l
+       set created_at = now() - (public._signup_trial_window() + interval '1 day')
+     where l.kind = 'free_personal' and l.owner_id = v_member;
 
     -- =====================================================================
     -- CASE C — two-sided capture grant. propose alone does NOT flip can_capture;
