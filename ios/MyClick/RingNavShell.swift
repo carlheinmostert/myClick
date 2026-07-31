@@ -256,7 +256,22 @@ struct RingNavShell: View {
     /// The three surfaces of the ring, in left -> right order. The WRAP closes the loop between `.stream` (the
     /// left end) and `.lightTable` (the right end). Only `.stream` and `.lightTable` are OVERLAY surfaces that
     /// slide over the camera; `.camera` is the untouched full-screen ROOT beneath them.
-    private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
+    private enum Surface: Int, CaseIterable {
+        case stream = 0, camera = 1, lightTable = 2
+
+        /// Position around the TRIANGULAR CHANNEL, in 120° steps from the camera. Deliberately NOT the raw enum
+        /// value (which encodes the old left-to-right LINE): on the channel the camera is the origin, the Light
+        /// Table is one step the way the right bean turns you, and the Stream is one step the way the left bean
+        /// turns you. Because a triangle closes, Stream and Light Table are then also exactly one step apart —
+        /// which is what makes the old "wrap" an ordinary edge.
+        var ringIndex: Int {
+            switch self {
+            case .camera:     return 0
+            case .lightTable: return 1
+            case .stream:     return 2
+            }
+        }
+    }
     @State private var surface: Surface = .camera
     /// Freeze the overlay frame to the last GOOD glass size on LT open so a collapsing
     /// Viewfinder cannot rewrite `model.deviceScreenSize` into a feedback loop with `.frame(width:)`.
@@ -298,6 +313,62 @@ struct RingNavShell: View {
     /// The cross animation — a smooth horizontal move so it reads as "crossing to the next room" (~0.3s). Same
     /// spring CameraStreamShell uses; also drives the WRAP cross-fade.
     private let crossAnimation: Animation = .spring(response: 0.34, dampingFraction: 0.86)
+
+    // MARK: - Ring rotation (dev-gated) — the three surfaces as a TRIANGULAR CHANNEL turning on a centre rod
+    //
+    // The founder's model: each surface is a rectangle hinged to its neighbours along its vertical edges. Seen
+    // from above the three form an equilateral triangular channel around an imaginary rod; the glass is a fixed
+    // window, and changing surface turns the channel until the next face slots in. Every face therefore touches
+    // both others — Stream <-> Light Table is a genuine one-step edge, not a wrap shortcut.
+    //
+    // GEOMETRY. For an equilateral triangle whose side is the glass width W, the face plane sits at the apothem
+    // a = W / (2·tan60°) = 0.2887·W from the rod. Each face is rendered flat and rotated about the ROD, which is
+    // `a` BEHIND its own centre — expressed with `rotation3DEffect(anchorZ: -a)`, so no manual CATransform3D is
+    // needed and the three faces share one rod. One step is 120°.
+    //
+    // WHY THIS IS THE RISKY PART. A turn needs TWO faces on screen at once, and this shell has never done that:
+    // `dragTranslation` has been permanently 0 since D4, so the mount conditions below always take the one-surface
+    // path. Co-mounting two full-bleed surfaces is exactly what collapsed the Stream to a column in build 948 and
+    // letterboxed the camera in 954. Two properties keep the blast radius small:
+    //   1. AT REST only one heavy surface is mounted (the other two sit at ±120°, past the visibility cut), so a
+    //      settled ring is mount-identical to today. The co-mount exists ONLY during the turn.
+    //   2. The camera face keeps `cameraFreeze` laid OVER the live viewfinder for the whole turn — the same
+    //      proven trick that already covers a collapsed camera, so if it collapses mid-turn the freeze hides it.
+    // If a live co-mount still collapses on glass, the fallback is to render the outgoing face as a snapshot;
+    // that is a change inside `ringFaces` alone and does not disturb the geometry above.
+    //
+    // DEV-GATED behind `-RingRotate` so the shipped slide path is byte-unchanged until this is proven on device
+    // — the same posture RingNavShell itself carried under `-RingNav` before it became the default.
+    enum RingRotation {
+        /// True only under the `-RingRotate` launch arg in a DEBUG build. Release is always the shipped slide.
+        static var enabled: Bool {
+            #if DEBUG
+            return ProcessInfo.processInfo.arguments.contains("-RingRotate")
+            #else
+            return false
+            #endif
+        }
+        /// Apothem as a fraction of the glass width: 1 / (2·tan 60°). The distance from the rod to each face.
+        static let apothemRatio: CGFloat = 0.288675134594813
+        /// One step around the channel.
+        static let step: Double = 120
+        /// SwiftUI's relative vanishing point. Higher = nearer eye = more theatrical fold; lower flattens toward
+        /// the slide. Carl tunes this on glass — it is the one taste constant in here.
+        static let perspective: CGFloat = 0.72
+        /// A face is mounted only while it could be on screen. Just under 90° so a settled ring mounts exactly one.
+        static let visibilityCutoff: Double = 89.5
+        /// The turn itself — a touch longer than the slide it replaces, because 120° of travel needs the room.
+        static let animation: Animation = .spring(response: 0.52, dampingFraction: 0.86)
+        /// Reduced motion: no spin. A plain cross-fade, per the accessibility fallback.
+        static let reduceMotionAnimation: Animation = .easeInOut(duration: 0.2)
+    }
+
+    /// The channel's current rotation in degrees. 0 parks the CAMERA in the glass; each surface sits at
+    /// `-ringIndex · 120`. Animated by `cross`/`wrap`/`openLightTable` when `RingRotation.enabled`, and the sole
+    /// driver of every face's angle. Unused on the shipped slide path.
+    @State private var ringAngle: Double = 0
+
+    @Environment(\.accessibilityReduceMotion) private var ringReduceMotion
 
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
     static let edgeStripWidth: CGFloat = 32
@@ -362,6 +433,14 @@ struct RingNavShell: View {
         // ~265pt column on device. A plain overlay conforms to the camera's own frame and never imposes geometry
         // on it. The overlay surfaces park off-screen using the live `UIScreen` width (re-read per render, so it
         // tracks rotation) and the whole layer is clipped so a parked surface can never peek over the camera.
+        // The ring has TWO transition bodies. `rotatingBody` is the triangular channel (dev-gated, `-RingRotate`);
+        // the `else` branch is the shipped horizontal slide, byte-unchanged. They are wrapped in a `Group` so the
+        // orientation gate, the LT-open trace and the camera restart below attach to BOTH — those are correctness
+        // machinery, not presentation, and must not fork with the animation.
+        Group {
+        if RingRotation.enabled {
+            rotatingBody
+        } else {
         ViewfinderView(model: model, queue: queue, settings: settings)
             .overlay {
                 // At REST on the camera, the overlay is ONLY the small edge handles — nothing full-bleed composites
@@ -423,6 +502,8 @@ struct RingNavShell: View {
                     .clipped()
                 }
             }
+        }   // end shipped slide branch
+        }   // end Group — shared lifecycle modifiers follow and apply to BOTH transition bodies
             // ORIENTATION GATE (#F19). The CAMERA rotates to landscape (a photographer turns the phone for a
             // wide shot — the landscape "Model C" fix anchors the shutter to the physical orientation); the
             // Stream and Light Table are vertical reading/review surfaces and are PORTRAIT-LOCKED. On every
@@ -591,8 +672,85 @@ struct RingNavShell: View {
         Task { await streamHolder.model.refresh() }
     }
 
-    /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
-    /// magnitude `screenW`:
+    // MARK: - Rotating body — the triangular channel (dev-gated)
+
+    /// The channel. Three faces on one rod, the glass a fixed window, `edgeAffordances` riding flat on top so the
+    /// beans never tilt with the surfaces they steer.
+    ///
+    /// The CAMERA face is always mounted — never unmounted by a turn — so `ViewfinderView`'s AV lifecycle stays
+    /// exactly as the shipped path leaves it (`openLightTable`'s deferred stop and the `onChange` restart are the
+    /// only things that touch it). Stream and Light Table mount only while their face could be on screen, so a
+    /// settled ring holds exactly one heavy surface, as today; the second one exists only during the turn.
+    @ViewBuilder
+    private var rotatingBody: some View {
+        let glass = ringScreenSize
+        let apothem = glass.width * RingRotation.apothemRatio
+
+        ZStack {
+            // CAMERA — ring index 0, the channel's origin. The live viewfinder carries the freeze OVER it for the
+            // whole turn: `ViewfinderView` collapses to a letterboxed column whenever a second full-bleed surface
+            // co-mounts (build 954), and a turn co-mounts by definition. A plain `Image` full-bleeds correctly, so
+            // the freeze is what the eye actually sees while the channel is moving; at rest it lifts and the live
+            // camera shows through. Same mitigation the shipped path already relies on, applied per-face.
+            ZStack {
+                ViewfinderView(model: model, queue: queue, settings: settings)
+                if isTurning { cameraFreeze }
+            }
+            .modifier(RingFace(angle: faceAngle(.camera), apothem: apothem, perspective: RingRotation.perspective))
+
+            if faceOnStage(.lightTable) {
+                lightTablePanel
+                    .frame(width: glass.width, height: glass.height)
+                    .modifier(RingFace(angle: faceAngle(.lightTable), apothem: apothem,
+                                       perspective: RingRotation.perspective))
+            }
+            if faceOnStage(.stream) {
+                streamPanel
+                    .frame(width: glass.width, height: glass.height)
+                    .modifier(RingFace(angle: faceAngle(.stream), apothem: apothem,
+                                       perspective: RingRotation.perspective))
+            }
+        }
+        // PINNED to the device-true glass, the build-959 fix the shipped overlay already relies on: a container
+        // that measures itself from a collapsing `ViewfinderView` inherits the corrupted size and throws the
+        // beans off-edge. `ringScreenSize` is the size the camera measured at its own full-bleed root.
+        //
+        // KNOWN RISK, AND THE POINT OF THE FIRST DEVICE RUN: on the shipped path `ViewfinderView` is the
+        // UNCONSTRAINED root and the overlay is pinned around it. Here the camera is a wall of the channel, so it
+        // sits INSIDE the pinned container — and "ViewfinderView inside a sized box" is the exact shape that
+        // letterboxed it on five earlier attempts. The pin is to its own natural full-bleed size, so it should be
+        // a no-op constraint; that is a claim about SwiftUI's layout that only glass can settle. NO
+        // `.ignoresSafeArea()` here — a greedy reader plus a safe-area override on this container is the pair
+        // that silently collapsed the camera before build 946. If it letterboxes anyway, drop the `.frame` and
+        // let the camera size the stack, or fall back to rendering non-front walls as snapshots.
+        .frame(width: glass.width, height: glass.height)
+        .clipped()
+        .overlay { edgeAffordances }
+    }
+
+    /// A face's angle to the glass: its seat on the channel (`ringIndex · 120`) carried round by the live
+    /// rotation. 0 means square-on in the window.
+    private func faceAngle(_ s: Surface) -> Double {
+        Double(s.ringIndex) * RingRotation.step + ringAngle
+    }
+
+    /// Is this face turned far enough toward the glass to be worth mounting? Normalised to ±180 so the cut is
+    /// symmetric. Just under 90°, so a settled ring mounts exactly ONE heavy surface — the property that keeps a
+    /// resting ring identical to the shipped path.
+    private func faceOnStage(_ s: Surface) -> Bool {
+        let a = faceAngle(s).truncatingRemainder(dividingBy: 360)
+        let n = a > 180 ? a - 360 : (a < -180 ? a + 360 : a)
+        return abs(n) < RingRotation.visibilityCutoff
+    }
+
+    /// True while the channel is between seats. Drives the camera freeze — it must be up for the WHOLE turn,
+    /// including the frame the turn starts on, or the collapse shows for one frame at the leading edge.
+    private var isTurning: Bool {
+        let off = abs(ringAngle.truncatingRemainder(dividingBy: RingRotation.step))
+        return off > 0.5 && off < RingRotation.step - 0.5
+    }
+
+    /// The horizontal offset (points) for an OVERLAY surface on the SHIPPED SLIDE path:
     ///   - When that overlay is the active surface, it sits centred over the camera (0).
     ///   - Otherwise it parks one screen off its ring side: the Stream off the LEFT (`-screenW`), the Light
     ///     Table off the RIGHT (`+screenW`).
@@ -747,6 +905,9 @@ struct RingNavShell: View {
                                deviceScreenSize: ringScreenSize.width > 1 ? ringScreenSize : model.deviceScreenSize,
                                processingCount: model.processingCount,
                                micEnabled: settings.micEnabled,
+                               // On the channel the turn is the entrance — the strip is simply there when the
+                               // wall comes round. The shipped slide keeps the staged warm-up.
+                               instantActivation: RingRotation.enabled,
                                onMicToggle: { settings.micEnabled.toggle() },
                                onPowerOff: {
                                    // The Light Table's power switch returns to the camera (the ring's home).
@@ -1031,10 +1192,35 @@ struct RingNavShell: View {
         // delegates to `openLightTable`, which fires its own, so we sit AFTER that guard to avoid a
         // double buzz). Not on the double-tap reset or reposition drag — those never reach here.
         Haptics.beanTap()
+        if RingRotation.enabled { turnChannel(to: target); return }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
         }
+    }
+
+    /// Turn the channel until `target` seats in the glass. The single mover on the rotation path: `ringAngle`
+    /// drives every face's angle, so animating it IS the transition. `surface` still flips in the same
+    /// transaction because the beans, the orientation gate and the LT ceremony all key off it.
+    ///
+    /// Reduced motion gets a plain cross-fade rather than a spin — a 120° turn is exactly the vestibular trigger
+    /// the setting exists for.
+    private func turnChannel(to target: Surface) {
+        withAnimation(ringReduceMotion ? RingRotation.reduceMotionAnimation : RingRotation.animation) {
+            ringAngle = ringTarget(target)
+            surface = target
+            dragTranslation = 0
+        }
+    }
+
+    /// The rotation that seats `s` in the glass, resolved to the SHORTEST way round from where the channel is
+    /// now. Without this the ring would unwind the long way whenever the accumulated angle drifted past a lap —
+    /// Stream to Light Table would sweep 240° through the camera instead of turning one step.
+    private func ringTarget(_ s: Surface) -> Double {
+        var target = -Double(s.ringIndex) * RingRotation.step
+        while target - ringAngle >  180 { target -= 360 }
+        while target - ringAngle < -180 { target += 360 }
+        return target
     }
 
     /// WRAP to a NON-adjacent surface (the two ends of the line): the same `surface` state drives the per-surface
@@ -1048,6 +1234,10 @@ struct RingNavShell: View {
         // Soft bean-handle surface-change cue — see `cross(to:)`: placed after the Light-Table guard so
         // the LT path (which fires in `openLightTable`) does not double-buzz.
         Haptics.beanTap()
+        // On the channel there is no such thing as a wrap: a triangle closes, so Stream and Light Table are one
+        // step apart exactly like every other pair. This path stays only because the shipped slide still needs
+        // the distinction, and `ringTarget` resolves the same shortest turn either way.
+        if RingRotation.enabled { turnChannel(to: target); return }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
@@ -1075,11 +1265,22 @@ struct RingNavShell: View {
         // Stop feeding the live-preview store on this turn (no AV teardown yet).
         model.pausePreviewPublishing()
         LightTableOpenTrace.checkpoint("preview.publish.paused")
-        var txn = Transaction()
-        txn.disablesAnimations = true
-        withTransaction(txn) {
-            surface = .lightTable
-            dragTranslation = 0
+        if RingRotation.enabled {
+            // On the channel the Light Table is turned into like any other wall. The cut this replaces was a JANK
+            // FIX, not a style choice: sliding `LightTableView` in while it mounted stuttered, so the open was
+            // committed under `disablesAnimations` and the animation abandoned. Two things pay for the turn now —
+            // the filmstrip's throw-in entrance is dropped (`instantActivation`; Carl's call, the strip is simply
+            // there as the wall comes round), and the glass-freeze / preview-pause / deferred-camera-stop ceremony
+            // above still runs untouched, because that is correctness machinery and not presentation.
+            // If it still stutters on device, `LightTableOpenTrace` is already wired through this exact path.
+            turnChannel(to: .lightTable)
+        } else {
+            var txn = Transaction()
+            txn.disablesAnimations = true
+            withTransaction(txn) {
+                surface = .lightTable
+                dragTranslation = 0
+            }
         }
         // Stop AVFoundation after the surface commit — sync stop on the bean-tap turn contended with paint.
         // Cancel any prior deferred stop, and re-check surface after the yield: a quick return to camera
@@ -1114,6 +1315,35 @@ struct RingNavShell: View {
     /// the handle's numeral the instant the shutter fires, exactly like the viewfinder pill. `@MainActor`-safe:
     /// the body reads it on the main actor.
     private var lightTableReviewCount: Int { model.onTableCount }
+}
+
+// MARK: - RingFace — seat one surface on the channel wall
+//
+// Places a flat, full-glass surface as one wall of the triangular channel. The whole trick is `anchorZ`: the
+// rotation axis is pushed `apothem` points BEHIND the face's own centre, which puts it exactly on the centre rod.
+// All three faces therefore turn about the SAME axis without any of them being translated by hand, and the
+// channel stays rigid — no per-face offset to keep in sync, no CATransform3D to hand-assemble.
+//
+// `rotation3DEffect` is a RENDER effect, not a layout one: the face keeps its full-glass layout size whatever
+// angle it is at, which is what lets `ViewfinderView` (which self-measures and full-bleeds, and collapses the
+// moment it is laid out into a constrained box) sit on a wall at all.
+private struct RingFace: ViewModifier {
+    /// Degrees off square-on to the glass. 0 = filling the window.
+    let angle: Double
+    /// Rod-to-wall distance, 0.2887 x glass width for an equilateral channel.
+    let apothem: CGFloat
+    /// SwiftUI's relative vanishing point — the fold's drama dial.
+    let perspective: CGFloat
+
+    func body(content: Content) -> some View {
+        content.rotation3DEffect(
+            .degrees(angle),
+            axis: (x: 0, y: 1, z: 0),
+            anchor: .center,
+            anchorZ: -apothem,          // negative = behind the face = on the rod
+            perspective: perspective
+        )
+    }
 }
 
 // MARK: - PeanutHandle — the edge handle (replaces EdgeHandle for this prototype)
