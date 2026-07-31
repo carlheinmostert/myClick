@@ -3519,7 +3519,8 @@
             {
               "id": "C-T48",
               "text": "REGRESSION — THE COACHING HINTS STILL APPEAR NORMALLY. Portrait. Arm the erase brush with no refusal on screen. PASS: \"Brush over a stranger to remove them\" shows as before. Arm Refine focus with no refusal on screen. PASS: \"Brush the people to keep sharp\" shows as before. FAIL: either hint has gone missing entirely.",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2259"
             },
             {
               "id": "C-T49",
@@ -3733,7 +3734,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5aea906d",
+      "tip": "9840575a",
       "deviceBuild": null
     }
   ],
