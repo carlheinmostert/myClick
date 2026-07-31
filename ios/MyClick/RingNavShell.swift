@@ -368,6 +368,10 @@ struct RingNavShell: View {
     /// driver of every face's angle. Unused on the shipped slide path.
     @State private var ringAngle: Double = 0
 
+    /// True from the instant a turn is committed until its animation finishes. Gates the camera freeze; see
+    /// `isTurning` for why this cannot be derived from `ringAngle`.
+    @State private var turning = false
+
     @Environment(\.accessibilityReduceMotion) private var ringReduceMotion
 
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
@@ -743,12 +747,15 @@ struct RingNavShell: View {
         return abs(n) < RingRotation.visibilityCutoff
     }
 
-    /// True while the channel is between seats. Drives the camera freeze — it must be up for the WHOLE turn,
-    /// including the frame the turn starts on, or the collapse shows for one frame at the leading edge.
-    private var isTurning: Bool {
-        let off = abs(ringAngle.truncatingRemainder(dividingBy: RingRotation.step))
-        return off > 0.5 && off < RingRotation.step - 0.5
-    }
+    /// True while the channel is between seats. Drives the camera freeze, which must be up for the WHOLE turn or
+    /// the collapsed viewfinder shows through.
+    ///
+    /// This is EXPLICIT STATE, not derived from `ringAngle`, and that is load-bearing. `withAnimation` sets the
+    /// state value to its destination immediately and only *renders* the interpolation — so `ringAngle` reads as
+    /// the target on the very first frame of the turn. Deriving "am I mid-turn?" from its remainder therefore
+    /// answers `false` for the entire turn, and the freeze would never appear at the one moment it exists for.
+    /// Set true before the animation, cleared from its completion.
+    private var isTurning: Bool { turning }
 
     /// The horizontal offset (points) for an OVERLAY surface on the SHIPPED SLIDE path:
     ///   - When that overlay is the active surface, it sits centred over the camera (0).
@@ -1206,10 +1213,19 @@ struct RingNavShell: View {
     /// Reduced motion gets a plain cross-fade rather than a spin — a 120° turn is exactly the vestibular trigger
     /// the setting exists for.
     private func turnChannel(to target: Surface) {
-        withAnimation(ringReduceMotion ? RingRotation.reduceMotionAnimation : RingRotation.animation) {
+        // Raise the freeze BEFORE the animation is committed, so it is already up on the turn's first rendered
+        // frame — a freeze that arrives one frame late shows the collapse at the leading edge, which is the exact
+        // artefact it exists to hide. Cleared from the completion (`.removed`, i.e. when the animation is actually
+        // finished rather than merely logically settled) so the live camera comes back only once the ring is
+        // seated. iOS 17 is the floor, so the completion overload is available.
+        turning = true
+        withAnimation(ringReduceMotion ? RingRotation.reduceMotionAnimation : RingRotation.animation,
+                      completionCriteria: .removed) {
             ringAngle = ringTarget(target)
             surface = target
             dragTranslation = 0
+        } completion: {
+            turning = false
         }
     }
 
