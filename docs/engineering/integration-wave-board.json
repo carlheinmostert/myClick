@@ -3513,7 +3513,8 @@
             {
               "id": "C-T47",
               "text": "REGRESSION — THE ERASE BRUSH REFUSAL STILL WORKS. Portrait, full-screen on a normal still with a recognised person in it. Turn on Remove person, arm the erase brush, and brush over the RECOGNISED person. PASS: a message says you cannot erase someone you are keeping, and the brush still works on the rest of the picture. FAIL: nothing appears, or the brush goes dead.",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2259"
             },
             {
               "id": "C-T48",
@@ -3732,7 +3733,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b56d54ba",
+      "tip": "5aea906d",
       "deviceBuild": null
     }
   ],
