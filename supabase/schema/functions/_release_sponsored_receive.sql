@@ -42,23 +42,33 @@
 --
 -- IT RESTORES; IT DOES NOT ASSERT 'lapsed' (founder decision D2, 2026-07-28).
 -- 'lapsed' is strictly BELOW where an untouched parent sits, and there is no path
--- back up from it: _stream_entitlement_admits admits a no-row account and admits
--- status='none' with a null trial_started_at but DENIES 'lapsed'; the latent-trial
--- bootstrap in fetch_stream_blob_ciphertext sits behind that raise and its UPDATE
--- requires status='none'; and the only thing that writes status='none' is this
--- function's own latent arm below, which fires only for a school_sponsored row
--- whose snapshot was 'none' or 'trial' — a 'lapsed' snapshot restores to
--- 'lapsed', so it is no way back up either — and nothing deletes from the
--- table. Dropping a parent to 'lapsed' would have permanently burnt the
--- free trial they held before the school ever touched them, recoverable only by
--- paying. So the restore reads the snapshot taken when sponsorship was granted and
--- combines it with the LIVE trial clock, because time passes during a sponsorship:
+-- back up from it: nothing in the schema promotes a 'lapsed' row except paying,
+-- the only thing that writes status='none' is this function's own restore arm
+-- below, which fires only for a school_sponsored row whose snapshot was 'none' or
+-- 'trial' — a 'lapsed' snapshot restores to 'lapsed', so it is no way back up
+-- either — and nothing deletes from the table. Dropping a parent to 'lapsed' would
+-- have permanently burnt the free trial they held before the school ever touched
+-- them, recoverable only by paying. So the restore reads the snapshot taken when
+-- sponsorship was granted and combines it with the LIVE trial clock, because time
+-- passes during a sponsorship:
 --
---   snapshot none/trial + no trial ever started -> 'none'   (latent arm again)
+--   snapshot none/trial + no trial ever started -> 'none'   (untouched again)
 --   snapshot none/trial + trial still in window -> 'trial'
 --   snapshot none/trial + trial has expired     -> 'lapsed'
 --   snapshot 'active'   (own or family funded)  -> 'active'
 --   snapshot 'lapsed', or no snapshot at all    -> 'lapsed'
+--
+-- WHAT ADR-0042 CHANGED HERE, AND WHAT IT DID NOT. The paragraph above used to
+-- rest on two things that are gone: that _stream_entitlement_admits admitted a
+-- no-row account and admitted ('none', null) — the latent-trial arms — and that
+-- the latent-trial bootstrap in fetch_stream_blob_ciphertext would start a trial
+-- for such a row on first receive. Both were removed, so ('none', null) is no
+-- longer a floor the delivery gate always admits. THE RESTORE IS UNCHANGED AND
+-- STILL RIGHT: it puts the parent back exactly where they stood, and whether that
+-- state receives is now answered by their SIGNUP trial — open, and they receive;
+-- closed, and they do not, which is the same answer they would have had if no
+-- school had ever touched them. That is what D2 asks for. What must not be done is
+-- to "help" by writing something better than the snapshot.
 --
 -- The snapshot is what stops the last two rows collapsing into the first three. A
 -- row that was ALREADY lapsed before sponsorship — a subscription that ended
