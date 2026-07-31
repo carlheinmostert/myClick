@@ -3507,7 +3507,8 @@
             {
               "id": "C-T46",
               "text": "REGRESSION — THE FOCUS BRUSH STILL PAINTS UNDER THE MESSAGE. Portrait, full-screen on a normal photo with Apply Focus already on. Arm Refine focus, then brush over a stranger so the coaching line \"Their body's back — the face stays blurred.\" appears. Now trigger a real refusal while the brush is still armed (e.g. tap Undo repeatedly until it fails, or Develop and let it fail). PASS: the coaching line is REPLACED by the dark refusal message, and you can still brush strokes right through the band where the message sits — the brush is not dead there. FAIL: the coaching line stays up and the failure is invisible, or strokes starting under the message do nothing.",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2259"
             },
             {
               "id": "C-T47",
@@ -3731,7 +3732,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "397dcb32",
+      "tip": "b56d54ba",
       "deviceBuild": null
     }
   ],
