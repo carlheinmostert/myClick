@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit          // window snapshotting for the ring's wall veils (UIGraphicsImageRenderer / drawHierarchy)
 import CoreGraphics
 import Combine
 import os
@@ -326,16 +327,14 @@ struct RingNavShell: View {
     // `a` BEHIND its own centre — expressed with `rotation3DEffect(anchorZ: -a)`, so no manual CATransform3D is
     // needed and the three faces share one rod. One step is 120°.
     //
-    // WHY THIS IS THE RISKY PART. A turn needs TWO faces on screen at once, and this shell has never done that:
-    // `dragTranslation` has been permanently 0 since D4, so the mount conditions below always take the one-surface
-    // path. Co-mounting two full-bleed surfaces is exactly what collapsed the Stream to a column in build 948 and
-    // letterboxed the camera in 954. Two properties keep the blast radius small:
-    //   1. AT REST only one heavy surface is mounted (the other two sit at ±120°, past the visibility cut), so a
-    //      settled ring is mount-identical to today. The co-mount exists ONLY during the turn.
-    //   2. The camera face keeps `cameraFreeze` laid OVER the live viewfinder for the whole turn — the same
-    //      proven trick that already covers a collapsed camera, so if it collapses mid-turn the freeze hides it.
-    // If a live co-mount still collapses on glass, the fallback is to render the outgoing face as a snapshot;
-    // that is a change inside `ringFaces` alone and does not disturb the geometry above.
+    // NOTHING TURNS LIVE. A turn needs two faces on screen at once, and this shell has never done that —
+    // `dragTranslation` has been permanently 0 since D4, so the mount conditions always took the one-surface path,
+    // and co-mounting two full-bleed surfaces is what collapsed the Stream to a column in build 948 and
+    // letterboxed the camera in 954. Rather than try to make a live co-mount lay out correctly, every wall wears a
+    // STILL for the whole rotation (Carl's call) and dissolves into its live view once the channel seats. The live
+    // views stay mounted underneath, so their cost is paid during the turn instead of at the landing — but their
+    // geometry stops mattering, because a flat `Image` at the true glass size is what is actually on screen. The
+    // hard problem is not solved so much as made irrelevant. See `wall(_:apothem:glass:veil:live:)`.
     //
     // DEV-GATED behind `-RingRotate` so the shipped slide path is byte-unchanged until this is proven on device
     // — the same posture RingNavShell itself carried under `-RingNav` before it became the default.
@@ -361,6 +360,9 @@ struct RingNavShell: View {
         static let animation: Animation = .spring(response: 0.52, dampingFraction: 0.86)
         /// Reduced motion: no spin. A plain cross-fade, per the accessibility fallback.
         static let reduceMotionAnimation: Animation = .easeInOut(duration: 0.2)
+        /// How long the still takes to dissolve into the live surface once the channel has seated. Short enough
+        /// to feel like the room coming alive, long enough that a Stream mid-decrypt isn't caught snapping in.
+        static let dissolve: Double = 0.22
     }
 
     /// The channel's current rotation in degrees. 0 parks the CAMERA in the glass; each surface sits at
@@ -368,9 +370,23 @@ struct RingNavShell: View {
     /// driver of every face's angle. Unused on the shipped slide path.
     @State private var ringAngle: Double = 0
 
-    /// True from the instant a turn is committed until its animation finishes. Gates the camera freeze; see
-    /// `isTurning` for why this cannot be derived from `ringAngle`.
-    @State private var turning = false
+    /// Opacity of every wall's veil: 1 while the channel turns, dissolved to 0 once it seats. Explicit state, NOT
+    /// derived from `ringAngle` — `withAnimation` assigns state its destination immediately and only *renders* the
+    /// interpolation, so `ringAngle` reads as the target on the turn's first frame and any "am I mid-turn?" test
+    /// built on it answers false for the whole rotation.
+    @State private var wallVeil: Double = 0
+
+    /// Whether the veils are mounted at all. SEPARATE from `wallVeil` for the same reason `wallVeil` is separate
+    /// from `ringAngle`: a `wallVeil > 0` mount test would read the destination value the instant the dissolve is
+    /// committed, tear the stills out on that frame, and there would be no dissolve to see. Opacity does the
+    /// fading; this does the mounting, and it is cleared from the dissolve's own completion so a settled ring
+    /// carries no extra full-screen composite over the live camera.
+    @State private var veilMounted = false
+
+    /// Last screen each surface painted before we turned away from it, keyed by surface. Populated on departure,
+    /// so it is always exactly one turn stale — which is all a veil needs to be. The camera is never in here: its
+    /// veil comes from `model.displayImage` because a hardware preview layer screenshots black.
+    @State private var wallSnapshots: [Surface: UIImage] = [:]
 
     @Environment(\.accessibilityReduceMotion) private var ringReduceMotion
 
@@ -691,45 +707,92 @@ struct RingNavShell: View {
         let apothem = glass.width * RingRotation.apothemRatio
 
         ZStack {
-            // CAMERA — ring index 0, the channel's origin. The live viewfinder carries the freeze OVER it for the
-            // whole turn: `ViewfinderView` collapses to a letterboxed column whenever a second full-bleed surface
-            // co-mounts (build 954), and a turn co-mounts by definition. A plain `Image` full-bleeds correctly, so
-            // the freeze is what the eye actually sees while the channel is moving; at rest it lifts and the live
-            // camera shows through. Same mitigation the shipped path already relies on, applied per-face.
-            ZStack {
+            // CAMERA — ring index 0, the channel's origin. Its veil is NOT a screenshot: `drawHierarchy` returns
+            // black over a hardware video preview layer, which is precisely why the shipped freeze is built from
+            // `model.displayImage` instead. So the camera keeps the frame-based freeze that already works, and
+            // only the two ordinary UIKit/SwiftUI surfaces are screenshotted.
+            wall(.camera, apothem: apothem, glass: glass, veil: { cameraFreeze }) {
                 ViewfinderView(model: model, queue: queue, settings: settings)
-                if isTurning { cameraFreeze }
             }
-            .modifier(RingFace(angle: faceAngle(.camera), apothem: apothem, perspective: RingRotation.perspective))
 
             if faceOnStage(.lightTable) {
-                lightTablePanel
-                    .frame(width: glass.width, height: glass.height)
-                    .modifier(RingFace(angle: faceAngle(.lightTable), apothem: apothem,
-                                       perspective: RingRotation.perspective))
+                wall(.lightTable, apothem: apothem, glass: glass,
+                     veil: { snapshotVeil(.lightTable) }) { lightTablePanel }
             }
             if faceOnStage(.stream) {
-                streamPanel
-                    .frame(width: glass.width, height: glass.height)
-                    .modifier(RingFace(angle: faceAngle(.stream), apothem: apothem,
-                                       perspective: RingRotation.perspective))
+                wall(.stream, apothem: apothem, glass: glass,
+                     veil: { snapshotVeil(.stream) }) { streamPanel }
             }
         }
         // PINNED to the device-true glass, the build-959 fix the shipped overlay already relies on: a container
         // that measures itself from a collapsing `ViewfinderView` inherits the corrupted size and throws the
         // beans off-edge. `ringScreenSize` is the size the camera measured at its own full-bleed root.
         //
-        // KNOWN RISK, AND THE POINT OF THE FIRST DEVICE RUN: on the shipped path `ViewfinderView` is the
-        // UNCONSTRAINED root and the overlay is pinned around it. Here the camera is a wall of the channel, so it
-        // sits INSIDE the pinned container — and "ViewfinderView inside a sized box" is the exact shape that
-        // letterboxed it on five earlier attempts. The pin is to its own natural full-bleed size, so it should be
-        // a no-op constraint; that is a claim about SwiftUI's layout that only glass can settle. NO
-        // `.ignoresSafeArea()` here — a greedy reader plus a safe-area override on this container is the pair
-        // that silently collapsed the camera before build 946. If it letterboxes anyway, drop the `.frame` and
-        // let the camera size the stack, or fall back to rendering non-front walls as snapshots.
+        // NO `.ignoresSafeArea()` here — a greedy reader plus a safe-area override on this container is the pair
+        // that silently collapsed the camera before build 946.
+        //
+        // The old co-mount risk is largely retired by the veils: mid-turn every wall is a flat still, so whether
+        // a covered live surface lays itself out correctly no longer changes what anyone sees. What survives is
+        // narrower — `ViewfinderView` sits INSIDE a sized box here, where on the shipped path it is the
+        // unconstrained root, and "ViewfinderView in a sized box" is the shape that letterboxed it before. The pin
+        // is to its own natural full-bleed size so it should be inert, and any collapse is invisible until the
+        // veil dissolves. If the camera comes back letterboxed AFTER a turn settles, that is this line: drop the
+        // `.frame` and let the camera size the stack.
         .frame(width: glass.width, height: glass.height)
         .clipped()
-        .overlay { edgeAffordances }
+        // The beans ride flat on top and never tilt with the walls they steer — EXCEPT while a veil is up, when
+        // they are hidden. Each snapshot was taken from the live screen and therefore already HAS that surface's
+        // beans painted into it; leaving the real ones mounted too would show two sets during every turn, one
+        // rotating away with its wall and one standing still. Hiding the live pair also means the beans travel
+        // with their own surface, which is what the physical model implies. They come back with the dissolve.
+        .overlay { edgeAffordances.opacity(1 - wallVeil).allowsHitTesting(!veilMounted) }
+    }
+
+    /// One wall of the channel: the live surface with its VEIL laid over the top, seated on the rod.
+    ///
+    /// The veil is what the eye actually sees for the whole turn — a still of that surface. The live view stays
+    /// mounted underneath so its mount cost is paid DURING the rotation rather than at the landing (remounting
+    /// `LightTableView` on arrival is the stutter this whole area has been fighting), but nothing about its
+    /// on-screen geometry matters while it is covered. That is the point Carl made and it is the load-bearing
+    /// simplification here: we are no longer trying to keep two full-bleed surfaces laying out correctly at once,
+    /// which is what collapsed the Stream to a column in build 948 and letterboxed the camera in 954. If a covered
+    /// surface collapses mid-turn, nobody sees it; the veil is a flat `Image` at the true glass size and a flat
+    /// image has never been the thing that breaks.
+    ///
+    /// On landing the veil dissolves and the live, settled view is revealed.
+    @ViewBuilder
+    private func wall<Live: View, Veil: View>(_ s: Surface,
+                                              apothem: CGFloat,
+                                              glass: CGSize,
+                                              @ViewBuilder veil: () -> Veil,
+                                              @ViewBuilder live: () -> Live) -> some View {
+        ZStack {
+            live()
+            if veilMounted {
+                veil()
+                    .frame(width: glass.width, height: glass.height)
+                    .opacity(wallVeil)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: glass.width, height: glass.height)
+        .modifier(RingFace(angle: faceAngle(s), apothem: apothem, perspective: RingRotation.perspective))
+    }
+
+    /// The cached still for a surface — the last screen it painted before we turned away from it. Black when we
+    /// have never been there: on a first visit there is genuinely nothing to show, and a black wall dissolving
+    /// into the real thing is honest. Black is also what that surface's own empty state looks like, so the first
+    /// turn reads as the room being dark rather than as a missing asset.
+    @ViewBuilder
+    private func snapshotVeil(_ s: Surface) -> some View {
+        if let shot = wallSnapshots[s] {
+            Image(uiImage: shot)
+                .resizable()
+                .scaledToFill()
+                .clipped()
+        } else {
+            Color.black
+        }
     }
 
     /// A face's angle to the glass: its seat on the channel (`ringIndex · 120`) carried round by the live
@@ -747,15 +810,28 @@ struct RingNavShell: View {
         return abs(n) < RingRotation.visibilityCutoff
     }
 
-    /// True while the channel is between seats. Drives the camera freeze, which must be up for the WHOLE turn or
-    /// the collapsed viewfinder shows through.
+    /// Screenshot the surface currently filling the glass, so it can veil its wall on the way round.
     ///
-    /// This is EXPLICIT STATE, not derived from `ringAngle`, and that is load-bearing. `withAnimation` sets the
-    /// state value to its destination immediately and only *renders* the interpolation — so `ringAngle` reads as
-    /// the target on the very first frame of the turn. Deriving "am I mid-turn?" from its remainder therefore
-    /// answers `false` for the entire turn, and the freeze would never appear at the one moment it exists for.
-    /// Set true before the animation, cleared from its completion.
-    private var isTurning: Bool { turning }
+    /// Taken from the key window rather than re-rendered from the view tree: `ImageRenderer` would re-run the
+    /// SwiftUI body offscreen, which misses async-loaded photos and anything drawn by a layer the view does not
+    /// own, and costs a full re-render. `drawHierarchy(afterScreenUpdates: false)` composites what is already on
+    /// screen — the true last-known screen, chrome and all, which is correct: the beans belong to the wall they
+    /// sit on and should rotate away with it.
+    ///
+    /// Returns nil rather than a blank image when there is no key window, so `snapshotVeil` falls back to black
+    /// instead of caching a white rectangle. Never called for the camera — see `wallSnapshots`.
+    @MainActor
+    private func captureWall(_ s: Surface) {
+        guard s != .camera else { return }
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows })
+            .first(where: { $0.isKeyWindow }), window.bounds.width > 1 else { return }
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        wallSnapshots[s] = renderer.image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+    }
 
     /// The horizontal offset (points) for an OVERLAY surface on the SHIPPED SLIDE path:
     ///   - When that overlay is the active surface, it sits centred over the camera (0).
@@ -1213,19 +1289,32 @@ struct RingNavShell: View {
     /// Reduced motion gets a plain cross-fade rather than a spin — a 120° turn is exactly the vestibular trigger
     /// the setting exists for.
     private func turnChannel(to target: Surface) {
-        // Raise the freeze BEFORE the animation is committed, so it is already up on the turn's first rendered
-        // frame — a freeze that arrives one frame late shows the collapse at the leading edge, which is the exact
-        // artefact it exists to hide. Cleared from the completion (`.removed`, i.e. when the animation is actually
-        // finished rather than merely logically settled) so the live camera comes back only once the ring is
-        // seated. iOS 17 is the floor, so the completion overload is available.
-        turning = true
+        // 1. Photograph the wall we are leaving WHILE it still fills the glass. This is the only moment it is
+        //    guaranteed laid out and painted, and it is one capture per turn.
+        captureWall(surface)
+        // 2. Raise every veil before the animation is committed, so the stills are already up on the turn's first
+        //    rendered frame. A veil that arrives one frame late shows the live surfaces reflowing at the leading
+        //    edge — the exact artefact it exists to hide. Un-animated: this is a cut to the still, not a fade.
+        veilMounted = true
+        wallVeil = 1
+        // 3. Turn. Completion is `.removed` (actually finished, not merely logically settled) so the dissolve
+        //    cannot start while the channel is still visibly moving. iOS 17 is the floor, so this overload exists.
         withAnimation(ringReduceMotion ? RingRotation.reduceMotionAnimation : RingRotation.animation,
                       completionCriteria: .removed) {
             ringAngle = ringTarget(target)
             surface = target
             dragTranslation = 0
         } completion: {
-            turning = false
+            // 4. Dissolve into the live view, which has been mounting underneath for the whole turn and is warm
+            //    by now. Reduced motion still gets the dissolve — a cross-fade is the fallback it asked for, and
+            //    a hard cut to live would be harsher than the thing being replaced.
+            withAnimation(.easeOut(duration: RingRotation.dissolve),
+                          completionCriteria: .removed) {
+                wallVeil = 0
+            } completion: {
+                // Only now unmount, so a settled ring is back to one surface and no veil composite.
+                veilMounted = false
+            }
         }
     }
 
