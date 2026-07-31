@@ -12,10 +12,15 @@
 
 -- ---------------------------------------------------------------------
 -- 2. _stream_entitlement_admits  (internal helper — clause 2 logic)
---    Returns true when the caller's entitlement admits delivery:
---      active own/family-shared subscription, an in-window trial, OR the
---      LATENT-TRIAL arm (status='none' & trial_started_at IS NULL, or no row).
---    Denies a lapsed account and an EXPIRED trial with no subscription.
+--    Returns true when the caller may receive:
+--      a PAID photographer seat (ADR-0042: R99 includes the R49 streaming
+--      product), the SIGNUP TRIAL while its window is open (a free_personal
+--      licence younger than _signup_trial_window), an active own/family-shared
+--      subscription, or an in-window trial on stream_entitlement.
+--    Denies a lapsed account, an EXPIRED trial with no subscription, and an
+--    account whose signup window has closed with nothing paid.
+--    THERE IS NO LATENT-TRIAL ARM any more — see the long note in the body for
+--    what it was, why it went, and what now covers the case it covered.
 --    Server-only (no EXECUTE grant) — used by the gate RPCs.
 -- ---------------------------------------------------------------------
 create or replace function public._stream_entitlement_admits(p_account_id uuid)
@@ -67,9 +72,12 @@ as $$
     -- THE LATENT-TRIAL ARMS ARE GONE, deliberately. They used to admit an account
     -- with no stream_entitlement row at all, and an account sitting at
     -- status='none' with trial_started_at null, on the reasoning that such a
-    -- person had not started their streaming trial yet -- the row is written
+    -- person had not started their streaming trial yet -- the row was written
     -- lazily by fetch_stream_blob_ciphertext on FIRST RECEIVE, not by
-    -- create_account.
+    -- create_account. That WRITE is gone too: removing these arms without
+    -- removing the bootstrap left the loophole open, because an account still
+    -- inside its signup window that received one photo was handed a fresh 30-day
+    -- streaming trial on the way past, and free receive ran to roughly day 59.
     --
     -- That was a second trial clock, starting at first use rather than at signup,
     -- and under ADR-0042's signup trial it is a loophole: an account whose signup

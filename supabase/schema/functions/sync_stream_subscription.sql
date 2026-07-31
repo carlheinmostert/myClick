@@ -16,8 +16,12 @@
 -- the caller's StreamEntitlement to status='active', source='own_subscription',
 -- linking subscription_id. Resolves family_shared shadowing: an active seat
 -- (own or family-shared) wins over a personal trial -> resolves to active.
--- MUST NOT set trial_started_at (the 30-day app-managed trial is started only by the
--- first authorized fetch — §11 trial bootstrap / data-model §7.10).
+-- MUST NOT set trial_started_at. ADR-0042 changed WHY: the 30-day clock used to be
+-- started lazily by the first authorized fetch (§11 trial bootstrap / data-model
+-- §7.10), and that bootstrap is gone. The trial is now the free PHOTOGRAPHER licence
+-- create_account issues at signup, measured from licence.created_at, so NOTHING
+-- writes trial_started_at any more and this reconcile writing it would invent a
+-- second clock rather than merely start one early.
 -- ---------------------------------------------------------------------
 create or replace function public.sync_stream_subscription(
   p_provider      public.subscription_provider,
@@ -81,8 +85,10 @@ begin
   -- existing family_shared active source to own_subscription if it was already active;
   -- but reconciling the caller's OWN purchase canonically sets source='own_subscription'.
   --
-  -- trial_started_at / trial_expires_at are LEFT UNTOUCHED: the app-managed 30-day trial
-  -- clock is started only by the first authorized fetch, never by this reconcile.
+  -- trial_started_at / trial_expires_at are LEFT UNTOUCHED. Rows carrying them still
+  -- exist (they were written by the pre-ADR-0042 lazy bootstrap, and _stream_entitlement_admits
+  -- still honours an in-window one), so this reconcile must not disturb them; but nothing
+  -- writes them any more, and this reconcile least of all.
   insert into public.stream_entitlement (account_id, status, source, subscription_id, updated_at)
   values (v_account, 'active', 'own_subscription', v_sub_id, now())
   on conflict (account_id) do update
