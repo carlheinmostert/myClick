@@ -3649,6 +3649,11 @@
               "id": "F-T5",
               "text": "Turn to the camera and look at the viewfinder. PASS: the preview fills the glass edge to edge. FAIL: it sits in a narrow column down the middle, or has black bars top and bottom. [regression - this exact collapse shipped in builds 948 and 954]",
               "status": "Pending"
+            },
+            {
+              "id": "F-T6",
+              "text": "Turn to Stream and look at the photos. PASS: they lay out full width as they always have. FAIL: a narrow column. [regression]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3783,7 +3788,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "01108c62",
+      "tip": "4bcc1f60",
       "deviceBuild": null
     }
   ],
