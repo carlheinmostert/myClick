@@ -3658,7 +3658,7 @@
           "featureBranch": "feat/org-portal",
           "base": "staging",
           "mergeTarget": "staging",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
             {
@@ -3744,7 +3744,7 @@
               "stackId": "A2"
             }
           ],
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md"
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md"
         }
       ],
       "tip": "feb3a1d2",
@@ -3756,7 +3756,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7bd37a69",
+      "tip": "8bda17ba",
       "deviceBuild": null
     }
   ],
