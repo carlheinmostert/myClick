@@ -3624,7 +3624,13 @@
           "mergeTarget": "integ/post-2217-wave",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-ui-surface-transition",
-          "tests": [],
+          "tests": [
+            {
+              "id": "F-T1",
+              "text": "With build 2232 open on the camera, tap the bean to move to Stream. PASS: the surfaces TURN, like a three-sided channel rotating on a rod - one wall swings away as the next swings in. FAIL: it slides flat sideways like the old build.",
+              "status": "Pending"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
@@ -3757,7 +3763,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9e1d0c03",
+      "tip": "39b1ee62",
       "deviceBuild": null
     }
   ],
