@@ -3472,7 +3472,7 @@
               "id": "C-T40",
               "text": "THE 6-SECOND LOUPE DWELL. Portrait. Repeat the Live Photo refusal above with a stopwatch. PASS: the message stays readable for roughly 6 seconds (5-7 is fine) and then fades out. FAIL: it vanishes in about 4 seconds, or never goes away. [C49]",
               "status": "Fail",
-              "notes": "build 2259 - Carl measured ~3s in the loupe, expected ~6s. Roughly HALF the intended dwell, and shorter even than the table's 4s."
+              "notes": "build 2259 - the measured ~3s was the PILL's 2s transient capsule (2.0s + 0.3s fade), not the session notice. The C49 6s loupe dwell was never exercised. Session clock proven sound: raiseNotice/scheduleNoticeClear/generation token all correct, noticeSurface IS .loupe at raise, every dismissNotice caller needs a brush stroke or removal confirm. Retest after the pill refusal is routed to the session notice."
             },
             {
               "id": "C-T41",
@@ -3737,7 +3737,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "04955370",
+      "tip": "6ba6ae1a",
       "deviceBuild": null
     }
   ],
