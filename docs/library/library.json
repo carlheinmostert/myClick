@@ -1216,6 +1216,12 @@
           "title": "Handover — Phase 2 undo-stack foundation (2026-07-09)",
           "desc": "Fresh-session Cursor handover for Phase 2 (undo-stack foundation ONLY) on feat/general2 at WT_General2. ADR-0035 Accepted with the six signed decisions; PROTOCOL §8 op-list field landed; Phase 1 device tests on row K all Pass (build 1573). Explicitly out of scope: Phase 3 tool rebuild, Phase 4 polish, merging feat/general2.",
           "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-08-01-ring-triangular-channel-rotation.md",
+          "title": "Handover — Ring triangular-channel rotation (2026-08-01)",
+          "desc": "Cloud-session handover to a local build session for claude/ui-surface-transition-animation-bcf5x4 (PR #1056, draft off integ/post-2217-wave). Replaces the horizontal slide between Camera, Stream and Light Table with a triangular channel turning on a centre rod: every wall wears a cached still through the turn and dissolves into live on landing, so the two-surface co-mount that letterboxed the camera in build 954 stops mattering. Bean taps plus a revived edge drag that turns the rod. Dev-gated behind -RingRotate. NOTHING HAS BEEN COMPILED — no toolchain in the cloud container, and the PR's green checks do not include a Swift build. Carries the build command, the ten-item device test list, and where to look when it breaks.",
+          "badge": "live"
         }
       ]
     }
