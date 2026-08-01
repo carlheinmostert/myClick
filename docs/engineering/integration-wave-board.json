@@ -3629,6 +3629,11 @@
               "id": "F-T1",
               "text": "With build 2232 open on the camera, tap the bean to move to Stream. PASS: the surfaces TURN, like a three-sided channel rotating on a rod - one wall swings away as the next swings in. FAIL: it slides flat sideways like the old build.",
               "status": "Pending"
+            },
+            {
+              "id": "F-T2",
+              "text": "From Stream, go straight to the Light Table. PASS: ONE single turn gets you there. FAIL: it passes through the camera on the way, or turns the long way around.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3763,7 +3768,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "39b1ee62",
+      "tip": "9f2f11a4",
       "deviceBuild": null
     }
   ],
