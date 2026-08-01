@@ -3676,7 +3676,8 @@
             {
               "id": "F-T9",
               "text": "Take a photo, then turn to the Light Table and back. PASS: capture still works normally and the shot is there. [regression]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2232"
             }
           ],
           "stack": {
@@ -3811,7 +3812,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "20b42fdd",
+      "tip": "3f0b2925",
       "deviceBuild": null
     }
   ],
