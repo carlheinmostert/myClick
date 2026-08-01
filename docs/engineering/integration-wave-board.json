@@ -3634,6 +3634,11 @@
               "id": "F-T2",
               "text": "From Stream, go straight to the Light Table. PASS: ONE single turn gets you there. FAIL: it passes through the camera on the way, or turns the long way around.",
               "status": "Pending"
+            },
+            {
+              "id": "F-T3",
+              "text": "Instead of tapping the bean, drag your finger sideways across the glass. PASS: the channel follows your finger as you drag, and settles onto the next face when you let go.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3768,7 +3773,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9f2f11a4",
+      "tip": "fca56c1b",
       "deviceBuild": null
     }
   ],
