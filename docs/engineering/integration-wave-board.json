@@ -3640,8 +3640,8 @@
             {
               "id": "F-T3",
               "text": "Instead of tapping the bean, drag your finger sideways across the glass. PASS: the channel follows your finger as you drag, and settles onto the next face when you let go.",
-              "status": "Pending",
-              "notes": "build 2232"
+              "status": "Fail",
+              "notes": "build 2232. Dragging from the LEFT edge (finger travelling right) turns correctly. Dragging from the RIGHT edge (finger travelling left) unfolds all three surfaces into a single flat plane during the drag - no fold, three panels in a row with one vanishing point. Stack F2. Carl has also called for the full edge-drag strips to be deprecated in favour of bean-handle-only dragging - stack F3."
             },
             {
               "id": "F-T4",
@@ -3812,7 +3812,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3f0b2925",
+      "tip": "d73915a6",
       "deviceBuild": null
     }
   ],
