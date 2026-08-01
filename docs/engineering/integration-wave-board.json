@@ -3616,6 +3616,21 @@
           "prs": [
             1012
           ]
+        },
+        {
+          "label": "F",
+          "featureBranch": "claude/ui-surface-transition-animation-bcf5x4",
+          "base": "integ/post-2217-wave",
+          "mergeTarget": "integ/post-2217-wave",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-ui-surface-transition",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -3737,7 +3752,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6ba6ae1a",
+      "tip": "442502c9",
       "deviceBuild": null
     }
   ],
