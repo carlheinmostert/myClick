@@ -824,7 +824,71 @@ struct RingNavShell: View {
         // being swallowed by the bean's own vertical reposition drag. A stationary touch still falls through to
         // the bean's tap — `minimumDistance: 12` is what separates the two.
         .overlay { channelDragStrips }
+        // The DEBUG channel trace, topmost so nothing paints over it, and hit-testing off so it cannot steal a
+        // turn from the strips it is measuring. Mounted from `rotatingBody`, so it is present only while the
+        // channel is armed. See `channelTrace`.
+        #if DEBUG
+        .overlay(alignment: .top) { channelTrace }
+        #endif
     }
+
+    #if DEBUG
+    /// THE CHANNEL TRACE — an instrument for the right-edge turn defect, not a fix for it.
+    ///
+    /// The report: dragging from the camera's RIGHT edge (finger travelling LEFT, so `ringAngle` DECREASING)
+    /// makes all three surfaces appear side by side in what looks like one flat plane, while the LEFT edge turns
+    /// correctly. Analysis rules out the obvious explanation — three walls mounted at once needs about 150° of
+    /// travel and a full-width swipe carries only ~115°, so that state is not reachable in a single drag from the
+    /// camera seat. We therefore do not yet know what is on screen, and the two live hypotheses (a rear-facing
+    /// camera face, since `rotation3DEffect` is double-sided and the camera wall is mounted unconditionally; or a
+    /// veil that is not actually covering) are exactly what these numbers separate.
+    ///
+    /// It MEASURES ONLY. No back-face cull, no drag clamp, no change to the strips or the perspective constant —
+    /// altering the geometry now would corrupt the reading being taken.
+    ///
+    /// Every angle comes from `normalisedFaceAngle`, the same call `faceOnStage` cuts on, so the trace and the
+    /// mount decision cannot disagree. `M` means that wall is mounted; `-` means it is not. The camera carries
+    /// `M*` because it is mounted UNCONDITIONALLY — it is the one face that can be drawn rear-facing, so its
+    /// mount flag says nothing and the star is there to stop anyone reading it as evidence.
+    ///
+    /// Presented in `ShellRenderReadout`'s idiom (small monospaced text on a dark rounded plate), and parked
+    /// clear of both the status bar and the home indicator so a screenshot catches all of it.
+    @ViewBuilder
+    private var channelTrace: some View {
+        let start = dragStartAngle.map { String(format: "%.1f", $0) } ?? "-"
+        VStack(alignment: .leading, spacing: 2) {
+            Text("seat \(traceName(surface))   start \(start)   angle \(String(format: "%.1f", ringAngle))")
+            Text("cam \(traceFace(.camera))*  lt \(traceFace(.lightTable))  str \(traceFace(.stream))")
+            Text("veil \(veilMounted ? "mounted" : "off") \(String(format: "%.2f", wallVeil))")
+        }
+        .font(.system(size: 11, weight: .medium, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.72)))
+        .padding(.top, model.deviceSafeArea.top + 52)
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("ring-channel-trace")
+    }
+
+    /// One face's cell in the trace: its normalised angle plus whether that wall is currently mounted. The
+    /// camera's mount test is spelled out as the literal `true` `rotatingBody` uses, rather than
+    /// `faceOnStage(.camera)`, so the trace reports what is ACTUALLY mounted and not what would be.
+    private func traceFace(_ s: Surface) -> String {
+        let mounted = (s == .camera) ? true : faceOnStage(s)
+        return String(format: "%.1f %@", normalisedFaceAngle(s), mounted ? "M" : "-")
+    }
+
+    /// Short, fixed-width-ish surface labels for the trace. Deliberately local to the instrument — these are not
+    /// user-facing names and must not drift into anything Carl reads in the product.
+    private func traceName(_ s: Surface) -> String {
+        switch s {
+        case .camera:     return "cam"
+        case .lightTable: return "lt "
+        case .stream:     return "str"
+        }
+    }
+    #endif
 
     /// One wall of the channel: the live surface with its VEIL laid over the top, seated on the rod.
     ///
@@ -983,13 +1047,19 @@ struct RingNavShell: View {
         Double(s.ringIndex) * RingRotation.step + ringAngle
     }
 
-    /// Is this face turned far enough toward the glass to be worth mounting? Normalised to ±180 so the cut is
-    /// symmetric. Just under 90°, so a settled ring mounts exactly ONE heavy surface — the property that keeps a
-    /// resting ring identical to the shipped path.
-    private func faceOnStage(_ s: Surface) -> Bool {
+    /// A face's angle to the glass NORMALISED to ±180 — "how far off square-on", symmetric however many laps
+    /// `ringAngle` has accumulated. The SINGLE definition of that number: `faceOnStage` cuts on it and the DEBUG
+    /// channel trace prints it, so the figure on screen is provably the figure the mount decision used. A trace
+    /// that normalised independently could agree with the decision by accident and mislead the next diagnosis.
+    private func normalisedFaceAngle(_ s: Surface) -> Double {
         let a = faceAngle(s).truncatingRemainder(dividingBy: 360)
-        let n = a > 180 ? a - 360 : (a < -180 ? a + 360 : a)
-        return abs(n) < RingRotation.visibilityCutoff
+        return a > 180 ? a - 360 : (a < -180 ? a + 360 : a)
+    }
+
+    /// Is this face turned far enough toward the glass to be worth mounting? Just under 90°, so a settled ring
+    /// mounts exactly ONE heavy surface — the property that keeps a resting ring identical to the shipped path.
+    private func faceOnStage(_ s: Surface) -> Bool {
+        abs(normalisedFaceAngle(s)) < RingRotation.visibilityCutoff
     }
 
     /// Screenshot the surface currently filling the glass, so it can veil its wall on the way round.
