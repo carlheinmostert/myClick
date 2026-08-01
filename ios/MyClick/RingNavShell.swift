@@ -336,11 +336,19 @@ struct RingNavShell: View {
     // geometry stops mattering, because a flat `Image` at the true glass size is what is actually on screen. The
     // hard problem is not solved so much as made irrelevant. See `wall(_:apothem:glass:veil:live:)`.
     //
-    // DEV-GATED behind `-RingRotate` so the shipped slide path is byte-unchanged until this is proven on device
-    // — the same posture RingNavShell itself carried under `-RingNav` before it became the default.
+    // DEV-GATED so the shipped slide path is byte-unchanged until this is proven on device — the same posture
+    // RingNavShell itself carried under `-RingNav` before it became the default. TWO SOURCES arm it, both
+    // DEBUG-only: the `-RingRotate` launch argument (`RingRotation.launchOverride`) and the Settings > Developer
+    // "Ring rotation" toggle (`AppSettings.ringRotation`), which is the one that survives a relaunch from the
+    // home screen. Either one arms it, the setting flips it LIVE from any surface, and RELEASE IS UNAFFECTED:
+    // `launchOverride` compiles to `false` there and the Settings row does not exist. See `rotationArmed`, the
+    // single latched value every call site reads.
     enum RingRotation {
-        /// True only under the `-RingRotate` launch arg in a DEBUG build. Release is always the shipped slide.
-        static var enabled: Bool {
+        /// The LAUNCH-ARGUMENT source only — true under `-RingRotate` in a DEBUG build, always false in Release.
+        /// It is one of two inputs; `rotationArmed` is the effective gate and is what call sites must read, so a
+        /// live toggle flip and a launch-arg run cannot disagree. Named `launchOverride`, not `enabled`, precisely
+        /// because it no longer decides on its own.
+        static var launchOverride: Bool {
             #if DEBUG
             return ProcessInfo.processInfo.arguments.contains("-RingRotate")
             #else
@@ -378,9 +386,30 @@ struct RingNavShell: View {
     }
 
     /// The channel's current rotation in degrees. 0 parks the CAMERA in the glass; each surface sits at
-    /// `-ringIndex · 120`. Animated by `cross`/`wrap`/`openLightTable` when `RingRotation.enabled`, and the sole
+    /// `-ringIndex · 120`. Animated by `cross`/`wrap`/`openLightTable` when `rotationArmed`, and the sole
     /// driver of every face's angle. Unused on the shipped slide path.
     @State private var ringAngle: Double = 0
+
+    /// The LATCHED effective rotation gate — `RingRotation.launchOverride || settings.ringRotation`, seeded on
+    /// appear and re-adopted whenever the setting changes. EVERY call site reads this one value rather than
+    /// re-deriving the OR, so the body's branch and the non-body paths (`cross`, `wrap`, `openLightTable`, the
+    /// Light Table's `instantActivation`) cannot disagree part-way through a turn if the toggle is flipped while
+    /// one is in flight.
+    @State private var rotationArmed = false
+
+    /// The gate resolved from its two sources RIGHT NOW — the value `rotationArmed` latches. `#if DEBUG` here and
+    /// not merely on `launchOverride`: `AppSettings.ringRotation` is a plain stored property that compiles in
+    /// every configuration (it has to, so the type is one shape everywhere), and without this gate a Release
+    /// build would honour a stored `dev.ringRotation` key. Release has no way to SET it — the Settings row is
+    /// DEBUG-only — but "no UI for it" is not the same as "cannot happen", and an unproven prototype must be
+    /// incapable of reaching a shipped build, not merely unlikely to.
+    private var rotationGateNow: Bool {
+        #if DEBUG
+        return RingRotation.launchOverride || settings.ringRotation
+        #else
+        return false
+        #endif
+    }
 
     /// Opacity of every wall's veil: 1 while the channel turns, dissolved to 0 once it seats. Explicit state, NOT
     /// derived from `ringAngle` — `withAnimation` assigns state its destination immediately and only *renders* the
@@ -470,12 +499,14 @@ struct RingNavShell: View {
         // ~265pt column on device. A plain overlay conforms to the camera's own frame and never imposes geometry
         // on it. The overlay surfaces park off-screen using the live `UIScreen` width (re-read per render, so it
         // tracks rotation) and the whole layer is clipped so a parked surface can never peek over the camera.
-        // The ring has TWO transition bodies. `rotatingBody` is the triangular channel (dev-gated, `-RingRotate`);
-        // the `else` branch is the shipped horizontal slide, byte-unchanged. They are wrapped in a `Group` so the
-        // orientation gate, the LT-open trace and the camera restart below attach to BOTH — those are correctness
-        // machinery, not presentation, and must not fork with the animation.
+        // The ring has TWO transition bodies. `rotatingBody` is the triangular channel, dev-gated behind
+        // `rotationArmed` (the `-RingRotate` launch argument OR the Debug-only Settings toggle, either one arms
+        // it; Release can reach neither); the `else` branch is the shipped horizontal slide, byte-unchanged.
+        // They are wrapped in a `Group` so the orientation gate, the LT-open trace and the camera restart below
+        // attach to BOTH — those are correctness machinery, not presentation, and must not fork with the
+        // animation.
         Group {
-        if RingRotation.enabled {
+        if rotationArmed {
             rotatingBody
         } else {
         ViewfinderView(model: model, queue: queue, settings: settings)
@@ -552,6 +583,32 @@ struct RingNavShell: View {
             .onAppear { applyOrientationGate(for: surface)
                 if surface == .stream {
                     Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
+                }
+                // Latch the rotation gate from BOTH sources for this mount. See `rotationArmed`.
+                rotationArmed = rotationGateNow
+            }
+            // The Settings > Developer "Ring rotation" toggle, applied IMMEDIATELY from whatever surface is on
+            // screen — not latched until the next return to camera.
+            //
+            // The angle SNAP is the load-bearing part, not decoration. `ringAngle` only moves on the rotation
+            // path, so while the shipped slide is running it sits wherever it was last left — 0 on a fresh
+            // launch. Adopting the gate without re-seating it would arm the channel with `ringAngle == 0` while
+            // `surface == .lightTable`, which seats the CAMERA face square-on in the glass even though the beans,
+            // the orientation gate and every other downstream consumer still (correctly) believe we are on the
+            // Light Table. `ringTarget(surface)` puts the channel where the current surface actually is.
+            //
+            // Same transaction, animations DISABLED: the flip is a state correction, not a turn, and a spring
+            // here would look like a spontaneous rotation nobody asked for. The veil trio is cleared with it so
+            // a toggle thrown mid-turn (or mid-finger-drag) cannot strand a still over a live surface.
+            .onChange(of: settings.ringRotation) { _, _ in
+                var txn = Transaction()
+                txn.disablesAnimations = true
+                withTransaction(txn) {
+                    rotationArmed = rotationGateNow
+                    ringAngle = ringTarget(surface)
+                    veilMounted = false
+                    wallVeil = 0
+                    dragStartAngle = nil
                 }
             }
             .onChange(of: surface) { _, newSurface in
@@ -1115,7 +1172,7 @@ struct RingNavShell: View {
                                micEnabled: settings.micEnabled,
                                // On the channel the turn is the entrance — the strip is simply there when the
                                // wall comes round. The shipped slide keeps the staged warm-up.
-                               instantActivation: RingRotation.enabled,
+                               instantActivation: rotationArmed,
                                onMicToggle: { settings.micEnabled.toggle() },
                                onPowerOff: {
                                    // The Light Table's power switch returns to the camera (the ring's home).
@@ -1400,7 +1457,7 @@ struct RingNavShell: View {
         // delegates to `openLightTable`, which fires its own, so we sit AFTER that guard to avoid a
         // double buzz). Not on the double-tap reset or reposition drag — those never reach here.
         Haptics.beanTap()
-        if RingRotation.enabled { turnChannel(to: target); return }
+        if rotationArmed { turnChannel(to: target); return }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
@@ -1472,7 +1529,7 @@ struct RingNavShell: View {
         // On the channel there is no such thing as a wrap: a triangle closes, so Stream and Light Table are one
         // step apart exactly like every other pair. This path stays only because the shipped slide still needs
         // the distinction, and `ringTarget` resolves the same shortest turn either way.
-        if RingRotation.enabled { turnChannel(to: target); return }
+        if rotationArmed { turnChannel(to: target); return }
         withAnimation(crossAnimation) {
             surface = target
             dragTranslation = 0
@@ -1500,7 +1557,7 @@ struct RingNavShell: View {
         // Stop feeding the live-preview store on this turn (no AV teardown yet).
         model.pausePreviewPublishing()
         LightTableOpenTrace.checkpoint("preview.publish.paused")
-        if RingRotation.enabled {
+        if rotationArmed {
             // On the channel the Light Table is turned into like any other wall. The cut this replaces was a JANK
             // FIX, not a style choice: sliding `LightTableView` in while it mounted stuttered, so the open was
             // committed under `disablesAnimations` and the animation abandoned. Two things pay for the turn now —

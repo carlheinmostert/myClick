@@ -297,6 +297,18 @@ struct SettingsView: View {
                     }
                 devCaption("Mounts the three-surface RING navigation prototype: Stream — Camera — Light Table arranged as a wrapping ring, with the new peanut edge handles (destination icon + notification count). The camera is the real viewfinder; the Light Table is a seeded sample session. The real drag feel and the camera orientation are device-only — the sim can't prove them. Same gate as `-RingNav` at launch.")
 
+                // Ring rotation — the triangular-channel TRANSITION (as opposed to the ring NAV above, which is
+                // about the three surfaces existing at all). Second source alongside `-RingRotate`: the launch
+                // argument dies on any relaunch from the home screen, so this is the switch that actually holds.
+                // Flips LIVE from whatever surface you are on. DEBUG-only, deliberately NOT `#if MYCLICK_DEVELOPER`
+                // — that symbol is defined in Release too (ADR-0047), which would put an unproven prototype in
+                // the public build. Default OFF: the shipped slide.
+                FeelToggle(title: "Ring rotation",
+                           isOn: $settings.ringRotation,
+                           defaultValue: AppSettings.ringRotationDefault,
+                           identifier: "dev-ring-rotation")
+                devCaption("Turns the three surfaces as a triangular channel — like a rod with Stream, Camera and Light Table hinged around it — instead of sliding them sideways. Prototype: flips live from wherever you are, and off is the shipped slide.")
+
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
                 // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog
                 // persists it so a value SURVIVES a Jetsam kill — after a crash the row shows the last-
