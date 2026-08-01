@@ -363,6 +363,18 @@ struct RingNavShell: View {
         /// How long the still takes to dissolve into the live surface once the channel has seated. Short enough
         /// to feel like the room coming alive, long enough that a Stream mid-decrypt isn't caught snapping in.
         static let dissolve: Double = 0.22
+        /// Fraction of a full step the finger must carry the channel through before releasing commits to the next
+        /// wall. Below it the ring settles back to where it started.
+        static let commitFraction: Double = 0.32
+        /// A flick this far (points of predicted travel) commits regardless of how far the finger actually got,
+        /// so a quick decisive flick turns the channel without dragging it a third of the way round.
+        static let flingDistance: CGFloat = 220
+        /// Width of the live edge strip that turns the channel. Matches the shipped `edgeStripWidth` — narrow
+        /// enough that the camera's own gestures and the Stream's vertical scroll are untouched.
+        static let dragStripWidth: CGFloat = 32
+        /// Settling a released drag onto its wall. Snappier than a tap-driven turn, because the finger has
+        /// usually already done most of the travel and a slow finish reads as lag.
+        static let settle: Animation = .spring(response: 0.34, dampingFraction: 0.88)
     }
 
     /// The channel's current rotation in degrees. 0 parks the CAMERA in the glass; each surface sits at
@@ -382,6 +394,11 @@ struct RingNavShell: View {
     /// fading; this does the mounting, and it is cleared from the dissolve's own completion so a settled ring
     /// carries no extra full-screen composite over the live camera.
     @State private var veilMounted = false
+
+    /// The rotation a finger-turn started from, or nil when no finger is on the channel. Doubles as the flag that
+    /// tells a drag apart from an animated turn — the edge strips go inert during the latter so a tap-driven turn
+    /// cannot be fought halfway through.
+    @State private var dragStartAngle: Double? = nil
 
     /// Last screen each surface painted before we turned away from it, keyed by surface. Populated on departure,
     /// so it is always exactly one turn stale — which is all a veil needs to be. The camera is never in here: its
@@ -746,6 +763,10 @@ struct RingNavShell: View {
         // rotating away with its wall and one standing still. Hiding the live pair also means the beans travel
         // with their own surface, which is what the physical model implies. They come back with the dissolve.
         .overlay { edgeAffordances.opacity(1 - wallVeil).allowsHitTesting(!veilMounted) }
+        // The finger-turn strips ride ABOVE the beans so a drag started on a bean turns the channel rather than
+        // being swallowed by the bean's own vertical reposition drag. A stationary touch still falls through to
+        // the bean's tap — `minimumDistance: 12` is what separates the two.
+        .overlay { channelDragStrips }
     }
 
     /// One wall of the channel: the live surface with its VEIL laid over the top, seated on the rod.
@@ -777,6 +798,100 @@ struct RingNavShell: View {
         }
         .frame(width: glass.width, height: glass.height)
         .modifier(RingFace(angle: faceAngle(s), apothem: apothem, perspective: RingRotation.perspective))
+    }
+
+    // MARK: - Turning the channel with a finger
+    //
+    // D4 removed the edge cross-drag and left `dragTranslation` dead; this revives the gesture for the channel,
+    // where it means something different. The old drag SLID a panel and its thresholds were in points of panel
+    // travel. This one TURNS THE ROD: the finger's horizontal travel maps to degrees, one glass width to one full
+    // 120° step, so the wall under your thumb tracks it exactly as if you had hold of the channel itself.
+    //
+    // Still a narrow EDGE STRIP, for the reasons that have always applied — the camera owns the shutter, the tool
+    // pill's drag and pinch-to-zoom, and the Stream's feed scrolls vertically. A dedicated 32pt strip never
+    // competes with any of them. `.highPriorityGesture` because the camera's pan/zoom and the feed's scroll sit
+    // underneath and were starving the old drag's `onChanged`, making it fire in bursts and stagger on device
+    // (the simulator cannot surface this — synthetic swipes emit no intermediate moves).
+    //
+    // NOT MOUNTED ON THE LIGHT TABLE. Its filmstrip pages photos with a horizontal swipe, and that is exactly what
+    // kept the Light Table handle-only through every earlier iteration. From the Light Table the beans are still
+    // the way out. If Carl wants the strip there too it is one line — `stripsLive` — but it needs a device check
+    // against the filmstrip first, not an assumption.
+    private var stripsLive: Bool { surface != .lightTable }
+
+    /// The two edge strips that turn the channel. Invisible; they exist purely as gesture zones. Inert while an
+    /// ANIMATED turn is in flight (`veilMounted` with no finger down) so a tap-driven turn cannot be grabbed
+    /// mid-rotation and left in an inconsistent seat.
+    @ViewBuilder
+    private var channelDragStrips: some View {
+        let live = stripsLive && (dragStartAngle != nil || !veilMounted)
+        HStack(spacing: 0) {
+            Color.clear.frame(width: RingRotation.dragStripWidth).contentShape(Rectangle())
+                .highPriorityGesture(channelDrag)
+            Spacer(minLength: 0)
+            Color.clear.frame(width: RingRotation.dragStripWidth).contentShape(Rectangle())
+                .highPriorityGesture(channelDrag)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(live)
+    }
+
+    /// Turn the channel with the finger. Either edge accepts either direction — on a triangle both neighbours are
+    /// one step away, so which edge you grab says nothing about where you are going; the direction of travel does.
+    private var channelDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                // First move of this drag: photograph the wall we are on and raise the veils, exactly as a
+                // tap-driven turn does — from here on the channel is turning and nothing live is on show.
+                if dragStartAngle == nil {
+                    dragStartAngle = ringAngle
+                    captureWall(surface)
+                    veilMounted = true
+                    wallVeil = 1
+                }
+                guard let start = dragStartAngle else { return }
+                // One glass width of travel = one full step. Dragging RIGHT raises `ringAngle`, which brings the
+                // wall on the left round into the glass — the same direction the old slide moved, so the gesture
+                // means what it always meant. NOT animated: this is the finger's own position, frame by frame.
+                ringAngle = start + Double(value.translation.width / max(ringScreenSize.width, 1))
+                    * RingRotation.step
+            }
+            .onEnded { value in
+                guard dragStartAngle != nil else { return }
+                dragStartAngle = nil
+                let travelled = Double(value.translation.width / max(ringScreenSize.width, 1)) * RingRotation.step
+                let flung = abs(value.predictedEndTranslation.width) > RingRotation.flingDistance
+                let committed = abs(travelled) > RingRotation.step * RingRotation.commitFraction
+                    || (flung && abs(travelled) > 1)
+                guard committed else { settleBackChannel(); return }
+                // Commit through the SAME path a bean tap uses, so the Light Table still gets its glass-freeze /
+                // preview-pause / deferred-camera-stop ceremony and the orientation gate still fires. `cross`
+                // routes LT to `openLightTable`; `turnChannel` sees the veils already up and does not re-capture.
+                cross(to: neighbour(of: surface, turningPositive: travelled > 0))
+            }
+    }
+
+    /// The wall one step round from `s`. `ringAngle` is `-ringIndex · 120`, so turning it POSITIVE walks the index
+    /// DOWN — camera to Stream to Light Table and back to camera — and negative walks it up.
+    private func neighbour(of s: Surface, turningPositive: Bool) -> Surface {
+        let step = turningPositive ? -1 : 1
+        let idx = ((s.ringIndex + step) % 3 + 3) % 3
+        return Surface.allCases.first { $0.ringIndex == idx } ?? s
+    }
+
+    /// A finger-turn that did not travel far enough: rock the channel back to the wall it started on and dissolve.
+    /// `surface` never changed, so nothing downstream needs telling.
+    private func settleBackChannel() {
+        withAnimation(ringReduceMotion ? RingRotation.reduceMotionAnimation : RingRotation.settle,
+                      completionCriteria: .removed) {
+            ringAngle = ringTarget(surface)
+        } completion: {
+            withAnimation(.easeOut(duration: RingRotation.dissolve), completionCriteria: .removed) {
+                wallVeil = 0
+            } completion: {
+                veilMounted = false
+            }
+        }
     }
 
     /// The cached still for a surface — the last screen it painted before we turned away from it. Black when we
@@ -1289,14 +1404,19 @@ struct RingNavShell: View {
     /// Reduced motion gets a plain cross-fade rather than a spin — a 120° turn is exactly the vestibular trigger
     /// the setting exists for.
     private func turnChannel(to target: Surface) {
-        // 1. Photograph the wall we are leaving WHILE it still fills the glass. This is the only moment it is
-        //    guaranteed laid out and painted, and it is one capture per turn.
-        captureWall(surface)
-        // 2. Raise every veil before the animation is committed, so the stills are already up on the turn's first
-        //    rendered frame. A veil that arrives one frame late shows the live surfaces reflowing at the leading
-        //    edge — the exact artefact it exists to hide. Un-animated: this is a cut to the still, not a fade.
-        veilMounted = true
-        wallVeil = 1
+        // 1. Photograph the wall we are leaving WHILE it still fills the glass — the only moment it is guaranteed
+        //    laid out and painted — and raise every veil BEFORE the animation is committed, so the stills are up
+        //    on the turn's first rendered frame. A veil that arrives one frame late shows the live surfaces
+        //    reflowing at the leading edge, the exact artefact it exists to hide. Un-animated: a cut, not a fade.
+        //
+        //    SKIPPED when the veils are already up, which is how a finger-turn hands over: the drag captured the
+        //    departing wall when it began and has been turning the channel ever since. Re-capturing here would
+        //    photograph the ring MID-ROTATION and bake a tilted, half-turned frame into the wall's still.
+        if !veilMounted {
+            captureWall(surface)
+            veilMounted = true
+            wallVeil = 1
+        }
         // 3. Turn. Completion is `.removed` (actually finished, not merely logically settled) so the dissolve
         //    cannot start while the channel is still visibly moving. iOS 17 is the floor, so this overload exists.
         withAnimation(ringReduceMotion ? RingRotation.reduceMotionAnimation : RingRotation.animation,
