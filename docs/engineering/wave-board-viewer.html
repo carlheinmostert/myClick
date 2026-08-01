@@ -3659,8 +3659,8 @@
             {
               "id": "C-T39",
               "text": "APPLY FOCUS ON A PLAIN VIDEO. Portrait. Record a short video, open it full-screen from the strip, and tap Apply Focus in the floating toolbar. PASS: a dark message appears over the video naming the rule and clears itself after about 6 seconds. FAIL: the button does nothing visible. [C49]",
-              "status": "Pass",
-              "notes": "build 2259"
+              "status": "Pending",
+              "notes": "build 2259 - FALSE PASS RETRACTED, same mechanism as C-T38. On a plain video the whole Focus BRANCH is disabled (PillChromeBuilders.swift:452 isEnabled: focusAllowed), so handleChromeL1Tap refuses at the branch and Apply Focus was never reached. The message seen was the pill's 2s capsule, not the loupe banner."
             },
             {
               "id": "C-T40",
@@ -3931,7 +3931,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d2af96d2",
+      "tip": "04955370",
       "deviceBuild": null
     }
   ],
