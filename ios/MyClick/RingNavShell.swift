@@ -813,11 +813,21 @@ struct RingNavShell: View {
     // underneath and were starving the old drag's `onChanged`, making it fire in bursts and stagger on device
     // (the simulator cannot surface this — synthetic swipes emit no intermediate moves).
     //
-    // NOT MOUNTED ON THE LIGHT TABLE. Its filmstrip pages photos with a horizontal swipe, and that is exactly what
-    // kept the Light Table handle-only through every earlier iteration. From the Light Table the beans are still
-    // the way out. If Carl wants the strip there too it is one line — `stripsLive` — but it needs a device check
-    // against the filmstrip first, not an assumption.
-    private var stripsLive: Bool { surface != .lightTable }
+    // MOUNTED ON ALL THREE SURFACES, INCLUDING THE LIGHT TABLE (Carl's call, knowing the trade). Every earlier
+    // iteration kept the Light Table handle-only because its filmstrip pages photos with a horizontal swipe. That
+    // conflict is real but narrow, and worth naming precisely rather than inheriting as folklore:
+    //
+    //   - The filmstrip's own drag (`DryingLine`) recognises at 4pt — very eager, and it spans the full width.
+    //   - This strip is `.highPriorityGesture`, so inside its 32pt it gets first refusal and the filmstrip's drag
+    //     does not recognise there at all. There is no half-page-then-snatch handover; the strip simply owns its
+    //     band outright.
+    //   - THE COST, stated plainly: on the Light Table the outermost 32pt down each side no longer pages film.
+    //     The middle of the glass — where a thumb actually scrubs the strip — is untouched.
+    //   - A swipe under 12pt inside the band now does nothing rather than nudging the film. Small, but real.
+    //
+    // Worth a look on device specifically for the filmstrip: scrub film hard near both edges and check nothing
+    // feels stolen. If it does, this is one line back to `surface != .lightTable`.
+    private var stripsLive: Bool { true }
 
     /// The two edge strips that turn the channel. Invisible; they exist purely as gesture zones. Inert while an
     /// ANIMATED turn is in flight (`veilMounted` with no finger down) so a tap-driven turn cannot be grabbed
