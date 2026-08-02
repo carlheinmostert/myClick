@@ -24,6 +24,7 @@ import {
   json,
   RP_ID,
   serviceClient,
+  type SupabaseClient,
 } from "../_shared/passkey.ts";
 
 Deno.serve(async (req) => {
@@ -83,8 +84,9 @@ Deno.serve(async (req) => {
 });
 
 // Find the account id for an email via the admin API. Returns null if no such user.
-// deno-lint-ignore no-explicit-any
-async function resolveAccountIdByEmail(svc: any, email: string): Promise<string | null> {
+// NOTE: admin.listUsers lacks a server-side email filter in the JS client as of 2026-06,
+// requiring a full page scan. Replace with a filter param when GoTrue exposes one.
+async function resolveAccountIdByEmail(svc: SupabaseClient, email: string): Promise<string | null> {
   const perPage = 200;
   for (let page = 1; page <= 50; page++) {
     const { data, error } = await svc.auth.admin.listUsers({ page, perPage });
