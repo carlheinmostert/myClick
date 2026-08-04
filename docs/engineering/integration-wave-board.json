@@ -3690,6 +3690,11 @@
               "text": "With Ring rotation ON, go back to the camera and tap a bean - it should TURN. Now go back to Settings, tap Reset on that row, return, tap a bean again. PASS: it SLIDES again, and you never had to relaunch the app. [F1]",
               "status": "Fail",
               "notes": "build 2234. Blocked - after flipping Ring rotation ON in Settings and returning to the camera, the beans are non-responsive, so the turn cannot be triggered by tap. Stack F4."
+            },
+            {
+              "id": "F-T12",
+              "text": "Tap the right bean twenty times fast and casually, letting your thumb roll a little. PASS: every tap turns the ring one step (camera to Light Table to Stream and round again) - none freezes into a still and rocks back, none lands on the wrong surface. This proves the tap survived being asked to share one gesture with the finger-turn. [F3]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3829,7 +3834,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "43d8d1d6",
+      "tip": "252651da",
       "deviceBuild": null
     }
   ],
