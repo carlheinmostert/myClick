@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-08-01",
+    "updatedAt": "2026-08-04",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -3682,7 +3682,8 @@
             {
               "id": "F-T10",
               "text": "Open Settings, scroll to the Build row and triple-tap it to reveal the developer tools. Find 'Ring rotation'. PASS: it reads 'Default: Off' underneath. Flip it on and the line changes to 'differs from default' with a blue Reset beside it. [F1]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2234"
             },
             {
               "id": "F-T11",
@@ -3822,7 +3823,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4a6eec7b",
+      "tip": "8cd79732",
       "deviceBuild": null
     }
   ],
