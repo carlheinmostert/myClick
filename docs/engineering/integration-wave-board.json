@@ -3652,8 +3652,8 @@
             {
               "id": "F-T5",
               "text": "Turn to the camera and look at the viewfinder. PASS: the preview fills the glass edge to edge. FAIL: it sits in a narrow column down the middle, or has black bars top and bottom. [regression - this exact collapse shipped in builds 948 and 954]",
-              "status": "Pending",
-              "notes": "build 2232"
+              "status": "Fail",
+              "notes": "build 2234. The shutter button and the front/back camera toggle sit far too low, hanging off the bottom edge, and persist across a restart. Trace also showed ringAngle wound to -720 while seated on the camera. Stack F5 and F6."
             },
             {
               "id": "F-T6",
@@ -3824,7 +3824,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "36280519",
+      "tip": "e3df47da",
       "deviceBuild": null
     }
   ],
