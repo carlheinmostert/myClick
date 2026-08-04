@@ -107,9 +107,25 @@ $$;
 comment on function public.sync_subscription(public.subscription_provider, text, integer, text, timestamptz, timestamptz) is
     'data-model.md §7.8 — provider-agnostic idempotent subscription reconcile (keyed on provider+external_ref); funds paid licences.';
 
--- EXECUTE posture, replayed in migration order. Never widen these.
+-- EXECUTE posture. GRANTED TO NOBODY, AND THAT IS THE POINT.
 -- ===========================================================================
--- EXECUTE grants — authenticated only; revoke public + anon.
+-- This function RECONCILES A SUBSCRIPTION'S STATE AND VERIFIES NO RECEIPT. It
+-- takes a provider, an external reference and a seat count on the caller's word
+-- and mints paid licences from them. Nothing in it checks that a purchase ever
+-- happened.
+--
+-- While it was granted to `authenticated`, any signed-in person could call it
+-- straight over PostgREST, outside the app, with an invented external_ref, and
+-- issue themselves a permanent paid photographer seat -- which under ADR-0042
+-- also carries streaming. That is the whole paid product, free, over HTTP.
+--
+-- So it is revoked until the billing slice adds an Apple-verified path: App
+-- Store Server Notifications, or an edge function that checks Apple's signature
+-- on a forwarded transaction. The intended principal is a `service_role` caller
+-- that has ALREADY VERIFIED a purchase. A signed-in caller is not that, and no
+-- client should ever be able to reach this directly.
+--
+-- Revoking costs nothing today: StoreKit is not wired and no purchase flow calls
+-- this. The Swift wrapper in ApiClient.swift exists but is invoked by nothing.
 -- ===========================================================================
-revoke execute on function public.sync_subscription(public.subscription_provider, text, integer, text, timestamptz, timestamptz) from public, anon;
-grant execute on function public.sync_subscription(public.subscription_provider, text, integer, text, timestamptz, timestamptz) to authenticated;
+revoke all on function public.sync_subscription(public.subscription_provider, text, integer, text, timestamptz, timestamptz) from public, anon, authenticated;
