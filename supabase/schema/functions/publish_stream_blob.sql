@@ -82,6 +82,44 @@ begin
         end if;
     end if;
 
+    -- ADR-0012 §3 / ADR-0042 — THE BILLING OVERLAY, AT THE SHUTTER.
+    --
+    -- membership.can_capture, checked above, answers ELIGIBILITY: may this account be a
+    -- photographer in this Click, by the Click's ACL shape. ADR-0012 split that off from
+    -- billing deliberately and it stays split -- re-coupling the two is what took recognition
+    -- 100% dark in the beta, because a billing gate nobody could pass silently switched off
+    -- every roster in the product. This is the OTHER half that ADR-0012 §3 parked for "when a
+    -- paid tier ships with StoreKit": an ELIGIBLE photographer may only actually ship a photo
+    -- while a licence covers them -- a paid PHOTOGRAPHER seat, or the signup trial while its
+    -- window is open (_signup_trial_window). ADR-0012 §6 left what the paid tier gates open as
+    -- a founder decision; this is that decision landing.
+    --
+    -- PLACED AFTER THE IDEMPOTENCY SHORT-CIRCUIT, for the same reason the Flow-pool check
+    -- below is: a retry of a blob that is ALREADY published must keep returning that blob's
+    -- id. A batch straddling the last minute of a trial must not turn a landed publish into
+    -- an error after the fact.
+    --
+    -- WHAT THIS DOES NOT TOUCH. can_capture is left exactly as it was, so the DEVICE keeps
+    -- recognising and keeps obscuring: a lapsed account still takes photos and still blurs
+    -- strangers. Only distribution stops. Gating eligibility instead would blur a parent's own
+    -- children because of an unpaid invoice, which is not a thing this product will ever do.
+    --
+    -- HOW A CLIENT IDENTIFIES THIS REFUSAL, and why the token is in the MESSAGE and not only
+    -- in DETAIL. 'licence_lapsed' is the stable machine key and it is raised BOTH ways: as the
+    -- DETAIL field, and as a literal token inside the message text. DETAIL alone would be
+    -- unreadable by the shipping iOS client -- PostgREST serialises the Postgres DETAIL field
+    -- under the JSON key "details" (verified against staging), while supabase-swift's
+    -- PostgrestError declares `detail` with no CodingKeys and decodes with a plain JSONDecoder,
+    -- so the property silently stays nil for every error the app ever sees. Rather than key the
+    -- client on a SENTENCE -- the sentence is copy, it will be rewritten as the product's
+    -- wording changes (accept_capture's already has been once), and a client keyed on it breaks
+    -- when it does -- the invariant token travels in the message where the client can actually
+    -- reach it. Keep 'licence_lapsed' in both places; rewrite the prose around it freely.
+    if not public._licence_applies_to_click(v_account, p_click_id) then
+        raise exception 'publish_stream_blob: licence_lapsed — no licence covers publishing in click % — the free trial you got at signup has ended, and sending photos needs a paid photographer seat. A streaming seat only lets you receive. Your camera and its blurring keep working, and nothing you have already sent is affected.', p_click_id
+            using errcode = '42501', detail = 'licence_lapsed';
+    end if;
+
     -- ADR-0042 §2.5 OVERFLOW PAUSE (ADR-0055). When this publisher draws on an
     -- ORGANISATION Flow pool, and that pool has been over its allowance for longer
     -- than the grace window, a NEW publish is refused. Everything else keeps
@@ -161,7 +199,7 @@ end;
 $function$;
 
 comment on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid, bigint) is
-    'PROTOCOL.md §11.2 / §11.9 / ADR-0042 §2.5 — publishes a shared-copy stream blob; on a NEW insert enqueues content-light Stream poke deliveries for eligible recipients. Idempotent retries return the existing blob without re-enqueueing and without consulting the Flow pool. Refuses a NEW publish when the publisher''s ORGANISATION Flow pool has been exhausted for longer than the grace window; personal publishers are unaffected.';
+    'PROTOCOL.md §11.2 / §11.9 / ADR-0042 §2.5 / ADR-0012 §3 — publishes a shared-copy stream blob; on a NEW insert enqueues content-light Stream poke deliveries for eligible recipients. Idempotent retries return the existing blob without re-enqueueing, without consulting the Flow pool, and WITHOUT re-testing the licence. Requires a licence covering capture in the Click (a paid PHOTOGRAPHER seat, or the signup trial while its window is open) — the ADR-0012 §3 billing overlay applied at the SHUTTER, to the act of sending, and never to membership.can_capture: a lapsed account still captures and still obscures, only distribution stops. Refuses a NEW publish when the publisher''s ORGANISATION Flow pool has been exhausted for longer than the grace window; personal publishers are unaffected.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ----------------------------------------------------------------------
