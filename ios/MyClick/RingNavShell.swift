@@ -45,11 +45,14 @@ import NotificationCryptoKit
 // container is `.clipped()` to the screen, so any imperfect `screenW` can only fail to push a surface fully
 // off-screen and the clip then hides the sliver — the camera is robust to ANY measurement error.
 //
-// EVERY transition is a HANDLE TAP. D4 removed the edge cross-drag strips that F14 had added: no surface
-// carries a `crossDragStrip` any more, so `dragTranslation` below is written by nothing and stays 0 for the
-// life of the shell (the animated `cross`/`wrap` slides do all the moving). The reads of it that survive are
-// therefore dead branches — see `dragTranslation`. The shell is `.ignoresSafeArea()` so the overlay reader's
-// `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
+// EVERY transition on the SHIPPED SLIDE path is a HANDLE TAP. D4 removed the edge cross-drag strips that F14
+// had added: no surface carries a `crossDragStrip` any more, so `dragTranslation` below is written by nothing
+// and stays 0 for the life of the shell (the animated `cross`/`wrap` slides do all the moving). The reads of
+// it that survive are therefore dead branches — see `dragTranslation`. On the dev-gated ROTATION path a bean
+// ALSO turns the channel when it is flicked sideways; the edge strips that briefly owned that drag are gone
+// and the turn now lives on the bean itself (see `beanChannelTurnChanged`), so no band of bare glass
+// recognises anything. The shell is `.ignoresSafeArea()` so the overlay reader's `proxy.size` is the true
+// glass, exactly the orientation fix CameraStreamShell carries.
 //
 // EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
 // notification count:
@@ -63,10 +66,14 @@ import NotificationCryptoKit
 //
 // GESTURE RULES (critical):
 //   - ALL three surfaces (Camera, Stream, Light Table) carry the peanut handle on BOTH edges, and NOTHING
-//     ELSE. D4 removed the edge cross-drag strips: crossing and wrapping are handle TAPS, animated by
-//     `cross`/`wrap`. The only drag a ring handle recognises is its own VERTICAL reposition (see
-//     `PeanutHandle`), which never changes surface.
-//   - Because no cross-drag owns the screen edge, the Light Table's filmstrip keeps the full width for
+//     ELSE. No strip, band or margin of the bare glass recognises anything — every transition is driven from
+//     a bean, whether by tap (`cross`/`wrap`) or by a sideways flick of the bean itself.
+//   - A ring handle recognises exactly ONE `DragGesture`, which latches to an AXIS on the first tick that
+//     clears that axis's dead zone. VERTICAL (8pt) is the handle's own reposition and never changes surface.
+//     HORIZONTAL (40pt, rotation path only) TURNS THE CHANNEL, and only toward that bean's OWN destination —
+//     the same room its tap opens. A stationary touch clears neither dead zone, so the tap and the
+//     double-tap reset resolve exactly as they always did.
+//   - Because nothing but the beans owns a gesture, the Light Table's filmstrip keeps the full width for
 //     paging: a horizontal swipe anywhere on the centred plate pages the reel, with no edge boundary to
 //     arbitrate against.
 //
@@ -372,14 +379,27 @@ struct RingNavShell: View {
         /// to feel like the room coming alive, long enough that a Stream mid-decrypt isn't caught snapping in.
         static let dissolve: Double = 0.22
         /// Fraction of a full step the finger must carry the channel through before releasing commits to the next
-        /// wall. Below it the ring settles back to where it started.
+        /// wall. Below it the ring settles back to where it started. At `beanTurnTravel` that is ~51pt of thumb.
         static let commitFraction: Double = 0.32
         /// A flick this far (points of predicted travel) commits regardless of how far the finger actually got,
         /// so a quick decisive flick turns the channel without dragging it a third of the way round.
         static let flingDistance: CGFloat = 220
-        /// Width of the live edge strip that turns the channel. Matches the shipped `edgeStripWidth` — narrow
-        /// enough that the camera's own gestures and the Stream's vertical scroll are untouched.
-        static let dragStripWidth: CGFloat = 32
+        /// The FLOOR under the fling shortcut, in degrees of actual travel. A fling only commits if the channel
+        /// genuinely moved this far, so a thumb ROLLING off a bean it meant to tap cannot navigate: at
+        /// `beanTurnTravel` one degree is only ~1.3pt, and the old floor of 1 degree was a single point of
+        /// travel — well inside the slop of a tap. 8 degrees is ~11pt, which a tap does not produce.
+        static let flingFloor: Double = 8
+        /// Points of thumb travel that turn the channel one full 120-degree step on a BEAN drag. NOT the
+        /// glass width the deleted edge strips used: a strip drag was "grab the channel and turn it 1:1
+        /// with the screen"; a bean drag is "flick the tab sideways", and a thumb on a 33pt tab pinned to
+        /// the screen edge has nothing like a screen width of room. CARL TUNES THIS ON GLASS.
+        static let beanTurnTravel: CGFloat = 160
+        /// How far a bean drag must travel HORIZONTALLY before it is read as a channel turn at all. Deliberately
+        /// far wider than the gesture's own 8pt activation, and wider than any slip a tap produces, because
+        /// crossing it is not free: the first turn tick photographs the whole window (`captureWall`, a
+        /// synchronous full-screen `drawHierarchy`) and drops the veils over every surface. A near-tap that
+        /// tripped that would read as a full-screen flash for no navigation.
+        static let beanTurnDeadZone: CGFloat = 40
         /// Settling a released drag onto its wall. Snappier than a tap-driven turn, because the finger has
         /// usually already done most of the travel and a slow finish reads as lag.
         static let settle: Animation = .spring(response: 0.34, dampingFraction: 0.88)
@@ -425,8 +445,16 @@ struct RingNavShell: View {
     @State private var veilMounted = false
 
     /// The rotation a finger-turn started from, or nil when no finger is on the channel. Doubles as the flag that
-    /// tells a drag apart from an animated turn — the edge strips go inert during the latter so a tap-driven turn
-    /// cannot be fought halfway through.
+    /// tells a live finger-turn apart from an animated one: the beans keep their hit-testing and stay opaque
+    /// while it is non-nil, and go inert under the veil when it is nil, so a tap-driven turn cannot be fought
+    /// halfway through while the turn a finger is actually holding is never pulled out from under it.
+    ///
+    /// LOAD-BEARING THAT IT IS CLEARED ON EVERY EXIT PATH — end, cancel and the settings flip all nil it. It is
+    /// the seed test in `beanChannelTurnChanged` (`if dragStartAngle == nil`), and `settleBackChannel` writes
+    /// only `ringAngle`/`wallVeil`/`veilMounted`. So a stranded non-nil value silently skips the NEXT turn's
+    /// seed — no `captureWall`, no `veilMounted`, no `wallVeil` — and all three surfaces then rotate LIVE and
+    /// UNVEILED: the exact co-mount that collapsed the Stream to a column in build 948 and letterboxed the
+    /// camera in 954.
     @State private var dragStartAngle: Double? = nil
 
     /// Last screen each surface painted before we turned away from it, keyed by surface. Populated on departure,
@@ -775,6 +803,7 @@ struct RingNavShell: View {
     /// exactly as the shipped path leaves it (`openLightTable`'s deferred stop and the `onChange` restart are the
     /// only things that touch it). Stream and Light Table mount only while their face could be on screen, so a
     /// settled ring holds exactly one heavy surface, as today; the second one exists only during the turn.
+    ///
     @ViewBuilder
     private var rotatingBody: some View {
         let glass = ringScreenSize
@@ -819,13 +848,19 @@ struct RingNavShell: View {
         // beans painted into it; leaving the real ones mounted too would show two sets during every turn, one
         // rotating away with its wall and one standing still. Hiding the live pair also means the beans travel
         // with their own surface, which is what the physical model implies. They come back with the dissolve.
-        .overlay { edgeAffordances.opacity(1 - wallVeil).allowsHitTesting(!veilMounted) }
-        // The finger-turn strips ride ABOVE the beans so a drag started on a bean turns the channel rather than
-        // being swallowed by the bean's own vertical reposition drag. A stationary touch still falls through to
-        // the bean's tap — `minimumDistance: 12` is what separates the two.
-        .overlay { channelDragStrips }
+        //
+        // THE BEAN A FINGER IS HOLDING IS THE EXCEPTION, on both counts. It now OWNS the turn (the edge strips
+        // are gone), so it must stay visible for its own rotation — otherwise the thing under the thumb vanishes
+        // the moment it starts working. And it must keep hit-testing: the first turn tick raises `veilMounted`,
+        // and an unqualified `allowsHitTesting(!veilMounted)` would pull hit-testing out from under the live
+        // gesture and can cancel the drag mid-flight.
+        .overlay {
+            edgeAffordances
+                .opacity(dragStartAngle != nil ? 1 : 1 - wallVeil)
+                .allowsHitTesting(!veilMounted || dragStartAngle != nil)
+        }
         // The DEBUG channel trace, topmost so nothing paints over it, and hit-testing off so it cannot steal a
-        // turn from the strips it is measuring. Mounted from `rotatingBody`, so it is present only while the
+        // turn from the beans it is measuring. Mounted from `rotatingBody`, so it is present only while the
         // channel is armed. See `channelTrace`.
         #if DEBUG
         .overlay(alignment: .top) { channelTrace }
@@ -843,8 +878,8 @@ struct RingNavShell: View {
     /// camera face, since `rotation3DEffect` is double-sided and the camera wall is mounted unconditionally; or a
     /// veil that is not actually covering) are exactly what these numbers separate.
     ///
-    /// It MEASURES ONLY. No back-face cull, no drag clamp, no change to the strips or the perspective constant —
-    /// altering the geometry now would corrupt the reading being taken.
+    /// It MEASURES ONLY. No back-face cull and no change to the perspective constant — altering the geometry now
+    /// would corrupt the reading being taken.
     ///
     /// Every angle comes from `normalisedFaceAngle`, the same call `faceOnStage` cuts on, so the trace and the
     /// mount decision cannot disagree. `M` means that wall is mounted; `-` means it is not. The camera carries
@@ -921,85 +956,110 @@ struct RingNavShell: View {
         .modifier(RingFace(angle: faceAngle(s), apothem: apothem, perspective: RingRotation.perspective))
     }
 
-    // MARK: - Turning the channel with a finger
+    // MARK: - Turning the channel with a finger — ON THE BEANS
     //
-    // D4 removed the edge cross-drag and left `dragTranslation` dead; this revives the gesture for the channel,
-    // where it means something different. The old drag SLID a panel and its thresholds were in points of panel
-    // travel. This one TURNS THE ROD: the finger's horizontal travel maps to degrees, one glass width to one full
-    // 120° step, so the wall under your thumb tracks it exactly as if you had hold of the channel itself.
+    // THE TURN LIVES ON THE BEAN, NOT ON THE GLASS. It began as two invisible 32pt strips down the screen edges,
+    // riding above the beans so a drag that started on a bean was taken by the strip. Carl's call retired them:
+    // only the beans respond to a drag, and each bean must still respond to a plain tap. So the whole gesture
+    // collapses into the ONE `DragGesture` `PeanutHandle` already had for its vertical reposition, which now
+    // latches to an axis and reports horizontal travel here. Nothing else changed hands: the tap and the
+    // double-tap reset are attached OUTSIDE that drag and are untouched, which is what keeps them alive.
     //
-    // Still a narrow EDGE STRIP, for the reasons that have always applied — the camera owns the shutter, the tool
-    // pill's drag and pinch-to-zoom, and the Stream's feed scrolls vertically. A dedicated 32pt strip never
-    // competes with any of them. `.highPriorityGesture` because the camera's pan/zoom and the feed's scroll sit
-    // underneath and were starving the old drag's `onChanged`, making it fire in bursts and stagger on device
-    // (the simulator cannot surface this — synthetic swipes emit no intermediate moves).
+    // WHAT A BEAN TURN MEANS. The old strip drag was "grab the channel and turn it 1:1 with the screen", so its
+    // scale was a glass width to a step. A bean drag is "flick the tab sideways" and a thumb on a 33pt tab pinned
+    // to the screen edge has nothing like a screen width of room — hence `beanTurnTravel`, a taste value Carl
+    // tunes, not a derived one.
     //
-    // MOUNTED ON ALL THREE SURFACES, INCLUDING THE LIGHT TABLE (Carl's call, knowing the trade). Every earlier
-    // iteration kept the Light Table handle-only because its filmstrip pages photos with a horizontal swipe. That
-    // conflict is real but narrow, and worth naming precisely rather than inheriting as folklore:
+    // A BEAN ONLY TURNS TOWARD ITS OWN DESTINATION. `neighbour(of:turningPositive:)` already makes an inward drag
+    // land on the same room that bean's TAP opens, on all six beans, with no sign flip and no per-edge special
+    // case. The clamp in `beanTurnDelta` then DISCARDS travel pointing the other way. That is not tidiness: at
+    // this travel scale one degree is ~1.3pt, so without it a thumb rolling off a bean it meant to tap could
+    // satisfy the fling shortcut and navigate — and a roll the WRONG way would open a room the user never asked
+    // for. The outward direction is unreachable by distance anyway (the bean's hit region is ~33pt pinned to the
+    // edge, against a commit threshold of ~51pt), so the clamp costs nothing real.
     //
-    //   - The filmstrip's own drag (`DryingLine`) recognises at 4pt — very eager, and it spans the full width.
-    //   - This strip is `.highPriorityGesture`, so inside its 32pt it gets first refusal and the filmstrip's drag
-    //     does not recognise there at all. There is no half-page-then-snatch handover; the strip simply owns its
-    //     band outright.
-    //   - THE COST, stated plainly: on the Light Table the outermost 32pt down each side no longer pages film.
-    //     The middle of the glass — where a thumb actually scrubs the strip — is untouched.
-    //   - A swipe under 12pt inside the band now does nothing rather than nudging the film. Small, but real.
-    //
-    // Worth a look on device specifically for the filmstrip: scrub film hard near both edges and check nothing
-    // feels stolen. If it does, this is one line back to `surface != .lightTable`.
-    private var stripsLive: Bool { true }
+    // THE LIGHT TABLE KEEPS ITS FILMSTRIP. The strips used to take the outermost 32pt down each side away from
+    // the film, which was a real if narrow cost. Confining the turn to the beans hands that band back — the only
+    // thing that now owns a horizontal drag on any surface is the ~33pt of visible bean itself.
 
-    /// The two edge strips that turn the channel. Invisible; they exist purely as gesture zones. Inert while an
-    /// ANIMATED turn is in flight (`veilMounted` with no finger down) so a tap-driven turn cannot be grabbed
-    /// mid-rotation and left in an inconsistent seat.
-    @ViewBuilder
-    private var channelDragStrips: some View {
-        let live = stripsLive && (dragStartAngle != nil || !veilMounted)
-        HStack(spacing: 0) {
-            Color.clear.frame(width: RingRotation.dragStripWidth).contentShape(Rectangle())
-                .highPriorityGesture(channelDrag)
-            Spacer(minLength: 0)
-            Color.clear.frame(width: RingRotation.dragStripWidth).contentShape(Rectangle())
-                .highPriorityGesture(channelDrag)
+    /// Live tick of a bean turn: seat the channel where the finger has carried it.
+    ///
+    /// `sign` is the direction this bean's OWN destination lies round the channel (+1 when turning `ringAngle`
+    /// POSITIVE seats it) — see `beanTurnSign`. The FIRST tick to arrive here is already past the 40pt horizontal
+    /// dead zone, which is deliberate: the seed below photographs the whole window (`captureWall` is a
+    /// synchronous full-window `drawHierarchy` on the main thread) and drops the veils over every surface, and a
+    /// near-tap that tripped that would read as a full-screen flash for nothing.
+    private func beanChannelTurnChanged(_ translationWidth: CGFloat, sign: Double) {
+        // First move of this turn: photograph the wall we are on and raise the veils, exactly as a tap-driven
+        // turn does — from here on the channel is turning and nothing live is on show.
+        if dragStartAngle == nil {
+            dragStartAngle = ringAngle
+            captureWall(surface)
+            veilMounted = true
+            wallVeil = 1
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(live)
+        guard let start = dragStartAngle else { return }
+        // NOT animated: this is the finger's own position, frame by frame.
+        ringAngle = start + beanTurnDelta(translationWidth, sign: sign)
     }
 
-    /// Turn the channel with the finger. Either edge accepts either direction — on a triangle both neighbours are
-    /// one step away, so which edge you grab says nothing about where you are going; the direction of travel does.
-    private var channelDrag: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                // First move of this drag: photograph the wall we are on and raise the veils, exactly as a
-                // tap-driven turn does — from here on the channel is turning and nothing live is on show.
-                if dragStartAngle == nil {
-                    dragStartAngle = ringAngle
-                    captureWall(surface)
-                    veilMounted = true
-                    wallVeil = 1
-                }
-                guard let start = dragStartAngle else { return }
-                // One glass width of travel = one full step. Dragging RIGHT raises `ringAngle`, which brings the
-                // wall on the left round into the glass — the same direction the old slide moved, so the gesture
-                // means what it always meant. NOT animated: this is the finger's own position, frame by frame.
-                ringAngle = start + Double(value.translation.width / max(ringScreenSize.width, 1))
-                    * RingRotation.step
-            }
-            .onEnded { value in
-                guard dragStartAngle != nil else { return }
-                dragStartAngle = nil
-                let travelled = Double(value.translation.width / max(ringScreenSize.width, 1)) * RingRotation.step
-                let flung = abs(value.predictedEndTranslation.width) > RingRotation.flingDistance
-                let committed = abs(travelled) > RingRotation.step * RingRotation.commitFraction
-                    || (flung && abs(travelled) > 1)
-                guard committed else { settleBackChannel(); return }
-                // Commit through the SAME path a bean tap uses, so the Light Table still gets its glass-freeze /
-                // preview-pause / deferred-camera-stop ceremony and the orientation gate still fires. `cross`
-                // routes LT to `openLightTable`; `turnChannel` sees the veils already up and does not re-capture.
-                cross(to: neighbour(of: surface, turningPositive: travelled > 0))
-            }
+    /// Release of a bean turn: commit to the next wall, or rock back to the one we started on.
+    private func beanChannelTurnEnded(translationWidth: CGFloat, predictedWidth: CGFloat, sign: Double) {
+        guard let start = dragStartAngle else { return }
+        // CLEARED FIRST, before anything that animates or navigates. `settleBackChannel` writes only
+        // `ringAngle`/`wallVeil`/`veilMounted`, so a value stranded here would skip the NEXT turn's seed and let
+        // all three surfaces rotate live and unveiled — see `dragStartAngle`.
+        dragStartAngle = nil
+        // Travel read off the CLAMPED angle, not off the raw translation: both clamps have already been applied
+        // to it, so the commit test measures what the user actually SAW the channel do.
+        let travelled = ringAngle - start
+        let flung = abs(predictedWidth) > RingRotation.flingDistance
+        let committed = abs(travelled) > RingRotation.step * RingRotation.commitFraction
+            || (flung && abs(travelled) > RingRotation.flingFloor)
+        guard committed else { settleBackChannel(); return }
+        // Commit through the SAME path a bean tap uses, so the Light Table still gets its glass-freeze /
+        // preview-pause / deferred-camera-stop ceremony and the orientation gate still fires. `cross`
+        // routes LT to `openLightTable`; `turnChannel` sees the veils already up and does not re-capture.
+        // `travelled` is direction-clamped, so this always resolves to this bean's own destination.
+        cross(to: neighbour(of: surface, turningPositive: travelled > 0))
+    }
+
+    /// A cancelled bean turn (the system took the touch away — a call, a notification, a competing recogniser).
+    /// Rocks the channel back exactly as a too-short release does. Mirrors the release path's ordering: the start
+    /// angle is cleared BEFORE the settle, never after.
+    private func cancelChannelTurn() {
+        guard dragStartAngle != nil else { return }
+        dragStartAngle = nil
+        settleBackChannel()
+    }
+
+    /// How far, in degrees, a bean drag of `translationWidth` has turned the channel.
+    ///
+    /// DIRECTION-CLAMPED: travel pointing away from this bean's own destination is discarded outright, so a
+    /// thumb rolling the wrong way off a bean contributes zero rather than turning toward a room the user did
+    /// not ask for.
+    private func beanTurnDelta(_ translationWidth: CGFloat, sign: Double) -> Double {
+        let towardDestination = sign > 0 ? max(translationWidth, 0) : min(translationWidth, 0)
+        return Double(towardDestination / RingRotation.beanTurnTravel) * RingRotation.step
+    }
+
+    /// Which way round the channel this bean's destination lies: +1 when turning `ringAngle` POSITIVE seats it,
+    /// -1 when negative. Derived from `neighbour` itself rather than from the edge the bean sits on, so the
+    /// direction clamp and the commit can never disagree — and a bean re-pointed at a different destination
+    /// re-derives its own sign instead of inheriting a hard-coded left/right rule.
+    private func beanTurnSign(from s: Surface, to destination: PeanutHandle.Destination) -> Double {
+        neighbour(of: s, turningPositive: true) == ringSurface(destination) ? 1 : -1
+    }
+
+    /// The `Surface` a bean's destination glyph points at. `PeanutHandle.Destination` is the handle's own
+    /// presentation enum (it drives the glyph) and deliberately does not know about the shell's `Surface`; this
+    /// is the one place the two are married.
+    private func ringSurface(_ d: PeanutHandle.Destination) -> Surface {
+        switch d {
+        case .camera:     return .camera
+        case .stream:     return .stream
+        case .lightTable: return .lightTable
+        }
     }
 
     /// The wall one step round from `s`. `ringAngle` is `-ringIndex · 120`, so turning it POSITIVE walks the index
@@ -1267,7 +1327,7 @@ struct RingNavShell: View {
         }
     }
 
-    // MARK: - Edge affordances — the handles + cross-drag strips, riding ABOVE everything (outside the clip)
+    // MARK: - Edge affordances — the six bean handles, riding ABOVE everything (outside the clip)
 
     /// The edge handles for the CURRENT surface, mounted on a full-screen layer that sits ON TOP of the camera
     /// AND the (clipped) overlay surfaces — so the camera's own handles are reachable over the full-bleed preview,
@@ -1495,12 +1555,18 @@ struct RingNavShell: View {
     }
 
     /// Build a ring `PeanutHandle` fully wired for bean placement: its resting vertical offset (persisted per
-    /// surface+edge, 30%-up default), the vertical-drag callbacks, and the double-tap reset. The tap action
-    /// (cross/wrap) and the visible/hide gate are unchanged.
+    /// surface+edge, 30%-up default), the vertical-drag callbacks, the double-tap reset, and — since the edge
+    /// strips were retired — the HORIZONTAL channel turn. The tap action (cross/wrap) and the visible/hide gate
+    /// are unchanged.
+    ///
+    /// The bean's own turn direction is resolved ONCE here and captured by the two turn closures, so the handle
+    /// never has to know about `Surface` or which way round the channel anything lies. It reports travel; the
+    /// shell decides what that travel means.
     private func ringHandle(surface: Surface, edge: PeanutHandle.Edge, destination: PeanutHandle.Destination,
                             count: Int, label: String, identifier: String, active: Bool,
                             onTap: @escaping () -> Void) -> PeanutHandle {
         let key = beanKey(surface, edge)
+        let turnSign = beanTurnSign(from: surface, to: destination)
         return PeanutHandle(
             edge: edge, destination: destination, count: count,
             label: label, identifier: identifier, onTap: onTap, active: active,
@@ -1508,6 +1574,9 @@ struct RingNavShell: View {
             liveOffsetForDrag: { beanVerticalOffset(key: key, translation: $0) },
             onDragEnded: { beanDragEnded(key: key, translation: $0) },
             onReset: { beanReset(key: key) },
+            onTurnChanged: { beanChannelTurnChanged($0, sign: turnSign) },
+            onTurnEnded: { beanChannelTurnEnded(translationWidth: $0, predictedWidth: $1, sign: turnSign) },
+            onTurnCancelled: { cancelChannelTurn() },
             // Measure the reposition drag against the stationary `edgeAffordances` layer, never the handle's own
             // (moving) local space — the pill's construction. See `beanDragSpace`.
             dragCoordinateSpace: .named(Self.beanDragSpace))
@@ -1743,10 +1812,14 @@ private struct RingFace: ViewModifier {
 // mirrored sign (`visibleEdgeX` / `inwardSign` on `PeanutTabFace`), so there is no path by which one edge can
 // stick out further than the other.
 //
-// SPLIT: `PeanutHandle` owns the INTERACTION (the tap/double-tap/vertical-drag gestures, the live `@GestureState`
-// translation, the resolved placement offset, accessibility). Everything DRAWN — the glass chrome, the tab
-// outline, the destination glyph, the count numeral, and all the mirror geometry named above — lives in the
-// memoised `PeanutTabFace` below the handle, so a drag tick cannot rebuild it. See that type for why.
+// SPLIT: `PeanutHandle` owns the INTERACTION (the tap, the double-tap reset, and the one two-axis drag — the
+// bean's vertical reposition and the channel turn — plus the live `@GestureState` translation, the resolved
+// placement offset, accessibility). Everything DRAWN — the glass chrome, the tab outline, the destination glyph,
+// the count numeral, and all the mirror geometry named above — lives in the memoised `PeanutTabFace` below the
+// handle, so a drag tick cannot rebuild it. See that type for why.
+//
+// The handle DECIDES NOTHING about navigation. It reports which way the finger went; the shell owns what a turn
+// is worth, which way that bean's room lies, and every clamp (`RingNavShell.beanTurnDelta`).
 
 struct PeanutHandle: View {
     /// `Equatable` is declared explicitly (not just synthesised) because it is load-bearing: `PeanutTabFace`'s
@@ -1808,6 +1881,25 @@ struct PeanutHandle: View {
     /// keeps an instant single tap (no double-tap disambiguation delay) for legacy tap-only call sites.
     var onReset: (() -> Void)? = nil
 
+    // MARK: The channel turn (the horizontal axis of the SAME drag)
+    //
+    // Declared BEFORE `dragCoordinateSpace` on purpose, so that stays the LAST member: the DEBUG glyph rig
+    // already labels its `onTap:` rather than passing a trailing closure precisely because this type grew
+    // trailing closure members, and adding new ones after the coordinate space would re-open that hazard for
+    // the next caller. Both legacy call sites (the rig, `PillCompositionTests`) use the memberwise defaults and
+    // are untouched by these three.
+
+    /// Live horizontal travel (points) of a drag that has latched to the HORIZONTAL axis. `nil` at every legacy
+    /// call site and on the shipped slide path, which is what keeps this handle a pure reposition tab there.
+    var onTurnChanged: ((CGFloat) -> Void)? = nil
+    /// Release of a horizontal drag: the final translation and the predicted end translation, so the shell can
+    /// apply its own commit / fling test. The handle deliberately makes no decision about what a turn is worth.
+    var onTurnEnded: ((CGFloat, CGFloat) -> Void)? = nil
+    /// The horizontal drag was CANCELLED rather than ended — the system took the touch away. Distinct from a
+    /// release because the shell must rock the channel back rather than test it for a commit. See the
+    /// `onChange(of: isDragging)` hook in `body` for why this cannot simply be read off `@GestureState`.
+    var onTurnCancelled: (() -> Void)? = nil
+
     /// The coordinate space the reposition drag is MEASURED IN. Must name a STATIONARY ancestor — never `.local`
     /// on a handle whose own `.offset(y:)` is driven by this very drag. The gesture is attached BENEATH that
     /// offset (see `body`), so a `.local` space is carried along by the thing the drag moves: each tick reports
@@ -1848,6 +1940,27 @@ struct PeanutHandle: View {
     /// dragCentre` — an absent optional, not a sentinel value); this flag gives the handle the same shape. Set on
     /// the first `updating` tick and auto-cleared alongside the translation the instant the gesture ends.
     @GestureState private var isDragging: Bool = false
+
+    /// The two things a drag on a bean can mean. Latched ONCE per drag, on the first tick that clears that
+    /// axis's dead zone, and held for the life of the gesture — a drag that has committed to repositioning the
+    /// bean never starts turning the channel half way through, and vice versa.
+    enum DragAxis { case vertical, horizontal }
+
+    /// Which axis this drag latched to, or `nil` while it is still ambiguous (and for every drag on a legacy
+    /// tap-only handle, which supplies no turn closures). `@State`, not `@GestureState`: it must survive into
+    /// `.onEnded`, which is the one place that knows whether the gesture ENDED or was cancelled.
+    @State private var dragAxis: DragAxis? = nil
+
+    /// Vertical dead zone — the gesture's own `minimumDistance`, restated so the axis test reads in one place.
+    /// The reposition is the handle's historic behaviour and its feel is deliberately untouched.
+    private static let verticalDragDeadZone: CGFloat = 8
+
+    /// Horizontal dead zone — FAR wider than the vertical one, and not symmetric with it by oversight. Crossing
+    /// it starts a channel turn, and the first turn tick photographs the whole window and veils every surface;
+    /// a near-tap that tripped that would read as a full-screen flash for no navigation. The shell owns the
+    /// value (`RingRotation.beanTurnDeadZone`) because it owns what crossing it costs; this mirror keeps the
+    /// handle compilable on its own terms.
+    private static let horizontalDragDeadZone: CGFloat = RingNavShell.RingRotation.beanTurnDeadZone
 
     // MARK: Tunable geometry (Carl tunes on glass)
     //
@@ -1948,6 +2061,27 @@ struct PeanutHandle: View {
             .accessibilityLabel(label)
             .accessibilityIdentifier(identifier)
             .accessibilityAction { onTap() }
+            // CANCELLATION — the only signal there is, and it must not race the release.
+            //
+            // `isDragging` is `@GestureState`, so it auto-resets on BOTH a normal release and a cancellation and
+            // cannot tell them apart on its own. What separates them is `.onEnded`: a release runs it, a
+            // cancellation never does. So this hook DEFERS one runloop turn and only then asks whether the axis
+            // is still latched. After a release `.onEnded` has already cleared it, and this is a guaranteed
+            // no-op; after a cancellation nothing cleared it, and the shell is told to rock the channel back.
+            //
+            // The deferral is load-bearing, not caution. Fired inline, the reset render can land BEFORE
+            // `.onEnded`: the cancel would settle the channel back, and `.onEnded` would then commit a second
+            // animation on the same `ringAngle`, replacing `settleBackChannel`'s and firing its completion
+            // EARLY — tearing the veil off mid-turn, with all three surfaces live and rotating underneath.
+            //
+            // `dragAxis` is cleared HERE and in `.onEnded`, never before either has read it.
+            .onChange(of: isDragging) { _, dragging in
+                guard !dragging else { return }
+                Task { @MainActor in
+                    if dragAxis == .horizontal { onTurnCancelled?() }
+                    dragAxis = nil
+                }
+            }
     }
 
     /// Where the handle renders vertically: its persisted resting offset, or — while a finger is on it — the live
@@ -1960,17 +2094,31 @@ struct PeanutHandle: View {
     /// The in-flight test is `isDragging`, NOT `liveDragTranslation != 0`: a zero translation is a legitimate
     /// mid-drag state (the finger back at its starting y), and testing it snapped the handle to rest under the
     /// finger. See `isDragging`.
+    ///
+    /// It is ALSO gated on the drag having latched to the VERTICAL axis. The same gesture now serves the channel
+    /// turn, and `liveDragTranslation` keeps tracking the finger's y throughout; without this test a sideways
+    /// flick that happened to drift a little vertically would slide the bean up or down while it turned the
+    /// channel. A turn moves the room, not the tab.
     private var placementOffsetY: CGFloat {
-        guard isDragging, let liveOffsetForDrag else { return verticalOffsetFromCenter ?? 0 }
+        guard isDragging, dragAxis == .vertical, let liveOffsetForDrag else {
+            return verticalOffsetFromCenter ?? 0
+        }
         return liveOffsetForDrag(liveDragTranslation)
     }
 
     /// Attach the handle's gestures: the cross/wrap TAP always, plus — for ring handles (an `onReset` was
-    /// supplied) — the double-tap RESET and the vertical reposition DRAG. Legacy call sites (no `onReset`) keep
+    /// supplied) — the double-tap RESET and the ONE reposition/turn DRAG. Legacy call sites (no `onReset`) keep
     /// an instant single tap with no double-tap disambiguation delay. The drag uses an 8pt activation threshold
-    /// so a stationary tap always reads as a tap; only its VERTICAL translation is used (X stays pinned to the
-    /// edge by the caller, so the handle can never be pulled inward off its edge). `updating` (not `onChanged`)
-    /// keeps every tick inside this handle's own gesture state — see `liveDragTranslation`.
+    /// so a stationary tap always reads as a tap. `updating` (not `onChanged`) keeps the reposition's ticks
+    /// inside this handle's own gesture state — see `liveDragTranslation`.
+    ///
+    /// ONE DRAG, TWO AXES (the edge strips are gone — Carl's call: only the beans respond to a drag). It stays
+    /// ONE `DragGesture` at the SAME 8pt threshold in the SAME place rather than a second recogniser alongside,
+    /// because two drags on one handle would arbitrate against each other and against the taps, and the taps
+    /// surviving is the whole point. The gesture latches to an AXIS on the first tick that clears that axis's
+    /// dead zone (vertical 8pt, horizontal 40pt) and holds it: VERTICAL repositions the bean, exactly as before;
+    /// HORIZONTAL reports travel to the shell, which turns the channel toward this bean's own destination. X was
+    /// previously discarded outright — it is the one thing this gesture does that it did not do before.
     ///
     /// `.highPriorityGesture`, not `.gesture` — matching `FloatingToolPill`, which uses it at every one of its
     /// four drag attach points and drags smoothly. It ranks the reposition drag above anything the tab subtree
@@ -2001,7 +2149,39 @@ struct PeanutHandle: View {
             DragGesture(minimumDistance: 8, coordinateSpace: dragCoordinateSpace)
                 .updating($isDragging) { _, state, _ in state = true }
                 .updating($liveDragTranslation) { value, state, _ in state = value.translation.height }
-                .onEnded { onDragEnded?($0.translation.height) }
+                .onChanged { value in
+                    // LATCH THE AXIS, once, on the first tick that clears a dead zone. Re-tested every tick
+                    // until it takes, so a drag that starts ambiguous still resolves as soon as it commits.
+                    //
+                    // VERTICAL WINS TIES. The reposition is this handle's historic behaviour and the one a
+                    // finger reaches for by accident; the turn has to be asked for deliberately, which is what
+                    // the far wider horizontal dead zone says. Below both thresholds NOTHING moves — that band
+                    // belongs to the tap.
+                    if dragAxis == nil {
+                        let dx = abs(value.translation.width)
+                        let dy = abs(value.translation.height)
+                        if dy >= dx, dy >= Self.verticalDragDeadZone {
+                            dragAxis = .vertical
+                        } else if dx > dy, dx >= Self.horizontalDragDeadZone {
+                            dragAxis = .horizontal
+                        }
+                    }
+                    // The vertical branch is deliberately absent: the reposition renders from `@GestureState`
+                    // via `placementOffsetY`, which is why a drag tick costs one handle re-render and not a
+                    // whole-shell one. Only the turn has to talk to the shell.
+                    if dragAxis == .horizontal { onTurnChanged?(value.translation.width) }
+                }
+                .onEnded { value in
+                    switch dragAxis {
+                    case .vertical:   onDragEnded?(value.translation.height)
+                    case .horizontal: onTurnEnded?(value.translation.width,
+                                                   value.predictedEndTranslation.width)
+                    case .none:       break   // never cleared a dead zone — nothing to commit
+                    }
+                    // Cleared only AFTER the branch above has read it. The cancellation hook in `body` defers a
+                    // runloop turn precisely so it observes this clear rather than racing it.
+                    dragAxis = nil
+                }
         )
         if let onReset {
             dragged
