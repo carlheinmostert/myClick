@@ -1072,14 +1072,18 @@ struct RingNavShell: View {
         settleBackChannel()
     }
 
-    /// How far, in degrees, a bean drag of `translationWidth` has turned the channel.
+    /// How far, in degrees, a bean drag of `translationWidth` has turned the channel — the ONE expression both
+    /// clamps live in, so they compose instead of fighting.
     ///
-    /// DIRECTION-CLAMPED: travel pointing away from this bean's own destination is discarded outright, so a
-    /// thumb rolling the wrong way off a bean contributes zero rather than turning toward a room the user did
-    /// not ask for.
+    /// DIRECTION FIRST: travel pointing away from this bean's own destination is discarded outright, so a thumb
+    /// rolling the wrong way off a bean contributes zero rather than turning toward a room the user did not ask
+    /// for. THEN MAGNITUDE: never more than ONE step either way. A device trace caught `angle -720.0` while
+    /// seated on the camera — six accumulated steps — because the assignment was unbounded; a single drag can
+    /// only ever be worth one step, and anything past that is the ring winding up with nowhere to go.
     private func beanTurnDelta(_ translationWidth: CGFloat, sign: Double) -> Double {
         let towardDestination = sign > 0 ? max(translationWidth, 0) : min(translationWidth, 0)
-        return Double(towardDestination / RingRotation.beanTurnTravel) * RingRotation.step
+        let degrees = Double(towardDestination / RingRotation.beanTurnTravel) * RingRotation.step
+        return min(max(degrees, -RingRotation.step), RingRotation.step)
     }
 
     /// Which way round the channel this bean's destination lies: +1 when turning `ringAngle` POSITIVE seats it,
