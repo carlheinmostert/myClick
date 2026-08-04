@@ -70,5 +70,63 @@ final class KeyWrapTests: XCTestCase {
         XCTAssertEqual(try KeyWrap.unwrap(a, with: identity).rawBytes,
                        try KeyWrap.unwrap(b, with: identity).rawBytes)
     }
+
+    // MARK: - sealToPublicKey / openFromIdentity (ECIES to-pubkey, variable-length plaintext)
+
+    func test_sealThenOpen_recoversThePlaintext() throws {
+        let identity = softwareIdentityKey()
+        let plaintext = Data("hello myClick".utf8)
+
+        let sealed = try KeyWrap.sealToPublicKey(plaintext, under: identity.publicKey)
+        let opened = try KeyWrap.openFromIdentity(sealed, with: identity)
+
+        XCTAssertEqual(opened, plaintext)
+    }
+
+    func test_sealed_isNotThePlaintext() throws {
+        let identity = softwareIdentityKey()
+        let plaintext = Data("hello myClick".utf8)
+
+        let sealed = try KeyWrap.sealToPublicKey(plaintext, under: identity.publicKey)
+
+        // The sealed bytes must not contain the plaintext in the clear (it is AES-GCM encrypted).
+        XCTAssertNil(sealed.range(of: plaintext))
+        // And it is materially larger than the plaintext (ephemeral public key + GCM tag overhead).
+        XCTAssertGreaterThan(sealed.count, plaintext.count)
+    }
+
+    func test_open_withWrongIdentity_fails() throws {
+        let alice = softwareIdentityKey()
+        let mallory = softwareIdentityKey()
+        let plaintext = Data("hello myClick".utf8)
+
+        let sealed = try KeyWrap.sealToPublicKey(plaintext, under: alice.publicKey)
+
+        // Mallory's private key derives a different ECDH shared secret → GCM open fails.
+        XCTAssertThrowsError(try KeyWrap.openFromIdentity(sealed, with: mallory))
+    }
+
+    func test_open_tamperedSeal_fails() throws {
+        let identity = softwareIdentityKey()
+        let plaintext = Data("hello myClick".utf8)
+        var sealed = try KeyWrap.sealToPublicKey(plaintext, under: identity.publicKey)
+
+        sealed[sealed.count - 1] ^= 0xFF   // flip a GCM tag byte
+
+        XCTAssertThrowsError(try KeyWrap.openFromIdentity(sealed, with: identity))
+    }
+
+    func test_twoSeals_ofSamePlaintext_differ_freshEphemeral() throws {
+        let identity = softwareIdentityKey()
+        let plaintext = Data("hello myClick".utf8)
+
+        let a = try KeyWrap.sealToPublicKey(plaintext, under: identity.publicKey)
+        let b = try KeyWrap.sealToPublicKey(plaintext, under: identity.publicKey)
+
+        // Fresh ephemeral keypair per seal ⇒ same plaintext produces different ciphertext bytes.
+        XCTAssertNotEqual(a, b)
+        XCTAssertEqual(try KeyWrap.openFromIdentity(a, with: identity),
+                       try KeyWrap.openFromIdentity(b, with: identity))
+    }
 }
 

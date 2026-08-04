@@ -20,7 +20,7 @@ final class ModeBImporter {
     /// (it is the same obscured render written to the pocket). nil if the last run sealed nothing.
     private(set) var lastSealedRender: CGImage?
 
-    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "myClick", category: "ModeB")
+    private static let log = Logger(subsystem: "camera.myclick", category: "ModeB")
 
     private let context: ModeBContextProviding
     private let recognizer: StillRecognizing
@@ -128,7 +128,7 @@ final class ModeBImporter {
                                               mode: ProvenanceStamp.Mode.import.rawValue,
                                               clickRefs: clickIDs)
             } catch {
-                Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written)")
+                Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written): \(error.localizedDescription, privacy: .public)")
                 return nil
             }
         }.value
