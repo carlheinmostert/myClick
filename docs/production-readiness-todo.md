@@ -143,8 +143,13 @@ so it admits both capture and receive, and it does not depend on anybody's signu
 - Buy/mint photographer seats on it and assign one to each team test account.
 - Verify a test account can both publish and receive on production before handing builds out.
 
-Note the general hazard this is a specific instance of: the grandfathering backfill that moves
-pre-cutover `free_personal` licences forward, so the existing user population is not expired by a
-clock that did not exist when they signed up, is **still owed and unwritten** (recorded in
-ADR-0042 §4). Item 6's rule applies — every migration in order, additive and idempotent, nothing
-ad hoc.
+Note the general hazard this is a specific instance of. The broad version is handled: migration
+`0111_signup_trial_reset_for_existing_accounts.sql` moves every pre-cutover `free_personal` licence
+forward to 2026-09-01, so the existing user population is not expired by a clock that did not exist
+when they signed up (ADR-0042 §4). It is replayable — a second run matches nothing — so applying it
+to production in order is safe. That does soften this item without closing it. When the chain promotes,
+`0111` comes with it and gives the three production accounts a fresh 30-day window from
+2026-09-01, so they will not be dead on arrival. But a trial expires again thirty days later,
+and a development account that has to keep working is exactly the case a trial is the wrong
+instrument for. The organisation seat is the durable answer; `0111` just buys the month.
+Item 6's rule applies — every migration in order, additive and idempotent, nothing ad hoc.
