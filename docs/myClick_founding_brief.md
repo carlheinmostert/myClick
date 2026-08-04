@@ -1,12 +1,26 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.12, 2026-07-28*
+*Prepared for Cat · By Carl-Hein Mostert · v2.13, 2026-08-04*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.13 — 2026-08-04 (the free tier becomes a 30-day Photographer trial)
+
+§4's payment subsection was two models out of date. It still described a **permanent free personal licence, good only for your own family Click**, and separately a **free trial on each licence** that started when you bought one. Neither is true, and the schema no longer has either.
+
+What replaced them is a single on-ramp. Signing up mints one free **Photographer** licence that runs for 30 days, and because a Photographer licence carries Streaming, that one licence is the entire product for its window: shoot in any Click, publish, and receive. When the window closes it grants nothing and the account pays. There is **no permanent free capture right** any more — the family-only right was not narrowed, it was removed. There is one clock, measured from when the licence row was created at signup, and deliberately no stored expiry date, on the reasoning that two copies of one date is how they come to disagree. ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md) carries the full decision and the engineering detail.)
+
+§9's v1.0 scope bullets were rebased the same way: the "free baseline" bullet now describes the signup trial, the retired volume-curve bullet now names the two real prices, and the "30-day no-card free trial at first paid licence purchase" bullet is gone, because the trial no longer attaches to a purchase.
+
+§16's third open question was re-framed. It used to ask about the upsell screen a free-baseline user hits when capturing outside their family Click; that moment no longer exists. The real moment is when the 30 days run out and someone goes to send a photo, and the question of what that screen says is, if anything, more load-bearing than before.
+
+Three ideas are kept deliberately separate throughout, because collapsing them is the easiest mistake to make here. Being a **photographer in a Click** is a permissions fact — free, always free, never billed. **Taking** a photograph always works, licence or no licence, including recognising your own people and blurring strangers. **Sending** is the only act a licence gates. The short form, which is now stated in §4: money stops sending, never seeing.
+
+**Not changed, and deliberately so:** §5's school pricing still carries its pending-rebase banner. No bulk-seat curve is published, because a school discount is a negotiated figure only an operator can set ([ADR-0055](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) §3), and inventing one here would be worse than leaving the banner up. §14's revenue projection also stands as rebased at v2.10 — the prices it is built on (R99, R49, R0.50/GB) are unchanged by this revision, and the adoption and conversion assumptions behind it are founder calls, not documentation ones.
 
 ### v2.12 — 2026-07-28 (the PDF is retired; the markdown is the brief)
 
@@ -356,14 +370,18 @@ This model was reworked after the storage decision to host photos on Cloudflare 
 
 **The governing principle, kept and sharpened: photographers pay, subjects don't — and you're only ever metered for what you control.** Taking and sending photos is the paid act; appearing in a photo, or opting a child into a Click, is free forever.
 
-**Two licences, each with a free trial:**
+**Two licences:**
 
 | Licence | Price/month | What it grants |
 |---|---|---|
 | **Streaming** | R49 | Receive photos of your child into your private Stream. Flat — never metered, because you can't control how much a school sends you. |
 | **Photographer** | R99 | Take and publish photos, Streaming included, plus **200 GB of Flow a month**. |
 
-**No free tier.** Enrolling your family and being a protected subject stay free, but to *shoot* or *receive* you hold a licence — the free trial is the on-ramp. (This retires the old "one free personal licence for your own family": a household now buys a licence and shares it.)
+**Your first 30 days are free, and they are the whole product.** Signing up gives you a free **Photographer** licence for 30 days — not a cut-down version, the real thing. You shoot in any Click you belong to, you publish, and because a Photographer licence carries Streaming, you receive too. One licence, one clock, both halves of the product. There is nothing to choose and no card to enter. When the 30 days are up, that free licence stops granting anything and you pick a licence and pay.
+
+**After that, there is no free tier.** Enrolling a child and being a protected subject stay free forever — a subject never pays, and that is not going to change. But *shooting* and *receiving* are the paid acts. (This retires the old "one free personal licence, good for your own family, forever". That permanent right is gone; the 30 days replace it. A household then buys one licence and shares it.)
+
+Two things are worth being plain about, because they are easy to misread. Being a **photographer in a Click** is a permissions question, not a billing one — it is free, it is always free, and we never charge for it. And **taking** a photograph always works: even on a lapsed account the camera opens, recognises your own people, and blurs the strangers. The only thing a licence gates is **sending**. Money stops sending, never seeing.
 
 **Flow is the meter — a fair-use measure, not a cost.** Because photos live on R2, delivering them costs us almost nothing, so Flow exists to fairly charge heavy senders, not to recover a cost. Flow counts what a photographer actually *sends*: a delivery is counted when a recipient genuinely opens a photo — once per person per photo — and charged to the photographer who published it, never the receiver. A family photographing its own children uses a few gigabytes a month; a teacher shooting five classes a day to their parents runs into the hundreds — and by the time they cross 200 GB they're deeply embedded in myClick and happy to top up.
 
@@ -787,13 +805,13 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 ### Subscription and licences
 
 - StoreKit 2 integration for licence purchase + per-account inventory
-- Free baseline: 1 personal licence per account (covers own family Click only)
-- Paid licences: per-licence/month, volume-tiered (see §4 for full pricing table)
+- Signup trial: 1 free Photographer licence per account, minted automatically at signup, good for 30 days in any Click — and because a Photographer licence carries Streaming, receiving works for the same 30 days off the same clock. When it lapses it grants nothing. There is no permanent free capture right
+- Paid licences: Streaming R49/month to receive; Photographer R99/month to shoot and publish, with Streaming and 200 GB of Flow included (see §4)
 - Account-held licence inventory: any account can hold N licences, assign each to a specific person
 - Two-sided grant: admin proposes `can_capture` + offers a licence; assignee accepts; assignment activates
 - Licence revocation: licence-holder can revoke at any time; revoked photographer loses `can_capture` immediately on all the Click contexts the licence covered
 - Licence transfer: re-assign an existing licence from one person to another (e.g., a staffer leaves; school reassigns their licence to a new hire)
-- 30-day no-card free trial at first paid licence purchase
+- The licence gate sits on publishing and uploading, never on the shutter: a lapsed account still captures, still recognises its own people, and still blurs strangers
 - Apple Family Sharing applies at the personal level (your one paid licence extends to up to 6 iCloud-Family members via Apple's standard mechanism)
 - Restore purchases via in-app UI
 
@@ -1229,7 +1247,7 @@ These are not yet decided. Your input shapes the answer.
 
 1. **Brand identity direction.** Visual feel of the wordmark, signature colour, icon-mark concept, tone of voice. Co-creation, two-week sprint.
 2. **Closed-beta school selection.** Do you know a specific SA private school where you or someone you know could be the on-the-ground ambassador AND administrator? This is now load-bearing (v2 thesis).
-3. **Free-baseline scope — UX at the upsell moment.** A user with only their free personal licence tries to capture in a non-family Click for the first time (e.g., they've been added as a photographer to the class WhatsApp Click). The system needs to upsell a paid licence at that moment. The screen they see is the most-load-bearing pre-conversion UX surface — copy, framing, single-CTA-vs-two, "your own R49 licence" vs "accept the one being offered to you." Worth getting right before launch.
+3. **The upsell moment — UX when the free 30 days run out.** A user whose signup trial has just closed goes to send a photo. We have to ask for money at exactly that moment, and the screen they see is the most load-bearing pre-conversion surface in the product — copy, framing, single-CTA-vs-two, "buy your own R99 Photographer licence" vs "accept the seat your school is offering you" vs "R49 is enough if you only want to receive." The constraint that makes it winnable: their camera has not stopped. It still opens, still recognises their own children, still blurs the strangers — only sending is blocked. So the screen is asking someone to keep something they can still see working, not to unlock something they have lost. Worth getting right before launch.
 4. **Per-Click per-purpose consent**. Should v1.0 ship with multiple consent purposes (internal-only, internal-and-newsletter, internal-and-public-socials) or just one toggle? Schools probably want the granularity; deferring to v1.1 saves scope; depends on the closed-beta school's appetite.
 5. **Founder-blog cadence and voice.** Carl's voice or shared voice? Monthly? Bi-weekly? Long-form or short? Should we publish a separate "school workflow" blog stream?
 6. **Trademark name confirmation.** myClick is the working brand. Crew is dropped as a backup. Need a new backup name candidate if the SA common-law check on `myclick.co.za` flags issues.
