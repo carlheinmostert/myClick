@@ -290,23 +290,36 @@ struct RingNavShell: View {
     @State private var frozenRingSafeArea: EdgeInsets = EdgeInsets()
     @State private var hasFrozenRingSafeArea = false
 
-    /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. `ViewfinderView`
-    /// measures the device-true glass at its own full-bleed root and mirrors it to `model.deviceScreenSize`;
-    /// that is correct on both the simulator and device. `UIScreen.main.bounds` is the last-resort fallback
-    /// ONLY until the camera's first layout pass lands — it cannot be trusted as the primary source (it
-    /// reported a phantom ~655pt width on a 402pt screen, inflating the whole ring overlay in build 957).
-    /// While LT is open we prefer `frozenRingScreenSize` (captured at bean tap) so collapse cannot reframe us.
+    /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. THREE sources, in
+    /// this order:
+    ///   1. `frozenRingScreenSize` — captured at the bean tap that opens the Light Table. It wins over
+    ///      everything so a collapsing Viewfinder cannot reframe an already-open LT.
+    ///   2. `DeviceGlass.current()` — the WINDOW's own bounds. A `GeometryReader` reports its own region and
+    ///      can be moved by anything above it in the tree; a window's bounds cannot. Preferred whenever it
+    ///      answers, which is whenever there is a laid-out foreground window.
+    ///   3. `model.deviceScreenSize` — the `GeometryReader` measurement `ViewfinderView` takes at its own
+    ///      full-bleed root, vetted by `DeviceGlassPolicy` before it is written. It is the only source that
+    ///      has ever written a working value here, so it stays as the fallback and its writer is untouched.
+    /// `UIScreen.main.bounds` is GONE from this chain: it reported a phantom ~655pt width on a 402pt screen
+    /// and inflated the whole ring overlay in build 957, and there is now a trustworthy window reading to
+    /// prefer instead. Before the first layout pass this can still be `.zero`; every consumer already guards
+    /// its width, and inventing a number there is what the phantom fallback was doing.
     private var ringScreenSize: CGSize {
         if frozenRingScreenSize.width > 1, frozenRingScreenSize.height > 1 {
             return frozenRingScreenSize
         }
-        let s = model.deviceScreenSize
-        return (s.width > 1 && s.height > 1) ? s : UIScreen.main.bounds.size
+        if let glass = DeviceGlass.current() { return glass.size }
+        return model.deviceScreenSize
     }
 
-    /// Safe-area insets for LT layout + bean clamp while the Light Table owns the glass.
+    /// Safe-area insets for LT layout + bean clamp while the Light Table owns the glass. Same three sources in
+    /// the same order as `ringScreenSize`: the freeze captured at bean tap wins (after the deferred camera
+    /// `stop()` the viewfinder root can briefly report zero insets), then the WINDOW's own insets, then the
+    /// camera reader's mirrored value.
     private var ringSafeArea: EdgeInsets {
-        hasFrozenRingSafeArea ? frozenRingSafeArea : model.deviceSafeArea
+        if hasFrozenRingSafeArea { return frozenRingSafeArea }
+        if let glass = DeviceGlass.current() { return glass.safeArea }
+        return model.deviceSafeArea
     }
 
     /// PERMANENTLY 0 SINCE D4 — the cross-drag it tracked no longer exists. Its only writer was
@@ -723,6 +736,20 @@ struct RingNavShell: View {
                 ShellRenderReadout()
                     .padding(.top, model.deviceSafeArea.top + 4)
             }
+            // THE CHANNEL TRACE — mounted HERE, on the shared `Group`, so it renders over BOTH transition
+            // bodies. It used to hang off `rotatingBody` alone, which is why nothing on record says whether
+            // the glass numbers it reports are a rotation-path fact or an everywhere fact: the shipped slide
+            // path had never been measured. Topmost so nothing paints over it, and hit-testing off so it
+            // cannot steal a turn from the beans it is measuring.
+            //
+            // PINNED TO `ringScreenSize` for the same reason the beans are: an `.overlay` is proposed the BASE
+            // view's size, and the base here can be a camera measured as a collapsed ~265pt column — unpinned,
+            // the plate would park mid-screen and its `.padding(.top,)` would then measure from the wrong
+            // edge, making the instrument lie about the very geometry it exists to report.
+            .overlay(alignment: .top) {
+                channelTrace
+                    .frame(width: ringScreenSize.width, height: ringScreenSize.height, alignment: .top)
+            }
             // Name every `ObservableObject` this body observes, so a re-evaluation can be blamed on the one that
             // published. The shell owns the list (it is the list of things that invalidate it); the probe owns
             // when to subscribe, and replays this closure whenever the switch arms it mid-session. Nothing is
@@ -880,17 +907,10 @@ struct RingNavShell: View {
                     .opacity(dragStartAngle != nil ? 1 : 1 - wallVeil)
                     .allowsHitTesting(!veilMounted || dragStartAngle != nil)
             }
-            // The DEBUG channel trace, topmost so nothing paints over it, and hit-testing off so it cannot steal
-            // a turn from the beans it is measuring. Pinned to `glass` for the same reason the beans are — an
-            // overlay handed a collapsed camera measurement parks its plate in the middle of the screen and its
-            // `.padding(.top,)` then measures from the wrong edge, which would make the instrument lie about the
-            // very geometry it is there to report. Mounted from `rotatingBody`, so it is present only while the
-            // channel is armed. See `channelTrace`.
-            #if DEBUG
-            .overlay(alignment: .top) {
-                channelTrace.frame(width: glass.width, height: glass.height, alignment: .top)
-            }
-            #endif
+            // The DEBUG channel trace USED TO MOUNT HERE, which meant it only ever existed while the channel
+            // was armed — so the shipped slide path was never instrumented at all and every glass number ever
+            // read off this screen came from the rotation path. It now mounts on the shared `Group` in `body`,
+            // above BOTH transition bodies, so the same numbers can be read on either. See `channelTrace`.
     }
 
     #if DEBUG
@@ -907,12 +927,25 @@ struct RingNavShell: View {
     /// It MEASURES ONLY. No back-face cull and no change to the perspective constant — altering the geometry now
     /// would corrupt the reading being taken.
     ///
-    /// THE GLASS/SAFE ROW is a second, separate measurement, shipped WITH the fix that moved the camera back to
-    /// being the unconstrained root (the shutter and front/back toggle sitting too low). Three candidate
-    /// mechanisms for that displacement predict 0pt, ~12.5pt and ~46.5pt, and nothing on screen tells them
-    /// apart — so the numbers that separate them go on the glass alongside the change rather than after it.
-    /// `glass` is `ringScreenSize` (what every pin in `rotatingBody` is sized from); `safe` is the camera's own
-    /// reported top/bottom insets.
+    /// THE `win` / `rdr` PAIR is a second, separate measurement, and it is TWO-SIDED ON PURPOSE. The layout
+    /// defect it exists for has now survived two fixes, both aimed at explaining a single reported height
+    /// (`glass 402x791` against a true glass of 402x874). That 83pt deficit matches NOTHING this device's safe
+    /// area can account for — the insets sum to ~93-96pt — so where 791 comes from is genuinely unknown, and
+    /// the one number that has ever been on the glass is the number nobody can explain. So the trace now
+    /// carries BOTH readings, plainly, one above the other:
+    ///
+    ///     win  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   the WINDOW's own bounds + insets
+    ///     rdr  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   what ViewfinderView's GeometryReader last wrote
+    ///
+    /// `win` cannot be perturbed by anything in the view tree (see `DeviceGlass`); `rdr` can, and is the value
+    /// every prior diagnosis was built on. Reading them side by side is the whole point, so they are formatted
+    /// by ONE function and can differ only in their numbers. Nothing DERIVED is printed — no difference, no
+    /// verdict. Judging a fix against a derived figure on screen is exactly how a wrong value gets tuned until
+    /// it looks right, and this instrument has to stay incapable of that.
+    ///
+    /// The rotation rows above them (seat/angles/veil) mount only while `rotationArmed`; the glass pair mounts
+    /// on both transition paths, because whether 791 is a rotation-path fact or an everywhere fact is the
+    /// first thing the numbers have to settle.
     ///
     /// Every angle comes from `normalisedFaceAngle`, the same call `faceOnStage` cuts on, so the trace and the
     /// mount decision cannot disagree. `M` means that wall is mounted; `-` means it is not. The camera carries
@@ -924,11 +957,15 @@ struct RingNavShell: View {
     @ViewBuilder
     private var channelTrace: some View {
         let start = dragStartAngle.map { String(format: "%.1f", $0) } ?? "-"
+        let window = DeviceGlass.current()
         VStack(alignment: .leading, spacing: 2) {
-            Text("seat \(traceName(surface))   start \(start)   angle \(String(format: "%.1f", ringAngle))")
-            Text("cam \(traceFace(.camera))*  lt \(traceFace(.lightTable))  str \(traceFace(.stream))")
-            Text("veil \(veilMounted ? "mounted" : "off") \(String(format: "%.2f", wallVeil))")
-            Text("glass \(Int(ringScreenSize.width))x\(Int(ringScreenSize.height))  safe \(Int(model.deviceSafeArea.top))/\(Int(model.deviceSafeArea.bottom))")
+            if rotationArmed {
+                Text("seat \(traceName(surface))   start \(start)   angle \(String(format: "%.1f", ringAngle))")
+                Text("cam \(traceFace(.camera))*  lt \(traceFace(.lightTable))  str \(traceFace(.stream))")
+                Text("veil \(veilMounted ? "mounted" : "off") \(String(format: "%.2f", wallVeil))")
+            }
+            Text(window.map { traceGlassRow("win", size: $0.size, safeArea: $0.safeArea) } ?? "win  --")
+            Text(traceGlassRow("rdr", size: model.deviceScreenSize, safeArea: model.deviceSafeArea))
         }
         .font(.system(size: 11, weight: .medium, design: .monospaced))
         .foregroundStyle(.white)
@@ -938,6 +975,17 @@ struct RingNavShell: View {
         .padding(.top, model.deviceSafeArea.top + 52)
         .allowsHitTesting(false)
         .accessibilityIdentifier("ring-channel-trace")
+    }
+
+    /// One glass row of the trace: `<tag>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>`, rounded to whole
+    /// points. BOTH the `win` and `rdr` rows are built here, by this one function, so the two readings can
+    /// differ only in their numbers and never in their shape — a human comparing them at a glance is the
+    /// entire value of printing them together.
+    private func traceGlassRow(_ tag: String, size: CGSize, safeArea: EdgeInsets) -> String {
+        let w = Int(size.width.rounded()), h = Int(size.height.rounded())
+        let top = Int(safeArea.top.rounded()), bottom = Int(safeArea.bottom.rounded())
+        let leading = Int(safeArea.leading.rounded()), trailing = Int(safeArea.trailing.rounded())
+        return "\(tag)  \(w)x\(h)  \(top)/\(bottom)/\(leading)/\(trailing)"
     }
 
     /// One face's cell in the trace: its normalised angle plus whether that wall is currently mounted. The
