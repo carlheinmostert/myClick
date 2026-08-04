@@ -804,67 +804,93 @@ struct RingNavShell: View {
     /// only things that touch it). Stream and Light Table mount only while their face could be on screen, so a
     /// settled ring holds exactly one heavy surface, as today; the second one exists only during the turn.
     ///
+    /// THE CAMERA IS THE UNCONSTRAINED ROOT, and everything else rides it as a PINNED overlay. It used to be one
+    /// wall of a `ZStack` that was itself `.frame`d to the glass, which is how the shutter and the front/back
+    /// toggle ended up sitting too low: a FIXED frame CONSUMES the safe area, and `ViewfinderView`'s bottom
+    /// control cluster is anchored by a plain `VStack { Spacer(); cluster.padding(.bottom, 40) }` with no
+    /// explicit safe-area read, so it bottomed out at the GLASS bottom instead of the SAFE-AREA bottom. Mounted
+    /// bare — no `.frame`, exactly as `mainScene` and the shipped slide branch mount it — the camera resolves its
+    /// own safe area again and the cluster lands where it does everywhere else.
+    ///
+    /// EVERY OVERLAY PINS ITS OWN CONTENT to `glass`, and that is not decoration. An `.overlay` is proposed the
+    /// BASE view's layout size, and the base here is the camera, which has been measured as a collapsed ~265pt
+    /// column on device (build 954/959 — the reason `DeviceGlassPolicy` exists at all). `edgeAffordances` ends
+    /// `.frame(maxWidth: .infinity, maxHeight: .infinity)`, so unpinned it would take that corrupted proposal and
+    /// land the beans ~68pt inboard, floating in the middle of the screen. `wall(_:apothem:glass:veil:live:)`
+    /// carries its own pin for the same reason; the beans and the DEBUG trace get theirs here.
     @ViewBuilder
     private var rotatingBody: some View {
         let glass = ringScreenSize
         let apothem = glass.width * RingRotation.apothemRatio
 
-        ZStack {
-            // CAMERA — ring index 0, the channel's origin. Its veil is NOT a screenshot: `drawHierarchy` returns
-            // black over a hardware video preview layer, which is precisely why the shipped freeze is built from
-            // `model.displayImage` instead. So the camera keeps the frame-based freeze that already works, and
-            // only the two ordinary UIKit/SwiftUI surfaces are screenshotted.
-            wall(.camera, apothem: apothem, glass: glass, veil: { cameraFreeze }) {
-                ViewfinderView(model: model, queue: queue, settings: settings)
+        // CAMERA — ring index 0, the channel's origin, and the ROOT of this body. Its veil is NOT a screenshot:
+        // `drawHierarchy` returns black over a hardware video preview layer, which is precisely why the shipped
+        // freeze is built from `model.displayImage` instead. So the camera keeps the frame-based freeze that
+        // already works, and only the two ordinary UIKit/SwiftUI surfaces are screenshotted.
+        ViewfinderView(model: model, queue: queue, settings: settings)
+            // The camera's own veil, applied BEFORE `RingFace` so it turns with the wall it covers, and PINNED
+            // BY SIZE exactly like every other veil (see `wall`). NO `.ignoresSafeArea()` here — this file bans
+            // it by name for this view twice over: it collapsed the live Viewfinder root in build 954 and fed a
+            // `deviceScreenSize` <-> `overlay.frame` feedback hang, and `ViewfinderView`'s own root reader writes
+            // its safe area back UNGUARDED. A flexible view inside a FIXED frame full-bleeds without ever
+            // touching the safe area, and it keeps this veil the same literal size as the other two so the
+            // dissolve stays in register.
+            .overlay {
+                if veilMounted {
+                    cameraFreeze
+                        .frame(width: glass.width, height: glass.height)
+                        .opacity(wallVeil)
+                        .allowsHitTesting(false)
+                }
             }
-
-            if faceOnStage(.lightTable) {
-                wall(.lightTable, apothem: apothem, glass: glass,
-                     veil: { snapshotVeil(.lightTable) }) { lightTablePanel }
+            .modifier(RingFace(angle: faceAngle(.camera), apothem: apothem,
+                               perspective: RingRotation.perspective))
+            // The two heavy walls ride ON the camera rather than beside it in a sized stack. Each `wall` pins
+            // itself to `glass`, so neither can inherit a collapsed camera measurement; the shared clip keeps a
+            // wall swinging past 90 degrees from painting outside the window.
+            .overlay {
+                ZStack {
+                    if faceOnStage(.lightTable) {
+                        wall(.lightTable, apothem: apothem, glass: glass,
+                             veil: { snapshotVeil(.lightTable) }) { lightTablePanel }
+                    }
+                    if faceOnStage(.stream) {
+                        wall(.stream, apothem: apothem, glass: glass,
+                             veil: { snapshotVeil(.stream) }) { streamPanel }
+                    }
+                }
+                .frame(width: glass.width, height: glass.height)
+                .clipped()
             }
-            if faceOnStage(.stream) {
-                wall(.stream, apothem: apothem, glass: glass,
-                     veil: { snapshotVeil(.stream) }) { streamPanel }
+            // The beans ride flat on top and never tilt with the walls they steer — EXCEPT while a veil is up,
+            // when they are hidden. Each snapshot was taken from the live screen and therefore already HAS that
+            // surface's beans painted into it; leaving the real ones mounted too would show two sets during every
+            // turn, one rotating away with its wall and one standing still. Hiding the live pair also means the
+            // beans travel with their own surface, which is what the physical model implies. They come back with
+            // the dissolve.
+            //
+            // THE BEAN A FINGER IS HOLDING IS THE EXCEPTION, on both counts. It now OWNS the turn (the edge
+            // strips are gone), so it must stay visible for its own rotation — otherwise the thing under the
+            // thumb vanishes the moment it starts working. And it must keep hit-testing: the first turn tick
+            // raises `veilMounted`, and an unqualified `allowsHitTesting(!veilMounted)` would pull hit-testing
+            // out from under the live gesture and can cancel the drag mid-flight.
+            .overlay {
+                edgeAffordances
+                    .frame(width: glass.width, height: glass.height)
+                    .opacity(dragStartAngle != nil ? 1 : 1 - wallVeil)
+                    .allowsHitTesting(!veilMounted || dragStartAngle != nil)
             }
-        }
-        // PINNED to the device-true glass, the build-959 fix the shipped overlay already relies on: a container
-        // that measures itself from a collapsing `ViewfinderView` inherits the corrupted size and throws the
-        // beans off-edge. `ringScreenSize` is the size the camera measured at its own full-bleed root.
-        //
-        // NO `.ignoresSafeArea()` here — a greedy reader plus a safe-area override on this container is the pair
-        // that silently collapsed the camera before build 946.
-        //
-        // The old co-mount risk is largely retired by the veils: mid-turn every wall is a flat still, so whether
-        // a covered live surface lays itself out correctly no longer changes what anyone sees. What survives is
-        // narrower — `ViewfinderView` sits INSIDE a sized box here, where on the shipped path it is the
-        // unconstrained root, and "ViewfinderView in a sized box" is the shape that letterboxed it before. The pin
-        // is to its own natural full-bleed size so it should be inert, and any collapse is invisible until the
-        // veil dissolves. If the camera comes back letterboxed AFTER a turn settles, that is this line: drop the
-        // `.frame` and let the camera size the stack.
-        .frame(width: glass.width, height: glass.height)
-        .clipped()
-        // The beans ride flat on top and never tilt with the walls they steer — EXCEPT while a veil is up, when
-        // they are hidden. Each snapshot was taken from the live screen and therefore already HAS that surface's
-        // beans painted into it; leaving the real ones mounted too would show two sets during every turn, one
-        // rotating away with its wall and one standing still. Hiding the live pair also means the beans travel
-        // with their own surface, which is what the physical model implies. They come back with the dissolve.
-        //
-        // THE BEAN A FINGER IS HOLDING IS THE EXCEPTION, on both counts. It now OWNS the turn (the edge strips
-        // are gone), so it must stay visible for its own rotation — otherwise the thing under the thumb vanishes
-        // the moment it starts working. And it must keep hit-testing: the first turn tick raises `veilMounted`,
-        // and an unqualified `allowsHitTesting(!veilMounted)` would pull hit-testing out from under the live
-        // gesture and can cancel the drag mid-flight.
-        .overlay {
-            edgeAffordances
-                .opacity(dragStartAngle != nil ? 1 : 1 - wallVeil)
-                .allowsHitTesting(!veilMounted || dragStartAngle != nil)
-        }
-        // The DEBUG channel trace, topmost so nothing paints over it, and hit-testing off so it cannot steal a
-        // turn from the beans it is measuring. Mounted from `rotatingBody`, so it is present only while the
-        // channel is armed. See `channelTrace`.
-        #if DEBUG
-        .overlay(alignment: .top) { channelTrace }
-        #endif
+            // The DEBUG channel trace, topmost so nothing paints over it, and hit-testing off so it cannot steal
+            // a turn from the beans it is measuring. Pinned to `glass` for the same reason the beans are — an
+            // overlay handed a collapsed camera measurement parks its plate in the middle of the screen and its
+            // `.padding(.top,)` then measures from the wrong edge, which would make the instrument lie about the
+            // very geometry it is there to report. Mounted from `rotatingBody`, so it is present only while the
+            // channel is armed. See `channelTrace`.
+            #if DEBUG
+            .overlay(alignment: .top) {
+                channelTrace.frame(width: glass.width, height: glass.height, alignment: .top)
+            }
+            #endif
     }
 
     #if DEBUG
@@ -881,6 +907,13 @@ struct RingNavShell: View {
     /// It MEASURES ONLY. No back-face cull and no change to the perspective constant — altering the geometry now
     /// would corrupt the reading being taken.
     ///
+    /// THE GLASS/SAFE ROW is a second, separate measurement, shipped WITH the fix that moved the camera back to
+    /// being the unconstrained root (the shutter and front/back toggle sitting too low). Three candidate
+    /// mechanisms for that displacement predict 0pt, ~12.5pt and ~46.5pt, and nothing on screen tells them
+    /// apart — so the numbers that separate them go on the glass alongside the change rather than after it.
+    /// `glass` is `ringScreenSize` (what every pin in `rotatingBody` is sized from); `safe` is the camera's own
+    /// reported top/bottom insets.
+    ///
     /// Every angle comes from `normalisedFaceAngle`, the same call `faceOnStage` cuts on, so the trace and the
     /// mount decision cannot disagree. `M` means that wall is mounted; `-` means it is not. The camera carries
     /// `M*` because it is mounted UNCONDITIONALLY — it is the one face that can be drawn rear-facing, so its
@@ -895,6 +928,7 @@ struct RingNavShell: View {
             Text("seat \(traceName(surface))   start \(start)   angle \(String(format: "%.1f", ringAngle))")
             Text("cam \(traceFace(.camera))*  lt \(traceFace(.lightTable))  str \(traceFace(.stream))")
             Text("veil \(veilMounted ? "mounted" : "off") \(String(format: "%.2f", wallVeil))")
+            Text("glass \(Int(ringScreenSize.width))x\(Int(ringScreenSize.height))  safe \(Int(model.deviceSafeArea.top))/\(Int(model.deviceSafeArea.bottom))")
         }
         .font(.system(size: 11, weight: .medium, design: .monospaced))
         .foregroundStyle(.white)
@@ -937,6 +971,11 @@ struct RingNavShell: View {
     /// image has never been the thing that breaks.
     ///
     /// On landing the veil dissolves and the live, settled view is revealed.
+    ///
+    /// USED FOR THE STREAM AND THE LIGHT TABLE ONLY. The camera is no longer built here: it is `rotatingBody`'s
+    /// unconstrained ROOT, because a fixed `.frame` consumes the safe area and pushed its bottom control cluster
+    /// down onto the glass edge. It carries this exact construction inline instead — veil pinned by size, then
+    /// `RingFace` — so the two paths stay visually identical; only the layout parent differs.
     @ViewBuilder
     private func wall<Live: View, Veil: View>(_ s: Surface,
                                               apothem: CGFloat,
