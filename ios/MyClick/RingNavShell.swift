@@ -1605,6 +1605,15 @@ struct RingNavShell: View {
     /// The bean's own turn direction is resolved ONCE here and captured by the two turn closures, so the handle
     /// never has to know about `Surface` or which way round the channel anything lies. It reports travel; the
     /// shell decides what that travel means.
+    ///
+    /// THE TURN IS WIRED ONLY WHEN THE CHANNEL IS ARMED, and that gate is load-bearing rather than tidy. This
+    /// builder serves BOTH transition bodies, and the shipped horizontal slide has no channel to turn: left
+    /// wired there, a sideways bean flick would seed a rotation nothing renders — `captureWall` would take a
+    /// full-window screenshot for no reason, and `veilMounted`/`wallVeil` would be raised with no
+    /// `turnChannel`/`settleBackChannel` on that path to ever lower them again, stranding the shell one flip of
+    /// the Settings toggle away from a visible stale still. `nil` closures mean the handle never latches its
+    /// horizontal axis at all (see `interactiveTab`), so the shipped path keeps a bean that only repositions and
+    /// taps, exactly as before.
     private func ringHandle(surface: Surface, edge: PeanutHandle.Edge, destination: PeanutHandle.Destination,
                             count: Int, label: String, identifier: String, active: Bool,
                             onTap: @escaping () -> Void) -> PeanutHandle {
@@ -1617,9 +1626,10 @@ struct RingNavShell: View {
             liveOffsetForDrag: { beanVerticalOffset(key: key, translation: $0) },
             onDragEnded: { beanDragEnded(key: key, translation: $0) },
             onReset: { beanReset(key: key) },
-            onTurnChanged: { beanChannelTurnChanged($0, sign: turnSign) },
-            onTurnEnded: { beanChannelTurnEnded(translationWidth: $0, predictedWidth: $1, sign: turnSign) },
-            onTurnCancelled: { cancelChannelTurn() },
+            onTurnChanged: rotationArmed ? { beanChannelTurnChanged($0, sign: turnSign) } : nil,
+            onTurnEnded: rotationArmed
+                ? { beanChannelTurnEnded(translationWidth: $0, predictedWidth: $1, sign: turnSign) } : nil,
+            onTurnCancelled: rotationArmed ? { cancelChannelTurn() } : nil,
             // Measure the reposition drag against the stationary `edgeAffordances` layer, never the handle's own
             // (moving) local space — the pill's construction. See `beanDragSpace`.
             dragCoordinateSpace: .named(Self.beanDragSpace))
@@ -2200,12 +2210,17 @@ struct PeanutHandle: View {
                     // finger reaches for by accident; the turn has to be asked for deliberately, which is what
                     // the far wider horizontal dead zone says. Below both thresholds NOTHING moves — that band
                     // belongs to the tap.
+                    //
+                    // A HANDLE WITH NO `onTurnChanged` HAS NO HORIZONTAL AXIS AT ALL. That is how the legacy
+                    // tap-only call sites and the shipped slide path keep a bean that only repositions: without
+                    // this test they would still latch horizontal and silently suppress the reposition for the
+                    // rest of the drag, in exchange for a callback that goes nowhere.
                     if dragAxis == nil {
                         let dx = abs(value.translation.width)
                         let dy = abs(value.translation.height)
                         if dy >= dx, dy >= Self.verticalDragDeadZone {
                             dragAxis = .vertical
-                        } else if dx > dy, dx >= Self.horizontalDragDeadZone {
+                        } else if dx > dy, dx >= Self.horizontalDragDeadZone, onTurnChanged != nil {
                             dragAxis = .horizontal
                         }
                     }
