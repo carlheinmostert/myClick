@@ -1,0 +1,65 @@
+-- 0111_signup_trial_reset_for_existing_accounts.sql
+--
+-- GIVE EVERY EXISTING ACCOUNT A FRESH SIGNUP TRIAL, STARTING 2026-09-01.
+--
+-- WHY THIS EXISTS. ADR-0042 made the free `free_personal` licence that create_account
+-- mints at signup a TIME-LIMITED photographer licence, measured from licence.created_at
+-- (created_at + _signup_trial_window() is the whole trial; there is deliberately no
+-- expiry column). Until this wave nothing actually READ that window at the shutter --
+-- publish_stream_blob gated on membership.can_capture and streaming_enabled and nothing
+-- else. This wave adds the gate, and the gate would land on a beta whose licences were
+-- minted months ago and are ALREADY well past the window. Without this reset, every one
+-- of those accounts would wake to a camera that still works and a refusal to send, on
+-- the same morning -- which is the exact symptom _signup_trial_window's own header says
+-- the one-clock design was meant to prevent. Enforcement arriving is not the same event
+-- as a trial expiring, and the beta should not experience it as one.
+--
+-- WHY A LITERAL DATE AND NOT now(). A migration stamps its clock when it is APPLIED, and
+-- this reaches staging well before the enforcing build reaches anybody's phone; now()
+-- would start the rescue window on a day nobody could use it and burn it on nobody. The
+-- literal is also what makes this file genuinely REPLAYABLE: after one run every touched
+-- row EQUALS the constant, so `created_at < constant` matches nothing on a second run and
+-- the file is a no-op. With now() a re-run would re-gift thirty fresh days every time.
+-- That is not hypothetical here -- ADR-0050 split functions out of migrations and this
+-- repo HAND-RELAYS SQL to staging (there is no function-apply runner), and hand-relayed
+-- SQL is precisely the SQL that gets pasted twice.
+--
+-- IT ONLY EVER MOVES A CLOCK FORWARD. The `created_at < constant` predicate is what makes
+-- that true: a row already at or after the constant is not matched at all, so an account
+-- created after 2026-09-01 keeps its own later, legitimate start date and is never
+-- back-dated into a shorter trial by this file.
+--
+-- WHY EVERY free_personal ROW AND NOT ONLY THE EXPIRED ONES. Touching only already-expired
+-- rows would build a cliff: an account one day short of expiry gets nothing while an
+-- account one day past it gets thirty fresh days, and the second is then better off than
+-- the first. One date for everybody is one support story -- "everyone's free trial runs
+-- from 1 September" -- instead of a rule nobody can explain on a phone call.
+--
+-- SCOPE: free_personal ONLY. A paid seat has no window; _licence_applies_to_click returns
+-- true for a paid PHOTOGRAPHER seat without ever looking at created_at, so paid rows are
+-- both untouched here and unaffected by the gate. The other functions that ORDER BY or
+-- read licence.created_at -- _flow_pool_for_publisher, list_organisation_seats,
+-- remove_organisation_member, _release_sponsored_receive -- every one of them filters to
+-- ORGANISATION seats (`organisation_id = ...` or `organisation_id is not null`), and
+-- migration 0106's CHECK makes exactly one of owner_id / organisation_id non-null, so a
+-- free_personal row (owner_id set) always has organisation_id NULL and is invisible to
+-- all four. None of them can see a row this file touches. (Verified by reading them, not
+-- assumed.)
+--
+-- ONE READER DOES SEE THESE ROWS, DELIBERATELY: _stream_entitlement_admits reads the same
+-- free_personal created_at against the same _signup_trial_window for the RECEIVE half.
+-- So this file re-opens receiving for the same accounts on the same date. That is the
+-- intended behaviour and the whole point of ADR-0042 having ONE clock -- capture and
+-- receive expire together rather than on two clocks that can disagree -- so the rescue
+-- has to move both or it recreates the two-clock bug it is rescuing people from.
+--
+-- ON AN EMPTY DATABASE: a from-zero CI replay has no licence rows yet (create_account has
+-- never run), so this matches zero rows and does nothing. That is correct -- accounts
+-- created after this migration get their real signup date from create_account's default.
+--
+-- Idempotent. Data-only: no schema change, no function change.
+
+update public.licence
+   set created_at = timestamptz '2026-09-01 00:00:00+00'
+ where kind = 'free_personal'
+   and created_at < timestamptz '2026-09-01 00:00:00+00';
