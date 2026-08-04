@@ -37,7 +37,7 @@ export function buildSponsorshipWithdrawnEmail(organisationName) {
       "",
       "You're back exactly where you were before they started paying. Nothing of your own has been taken away.",
       "",
-      `From now on you won't receive new photos streamed from ${org}. Photos already on your phone stay there - we can't reach into anyone's device to remove a photo, and we wouldn't.`,
+      `You'll stop receiving new streamed photos - not just ${org}'s, because the licence they funded covered your whole myClick. The exception is if you already pay for yourself, or if the free trial your account started with is still running. Photos already on your phone stay there - we can't reach into anyone's device to remove a photo, and we wouldn't.`,
       "",
       "If you'd like to keep receiving photos, you can subscribe in the app.",
       "",

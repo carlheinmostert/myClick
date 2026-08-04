@@ -161,7 +161,7 @@ export function makeActions({ api, confirm, reload }) {
           ? null
           : {
               title: "Take this seat back?",
-              body: `${seatLabel} is held by ${holderLabel}. Freeing it ends the streaming access it funds unless that person pays for themselves, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`,
+              body: `${seatLabel} is held by ${holderLabel}. Freeing it ends the streaming access it funds unless that person pays for themselves or is still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`,
               confirmLabel: "Take the seat back",
             },
         call: () => api.revokeLicence(licenceId),
@@ -191,7 +191,7 @@ export function makeActions({ api, confirm, reload }) {
       return perform({
         confirmWith: {
           title: "Withdraw this sponsorship?",
-          body: `${seatLabel} is freed and ${holderLabel} drops back to whatever they had before you sponsored them -- for somebody who does not pay for themselves, that is no streaming at all. They are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`,
+          body: `${seatLabel} is freed and ${holderLabel} drops back to whatever they had before you sponsored them -- for somebody who does not pay for themselves and whose signup trial has run out, that is no streaming at all. If their trial is still running, they keep receiving until it ends. They are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`,
           confirmLabel: "Withdraw the sponsorship",
         },
         call: () => api.withdrawStreamSponsorship(licenceId),

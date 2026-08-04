@@ -210,6 +210,13 @@ test("withdrawing a sponsorship stops and says they drop back rather than promis
   // The server RESTORES the prior entitlement; it does not unconditionally lapse
   // anybody. A self-paying parent is untouched, and saying otherwise would be a
   // support ticket we manufactured.
+  //
+  // There is a SECOND way a withdrawal changes nothing, and the copy names it:
+  // the free licence every account is issued at signup is a photographer licence
+  // and a photographer licence carries streaming (ADR-0042), so a parent whose
+  // signup trial is still running keeps receiving after the seat is freed and
+  // stops when the trial does. "No streaming at all" is only true once that
+  // window has closed, which is why the sentence carries both conditions.
   const h = harness();
   await h.actions.withdrawSponsorship({
     licenceId: "lic-1",
