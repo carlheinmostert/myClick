@@ -620,7 +620,7 @@
         {
           "file": "docs/adr/0042-flow-pricing-photographer-metered.md",
           "title": "ADR 0042 — Flow pricing",
-          "desc": "The full pricing model — quality never gated; a R49 Streaming licence and a R99 Photographer licence (shoot + stream + 200 GB Flow); Flow is a value meter charging the publisher for real deliveries (you are metered only for what you control); prepaid roll-over Flow Expansion Packs at a flat R0.50/GB; no free tier, families share one licence. Resolves the pricing parked by ADR-0041 and ADR-0012 §6; adds the photographer meter alongside ADR-0016's Streaming subscription."
+          "desc": "The full pricing model — quality never gated; a R49 Streaming licence and a R99 Photographer licence (shoot + stream + 200 GB Flow); Flow is a value meter charging the publisher for real deliveries (you are metered only for what you control); prepaid roll-over Flow Expansion Packs at a flat R0.50/GB; and a single on-ramp — signing up mints a free 30-day PHOTOGRAPHER licence which, because a photographer licence carries streaming, is the whole product for its window, after which the account pays. A paid R99 photographer seat likewise includes the R49 streaming product; a streaming seat confers no capture right anywhere. No permanent free capture right; families share one licence. Resolves the pricing parked by ADR-0041 and ADR-0012 §6; adds the photographer meter alongside ADR-0016's Streaming subscription and amends its latent-trial mechanic away."
         },
         {
           "file": "docs/adr/0043-home-out-of-band-migrations-into-git-replay-folder.md",

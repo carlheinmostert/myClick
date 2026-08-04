@@ -19,6 +19,7 @@ the checklist of things that are *not yet true* and must become true first.
 5. [The R2 byte-plane cutover set on prod](#5-the-r2-byte-plane-cutover-set-on-prod)
 6. [Database migrations on prod](#6-database-migrations-on-prod)
 7. [The privacy gate](#7-the-privacy-gate)
+8. [The myClick Organisation does not exist on production](#8-the-myclick-organisation-does-not-exist-on-production)
 
 ---
 
@@ -115,3 +116,35 @@ time, in order, additive and idempotent. Nothing should be applied to production
 `staging` to `main` is **the** review point for anything touching crypto, biometrics, or the
 capture and data-flow contract. It is where a human reviews the sensitive diff before it can
 reach production. Do not merge staging to main on autopilot.
+
+## 8. The myClick Organisation does not exist on production
+
+**Status: done on staging, owed on prod. Deliberately deferred by Carl on 2026-08-04 — this is
+not a concern until production is a concern.**
+
+**Create the myClick Organisation on production and register the team's test accounts on it.**
+Today this exists on staging only.
+
+Why it will bite the moment the licensing chain promotes. Production currently holds three
+accounts, and all three signed up long enough ago that their `free_personal` licences are
+already outside the 30-day signup window ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)).
+Production also has **no `_signup_trial_window` function and no streaming tables at all**. So the
+day this chain reaches production, those accounts land **already expired and unable to send** —
+not because anything is broken, but because the gate will be working exactly as designed against
+rows that predate it.
+
+The fix is the same one staging already uses: an **Organisation holding photographer seats,
+assigned to each development account**. An organisation-owned seat is a paid photographer seat,
+so it admits both capture and receive, and it does not depend on anybody's signup clock.
+
+**To do, at or before the first production promotion of the licensing chain:**
+
+- Create the myClick Organisation on production, mirroring staging's shape.
+- Buy/mint photographer seats on it and assign one to each team test account.
+- Verify a test account can both publish and receive on production before handing builds out.
+
+Note the general hazard this is a specific instance of: the grandfathering backfill that moves
+pre-cutover `free_personal` licences forward, so the existing user population is not expired by a
+clock that did not exist when they signed up, is **still owed and unwritten** (recorded in
+ADR-0042 §4). Item 6's rule applies — every migration in order, additive and idempotent, nothing
+ad hoc.
