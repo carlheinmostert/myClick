@@ -34,10 +34,13 @@
 // (stream_blob.wrapped_blob_key); Cloudflare never holds a key or plaintext. The group-key-wrapped
 // per-blob key is returned as opaque base64 for the device to unwrap locally.
 //
-// deliver  -> fetch_stream_blob_ciphertext(p_blob_id)   (also performs the latent-trial bootstrap
-//             and, ADR-0042, the once-per-recipient Flow delivery meter — server-side, in that RPC)
+// deliver  -> fetch_stream_blob_ciphertext(p_blob_id)   (READ-ONLY on entitlement: it asks the gate
+//             and never writes it. Its one write is the ADR-0042 once-per-recipient Flow delivery
+//             meter — server-side, in that RPC. It used to also stamp a 30-day streaming trial open
+//             on a first delivery; that second clock is gone, and the trial is now the signup
+//             licence create_account mints, measured from licence.created_at)
 // reblur   -> fetch_for_reblur(p_blob_id)                (entitlement-exempt, withdrawal-denial-
-//             exempt; never stamps the trial, never meters — a privacy op starts no paid clock)
+//             exempt; never meters — a privacy op debits nobody)
 // upload   -> authorize_stream_upload(p_click_id)        (member ∧ can_capture ∧ streaming)
 
 import { createClient } from "jsr:@supabase/supabase-js@2";

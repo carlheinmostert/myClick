@@ -261,7 +261,11 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
         _ = knownClickID   // the mock resolves the Click from its in-memory world; the hint is unused here.
         guard blobs[blobID] != nil else { throw StreamRelayError.notLive }
         if entitlement == .lapsed || entitlement == .none { throw StreamRelayError.noEntitlement }
-        // Real client: trial-bootstrap stamp happens in the same transaction here.
+        // Real client: this is READ-ONLY on entitlement. It used to stamp a 30-day streaming
+        // trial open in the same transaction; that second clock is gone. The trial is now the
+        // free photographer licence issued at signup, and receiving a photo never starts one.
+        // The RPC's only write is the ADR-0042 once-per-recipient Flow delivery meter, which
+        // the mock has no pool to debit.
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: "mock://blob/\(blobID.uuidString)")
     }
 
