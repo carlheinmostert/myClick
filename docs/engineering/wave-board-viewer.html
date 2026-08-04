@@ -3822,8 +3822,8 @@
             {
               "id": "F-T1",
               "text": "With build 2232 open on the camera, tap the bean to move to Stream. PASS: the surfaces TURN, like a three-sided channel rotating on a rod - one wall swings away as the next swings in. FAIL: it slides flat sideways like the old build.",
-              "status": "Pending",
-              "notes": "build 2232"
+              "status": "Fail",
+              "notes": "build 2238. The tap fires and the surface changes, but the turn does not render: live surfaces show around the walls during the animation (Carl: 'animations running in the background, vestiges of its existence, not proper'). Root cause found via the new trace - glass reads 402x791 and safe 0/0 against a true 402x874 with ~59/34 insets, so walls and veils are pinned 83pt short of the screen. Stack F7."
             },
             {
               "id": "F-T2",
@@ -4029,7 +4029,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fe41f52a",
+      "tip": "35a2fcd5",
       "deviceBuild": null
     }
   ],
