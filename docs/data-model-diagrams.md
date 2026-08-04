@@ -243,7 +243,7 @@ classDiagram
 
 ## D3 — Commercial entities (locked)
 
-Photographers pay; subjects don't. `Subscription` is the **provider-agnostic** billing truth for an owner account (how many paid seats, tier, renewal/trial) — `provider` records whether it came from Apple IAP, web, or invoice. `Licence` is one assignable seat: owned by the buyer, assigned to at most one assignee account (the human who captures). A `Membership` may only set `canCapture = true` if its account holds an applicable licence — `free_personal` (auto-created, one per account, family Click only) or `paid` (any Click).
+Photographers pay; subjects don't. `Subscription` is the **provider-agnostic** billing truth for an owner account (how many paid seats, tier, renewal/trial) — `provider` records whether it came from Apple IAP, web, or invoice. `Licence` is one assignable seat: owned by the buyer, assigned to at most one assignee account (the human who captures). A `Membership` may only set `canCapture = true` if its account holds an applicable licence — `free_personal` (auto-created one per account by `create_account`; this row IS the signup trial, and while it sits inside `_signup_trial_window()` it is a photographer licence good for **any** Click, after which it grants nothing) or `paid` with `product = photographer` (any Click). A `paid` licence with `product = streaming` is a receive seat and confers no capture right anywhere. There is no permanent free capture right.
 
 ```mermaid
 classDiagram
@@ -278,7 +278,7 @@ classDiagram
     Account "1 (member)" -- "0..* (membership)" Membership : holds
     Click "1 (click)" -- "0..* (membership)" Membership : has
     Membership "0..* (capturerMembership)" ..> "1 (licence)" Licence : canCapture requires
-    note for Licence "kind = free_personal (family Click only, one auto-created per Account) OR paid (any Click). Volume tier derived from count of paid seats."
+    note for Licence "kind = free_personal: the signup trial, one auto-created per Account, any Click while created_at is inside _signup_trial_window(), nothing after. OR kind = paid: product = photographer (any Click, includes streaming) / product = streaming (receive only, no capture anywhere)."
     note for Subscription "provider = apple_iap (consumer; Family Sharing to 6 iCloud members) | web | invoice (schools/bulk seats). Same seat model regardless. Apple seats verified via StoreKit; web/invoice via our billing."
 ```
 
