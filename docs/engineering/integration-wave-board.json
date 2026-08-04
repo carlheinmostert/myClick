@@ -3696,6 +3696,11 @@
               "text": "Tap the right bean twenty times fast and casually, letting your thumb roll a little. PASS: every tap turns the ring one step (camera to Light Table to Stream and round again) - none freezes into a still and rocks back, none lands on the wrong surface. This proves the tap survived being asked to share one gesture with the finger-turn. [F3]",
               "status": "Pass",
               "notes": "build 2238. Twenty rapid taps rotate cleanly through all three surfaces. NOTE: the original expectation was mis-authored as 'every tap opens the Light Table' - the right bean advances ONE STEP round the ring, so rotating through all three is correct."
+            },
+            {
+              "id": "F-T13",
+              "text": "On the camera, screenshot the black readout plate - it now shows a 'win' line (what the window says the screen is) and an 'rdr' line (what the camera thinks it is). Then Settings > Developer > Ring rotation OFF, back to the camera, screenshot again. SETTLES: if 'rdr' is wrong in BOTH readings the turn animation is not the cause and two attempts were misaimed; if only wrong with it ON, the animation is confirmed. Do not judge by the shutter - untouched in this build. [F7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3845,7 +3850,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fbd47d3b",
+      "tip": "cafeb06c",
       "deviceBuild": null
     }
   ],
