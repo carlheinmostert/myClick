@@ -3976,6 +3976,11 @@
               "id": "A-T10",
               "text": "The console write surface works on build 2250 - assign and take back a seat, sponsor and withdraw, mint and revoke an invitation, and a successful write updates the screen with NO error (the void-write bug). A plain member sees a clean member view with no Flow failure [A7]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T11",
+              "text": "The console and the withdrawal email stop telling parents something untrue. In the console, start a sponsorship withdrawal and read the confirm - it should say a parent whose signup trial is still running keeps receiving until it ends, not that they lose everything. Complete it, and the email the parent gets should say they stop receiving ALL streamed photos (not just that school one), name the trial exception, and still promise photos already on their phone stay there. PASS = both say it; FAIL = either still claims a flat cut-off [A9]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4018,7 +4023,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0e997e21",
+      "tip": "033208d2",
       "deviceBuild": null
     }
   ],
