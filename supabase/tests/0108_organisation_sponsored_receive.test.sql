@@ -119,6 +119,7 @@ declare
     v_licref uuid;
     v_n      int;
     v_raised boolean;
+    v_msg    text;
 begin
     insert into auth.users (id, email) values
         (v_admin, 'sp-admin@test.local'), (v_par, 'sp-parent@test.local'),
@@ -250,12 +251,32 @@ begin
     v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
     perform pg_temp.become(v_par);
     perform public.join_click(v_ctok);
+    --    THE ADMIN ADMITS THE PARENT, and that step is load-bearing — do not remove it.
+    --    join_click lands them 'pending', and since migration 0101 accept_capture refuses a
+    --    pending member outright (accepting a ROLE is no longer a way to gain MEMBERSHIP: the
+    --    old side entrance bypassed admit_member's admin gate, the group-key distribution and
+    --    the admitted_at stamp). Left pending, this case still went green — on the WRONG
+    --    refusal. It would have stayed green with the product predicate ripped back out of
+    --    _licence_applies_to_click, which is the entire escalation it exists to catch. Hence
+    --    the admit, and hence the assertion on the refusal TEXT below.
+    perform pg_temp.become(v_admin);
+    perform public.admit_member(v_click, v_par);
+    perform pg_temp.become(v_par);
+    select count(*) into v_n from public.membership m
+      where m.click_id = v_click and m.account_id = v_par and m.state = 'active';
+    assert v_n = 1,
+        'G PRECONDITION: the parent is not an ACTIVE member, so accept_capture refuses on '
+        'membership and the streaming-seat escalation is never actually tested';
     v_raised := false;
     begin
         perform public.accept_capture(v_click);
-    exception when others then v_raised := true;
+    exception when others then v_raised := true; v_msg := sqlerrm;
     end;
     assert v_raised, 'G: a sponsored parent self-granted capture from a streaming seat';
+    assert v_msg like '%no applicable licence%',
+        'G: accept_capture refused, but not on the LICENCE — got: ' || coalesce(v_msg, '<null>')
+        || '. A refusal for any other reason (membership, principal) leaves the streaming-seat '
+        'escalation untested.';
     assert not exists (select 1 from public.membership m
                         where m.click_id = v_click and m.account_id = v_par and m.can_capture),
         'G: can_capture was set despite the raise';

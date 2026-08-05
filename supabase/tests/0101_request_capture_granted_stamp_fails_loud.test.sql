@@ -59,6 +59,12 @@
 --      (false,'self_granted'), which 0099 swept and 0101 makes unmintable — are seeded by DIRECT
 --      UPDATE, the way 0099's CASE G seeds the shapes its backfill exists for. They are still
 --      reachable in the CLIENT as a stale in-memory row, which is the live half of this defect.
+--   5. THE POKE COUNTS ARE COUNTS OF AN OUTBOX THAT DEDUPLICATES ITSELF. approval_notification
+--      _delivery carries a PARTIAL UNIQUE INDEX (approval_notification_delivery_live_unique,
+--      migration 0063) over (push_token_id, kind, click_id, coalesce(request_id, ...)) WHERE state
+--      in ('pending','sending'), so at most ONE undelivered poke about a given ask can exist at a
+--      time. Any assertion here that counts rows has to say which side of that line it is counting
+--      on — see CASE F, which is where it bites.
 
 begin;
 
@@ -114,6 +120,34 @@ language sql as $$
      where d.click_id = p_click
        and d.kind = 'capture-request'
        and d.request_id = p_account;
+$$;
+
+-- The same count restricted to the LIVE pokes — the rows approval_notification_delivery_live_unique
+-- (migration 0063) actually covers. A poke that has been delivered ('sent') or given up on
+-- ('failed') drops out of that index, which is what makes a SECOND poke about the same ask possible
+-- later while making one impossible now.
+create or replace function pg_temp.live_pokes_about(p_click uuid, p_account uuid) returns integer
+language sql as $$
+    select count(*)::integer
+      from public.approval_notification_delivery d
+     where d.click_id = p_click
+       and d.kind = 'capture-request'
+       and d.request_id = p_account
+       and d.state in ('pending', 'sending');
+$$;
+
+-- last_error on the one live poke. Used as a SENTINEL: stamp it before a re-ask and read it after,
+-- because _enqueue_approval_notification_for_admins' ON CONFLICT DO UPDATE arm is the only thing
+-- that clears it. That is what makes "the enqueue actually ran" observable when the row count
+-- cannot move. Meaningless unless exactly one live poke exists, so every use asserts that first.
+create or replace function pg_temp.live_poke_last_error(p_click uuid, p_account uuid) returns text
+language sql as $$
+    select d.last_error
+      from public.approval_notification_delivery d
+     where d.click_id = p_click
+       and d.kind = 'capture-request'
+       and d.request_id = p_account
+       and d.state in ('pending', 'sending');
 $$;
 
 do $$
@@ -281,6 +315,33 @@ begin
     -- CASE F — (false,'declined') still transitions and still enqueues. The other happy path: a
     -- declined member may ask again, which is exactly why 0099 resets an exit to 'none' and not to
     -- 'declined'.
+    --
+    -- WHY THE POKE COUNT IS 1 HERE AND NOT 2, AND WHY THAT IS NOT A BUG.
+    -- This case used to assert two rows after the re-ask — "the original ask and the re-ask" — and
+    -- that could never have held. Migration 0063 carries a PARTIAL UNIQUE INDEX,
+    -- approval_notification_delivery_live_unique, over
+    --     (push_token_id, kind, click_id, coalesce(request_id, '000...0'))
+    --     WHERE state in ('pending', 'sending')
+    -- and the original ask and the re-ask are the SAME tuple: same admin device, same kind, same
+    -- Click, same requesting account. While the first poke is still undelivered, a second LIVE row
+    -- is impossible by construction. _enqueue_approval_notification_for_admins is written to that
+    -- design — it ON CONFLICT DO UPDATEs the live row (available_at = now(), last_error = null)
+    -- rather than inserting a duplicate. That is burst hygiene: do not spam a device that has not
+    -- yet been reached about this exact thing. It is correct, it is the shipped schema, and a
+    -- passing count of 2 would mean the index had been dropped. DO NOT CHANGE THIS BACK.
+    --
+    -- But 1 on its own proves nothing, which is the real reason the assertion could not just be
+    -- edited down: 1 is equally what "the re-ask never reached the outbox at all" looks like — the
+    -- original poke sitting there untouched. So this case asserts the GUARANTEE instead of the
+    -- count, in the two halves the index predicate splits it into:
+    --
+    --   (i)  FIRST POKE UNDELIVERED — the re-ask must refresh the live poke and mint no duplicate.
+    --        "Refreshed" is made observable with a sentinel in last_error, because the DO UPDATE
+    --        arm is the only writer that clears it (available_at is useless for this: now() is
+    --        transaction time and this whole file is one transaction, so it cannot move).
+    --   (ii) FIRST POKE DELIVERED — once the admin's device HAS been reached, the row leaves the
+    --        index's predicate and the next ask mints a genuinely NEW poke. That is what the old
+    --        "two pokes" assertion was reaching for; it just needed the delivery step to be true.
     -- ===================================================================
     perform pg_temp.seed_active_member(v_f, 'rc-f@test.local', 'aa0000000006', v_click, v_invite, v_admin);
     perform public.request_capture(v_click);
@@ -289,15 +350,59 @@ begin
     assert pg_temp.pair_of(v_click, v_f) = '(can_capture=false, declined)',
         'CASE F PRECONDITION: decline_capture silently no-opped; got '
         || coalesce(pg_temp.pair_of(v_click, v_f), '<no row>');
+    assert pg_temp.pokes_about(v_click, v_f) = 1 and pg_temp.live_pokes_about(v_click, v_f) = 1,
+        'CASE F PRECONDITION: expected exactly one capture-request poke from the original ask, and '
+        'for it to still be undelivered — otherwise neither half below measures anything; got '
+        || pg_temp.pokes_about(v_click, v_f) || ' total, '
+        || pg_temp.live_pokes_about(v_click, v_f) || ' live';
+
+    -- (i) THE RE-ASK WHILE THE ADMIN'S FIRST POKE IS STILL UNDELIVERED.
+    update public.approval_notification_delivery
+       set last_error = 'sentinel: the re-ask never reached the outbox'
+     where click_id = v_click
+       and kind = 'capture-request'
+       and request_id = v_f
+       and state in ('pending', 'sending');
 
     perform pg_temp.become(v_f);
     perform public.request_capture(v_click);
     assert pg_temp.pair_of(v_click, v_f) = '(can_capture=false, requested)',
         'CASE F FAILED: a DECLINED member can no longer re-request; row is now '
         || coalesce(pg_temp.pair_of(v_click, v_f), '<no row>');
+    assert pg_temp.live_pokes_about(v_click, v_f) = 1,
+        'CASE F FAILED: the re-ask minted a DUPLICATE live poke about the same ask, for a device '
+        'that has not been reached yet. approval_notification_delivery_live_unique (migration 0063) '
+        'exists to make that impossible; got ' || pg_temp.live_pokes_about(v_click, v_f) || ' live';
+    assert pg_temp.live_poke_last_error(v_click, v_f) is null,
+        'CASE F FAILED: the re-ask never reached the outbox — the sentinel on the live poke is '
+        'still there, so _enqueue_approval_notification_for_admins never ran and the `if found` '
+        'guard went the wrong way. The row count alone cannot see this, which is the whole reason '
+        'the sentinel is here.';
+
+    -- (ii) THE SAME ASK ONCE THE ADMIN HAS ACTUALLY BEEN REACHED. Mark the outstanding poke
+    -- delivered, the way the sender marks it after APNs accepts, so the row leaves the partial
+    -- index's predicate. Decline again, ask again: this time the admin gets a genuinely new poke.
+    update public.approval_notification_delivery
+       set state = 'sent', sent_at = now()
+     where click_id = v_click
+       and kind = 'capture-request'
+       and request_id = v_f
+       and state in ('pending', 'sending');
+
+    perform pg_temp.become(v_admin);
+    perform public.decline_capture(v_click, v_f);
+    perform pg_temp.become(v_f);
+    perform public.request_capture(v_click);
+    assert pg_temp.pair_of(v_click, v_f) = '(can_capture=false, requested)',
+        'CASE F FAILED: the second decline/re-ask cycle did not transition; row is now '
+        || coalesce(pg_temp.pair_of(v_click, v_f), '<no row>');
     assert pg_temp.pokes_about(v_click, v_f) = 2,
-        'CASE F FAILED: expected two capture-request pokes (the original ask and the re-ask), got '
-        || pg_temp.pokes_about(v_click, v_f);
+        'CASE F FAILED: with the first poke DELIVERED the index no longer suppresses, so the '
+        're-ask must enqueue a second, genuinely new poke — a declined member asking again has to '
+        'reach the admin; got ' || pg_temp.pokes_about(v_click, v_f);
+    assert pg_temp.live_pokes_about(v_click, v_f) = 1,
+        'CASE F FAILED: expected exactly one LIVE poke (the new ask) beside the delivered one; got '
+        || pg_temp.live_pokes_about(v_click, v_f);
 
     raise notice 'PASS request_capture: raises on a granted stamp (approved / self_granted, with or '
                  'without can_capture), stays a silent no-op on an outstanding request, and both '

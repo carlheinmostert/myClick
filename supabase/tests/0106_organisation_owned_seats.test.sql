@@ -182,6 +182,23 @@ begin
     v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
     perform pg_temp.become(v_staff);
     perform public.join_click(v_ctok);
+    --    THE ADMIN ADMITS THE STAFFER, and that step is not noise — do not remove it.
+    --    join_click lands them 'pending'. accept_capture used to activate a pending member
+    --    as a side effect of accepting the ROLE; migration 0101 closed that door, because
+    --    the side entrance bypassed admit_member's admin gate, the group-key distribution
+    --    (ADR-0011 / PROTOCOL.md §6.2) and the admitted_at join-window stamp. An active
+    --    membership is what lets a photographer recognise those children, so accepting a
+    --    ROLE must never be a way to gain MEMBERSHIP. Without the admit, this case dies on
+    --    "caller is not an active member" and never reaches the licence predicate it exists
+    --    to test.
+    perform pg_temp.become(v_admin);
+    perform public.admit_member(v_click, v_staff);
+    perform pg_temp.become(v_staff);
+    select count(*) into v_n from public.membership m
+      where m.click_id = v_click and m.account_id = v_staff and m.state = 'active';
+    assert v_n = 1,
+        'G PRECONDITION: the staffer is not an ACTIVE member, so accept_capture would refuse '
+        'on membership and this case would prove nothing about the seat';
     perform public.accept_capture(v_click);
     select m.can_capture into v_cap from public.membership m
       where m.click_id = v_click and m.account_id = v_staff;
