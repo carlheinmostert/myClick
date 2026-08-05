@@ -1034,7 +1034,8 @@ struct RingNavShell: View {
     ///
     /// THE GLASS BLOCK is a second, separate measurement, and it is FOUR-SIDED ON PURPOSE. The layout defect it
     /// exists for has now survived four attempts, all aimed at explaining a single reported height (the ring
-    /// path reads `402x792` against a glass that truly is `402x874`).
+    /// path reads `402x792` against a glass that truly is `402x874`). A FIFTH ROW, `wall`, was added with the
+    /// declared-camera fix: it is the first thing ever to measure a heavy wall's own on-glass ORIGIN.
     ///
     /// PERSPECTIVE PROJECTION WAS ON THAT REFUTED LIST AND THE REFUTATION WAS WRONG — it is written out here
     /// because it is exactly the kind of wrong note that cost four diagnoses. The note said a projection is
@@ -1058,17 +1059,23 @@ struct RingNavShell: View {
     ///     win   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   the WINDOW's own bounds + insets
     ///     pre   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   INSIDE the shared transition `Group`
     ///     post  <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   OUTSIDE it, past every shared modifier
+    ///     wall  <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   a heavy wall's OWN frame, inside `wall`
     ///     rdr   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   ViewfinderView's own root reader
     ///
     /// THE ORIGIN IS THE LOAD-BEARING NEW INFORMATION. Every previous reading was size-only, which cannot tell a
     /// region that starts 82pt lower from one that ends 82pt higher — and that distinction decides whether the
-    /// height deficit and the sitting-too-low shutter are ONE bug or TWO. All four rects live in the same
+    /// height deficit and the sitting-too-low shutter are ONE bug or TWO. All five rects live in the same
     /// `.global` space, so the origins subtract by eye.
     ///
-    /// ALL FOUR ROWS NOW CARRY INSETS. `pre` / `post` used to print none, which left the plate unable to say
-    /// whether a leg was handed a smaller region or was handed the full glass with something below it inset —
-    /// the same ambiguity that let a composite row be read as a single measurement (see above). The insets say
-    /// how much of the glass each point in the chain still has LEFT TO GIVE.
+    /// ALL ROWS CARRY INSETS. `pre` / `post` used to print none, which left the plate unable to say whether a
+    /// leg was handed a smaller region or was handed the full glass with something below it inset — the same
+    /// ambiguity that let a composite row be read as a single measurement (see above). The insets say how much
+    /// of the glass each point in the chain still has LEFT TO GIVE.
+    ///
+    /// `wall` IS THE ONLY ROW MEASURED INSIDE A ROTATING FACE, and it is dashes until a heavy wall is on stage,
+    /// which off the channel is most of the time. Arithmetic predicts it sits 14pt low (a 874-tall frame centred
+    /// in a 778@62 primary); this row is what confirms or kills that. It reports whichever of the two walls laid
+    /// out last — they are the same construction, so either answers the question.
     ///
     /// `pre` / `post` ALSO MOUNT ON BOTH PATHS NOW, on the shared `Group` alongside this plate, for the reason
     /// this plate moved there: hung off `rotatingBody` they measured only the rotation path, so nothing they
@@ -1122,6 +1129,9 @@ struct RingNavShell: View {
             Text(traceGlassRow("post", origin: model.glassProbe["post"]?.origin,
                                size: model.glassProbe["post"]?.size,
                                safeArea: model.glassProbeInsets["post"]))
+            Text(traceGlassRow("wall", origin: model.glassProbe["wall"]?.origin,
+                               size: model.glassProbe["wall"]?.size,
+                               safeArea: model.glassProbeInsets["wall"]))
             Text(traceGlassRow("rdr", origin: model.glassProbe["rdr"]?.origin,
                                size: model.deviceScreenSize, safeArea: model.deviceSafeArea))
         }
@@ -1136,10 +1146,10 @@ struct RingNavShell: View {
     }
 
     /// One glass row of the trace: `<tag>  <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>`, rounded to
-    /// whole points and padded into fixed-width cells so the four rows line up vertically under each other.
-    /// ALL FOUR rows (`win` / `pre` / `post` / `rdr`) are built here, by this one function, so the readings can
-    /// differ only in their numbers and never in their shape — a human comparing them at a glance is the entire
-    /// value of printing them together.
+    /// whole points and padded into fixed-width cells so the rows line up vertically under each other.
+    /// ALL FIVE rows (`win` / `pre` / `post` / `wall` / `rdr`) are built here, by this one function, so the
+    /// readings can differ only in their numbers and never in their shape — a human comparing them at a glance
+    /// is the entire value of printing them together.
     ///
     /// EVERY FIELD IS OPTIONAL and prints as dashes when absent, rather than as a stand-in number. `win` has no
     /// origin of its own to report because SwiftUI's `.global` space IS the window's coordinate space, so its
@@ -1224,6 +1234,14 @@ struct RingNavShell: View {
             }
         }
         .frame(width: glass.width, height: glass.height)
+        // THE `wall` LEG OF THE GLASS PROBE — the only thing that has ever measured a heavy wall's OWN
+        // on-glass origin. Arithmetic says these two have always sat 14pt low: they are `.frame`d to 874 and
+        // centred inside a 778@62 primary, and (62 + 778/2) - 874/2 = 14.0 exactly. Nothing has measured it,
+        // so we do not know whether that is real or whether it matters, and this leg settles it. Mounted
+        // INSIDE `wall` so it reads this frame rather than the shared transition `Group`'s; a `.background`
+        // is proposed its primary's size and cannot change it, so the leg is layout-transparent. If both
+        // walls are on stage the last to lay out wins the key — fine, we only need the origin's magnitude.
+        .background(glassProbeReader("wall"))
         .modifier(RingFace(angle: faceAngle(s), apothem: apothem, perspective: RingRotation.perspective))
     }
 
