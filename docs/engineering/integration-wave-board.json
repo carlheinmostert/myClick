@@ -3727,6 +3727,11 @@
               "text": "Turn to the Light Table with Ring rotation armed and look at its top chrome. PASS: nothing is cut off. A seated surface was being blown up 10.57 percent, cropping roughly 46pt off the top. [F10]",
               "status": "Pass",
               "notes": "build 2243. Light Table chrome is no longer cut - the seated-surface 10.57 percent magnification is gone."
+            },
+            {
+              "id": "F-T18",
+              "text": "Turn slowly from the camera to the Light Table and screenshot MID-TURN. Read the rdr row. PASS: rdr holds 402x874 all the way through. FAIL: it drops to 402x778 - that means the rotation divides by what it paints rather than what it is told, and the fallback is moving RingFace off the live camera onto its veil. Also note the wall row's origin y: 14 would confirm both heavy walls have always sat 14pt low. [F7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3883,7 +3888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b77700c6",
+      "tip": "2cded5b8",
       "deviceBuild": null
     }
   ],
