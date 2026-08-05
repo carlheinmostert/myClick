@@ -3896,6 +3896,11 @@
               "text": "On the camera, screenshot the black readout plate - it now shows a 'win' line (what the window says the screen is) and an 'rdr' line (what the camera thinks it is). Then Settings > Developer > Ring rotation OFF, back to the camera, screenshot again. SETTLES: if 'rdr' is wrong in BOTH readings the turn animation is not the cause and two attempts were misaimed; if only wrong with it ON, the animation is confirmed. Do not judge by the shutter - untouched in this build. [F7]",
               "status": "Pass",
               "notes": "build 2239. DECISIVE. Rotation ON: win 402x874 62/34/0/0, rdr 402x792 0/0/0/0. Rotation OFF: win 402x874 62/34/0/0, rdr 402x874 0/0/0/0. So (a) the SIZE error is rotation-specific - the shipped path measures the glass correctly; (b) the SAFE-AREA zeroing happens on BOTH paths, so it is pre-existing and ships to users today; (c) the deficit is 874-792=82pt, which is NOT the safe-area sum of 96, so it is not a clean safe-area consumption. Window read is correct on both paths."
+            },
+            {
+              "id": "F-T14",
+              "text": "With Ring rotation ON, screenshot the trace plate. Read the pre / post / rdr rows. LOCALISES the 82pt: pre 874 and post 874 but rdr 792 means it is lost inside ViewfinderView; pre 874 and post 792 means RingFace is the consumer; pre already 792 means it is lost above rotatingBody. The x,y origin says whether it comes off the top or the bottom. [F7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4052,7 +4057,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "154775c4",
+      "tip": "ecc46ca5",
       "deviceBuild": null
     }
   ],
