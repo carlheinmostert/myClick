@@ -2982,8 +2982,8 @@
             {
               "id": "A-T25",
               "text": "Camera > Format > Video, 16:9, Good. Record ~10s holding the phone upright, of a person walking. PASS: the clip plays UPRIGHT in the Light Table, framed exactly as the viewfinder showed, sound in sync, and unrecognised faces obscured the whole way through. [A26]",
-              "status": "Pending",
-              "notes": "build 2250"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T26",
@@ -3882,7 +3882,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0fed1f4c",
+      "tip": "704c9bd1",
       "deviceBuild": null
     }
   ],
