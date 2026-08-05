@@ -1,6 +1,5 @@
 import Vision
 import CoreGraphics
-import os
 
 /// Injection seam for an independent face detector (spec section 4 item 6, "dual engine").
 /// `FaceDetector` (Vision) is the only conformer today; a future CoreML detector
@@ -11,8 +10,6 @@ public protocol FaceDetecting {
 }
 
 public struct FaceDetector: FaceDetecting {
-    private static let log = Logger(subsystem: "camera.myclick", category: "RecognitionKit.FaceDetector")
-
     // False-positive rejection (Refs #127). Vision's `VNDetectFaceRectanglesRequest` occasionally
     // fires on non-face regions (the reported foot/leg). Every detection becomes a fail-closed blur
     // region, so a spurious box yields a spurious blur — fail-safe (no real person leaked) but it
@@ -75,18 +72,13 @@ public struct FaceDetector: FaceDetecting {
     /// passes into the landmarks request alone. Splitting them restores pose AND keeps the
     /// alignment landmarks. When landmarks are absent for a face the eye points come back nil
     /// and alignment degrades to a standardised square-margin crop.
-    ///
-    /// Only the RECTANGLES pass is load-bearing enough to throw: it is what finds the faces. A
-    /// failure of the LANDMARKS pass is fail-soft (logged, faces kept with nil eyes) — see the
-    /// note at that call site for why throwing there cost the whole frame.
     public func detectFaces(in image: CGImage) throws -> [FaceBox] {
         // Two Vision passes on the same frame:
         //  Stage 1 — VNDetectFaceRectanglesRequest: populates yaw/pitch/roll (the head angle enrolment's
         //            pose check needs). The landmarks request does NOT populate pose — #44 wrongly assumed
         //            it was a superset, which silently broke enrolment (yaw/pitch came back nil on device).
         //  Stage 2 — VNDetectFaceLandmarksRequest over the SAME faces (inputFaceObservations), for the
-        //            eye-centre landmarks FaceAlignment uses. Order matches stage 1. Fail-soft: a throw
-        //            here degrades alignment, it does not lose the faces stage 1 already found.
+        //            eye-centre landmarks FaceAlignment uses. Order matches stage 1.
         // Rev3 on device (Neural Engine); Rev2 only when the engine is absent (Simulator, Vision error
         // code 9) so unit tests still run. Rev2 yields no pitch — acceptable; enrolment is device-only
         // and never runs on the Simulator.
@@ -110,36 +102,9 @@ public struct FaceDetector: FaceDetecting {
         let lm = VNDetectFaceLandmarksRequest()
         lm.revision = rev3 ? VNDetectFaceLandmarksRequestRevision3 : VNDetectFaceLandmarksRequestRevision2
         lm.inputFaceObservations = poseFaces
-        // FAIL-SOFT on the LANDMARKS pass. Stage 1 has already found the faces; stage 2 only REFINES them
-        // (eye centres for `FaceAlignment`, the smile metric). A throw here used to fail the whole detector,
-        // which the still path reads as "detection failed" — `RecognitionEngine.recognizeStill` returns nil
-        // and `ModeBImporter`/the capture path fall back to obscuring the WHOLE FRAME. So a working
-        // rectangles pass that found two real faces was being thrown away, and the photo came back a single
-        // blanked-out rectangle. Measured on the iOS 26 Simulator: rectangles Rev2 returns 2 observations at
-        // confidence 1.000, then landmarks Rev2 throws Vision error 9 ("Could not create inference context"),
-        // because the Simulator has no Neural Engine to host the landmarks model.
-        //
-        // Degrading instead of throwing is the behaviour the rest of this file already assumes: `boxes(...)`
-        // documents that an unmatched face comes back with nil eyes and `FaceAlignment` falls back to the
-        // square-margin crop. Empty landmarks are simply the case where NO face matched. On device the
-        // landmarks pass succeeds, so this path is never taken and output is byte-identical. Fail loud: the
-        // failure is logged at error level rather than swallowed, so a landmarks pass that starts failing on
-        // real hardware is visible as a recall-quality event rather than a silent alignment regression.
-        var landmarkResults: [VNFaceObservation] = []
-        var landmarksFailed = false
-        do {
-            try handler.perform([lm])
-            landmarkResults = lm.results ?? []
-        } catch {
-            landmarksFailed = true
-            Self.log.error("landmarks pass threw \(String(describing: error), privacy: .public); keeping the \(poseFaces.count, privacy: .public) detected face box(es) with no eye landmarks (alignment degrades to the square-margin crop)")
-        }
-        // GATE 3 is a PER-FACE precision filter ("this observation carries no facial landmarks, so it is
-        // probably a foot"). When the landmarks pass failed WHOLESALE it carries no such signal — every face
-        // would look landmark-less and be dropped, which is FAIL-OPEN (a real face left unobscured). So the
-        // gate is skipped when the pass itself failed; it still applies normally when the pass succeeded.
-        return Self.boxes(pose: poseFaces, landmarks: landmarkResults, image: image,
-                          requireLandmarks: requireLandmarks && !landmarksFailed)
+        try handler.perform([lm])
+        return Self.boxes(pose: poseFaces, landmarks: lm.results ?? [], image: image,
+                          requireLandmarks: requireLandmarks)
     }
 
     /// GATE 2 — image-relative size backstop (Refs #127). Rejects boxes whose shorter side is below

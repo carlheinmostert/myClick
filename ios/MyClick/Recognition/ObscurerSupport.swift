@@ -51,19 +51,7 @@ func makeBitmapContext(width w: Int, height h: Int, space: CGColorSpace) -> CGCo
 /// reuses nothing, so CoreImage's default intermediate cache only accumulates across a burst (the device VM
 /// breakdown named "CoreImage" as the ~2 GB stuck pile). Disabling it stops the accumulation at the source —
 /// belt-and-braces with the per-capture `clearCaches()` in the pocket-writer.
-///
-/// SIMULATOR ONLY — software renderer. The Simulator's Metal render destination has a far lower memory
-/// ceiling than a real GPU: a full-frame obscure of a 24MP import (4284x5712) needs ~274 MB in one render
-/// and CoreImage refuses it ("Failed to render part of the image because memory requirement of 274250944
-/// too big"), returning a CGImage of the right dimensions filled with BLACK. That is a silently blank
-/// developed photo — measured at mean 0.00 / stddev 0.00 luminance by `ModeBImportDiagnosticTests`. The
-/// software renderer has no such ceiling, so the Simulator gets real pixels and the A-B rig can assert on
-/// what it renders. Gated at RUNTIME on `DeviceEnvironment.isSimulator` (never a compile-time flag, so the
-/// device binary carries the same code path): on hardware the Metal-backed context is untouched, which is
-/// the whole point of the burst-memory work documented below.
-let sharedObscurerContext = CIContext(options: [.workingColorSpace: NSNull(),
-                                                .cacheIntermediates: false,
-                                                .useSoftwareRenderer: DeviceEnvironment.isSimulator])
+let sharedObscurerContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
 /// BURST-MEMORY ROOT-CAUSE FIX (the GPU/IOSurface accumulator). `sharedObscurerContext.createCGImage` is
 /// Metal-backed, so the obscured render it returns is an **IOSurface/GPU-backed** CGImage — its ~48 MB live in
