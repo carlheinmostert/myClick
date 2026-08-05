@@ -861,13 +861,18 @@ struct RingNavShell: View {
     /// only things that touch it). Stream and Light Table mount only while their face could be on screen, so a
     /// settled ring holds exactly one heavy surface, as today; the second one exists only during the turn.
     ///
-    /// THE CAMERA IS THE UNCONSTRAINED ROOT, and everything else rides it as a PINNED overlay. It used to be one
-    /// wall of a `ZStack` that was itself `.frame`d to the glass, which is how the shutter and the front/back
-    /// toggle ended up sitting too low: a FIXED frame CONSUMES the safe area, and `ViewfinderView`'s bottom
-    /// control cluster is anchored by a plain `VStack { Spacer(); cluster.padding(.bottom, 40) }` with no
+    /// THE CAMERA IS THE UNCONSTRAINED ROOT AT REST, and everything else rides it as a PINNED overlay. It used to
+    /// be one wall of a `ZStack` that was itself `.frame`d to the glass, which is how the shutter and the
+    /// front/back toggle ended up sitting too low: a FIXED frame CONSUMES the safe area, and `ViewfinderView`'s
+    /// bottom control cluster is anchored by a plain `VStack { Spacer(); cluster.padding(.bottom, 40) }` with no
     /// explicit safe-area read, so it bottomed out at the GLASS bottom instead of the SAFE-AREA bottom. Mounted
     /// bare — no `.frame`, exactly as `mainScene` and the shipped slide branch mount it — the camera resolves its
     /// own safe area again and the cluster lands where it does everywhere else.
+    ///
+    /// WHILE IT TURNS the camera IS framed, to the same window-true glass the other two walls declare — see the
+    /// `fold` gate in the body. Chrome position only matters at rest and wall size only matters during a turn,
+    /// and those never both matter at once: from the first tick of a turn the camera is covered by
+    /// `cameraFreeze`. So the frame is `nil` on both axes at rest and the paragraph above still holds there.
     ///
     /// EVERY OVERLAY PINS ITS OWN CONTENT to `glass`, and that is not decoration. An `.overlay` is proposed the
     /// BASE view's layout size, and the base here is the camera, which has been measured as a collapsed ~265pt
@@ -879,19 +884,51 @@ struct RingNavShell: View {
     private var rotatingBody: some View {
         let glass = ringScreenSize
         let apothem = glass.width * RingRotation.apothemRatio
+        // THE WALL IS DECLARED ONLY WHILE IT TURNS. At rest this frame is `nil` on both axes - a no-op - so
+        // the camera stays the bare, unconstrained root and its bottom control cluster keeps resolving its own
+        // safe area (the cluster is a plain `VStack { Spacer(); ... .padding(.bottom, 40) }` with no inset
+        // read, so a permanent frame would drop the shutter onto the home indicator). The instant the channel
+        // folds, the face is DECLARED at the window-true glass - the same literal size `wall()` gives the
+        // other two - so all three share one perspective divisor (0.72/874) instead of the camera diverging at
+        // 0.72/778. That divergence was 1.322%: 5.87pt of width and 12.8pt of height between two panels that
+        // are meant to share a hinge, on a channel with only 3.7pt of coverage slack. It was the slivers, the
+        // gaps and the pale band.
+        //
+        // WHY A DECLARED SIZE IS IMMUNE. A non-identity `rotation3DEffect` overhead is a safe-area barrier: it
+        // hands the subtree a region with no insets left, so `ViewfinderView`'s `Color.black.ignoresSafeArea()`
+        // has nothing to expand into and the camera silently lays out 96pt short. A declared frame never
+        // expands, so the barrier has nothing to cancel.
+        //
+        // FED FROM THE WINDOW, NOT FROM A READER. `ringScreenSize` prefers `DeviceGlass.current()`, whose
+        // bounds no layout can perturb, so this closes NONE of the `deviceScreenSize` <-> `.frame` feedback
+        // loop that `DeviceGlassPolicy` exists to stop. The banned shape is a box sized from a reader INSIDE
+        // the box; this is not that.
+        //
+        // THE MODIFIER IS ALWAYS APPLIED - only its parameters change, exactly as `RingFace` does it - so the
+        // view's structural identity never changes and `ViewfinderView` is never remounted (which would
+        // restart the AV session).
+        //
+        // Cut from `normalisedFaceAngle(.camera)` against `RingFace.foldRamp`, the SAME angle `faceOnStage`
+        // cuts on and the same ramp `RingFace` folds on, so the frame gate, the fold and the mount decision
+        // cannot disagree.
+        let fold = min(1, abs(normalisedFaceAngle(.camera)) / RingFace.foldRamp)
 
         // CAMERA — ring index 0, the channel's origin, and the ROOT of this body. Its veil is NOT a screenshot:
         // `drawHierarchy` returns black over a hardware video preview layer, which is precisely why the shipped
         // freeze is built from `model.displayImage` instead. So the camera keeps the frame-based freeze that
         // already works, and only the two ordinary UIKit/SwiftUI surfaces are screenshotted.
         ViewfinderView(model: model, queue: queue, settings: settings)
+            .frame(width: fold > 0 ? glass.width : nil,
+                   height: fold > 0 ? glass.height : nil)
             // The camera's own veil, applied BEFORE `RingFace` so it turns with the wall it covers, and PINNED
-            // BY SIZE exactly like every other veil (see `wall`). NO `.ignoresSafeArea()` here — this file bans
-            // it by name for this view twice over: it collapsed the live Viewfinder root in build 954 and fed a
-            // `deviceScreenSize` <-> `overlay.frame` feedback hang, and `ViewfinderView`'s own root reader writes
-            // its safe area back UNGUARDED. A flexible view inside a FIXED frame full-bleeds without ever
-            // touching the safe area, and it keeps this veil the same literal size as the other two so the
-            // dissolve stays in register.
+            // BY SIZE exactly like every other veil (see `wall`). It now sits AFTER the declared frame above, so
+            // during a turn it centres on the declared 874 rather than on a 778 primary — the 14pt veil/live
+            // misregistration goes with it. NO `.ignoresSafeArea()` here — this file bans it by name for this
+            // view twice over: it collapsed the live Viewfinder root in build 954 and fed a `deviceScreenSize`
+            // <-> `overlay.frame` feedback hang, and `ViewfinderView`'s own root reader writes its safe area
+            // back UNGUARDED. A flexible view inside a FIXED frame full-bleeds without ever touching the safe
+            // area, and it keeps this veil the same literal size as the other two so the dissolve stays in
+            // register.
             .overlay {
                 if veilMounted {
                     cameraFreeze
@@ -2059,7 +2096,12 @@ private struct RingFace: ViewModifier {
     /// Degrees of turn over which the fold reaches full depth. A taste value like `perspective`; small
     /// enough that the channel looks rigid from the first frame of a turn, non-zero so a settled face is
     /// geometrically identical to the shipped slide path.
-    private static let foldRamp: Double = 12
+    ///
+    /// NOT `private`, deliberately: `rotatingBody` gates the camera's declared frame on this SAME ramp, so
+    /// the wall is declared over exactly the degrees the projection is being faded in over. Two copies of
+    /// the number could drift apart and leave a band of angles that is folded but not declared — the
+    /// mismatched-divisor state this whole gate exists to remove.
+    static let foldRamp: Double = 12
 }
 
 // MARK: - PeanutHandle — the edge handle (replaces EdgeHandle for this prototype)
