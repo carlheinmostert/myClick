@@ -27,9 +27,31 @@ This script does two jobs:
 VERIFY IS THE GATE, NOT A FORMALITY. A file that does not match live is QUARANTINED and
 reported, never silently accepted.
 
+`verify` ANSWERS A HISTORICAL QUESTION AND IS NOT THE APPLY GATE. It resolves definitions out
+of supabase/migrations/ -- it never reads supabase/schema/functions/. That was right during the
+extraction, but since ADR-0050 the canonical files are edited IN PLACE and have legitimately
+diverged from the migrations they came from, so `verify` now reports drift on functions that
+are perfectly correct. It is kept because it still documents the extraction. The apply path
+uses `plan`, which compares the FILES THAT ARE ABOUT TO BE APPLIED against the target.
+
+THE APPLY PATH
+    lint                refuse DROP / transaction control / psql meta-commands in a
+                        canonical file. Statement-aware, so a DROP discussed in a header
+                        comment is not a hit.
+    pending-migrations  refuse to move while any migration in git is missing from the target.
+    plan                classify every canonical file against the target, with a canary that
+                        must be caught so a blind comparison cannot pass as a clean one.
+
+Driven end to end by scripts/apply-schema-functions.sh.
+
 USAGE
     python3 scripts/sql_functions.py extract
     python3 scripts/sql_functions.py verify --live <staging-manifest.txt>
+    python3 scripts/sql_functions.py manifest-sql
+    python3 scripts/sql_functions.py apply-order
+    python3 scripts/sql_functions.py lint
+    python3 scripts/sql_functions.py pending-migrations --ledger <ledger.txt>
+    python3 scripts/sql_functions.py plan --live <manifest.txt> [--require-clean] [--canary]
 """
 
 import argparse
@@ -586,6 +608,348 @@ def apply_order():
     return [files[s] for s in plpgsql] + [files[s] for s in ordered]
 
 
+# --------------------------------------------------------------------------------------
+# The apply path: lint, plan, pending-migrations
+# --------------------------------------------------------------------------------------
+#
+# `verify` above answers "does the migration history resolve to what is live?". Since
+# ADR-0050 that question is the WRONG one for the apply path: the canonical files are now
+# edited IN PLACE and have legitimately diverged from the migrations they were extracted
+# from, so `verify` reports drift on functions that are perfectly correct. It is left alone
+# (it still documents the extraction) and the apply path gets its own comparison, rooted in
+# supabase/schema/functions/ -- the files that are actually about to be applied.
+
+
+def canonical_definitions():
+    """{(schema, name): {"path", "file", "body"}} for every canonical file.
+
+    Fails loud on a file that does not hold exactly one CREATE FUNCTION, or whose body
+    cannot be parsed. Silently skipping such a file would drop it from the plan while the
+    apply still ships it -- a plan that does not cover what the apply does is worse than no
+    plan, because it is believed.
+    """
+    out, problems = {}, []
+    for name in sorted(os.listdir(FUNCTIONS)):
+        if not name.endswith(".sql"):
+            continue
+        path = os.path.join(FUNCTIONS, name)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        creates = []
+        for stmt, _ in split_statements(text):
+            kind, schema, fn = classify(stmt)
+            if kind == "create":
+                creates.append((stmt, schema, fn))
+        if len(creates) != 1:
+            problems.append("{}: expected exactly one CREATE FUNCTION, found {}".format(
+                name, len(creates)))
+            continue
+        stmt, schema, fn = creates[0]
+        body = body_of(stmt)
+        if body is None:
+            problems.append("{}: could not parse the dollar-quoted body".format(name))
+            continue
+        key = (schema, fn)
+        if key in out:
+            problems.append("{}: {}.{} is also defined by {}".format(
+                name, schema, fn, out[key]["file"]))
+            continue
+        out[key] = {"path": path, "file": name, "body": body}
+    if problems:
+        raise RuntimeError("canonical set is not parseable:\n  " + "\n  ".join(problems))
+    return out
+
+
+def parse_manifest(path):
+    """Read a manifest produced by `manifest-sql` into {(schema, name): digests}."""
+    live = {}
+    with open(path, encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("/")
+            if len(parts) != 5:
+                raise RuntimeError(
+                    "{}:{}: expected 5 '/'-separated fields, got {}".format(
+                        path, lineno, len(parts)))
+            schema, name, raw, canon, tok = parts
+            live[(schema, name)] = {"raw": raw, "canon": canon, "tok": tok}
+    return live
+
+
+def tier_for(body, entry):
+    """Classify one canonical body against one live manifest entry.
+
+    Evaluated strongest-first, so a function only falls to a weaker tier when the stronger
+    one genuinely does not hold:
+
+      EXACT          byte-identical prosrc. The file IS what the target runs.
+      COSMETIC       identical after folding Unicode punctuation to ASCII, stripping trailing
+                     whitespace and dropping blank lines. Same text, reflowed in transit.
+      COMMENTS-ONLY  identical once line comments are stripped and whitespace collapsed. The
+                     executable code matches; the prose did not survive the trip in.
+      DRIFT          the executable code differs. Never silently accepted.
+
+    COMMENTS-ONLY strips '--' to end of line, which would also strip a '--' inside a string
+    literal, so that tier is diagnostic rather than proof. EXACT and COSMETIC are proof.
+    """
+    if _md5(body) == entry["raw"]:
+        return "EXACT"
+    if _md5(canonical_form(body)) == entry["canon"]:
+        return "COSMETIC"
+    if _md5(token_form(body)) == entry["tok"]:
+        return "COMMENTS-ONLY"
+    return "DRIFT"
+
+
+# The canary is a synthetic pair that the comparison MUST report as DRIFT: a "live" entry
+# whose digests are those of one body, and a "canonical" body that is a different one.
+#
+# It exists because the dangerous failure of a comparison is not a wrong answer, it is NO
+# answer. A manifest that parsed to zero rows, a key format that stopped lining up, a tier
+# function short-circuiting -- each of those makes the comparison stop looking at anything,
+# and every one of them reports a clean plan and exits 0. Clean and blind are indistinguishable
+# from the outside unless something known-bad is fed through the same code path and is caught.
+CANARY_KEY = ("public", "__apply_canary_never_a_real_function__")
+CANARY_LIVE_BODY = "\n  select 1;\n"
+CANARY_FILE_BODY = "\n  select 2;  -- deliberately different from the live body\n"
+
+
+def plan(live_path, require_clean=False, canary=False, quiet=False):
+    """Compare the canonical files against a target manifest and classify every one."""
+    live = parse_manifest(live_path)
+    files = canonical_definitions()
+
+    canary_tier = None
+    if canary:
+        if CANARY_KEY in live or CANARY_KEY in files:
+            raise RuntimeError("canary key collides with a real function; rename it")
+        live[CANARY_KEY] = {"raw": _md5(CANARY_LIVE_BODY),
+                            "canon": _md5(canonical_form(CANARY_LIVE_BODY)),
+                            "tok": _md5(token_form(CANARY_LIVE_BODY))}
+        files[CANARY_KEY] = {"path": "<canary>", "file": "<canary>",
+                             "body": CANARY_FILE_BODY}
+
+    tiers = {"EXACT": [], "COMMENTS-ONLY": [], "COSMETIC": [], "DRIFT": []}
+    not_on_target, not_in_git = [], []
+
+    for key in sorted(files):
+        entry = live.get(key)
+        if entry is None:
+            not_on_target.append(key)
+            continue
+        t = tier_for(files[key]["body"], entry)
+        if key == CANARY_KEY:
+            canary_tier = t
+            continue
+        tiers[t].append((key, files[key]["file"]))
+
+    for key in sorted(live):
+        if key not in files and key != CANARY_KEY:
+            not_in_git.append(key)
+
+    if not quiet:
+        print("PLAN  supabase/schema/functions/ -> target  ({} canonical files)".format(
+            len([k for k in files if k != CANARY_KEY])))
+        for t in ("EXACT", "COMMENTS-ONLY", "COSMETIC", "DRIFT"):
+            print("  {:14s} {}".format(t, len(tiers[t])))
+        print("  {:14s} {}".format("NOT-ON-TARGET", len(not_on_target)))
+        print("  {:14s} {}  (live, no canonical file -- informational)".format(
+            "NOT-IN-GIT", len(not_in_git)))
+        for t in ("COMMENTS-ONLY", "DRIFT"):
+            for (s, n), f in tiers[t]:
+                print("    {} {}.{} [{}]".format(t, s, n, f))
+        for s, n in not_on_target:
+            print("    NOT-ON-TARGET {}.{}".format(s, n))
+        for s, n in not_in_git:
+            print("    NOT-IN-GIT {}.{}".format(s, n))
+
+    rc = 0
+
+    if canary:
+        if canary_tier == "DRIFT":
+            print("  canary: caught (reported DRIFT) -- the comparison is looking at bodies.")
+        else:
+            print("  canary: NOT CAUGHT (reported {}).".format(canary_tier or "nothing"))
+            print("  The comparison is not seeing anything, so a clean result would be")
+            print("  meaningless. Refusing to report this plan as trustworthy.")
+            rc = 1
+
+    if require_clean and (tiers["DRIFT"] or not_on_target):
+        print("  NOT CLEAN: {} DRIFT, {} NOT-ON-TARGET.".format(
+            len(tiers["DRIFT"]), len(not_on_target)))
+        rc = 1
+
+    return rc
+
+
+# --------------------------------------------------------------------------------------
+# lint -- what may never appear in a canonical file
+# --------------------------------------------------------------------------------------
+
+RE_TXN = re.compile(r"^\s*(begin|commit|rollback|start\s+transaction|end)\s*(;|\s|$)", re.I)
+
+
+def lint_canonical():
+    """Refuse the three things that make a canonical file unsafe to apply.
+
+    1. A DROP statement. DROP discards the function's GRANTs and CREATE then re-applies
+       Postgres's default ACL, which grants EXECUTE to PUBLIC. That is exactly how
+       create_account -- the account-provisioning entry point -- sat executable by public and
+       anon for fourteen migrations after 0018 dropped and recreated it without restating its
+       grants, until 0032 found it. A signature change belongs in a migration that restates
+       the grants; it must never be smuggled into a canonical file. The trap is specific and
+       worth naming: CREATE OR REPLACE REFUSES to change a return type or a parameter name,
+       and the natural response to that error is to paste a DROP in above it to silence it.
+
+    2. Transaction control. The apply concatenates every file into ONE psql transaction so a
+       failure halfway leaves nothing behind. A stray commit/rollback inside a file would
+       break that atomicity open without any error being raised.
+
+    3. A psql backslash meta-command. Same reason: the concatenated stream already carries
+       its own `\\echo` markers, and a file-level meta-command can change psql's state
+       (ON_ERROR_STOP, output redirection) for everything applied after it.
+
+    Detection is statement-aware, not grep. Eleven canonical files discuss DROP in their
+    header comments -- that is the lesson being recorded, not a statement -- so a naive
+    `grep -i drop` reports eleven false positives and the tooth gets removed as noisy.
+    """
+    problems = []
+    for name in sorted(os.listdir(FUNCTIONS)):
+        if not name.endswith(".sql"):
+            continue
+        with open(os.path.join(FUNCTIONS, name), encoding="utf-8") as fh:
+            text = fh.read()
+        for stmt, _ in split_statements(text):
+            kind, schema, fn = classify(stmt)
+            if kind == "drop":
+                problems.append("{}: DROP statement on {}.{} -- a DROP discards the "
+                                "function's GRANTs (the 0018/0032 failure). Put the "
+                                "signature change in a migration that restates them."
+                                .format(name, schema, fn))
+            head = strip_leading_comments(stmt)
+            if RE_TXN.match(head):
+                problems.append("{}: transaction control ({}) -- the apply is one "
+                                "transaction; a file may not open or close it."
+                                .format(name, head.split()[0].lower()))
+        for i, line in enumerate(text.split("\n"), 1):
+            if line.lstrip().startswith("\\"):
+                problems.append("{}:{}: psql meta-command ({}) -- not allowed in a "
+                                "concatenated apply.".format(name, i, line.strip()[:40]))
+    return problems
+
+
+# --------------------------------------------------------------------------------------
+# pending-migrations -- the ordering guard
+# --------------------------------------------------------------------------------------
+#
+# WHY THE FUNCTION APPLY REFUSES TO RUN AHEAD OF A MIGRATION
+#
+# Ordering is load-bearing, not tidy. 0111_signup_trial_reset_for_existing_accounts gives
+# every existing account a fresh 30-day trial from 2026-09-01; the canonical functions
+# publish_stream_blob and authorize_stream_upload start ENFORCING that trial. Land the
+# functions on a database that has not had the migration and every account already outside
+# the window is cut off from sending a photo. So the automated half refuses to move while any
+# migration in git is missing from the target.
+#
+# WHY name AND NOT version
+#
+# supabase_migrations.schema_migrations.version is useless for this. Because these migrations
+# were relayed by hand rather than pushed by the CLI, version holds a RELAY TIMESTAMP
+# (20260730070529) rather than the filename's ordinal. Matching on version would report the
+# entire history as missing.
+#
+# `name` is the usable column, but the ORDINAL INSIDE IT IS NOT. Three forms occur:
+#   premises                              stem with the ordinal already stripped
+#   0065_revoke_capture                   full filename stem, ordinal agreeing with git
+#   0033_distribution_revocation_and_epoch  full stem whose ordinal DISAGREES with git
+#                                           (git has 0040_distribution_revocation_and_epoch)
+#
+# That third form is not a typo, it is ADR-0043. The Slice-C/D streaming relay was applied
+# out-of-band and later homed into the replay folder RENUMBERED into a reserved gap, so the
+# ledger kept the original relay ordinal while git moved on -- fourteen migrations differ that
+# way, including the whole 0039-0051 streaming block. Comparing ordinals in either direction
+# therefore manufactures false "missing" rows for migrations that are demonstrably applied,
+# and a guard that cries wolf on fourteen healthy migrations is a guard someone switches off.
+# Only the descriptive remainder is stable, so the ordinal is stripped from BOTH sides.
+
+RE_ORDINAL = re.compile(r"^\d+[a-z]?_")
+
+
+def pending_migrations(ledger_names, migration_files):
+    """Return the migration filenames present in git but absent from the target's ledger.
+
+    Consumption is a two-pass MULTISET match, not a set-membership test, and the distinction
+    is load-bearing. Two migrations reduce to the same bare name (0003_premises and
+    0008_premises; the ledger indeed carries `premises` twice). A set test would let ONE
+    ledger row vouch for BOTH files, so a half-applied pair would report as fully applied --
+    the exact false all-clear this guard exists to prevent.
+
+    Pass 1 consumes exact full-stem matches, which are unambiguous. Pass 2 then matches on the
+    ordinal-stripped remainder, so a renumbered migration still finds its ledger row but only
+    among what pass 1 genuinely left over. Residual limitation, stated rather than hidden: two
+    migrations sharing a descriptive name are told apart only by count, not by identity.
+    """
+    pool = {}
+    for n in ledger_names:
+        n = n.strip()
+        if n:
+            pool[n] = pool.get(n, 0) + 1
+
+    stems = []
+    for f in sorted(migration_files):
+        stem = f[:-4] if f.endswith(".sql") else f
+        stems.append((f, stem, RE_ORDINAL.sub("", stem)))
+
+    unmatched = []
+    for f, stem, bare in stems:                       # pass 1: exact full-stem
+        if pool.get(stem, 0) > 0:
+            pool[stem] -= 1
+        else:
+            unmatched.append((f, bare))
+
+    # Pass 2 works against a pool re-keyed with the ordinal stripped off the LEDGER side too,
+    # so 0040_distribution_revocation_and_epoch.sql matches its ledger row
+    # 0033_distribution_revocation_and_epoch.
+    bare_pool = {}
+    for n, c in pool.items():
+        if c > 0:
+            k = RE_ORDINAL.sub("", n)
+            bare_pool[k] = bare_pool.get(k, 0) + c
+
+    missing = []
+    for f, bare in unmatched:
+        if bare_pool.get(bare, 0) > 0:
+            bare_pool[bare] -= 1
+        else:
+            missing.append(f)
+    return missing
+
+
+def pending_migrations_cmd(ledger_path):
+    with open(ledger_path, encoding="utf-8") as fh:
+        names = [ln for ln in fh.read().split("\n")]
+    if not [n for n in names if n.strip()]:
+        # "No rows" is not "nothing missing". An empty ledger read means the query failed,
+        # the credential pointed somewhere with no migration history, or the target is not
+        # the database anyone thinks it is. Reporting a clean guard from it would be a lie.
+        print("LEDGER IS EMPTY. Refusing to treat 'no rows' as 'nothing missing'.")
+        return 1
+    files = [f for f in os.listdir(MIGRATIONS) if f.endswith(".sql")]
+    missing = pending_migrations(names, files)
+    print("PENDING MIGRATIONS  {} ledger row(s) vs {} file(s) in supabase/migrations/".format(
+        len([n for n in names if n.strip()]), len(files)))
+    if not missing:
+        print("  none -- every migration in git is recorded on the target.")
+        return 0
+    print("  {} migration(s) in git are NOT on the target:".format(len(missing)))
+    for f in missing:
+        print("    MISSING {}".format(f))
+    print("  Apply these to the target BEFORE the canonical functions.")
+    return 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -597,6 +961,22 @@ def main():
     sub.add_parser("manifest-sql", help="print the read-only query that produces --live input")
     sub.add_parser("apply-order", help="print canonical files in safe apply order")
     sub.add_parser("scan", help="report how many functions and how many redefinitions")
+
+    p = sub.add_parser("plan", help="classify every canonical file against a target manifest")
+    p.add_argument("--live", required=True, help="manifest file produced by manifest-sql")
+    p.add_argument("--require-clean", action="store_true",
+                   help="exit non-zero unless DRIFT and NOT-ON-TARGET are both zero")
+    p.add_argument("--canary", action="store_true",
+                   help="inject a known-wrong entry and require it to be caught as DRIFT")
+    p.add_argument("--quiet", action="store_true", help="verdict lines only")
+
+    pm = sub.add_parser("pending-migrations",
+                        help="assert every migration in git is on the target")
+    pm.add_argument("--ledger", required=True,
+                    help="file of schema_migrations.name values, one per line")
+
+    sub.add_parser("lint", help="refuse DROP / transaction control / psql meta-commands")
+
     a = ap.parse_args()
     if a.cmd == "extract":
         extract(a.adr)
@@ -607,9 +987,23 @@ def main():
         print(MANIFEST_SQL)
         return 0
     if a.cmd == "apply-order":
-        for p in apply_order():
-            print(p)
+        for p_ in apply_order():
+            print(p_)
         return 0
+    if a.cmd == "plan":
+        return plan(a.live, a.require_clean, a.canary, a.quiet)
+    if a.cmd == "pending-migrations":
+        return pending_migrations_cmd(a.ledger)
+    if a.cmd == "lint":
+        problems = lint_canonical()
+        n = len([f for f in os.listdir(FUNCTIONS) if f.endswith(".sql")])
+        print("LINT  supabase/schema/functions/  ({} file(s))".format(n))
+        if not problems:
+            print("  clean -- no DROP, no transaction control, no psql meta-commands.")
+            return 0
+        for why in problems:
+            print("    REFUSED {}".format(why))
+        return 1
     fns = scan()
     multi = {k: v for k, v in fns.items() if len([x for x in v if x["kind"] == "create"]) > 1}
     print("functions found: {} ({} redefined more than once)".format(len(fns), len(multi)))
