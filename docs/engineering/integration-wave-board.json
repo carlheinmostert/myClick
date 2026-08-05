@@ -3006,8 +3006,8 @@
             {
               "id": "A-T29",
               "text": "Flip to the selfie camera and record ~10s of your own face. PASS: upright, and the blur sits on the faces - not mirrored onto the wrong side of a face. [A26]",
-              "status": "Pending",
-              "notes": "build 2250"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T30",
@@ -3883,7 +3883,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a6fb5667",
+      "tip": "8d271e51",
       "deviceBuild": null
     }
   ],
