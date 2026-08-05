@@ -3084,8 +3084,8 @@
             {
               "id": "A-T42",
               "text": "CORRECTED 2026-07-31 - the original test was WRONG about iOS. Green means CAMERA in use and covers the mic too; ORANGE only appears for mic WITHOUT camera, so with the viewfinder open you always see green and the indicator colour distinguishes nothing. Correct test: camera open with the mic tile OFF, swipe down Control Centre and read the top - PASS it names myClick using the Camera only. Tap the mic ON, reopen Control Centre - PASS it now says Camera and Microphone. Tap the mic OFF, wait a couple of seconds, reopen - PASS back to Camera only. The question is whether the phone agrees with what our mic tile claims. [A23]",
-              "status": "Pending",
-              "notes": "build 2250"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T43",
@@ -3883,7 +3883,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "133558e2",
+      "tip": "06c0745b",
       "deviceBuild": null
     }
   ],
