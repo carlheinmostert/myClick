@@ -98,6 +98,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// matches `ViewfinderView`'s seed; size is .zero until the first camera layout pass.
     @Published var deviceScreenSize: CGSize = .zero
     @Published var deviceSafeArea: EdgeInsets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+    /// THE GLASS PROBE — a DIAGNOSTIC-ONLY scratchpad for the unexplained 82pt height deficit the ring-rotation
+    /// path reads at `ViewfinderView`'s root (402x792 against a window that truly is 402x874, with the width
+    /// dead-on at 402). Nothing in the product reads this dictionary; it exists solely so the DEBUG channel
+    /// trace in `RingNavShell` can print, side by side and WITH ORIGINS, the frame measured at three points in
+    /// the chain: `"pre"` (immediately before the `RingFace` modifier), `"post"` (immediately after it), and
+    /// `"rdr"` (`ViewfinderView`'s own root reader). Every rect is `frame(in: .global)`, so the origins are
+    /// directly comparable and say whether the 82 is lost off the TOP or off the BOTTOM.
+    ///
+    /// Writers must NOT let this become a second source of layout truth. `deviceScreenSize` / `deviceSafeArea`
+    /// above remain the only measurements any consumer is allowed to lay out against, and their writer in
+    /// `ViewfinderView` is untouched by the probe.
+    @Published var glassProbe: [String: CGRect] = [:]
     /// Whether the Light Table review surface is presented over the viewfinder. Lifted out of
     /// `ViewfinderView`'s local @State into the model so the APP-LEVEL nav bar (People / Clicks /
     /// Settings, defined in `MyClickApp`) can hide itself while the table is up — that chrome must not

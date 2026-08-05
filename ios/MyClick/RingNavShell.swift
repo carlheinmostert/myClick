@@ -870,8 +870,18 @@ struct RingNavShell: View {
                         .allowsHitTesting(false)
                 }
             }
+            // GLASS PROBE, `pre` LEG — the camera's frame as laid out IMMEDIATELY BEFORE `RingFace` touches it.
+            // Paired with the `post` leg below it brackets the one modifier that differs between the rotation
+            // path and the shipped slide path, so the pair says whether the unexplained 82pt height deficit
+            // exists before `RingFace` or is introduced across it. A `.background` is PROPOSED ITS PRIMARY'S
+            // SIZE and cannot change it — the same layout-transparent construction `ViewfinderView`'s own root
+            // reader already uses. An `.overlay` was rejected here: this file documents overlays perturbing
+            // this exact view, and an instrument that moves what it measures is worthless.
+            .background(glassProbeReader("pre"))
             .modifier(RingFace(angle: faceAngle(.camera), apothem: apothem,
                                perspective: RingRotation.perspective))
+            // GLASS PROBE, `post` LEG — the same frame read on the far side of `RingFace`. See `pre` above.
+            .background(glassProbeReader("post"))
             // The two heavy walls ride ON the camera rather than beside it in a sized stack. Each `wall` pins
             // itself to `glass`, so neither can inherit a collapsed camera measurement; the shared clip keeps a
             // wall swinging past 90 degrees from painting outside the window.
@@ -913,6 +923,29 @@ struct RingNavShell: View {
             // above BOTH transition bodies, so the same numbers can be read on either. See `channelTrace`.
     }
 
+    /// ONE LEG OF THE GLASS PROBE — a layout-transparent `GeometryReader` that publishes its own
+    /// `frame(in: .global)` into `model.glassProbe[key]` and does nothing else.
+    ///
+    /// It is only ever used as a `.background`, which is proposed its primary's size and cannot alter it, so
+    /// mounting a leg cannot move the thing it is measuring. It writes ONLY to `glassProbe`, a dictionary no
+    /// product code reads — it is not, and must not become, a second source of layout truth alongside
+    /// `model.deviceScreenSize` / `model.deviceSafeArea`.
+    ///
+    /// In RELEASE it compiles down to a bare `Color.clear`, so the probe is a DEBUG-only instrument while the
+    /// `.background(...)` call sites stay unconditional (a `#if` cannot sit mid-chain between two modifiers).
+    @ViewBuilder
+    private func glassProbeReader(_ key: String) -> some View {
+        #if DEBUG
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear { model.glassProbe[key] = proxy.frame(in: .global) }
+                .onChange(of: proxy.frame(in: .global)) { _, new in model.glassProbe[key] = new }
+        }
+        #else
+        Color.clear
+        #endif
+    }
+
     #if DEBUG
     /// THE CHANNEL TRACE — an instrument for the right-edge turn defect, not a fix for it.
     ///
@@ -927,25 +960,44 @@ struct RingNavShell: View {
     /// It MEASURES ONLY. No back-face cull and no change to the perspective constant — altering the geometry now
     /// would corrupt the reading being taken.
     ///
-    /// THE `win` / `rdr` PAIR is a second, separate measurement, and it is TWO-SIDED ON PURPOSE. The layout
-    /// defect it exists for has now survived two fixes, both aimed at explaining a single reported height
-    /// (`glass 402x791` against a true glass of 402x874). That 83pt deficit matches NOTHING this device's safe
-    /// area can account for — the insets sum to ~93-96pt — so where 791 comes from is genuinely unknown, and
-    /// the one number that has ever been on the glass is the number nobody can explain. So the trace now
-    /// carries BOTH readings, plainly, one above the other:
+    /// THE GLASS BLOCK is a second, separate measurement, and it is FOUR-SIDED ON PURPOSE. The layout defect it
+    /// exists for has now survived four attempts, all aimed at explaining a single reported height (the ring
+    /// path reads `402x792` against a glass that truly is `402x874`). The deficit is exactly 82pt of HEIGHT and
+    /// ZERO width, and three mechanisms are already refuted arithmetically: perspective projection (at rest the
+    /// rotation is 0 degrees, and a projection is isotropic so it would have taken the width to 364 as well), a
+    /// fixed `.frame` around `ViewfinderView` (removing it moved the reading by one point, 791 -> 792), and an
+    /// ancestor eating the safe area (that predicts 778, or 812/840/796 for the partial variants). There is no
+    /// literal 82 anywhere in the app. So the trace stops trying to explain the number and instead LOCALISES it,
+    /// by printing the frame at four points in the chain, each WITH ITS ORIGIN:
     ///
-    ///     win  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   the WINDOW's own bounds + insets
-    ///     rdr  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   what ViewfinderView's GeometryReader last wrote
+    ///     win   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   the WINDOW's own bounds + insets
+    ///     pre   <x>,<y>  <W>x<H>                    the camera's frame IMMEDIATELY BEFORE the `RingFace` modifier
+    ///     post  <x>,<y>  <W>x<H>                    the same frame IMMEDIATELY AFTER `RingFace`
+    ///     rdr   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   ViewfinderView's own root reader
     ///
-    /// `win` cannot be perturbed by anything in the view tree (see `DeviceGlass`); `rdr` can, and is the value
-    /// every prior diagnosis was built on. Reading them side by side is the whole point, so they are formatted
-    /// by ONE function and can differ only in their numbers. Nothing DERIVED is printed — no difference, no
-    /// verdict. Judging a fix against a derived figure on screen is exactly how a wrong value gets tuned until
-    /// it looks right, and this instrument has to stay incapable of that.
+    /// THE ORIGIN IS THE LOAD-BEARING NEW INFORMATION. Every previous reading was size-only, which cannot tell a
+    /// region that starts 82pt lower from one that ends 82pt higher — and that distinction decides whether the
+    /// height deficit and the sitting-too-low shutter are ONE bug or TWO. All four rects live in the same
+    /// `.global` space, so the origins subtract by eye.
     ///
-    /// The rotation rows above them (seat/angles/veil) mount only while `rotationArmed`; the glass pair mounts
-    /// on both transition paths, because whether 791 is a rotation-path fact or an everywhere fact is the
-    /// first thing the numbers have to settle.
+    /// `win` cannot be perturbed by anything in the view tree (see `DeviceGlass`); the other three can, and
+    /// `rdr` is the value every prior diagnosis was built on. `pre` and `post` come from `glassProbe`, a
+    /// diagnostic-only dictionary no product code reads. The `rdr` row is a COMPOSITE and is spelled out so
+    /// nobody reads it as one rect: its ORIGIN is the probe's raw global origin, while its SIZE and INSETS are
+    /// the values `adoptDeviceGlass` actually published — i.e. what every consumer in the app lays out against.
+    ///
+    /// Reading the four side by side is the whole point, so they are formatted by ONE function and can differ
+    /// only in their numbers. Nothing DERIVED is printed — no difference, no verdict. Judging a fix against a
+    /// derived figure on screen is exactly how a wrong value gets tuned until it looks right, and this
+    /// instrument has to stay incapable of that.
+    ///
+    /// THE ROTATION ROWS (seat/angles/veil) NOW MOUNT UNCONDITIONALLY, and that is part of the instrument. They
+    /// used to be gated on `rotationArmed`, which made the plate ~86pt tall on the rotation path and ~40pt tall
+    /// on the shipped slide path — the two paths whose glass readings differ by 82pt. An overlay should not
+    /// inset its base, but this file carries documented precedent for overlays perturbing THIS EXACT VIEW, so
+    /// making the plate identical on both paths costs nothing and excludes the instrument itself as a suspect.
+    /// Off the channel those three rows read as resting values; each is suffixed `[idle]` so a resting number is
+    /// never mistaken for live rotation state.
     ///
     /// Every angle comes from `normalisedFaceAngle`, the same call `faceOnStage` cuts on, so the trace and the
     /// mount decision cannot disagree. `M` means that wall is mounted; `-` means it is not. The camera carries
@@ -958,14 +1010,22 @@ struct RingNavShell: View {
     private var channelTrace: some View {
         let start = dragStartAngle.map { String(format: "%.1f", $0) } ?? "-"
         let window = DeviceGlass.current()
+        // Marks the three rotation rows as RESTING values while the channel is not armed. They mount either
+        // way so the plate is the same height on both transition paths (see the note above); the suffix is
+        // what stops a resting angle being read as a live one.
+        let idle = rotationArmed ? "" : "  [idle]"
         VStack(alignment: .leading, spacing: 2) {
-            if rotationArmed {
-                Text("seat \(traceName(surface))   start \(start)   angle \(String(format: "%.1f", ringAngle))")
-                Text("cam \(traceFace(.camera))*  lt \(traceFace(.lightTable))  str \(traceFace(.stream))")
-                Text("veil \(veilMounted ? "mounted" : "off") \(String(format: "%.2f", wallVeil))")
-            }
-            Text(window.map { traceGlassRow("win", size: $0.size, safeArea: $0.safeArea) } ?? "win  --")
-            Text(traceGlassRow("rdr", size: model.deviceScreenSize, safeArea: model.deviceSafeArea))
+            Text("seat \(traceName(surface))   start \(start)   angle \(String(format: "%.1f", ringAngle))\(idle)")
+            Text("cam \(traceFace(.camera))*  lt \(traceFace(.lightTable))  str \(traceFace(.stream))\(idle)")
+            Text("veil \(veilMounted ? "mounted" : "off") \(String(format: "%.2f", wallVeil))\(idle)")
+            Text(traceGlassRow("win", origin: window == nil ? nil : CGPoint.zero,
+                               size: window?.size, safeArea: window?.safeArea))
+            Text(traceGlassRow("pre", origin: model.glassProbe["pre"]?.origin,
+                               size: model.glassProbe["pre"]?.size, safeArea: nil))
+            Text(traceGlassRow("post", origin: model.glassProbe["post"]?.origin,
+                               size: model.glassProbe["post"]?.size, safeArea: nil))
+            Text(traceGlassRow("rdr", origin: model.glassProbe["rdr"]?.origin,
+                               size: model.deviceScreenSize, safeArea: model.deviceSafeArea))
         }
         .font(.system(size: 11, weight: .medium, design: .monospaced))
         .foregroundStyle(.white)
@@ -977,15 +1037,40 @@ struct RingNavShell: View {
         .accessibilityIdentifier("ring-channel-trace")
     }
 
-    /// One glass row of the trace: `<tag>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>`, rounded to whole
-    /// points. BOTH the `win` and `rdr` rows are built here, by this one function, so the two readings can
-    /// differ only in their numbers and never in their shape — a human comparing them at a glance is the
-    /// entire value of printing them together.
-    private func traceGlassRow(_ tag: String, size: CGSize, safeArea: EdgeInsets) -> String {
-        let w = Int(size.width.rounded()), h = Int(size.height.rounded())
-        let top = Int(safeArea.top.rounded()), bottom = Int(safeArea.bottom.rounded())
-        let leading = Int(safeArea.leading.rounded()), trailing = Int(safeArea.trailing.rounded())
-        return "\(tag)  \(w)x\(h)  \(top)/\(bottom)/\(leading)/\(trailing)"
+    /// One glass row of the trace: `<tag>  <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>`, rounded to
+    /// whole points and padded into fixed-width cells so the four rows line up vertically under each other.
+    /// ALL FOUR rows (`win` / `pre` / `post` / `rdr`) are built here, by this one function, so the readings can
+    /// differ only in their numbers and never in their shape — a human comparing them at a glance is the entire
+    /// value of printing them together.
+    ///
+    /// EVERY FIELD IS OPTIONAL and prints as dashes when absent, rather than as a stand-in number. `win` has no
+    /// origin of its own to report because SwiftUI's `.global` space IS the window's coordinate space, so its
+    /// origin is `0,0` by definition rather than by measurement — it is passed explicitly for that reason, and
+    /// goes to dashes along with the rest of the row when `DeviceGlass` refuses to read. `pre` / `post` carry no
+    /// safe area because a `.background` reader reports its primary's frame, not an inset region. A row that
+    /// has not been measured yet says so.
+    private func traceGlassRow(_ tag: String, origin: CGPoint?, size: CGSize?, safeArea: EdgeInsets?) -> String {
+        let originCell = origin.map { "\(traceInt($0.x)),\(traceInt($0.y))" } ?? "-,-"
+        let sizeCell = size.map { "\(traceInt($0.width))x\(traceInt($0.height))" } ?? "-x-"
+        let insetCell = safeArea.map {
+            "  \(traceInt($0.top))/\(traceInt($0.bottom))/\(traceInt($0.leading))/\(traceInt($0.trailing))"
+        } ?? ""
+        return traceCell(tag, 6) + traceCell(originCell, 10) + traceCell(sizeCell, 10) + insetCell
+    }
+
+    /// One rounded whole-point number for the trace. NON-FINITE READINGS PRINT AS `?` rather than crash: a
+    /// `GeometryReader` can hand back an infinite or NaN dimension in transient states, and `Int(_:)` traps on
+    /// both. This is an instrument reporting that it could not read a number, not a fallback substituting a
+    /// plausible one for it.
+    private func traceInt(_ value: CGFloat) -> String {
+        value.isFinite ? "\(Int(value.rounded()))" : "?"
+    }
+
+    /// Left-aligns one trace field into a fixed-width cell, so the four glass rows form readable columns in the
+    /// plate's monospaced font. Never truncates — an over-long field pushes its row out of alignment rather than
+    /// losing a digit, because a wrong number read off this plate is exactly the failure mode it exists to stop.
+    private func traceCell(_ text: String, _ width: Int) -> String {
+        text.count >= width ? text + " " : text.padding(toLength: width, withPad: " ", startingAt: 0)
     }
 
     /// One face's cell in the trace: its normalised angle plus whether that wall is currently mounted. The
