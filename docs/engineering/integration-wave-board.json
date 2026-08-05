@@ -3060,8 +3060,8 @@
             {
               "id": "A-T38",
               "text": "Mic tile ON. Close the app fully (swipe up from the app switcher). Reopen it, go to the camera, record 5 seconds of yourself talking, play it back in the Light Table. PASS: you hear yourself. [A23]",
-              "status": "Pending",
-              "notes": "build 2250"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T39",
@@ -3883,7 +3883,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e461313a",
+      "tip": "85a1dde9",
       "deviceBuild": null
     }
   ],
