@@ -3712,7 +3712,8 @@
             {
               "id": "F-T15",
               "text": "Open the Light Table and look at the top of the loupe chrome, and at where the laser beam sits. PASS: the chrome clears the Dynamic Island and the beam sits just below it. This is issue #153 items 12 and 14, which had silently regressed. [F9]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2241"
             }
           ],
           "stack": {
@@ -3869,7 +3870,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ac04c175",
+      "tip": "2d674ab1",
       "deviceBuild": null
     }
   ],
