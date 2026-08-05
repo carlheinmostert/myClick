@@ -971,13 +971,26 @@ struct RingNavShell: View {
     ///
     /// THE GLASS BLOCK is a second, separate measurement, and it is FOUR-SIDED ON PURPOSE. The layout defect it
     /// exists for has now survived four attempts, all aimed at explaining a single reported height (the ring
-    /// path reads `402x792` against a glass that truly is `402x874`). The deficit is exactly 82pt of HEIGHT and
-    /// ZERO width, and three mechanisms are already refuted arithmetically: perspective projection (at rest the
-    /// rotation is 0 degrees, and a projection is isotropic so it would have taken the width to 364 as well), a
-    /// fixed `.frame` around `ViewfinderView` (removing it moved the reading by one point, 791 -> 792), and an
-    /// ancestor eating the safe area (that predicts 778, or 812/840/796 for the partial variants). There is no
-    /// literal 82 anywhere in the app. So the trace stops trying to explain the number and instead LOCALISES it,
-    /// by printing the frame at four points in the chain, each WITH ITS ORIGIN:
+    /// path reads `402x792` against a glass that truly is `402x874`).
+    ///
+    /// PERSPECTIVE PROJECTION WAS ON THAT REFUTED LIST AND THE REFUTATION WAS WRONG — it is written out here
+    /// because it is exactly the kind of wrong note that cost four diagnoses. The note said a projection is
+    /// isotropic, so it would have taken the width to 364 as well; the width read 402, so projection was out.
+    /// The projection IS isotropic and it DID move the width — to 450, not 364. It MAGNIFIES, it does not
+    /// shrink: `rotation3DEffect` applies its perspective divide about the anchor REGARDLESS OF ANGLE, so a
+    /// face displaced to `anchorZ` was blown up by 1/(1 - apothem*perspective/height) = 1.1203 while sitting
+    /// perfectly still (402x778 rendered as 450x872, confirmed against the device to sub-point accuracy on all
+    /// four numbers). The reasoning went wrong because the row it was reasoned from is a COMPOSITE: `rdr` takes
+    /// its ORIGIN from the raw probe but its SIZE and INSETS from `deviceScreenSize` / `deviceSafeArea`, so it
+    /// presented as "82pt of height lost, zero width" — a shape no isotropic projection can produce, because it
+    /// is not one measurement. `RingFace` now fades both depth terms in with the turn, so a settled face is the
+    /// exact identity and this mechanism is genuinely out rather than wrongly excluded.
+    ///
+    /// The other two are still refuted as written: a fixed `.frame` around `ViewfinderView` (removing it moved
+    /// the reading by one point, 791 -> 792) and an ancestor eating the safe area (that predicts 778, or
+    /// 812/840/796 for the partial variants). There is no literal 82 anywhere in the app. So the trace stops
+    /// trying to explain the number and instead LOCALISES it, by printing the frame at four points in the
+    /// chain, each WITH ITS ORIGIN:
     ///
     ///     win   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   the WINDOW's own bounds + insets
     ///     pre   <x>,<y>  <W>x<H>                    the camera's frame IMMEDIATELY BEFORE the `RingFace` modifier
@@ -1960,14 +1973,20 @@ struct RingNavShell: View {
 
 // MARK: - RingFace — seat one surface on the channel wall
 //
-// Places a flat, full-glass surface as one wall of the triangular channel. The whole trick is `anchorZ`: the
-// rotation axis is pushed `apothem` points BEHIND the face's own centre, which puts it exactly on the centre rod.
-// All three faces therefore turn about the SAME axis without any of them being translated by hand, and the
-// channel stays rigid — no per-face offset to keep in sync, no CATransform3D to hand-assemble.
+// Places a flat, full-glass surface as one wall of the triangular channel. `anchorZ` is what makes the channel
+// rigid DURING A TURN: the rotation axis is pushed `apothem` points BEHIND the face's own centre, which puts it
+// exactly on the centre rod. All three faces therefore turn about the SAME axis without any of them being
+// translated by hand — no per-face offset to keep in sync, no CATransform3D to hand-assemble.
+//
+// BUT `anchorZ` IS DELIBERATELY ZERO AT REST, and that is not a detail. The perspective divide is applied about
+// the anchor REGARDLESS OF ANGLE, so a face displaced to `anchorZ` is magnified even at zero degrees, where this
+// modifier is supposed to be the identity. Both depth terms therefore fade in with the turn (see `body`), so a
+// settled face carries no projection at all.
 //
 // `rotation3DEffect` is a RENDER effect, not a layout one: the face keeps its full-glass layout size whatever
 // angle it is at, which is what lets `ViewfinderView` (which self-measures and full-bleeds, and collapses the
-// moment it is laid out into a constrained box) sit on a wall at all.
+// moment it is laid out into a constrained box) sit on a wall at all. The RENDERED size is a different matter —
+// that is precisely what the resting projection was inflating.
 private struct RingFace: ViewModifier {
     /// Degrees off square-on to the glass. 0 = filling the window.
     let angle: Double
@@ -1977,14 +1996,30 @@ private struct RingFace: ViewModifier {
     let perspective: CGFloat
 
     func body(content: Content) -> some View {
-        content.rotation3DEffect(
+        // THE PROJECTION IS APPLIED ABOUT THE ANCHOR REGARDLESS OF ANGLE. With the content displaced to
+        // `anchorZ` the perspective divide magnifies it by 1/(1 - apothem*perspective/height) even at zero
+        // degrees - on a 402x778 camera face that is 1.1203, which blew the live preview up 12% and cropped
+        // 24pt off each side while nothing was turning. So the projection FADES IN WITH THE TURN: at rest
+        // `anchorZ` and `perspective` are both zero and the modifier is the exact identity.
+        //
+        // The MODIFIER IS ALWAYS APPLIED - only its parameters change. A conditional modifier would change
+        // the view's structural identity and remount `ViewfinderView`, which restarts the AV session.
+        let wrapped = angle.truncatingRemainder(dividingBy: 360)
+        let off = wrapped > 180 ? wrapped - 360 : (wrapped < -180 ? wrapped + 360 : wrapped)
+        let fold = min(1, abs(off) / RingFace.foldRamp)
+        return content.rotation3DEffect(
             .degrees(angle),
             axis: (x: 0, y: 1, z: 0),
             anchor: .center,
-            anchorZ: -apothem,          // negative = behind the face = on the rod
-            perspective: perspective
+            anchorZ: -apothem * fold,   // negative = behind the face = on the rod; zero at rest
+            perspective: perspective * fold
         )
     }
+
+    /// Degrees of turn over which the fold reaches full depth. A taste value like `perspective`; small
+    /// enough that the channel looks rigid from the first frame of a turn, non-zero so a settled face is
+    /// geometrically identical to the shipped slide path.
+    private static let foldRamp: Double = 12
 }
 
 // MARK: - PeanutHandle — the edge handle (replaces EdgeHandle for this prototype)
