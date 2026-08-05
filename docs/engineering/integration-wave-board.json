@@ -3706,7 +3706,8 @@
             {
               "id": "F-T14",
               "text": "With Ring rotation ON, screenshot the trace plate. Read the pre / post / rdr rows. LOCALISES the 82pt: pre 874 and post 874 but rdr 792 means it is lost inside ViewfinderView; pre 874 and post 792 means RingFace is the consumer; pre already 792 means it is lost above rotatingBody. The x,y origin says whether it comes off the top or the bottom. [F7]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2241"
             }
           ],
           "stack": {
@@ -3863,7 +3864,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ecc46ca5",
+      "tip": "5987a495",
       "deviceBuild": null
     }
   ],
