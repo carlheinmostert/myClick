@@ -3654,8 +3654,8 @@
             {
               "id": "C-T38",
               "text": "LIVE PHOTO MANUAL-BLUR REFUSAL (the headline fix). Portrait. Take a Live Photo, land on the Light Table, tap the photo to open it full-screen (the loupe). Turn Blur on in the floating toolbar and tap on an empty part of the picture to try to place a blur. PASS: a dark rounded message appears near the top of the photo naming the rule (something like \"can't add a blur to a Live Photo\"), fades in rather than snapping, and fades away on its own about 6 seconds later. FAIL: nothing at all happens (that is the bug this whole change exists to kill). [C49]",
-              "status": "Pending",
-              "notes": "build 2259 - FALSE PASS RETRACTED. On a Live Photo the Face blur tile is DISABLED (PillChromeBuilders.swift:342-367 isEnabled: blurAllowed), so the tap never reached the new banner. What Carl saw was the pill's OWN transient hint capsule (FloatingToolPill.swift:1325-1341, hard-coded 2s + 0.3s fade) carrying the same sentence in near-identical black-capsule chrome. Re-run via: loupe > tap a DETECTED FACE > Who is this? > Blur/Unblur, which reaches toggleDetected > allowManualBlurEdit > session.lastError."
+              "status": "Fail",
+              "notes": "build 2259 - RETESTED via the corrected recipe (loupe, tap a detected face, Who is this?, Blur). Result is WORSE than a missing banner: the blur APPLIED to the still, the motion was untouched, and NO refusal appeared. Expected a refusal and no edit at all. Possible stills-only leak - diagnosis dispatched. The earlier Pass on this row was a FALSE PASS measured against the pill's own 2s hint capsule, not the C49 banner."
             },
             {
               "id": "C-T39",
@@ -4077,7 +4077,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e94b34dc",
+      "tip": "a6fb5667",
       "deviceBuild": null
     }
   ],
