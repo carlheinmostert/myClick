@@ -3706,8 +3706,8 @@
             {
               "id": "F-T14",
               "text": "With Ring rotation ON, screenshot the trace plate. Read the pre / post / rdr rows. LOCALISES the 82pt: pre 874 and post 874 but rdr 792 means it is lost inside ViewfinderView; pre 874 and post 792 means RingFace is the consumer; pre already 792 means it is lost above rotatingBody. The x,y origin says whether it comes off the top or the bottom. [F7]",
-              "status": "Pending",
-              "notes": "build 2241"
+              "status": "Pass",
+              "notes": "build 2241. LOCALISED. Rotation ON: win 0,0 402x874 62/34; pre -24,15 450x872; post 0,62 402x778; rdr -24,0 402x792. post is EXACTLY the safe content box (874-62-34=778) at origin y=62, so the rotating body is laid out inside the safe area instead of the full glass - that is the letterboxing. Separately pre is 450x872 at x=-24, so RingFace is magnifying about 1.12x and offsetting left even at angle 0, where it should be the identity. Two defects, not one."
             },
             {
               "id": "F-T15",
@@ -3870,7 +3870,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2d674ab1",
+      "tip": "c28bba13",
       "deviceBuild": null
     }
   ],
