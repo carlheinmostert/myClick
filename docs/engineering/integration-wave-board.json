@@ -3718,7 +3718,8 @@
             {
               "id": "F-T16",
               "text": "Rest the phone pointing at a fixed scene. Flip Settings > Developer > Ring rotation OFF then ON, without moving the phone. PASS: the framing does not change at all. FAIL: the picture jumps bigger and tighter when you arm it - that is the 12 percent magnification the fix removes. [F10]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2243"
             }
           ],
           "stack": {
@@ -3875,7 +3876,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4e41fe53",
+      "tip": "877b52e1",
       "deviceBuild": null
     }
   ],
