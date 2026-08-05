@@ -622,6 +622,20 @@ struct RingNavShell: View {
             }
         }   // end shipped slide branch
         }   // end Group — shared lifecycle modifiers follow and apply to BOTH transition bodies
+            // GLASS PROBE, `pre` LEG — the transition body's frame as laid out with NOTHING of the shell's
+            // shared modifier stack applied yet. It is the INNERMOST reading available above either branch,
+            // and it is mounted here rather than inside `rotatingBody` for the reason `channelTrace` moved
+            // here: hung off the rotation path alone, the legs never measured the shipped slide, so no number
+            // either of them produced could be attributed to the channel rather than to the ring at large.
+            // Paired with the `post` leg at the very end of this chain it brackets the active transition body
+            // AND every shared modifier over it, on BOTH paths. On the shipped path it simply reports the
+            // untransformed rect; that is the comparison we want.
+            //
+            // A `.background` is PROPOSED ITS PRIMARY'S SIZE and cannot change it — the same layout-transparent
+            // construction `ViewfinderView`'s own root reader already uses. An `.overlay` was rejected: this
+            // file documents overlays perturbing this exact view, and an instrument that moves what it measures
+            // is worthless.
+            .background(glassProbeReader("pre"))
             // ORIENTATION GATE (#F19). The CAMERA rotates to landscape (a photographer turns the phone for a
             // wide shot — the landscape "Model C" fix anchors the shutter to the physical orientation); the
             // Stream and Light Table are vertical reading/review surfaces and are PORTRAIT-LOCKED. On every
@@ -779,6 +793,13 @@ struct RingNavShell: View {
                 }
             }
             #endif
+            // GLASS PROBE, `post` LEG — the OUTERMOST reading, taken past every shared modifier the shell puts
+            // over the transition body. With `pre` innermost the pair brackets the whole of it on BOTH paths,
+            // so any point at which the region stops being the full glass shows up as a difference between two
+            // rows of the same trace rather than as a number with nothing to compare it to. Kept outside the
+            // `#if DEBUG` block above deliberately: in RELEASE `glassProbeReader` is a bare `Color.clear`, so
+            // the call site stays unconditional and this chain does not fork between configurations.
+            .background(glassProbeReader("post"))
     }
 
     /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
@@ -879,18 +900,13 @@ struct RingNavShell: View {
                         .allowsHitTesting(false)
                 }
             }
-            // GLASS PROBE, `pre` LEG — the camera's frame as laid out IMMEDIATELY BEFORE `RingFace` touches it.
-            // Paired with the `post` leg below it brackets the one modifier that differs between the rotation
-            // path and the shipped slide path, so the pair says whether the unexplained 82pt height deficit
-            // exists before `RingFace` or is introduced across it. A `.background` is PROPOSED ITS PRIMARY'S
-            // SIZE and cannot change it — the same layout-transparent construction `ViewfinderView`'s own root
-            // reader already uses. An `.overlay` was rejected here: this file documents overlays perturbing
-            // this exact view, and an instrument that moves what it measures is worthless.
-            .background(glassProbeReader("pre"))
+            // The GLASS PROBE's `pre` / `post` legs USED TO BRACKET THIS MODIFIER, which made them a
+            // rotation-path-only instrument: the shipped slide path was never probed, so the two paths could
+            // never be compared like for like and no reading could be attributed to `RingFace` rather than to
+            // the ring in general. They now bracket the shared transition `Group` in `body`, above BOTH
+            // transition bodies, exactly as `channelTrace` already does. See `glassProbeReader`.
             .modifier(RingFace(angle: faceAngle(.camera), apothem: apothem,
                                perspective: RingRotation.perspective))
-            // GLASS PROBE, `post` LEG — the same frame read on the far side of `RingFace`. See `pre` above.
-            .background(glassProbeReader("post"))
             // The two heavy walls ride ON the camera rather than beside it in a sized stack. Each `wall` pins
             // itself to `glass`, so neither can inherit a collapsed camera measurement; the shared clip keeps a
             // wall swinging past 90 degrees from painting outside the window.
@@ -933,12 +949,18 @@ struct RingNavShell: View {
     }
 
     /// ONE LEG OF THE GLASS PROBE — a layout-transparent `GeometryReader` that publishes its own
-    /// `frame(in: .global)` into `model.glassProbe[key]` and does nothing else.
+    /// `frame(in: .global)` into `model.glassProbe[key]`, its own `safeAreaInsets` into
+    /// `model.glassProbeInsets[key]`, and does nothing else.
+    ///
+    /// THE INSETS ARE HALF THE READING. A frame says how big the region is; the insets say how much of the
+    /// glass that point in the chain still has LEFT TO GIVE. Together they separate "this leg was handed a
+    /// smaller region" from "this leg was handed the full glass and something below it is inset" — which is
+    /// the distinction the remaining defect turns on.
     ///
     /// It is only ever used as a `.background`, which is proposed its primary's size and cannot alter it, so
-    /// mounting a leg cannot move the thing it is measuring. It writes ONLY to `glassProbe`, a dictionary no
-    /// product code reads — it is not, and must not become, a second source of layout truth alongside
-    /// `model.deviceScreenSize` / `model.deviceSafeArea`.
+    /// mounting a leg cannot move the thing it is measuring. It writes ONLY to `glassProbe` /
+    /// `glassProbeInsets`, dictionaries no product code reads — they are not, and must not become, a second
+    /// source of layout truth alongside `model.deviceScreenSize` / `model.deviceSafeArea`.
     ///
     /// In RELEASE it compiles down to a bare `Color.clear`, so the probe is a DEBUG-only instrument while the
     /// `.background(...)` call sites stay unconditional (a `#if` cannot sit mid-chain between two modifiers).
@@ -947,8 +969,12 @@ struct RingNavShell: View {
         #if DEBUG
         GeometryReader { proxy in
             Color.clear
-                .onAppear { model.glassProbe[key] = proxy.frame(in: .global) }
+                .onAppear {
+                    model.glassProbe[key] = proxy.frame(in: .global)
+                    model.glassProbeInsets[key] = proxy.safeAreaInsets
+                }
                 .onChange(of: proxy.frame(in: .global)) { _, new in model.glassProbe[key] = new }
+                .onChange(of: proxy.safeAreaInsets) { _, new in model.glassProbeInsets[key] = new }
         }
         #else
         Color.clear
@@ -993,8 +1019,8 @@ struct RingNavShell: View {
     /// chain, each WITH ITS ORIGIN:
     ///
     ///     win   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   the WINDOW's own bounds + insets
-    ///     pre   <x>,<y>  <W>x<H>                    the camera's frame IMMEDIATELY BEFORE the `RingFace` modifier
-    ///     post  <x>,<y>  <W>x<H>                    the same frame IMMEDIATELY AFTER `RingFace`
+    ///     pre   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   INSIDE the shared transition `Group`
+    ///     post  <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   OUTSIDE it, past every shared modifier
     ///     rdr   <x>,<y>  <W>x<H>  <top>/<bottom>/<leading>/<trailing>   ViewfinderView's own root reader
     ///
     /// THE ORIGIN IS THE LOAD-BEARING NEW INFORMATION. Every previous reading was size-only, which cannot tell a
@@ -1002,9 +1028,20 @@ struct RingNavShell: View {
     /// height deficit and the sitting-too-low shutter are ONE bug or TWO. All four rects live in the same
     /// `.global` space, so the origins subtract by eye.
     ///
+    /// ALL FOUR ROWS NOW CARRY INSETS. `pre` / `post` used to print none, which left the plate unable to say
+    /// whether a leg was handed a smaller region or was handed the full glass with something below it inset —
+    /// the same ambiguity that let a composite row be read as a single measurement (see above). The insets say
+    /// how much of the glass each point in the chain still has LEFT TO GIVE.
+    ///
+    /// `pre` / `post` ALSO MOUNT ON BOTH PATHS NOW, on the shared `Group` alongside this plate, for the reason
+    /// this plate moved there: hung off `rotatingBody` they measured only the rotation path, so nothing they
+    /// reported could be attributed to the channel rather than to the ring at large. On the shipped slide path
+    /// they report the untransformed rect, which is exactly the comparison wanted.
+    ///
     /// `win` cannot be perturbed by anything in the view tree (see `DeviceGlass`); the other three can, and
-    /// `rdr` is the value every prior diagnosis was built on. `pre` and `post` come from `glassProbe`, a
-    /// diagnostic-only dictionary no product code reads. The `rdr` row is a COMPOSITE and is spelled out so
+    /// `rdr` is the value every prior diagnosis was built on. `pre` and `post` come from `glassProbe` /
+    /// `glassProbeInsets`, diagnostic-only dictionaries no product code reads, and each of those two rows is
+    /// ONE measurement taken in ONE pass by ONE reader. The `rdr` row is a COMPOSITE and is spelled out so
     /// nobody reads it as one rect: its ORIGIN is the probe's raw global origin, while its SIZE and INSETS are
     /// the values `adoptDeviceGlass` actually published — i.e. what every consumer in the app lays out against.
     ///
@@ -1043,9 +1080,11 @@ struct RingNavShell: View {
             Text(traceGlassRow("win", origin: window == nil ? nil : CGPoint.zero,
                                size: window?.size, safeArea: window?.safeArea))
             Text(traceGlassRow("pre", origin: model.glassProbe["pre"]?.origin,
-                               size: model.glassProbe["pre"]?.size, safeArea: nil))
+                               size: model.glassProbe["pre"]?.size,
+                               safeArea: model.glassProbeInsets["pre"]))
             Text(traceGlassRow("post", origin: model.glassProbe["post"]?.origin,
-                               size: model.glassProbe["post"]?.size, safeArea: nil))
+                               size: model.glassProbe["post"]?.size,
+                               safeArea: model.glassProbeInsets["post"]))
             Text(traceGlassRow("rdr", origin: model.glassProbe["rdr"]?.origin,
                                size: model.deviceScreenSize, safeArea: model.deviceSafeArea))
         }
@@ -1068,8 +1107,9 @@ struct RingNavShell: View {
     /// EVERY FIELD IS OPTIONAL and prints as dashes when absent, rather than as a stand-in number. `win` has no
     /// origin of its own to report because SwiftUI's `.global` space IS the window's coordinate space, so its
     /// origin is `0,0` by definition rather than by measurement — it is passed explicitly for that reason, and
-    /// goes to dashes along with the rest of the row when `DeviceGlass` refuses to read. `pre` / `post` carry no
-    /// safe area because a `.background` reader reports its primary's frame, not an inset region. A row that
+    /// goes to dashes along with the rest of the row when `DeviceGlass` refuses to read. `pre` / `post` now
+    /// carry a safe area of their own: a `.background` reader reports its primary's FRAME, which says nothing
+    /// about how much inset that point in the chain still has left, so the two are printed together. A row that
     /// has not been measured yet says so.
     private func traceGlassRow(_ tag: String, origin: CGPoint?, size: CGSize?, safeArea: EdgeInsets?) -> String {
         let originCell = origin.map { "\(traceInt($0.x)),\(traceInt($0.y))" } ?? "-,-"
