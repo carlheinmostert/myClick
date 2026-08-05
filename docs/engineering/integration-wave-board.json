@@ -2942,7 +2942,7 @@
             },
             {
               "id": "A-T18",
-              "text": "Scroll the film strip past mic-on clips. PASS: stays silent until you ask for sound. [A2]",
+              "text": "CLARIFIED 2026-07-31 - the original wording was ambiguous about which sound. The Light Table's playback sound is ONE session-wide switch (LightTableSession.playbackSoundOn, default false, not persisted), separate from the capture mic tile. It is SYMMETRIC and STICKY, which is what Carl wants: mute a clip and the next one you scroll to is muted too; unmute and the next one plays. TEST: open the Light Table fresh and scroll the strip past several mic-on clips. PASS: silent, because the session starts muted. Then unmute one and scroll on - PASS: the others play too, because the switch is sticky by design. FAIL: a clip makes sound on a FRESH Light Table open before you have asked for any. [A2]",
               "status": "Pending"
             },
             {
@@ -3896,7 +3896,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0a830246",
+      "tip": "56a947f2",
       "deviceBuild": null
     }
   ],
