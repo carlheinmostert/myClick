@@ -29,8 +29,16 @@ begin
     if v_account_id is null then
         raise exception 'leave_click: no authenticated principal';
     end if;
+    -- capture_request_state is reset ALONGSIDE can_capture, matching revoke_capture (0065) and
+    -- relinquish_capture (0083). Without it the leaver returns at can_capture = false carrying a
+    -- stamp that only ever gets written next to can_capture = true, and request_capture — which
+    -- moves out of ('none', 'declined') only — can never take them back. 'none' and never
+    -- 'declined': a decline is an admin's decision and no admin made one here.
     update public.membership
-       set state = 'left', can_capture = false, is_admin = false
+       set state                 = 'left',
+           can_capture           = false,
+           is_admin              = false,
+           capture_request_state = 'none'
      where click_id = p_click_id and account_id = v_account_id
        and state in ('pending', 'active');
     -- Only raise the rotation-owed stamp if this call actually transitioned a live membership to
