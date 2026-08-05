@@ -3731,7 +3731,8 @@
             {
               "id": "F-T18",
               "text": "Turn slowly from the camera to the Light Table and screenshot MID-TURN. Read the rdr row. PASS: rdr holds 402x874 all the way through. FAIL: it drops to 402x778 - that means the rotation divides by what it paints rather than what it is told, and the fallback is moving RingFace off the live camera onto its veil. Also note the wall row's origin y: 14 would confirm both heavy walls have always sat 14pt low. [F7]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2245"
             }
           ],
           "stack": {
@@ -3888,7 +3889,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2cded5b8",
+      "tip": "ca7074cd",
       "deviceBuild": null
     }
   ],
