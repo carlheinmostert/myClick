@@ -3102,8 +3102,8 @@
             {
               "id": "A-T45",
               "text": "Toggle the mic tile ON and then IMMEDIATELY start recording, without pausing. Do it 10 times. PASS: 'The camera isnt available' never appears and every clip has sound. This is the SECOND residual live graph change - the shutter re-reads the mic graph so a toggle from a moment ago is not stale. [A23]",
-              "status": "Pending",
-              "notes": "build 2250"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T46",
@@ -3895,7 +3895,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7e38670a",
+      "tip": "3bd64e49",
       "deviceBuild": null
     }
   ],
