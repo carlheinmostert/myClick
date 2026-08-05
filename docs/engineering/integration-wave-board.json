@@ -3072,8 +3072,8 @@
             {
               "id": "A-T40",
               "text": "Mic ON with the camera open. Press Home, wait 5 seconds, reopen myClick. Record 5 seconds talking and play it back. PASS: sound, AND the mic tile still reads ON. This is the regression check on the backgrounding fix. [A23]",
-              "status": "Pending",
-              "notes": "build 2250"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T41",
@@ -3895,7 +3895,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "94237deb",
+      "tip": "5fda8cf3",
       "deviceBuild": null
     }
   ],
