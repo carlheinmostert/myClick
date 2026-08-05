@@ -5,12 +5,12 @@
 //        node scripts/ab-rig/reset-world.mjs [--dry-run] [A] [B]
 // Resolves each email to its account id via get_account_id_by_email, then calls
 // reset_test_account_world(p_account_id). That RPC itself refuses any account not
-// flagged is_test_rig (see migration 0095, which flags the two accounts below), so
+// flagged is_test_rig (see migration 0100, which flags the two accounts below), so
 // a mis-pointed run cannot wipe a real account's world.
 //
 // The two rig accounts are sourced entirely from env (single source of truth —
 // AB_ACCOUNT_A_EMAIL / AB_ACCOUNT_B_EMAIL) and must match the accounts flagged
-// by migration 0095's is_test_rig:
+// by migration 0100's is_test_rig:
 //   A: $AB_ACCOUNT_A_EMAIL
 //   B: $AB_ACCOUNT_B_EMAIL
 //
@@ -50,8 +50,8 @@ async function rpc(fn, body, context) {
   if (!res.ok) {
     // Surface the RPC's own refusal (e.g. "account is not flagged is_test_rig")
     // verbatim and clearly — never swallow it or fall back silently. Point at
-    // migration 0095 so the fix is obvious.
-    die(`${fn} failed${who} (${res.status}): ${text}\n  -> if this is an is_test_rig refusal, check migration 0095 flags this account`);
+    // migration 0100 so the fix is obvious.
+    die(`${fn} failed${who} (${res.status}): ${text}\n  -> if this is an is_test_rig refusal, check migration 0100 flags this account`);
   }
   return text ? JSON.parse(text) : null;
 }

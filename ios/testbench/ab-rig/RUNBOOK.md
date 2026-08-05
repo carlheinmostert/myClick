@@ -52,15 +52,15 @@ Before a run can start:
 - **Environment variables**: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (staging, service
   role — never committed, sourced at run time only), `AB_ACCOUNT_A_EMAIL`,
   `AB_ACCOUNT_B_EMAIL`. These two emails are the single source of truth for which staging
-  accounts the rig drives — they must be byte-identical to the emails migration 0095
+  accounts the rig drives — they must be byte-identical to the emails migration 0100
   flagged `is_test_rig`. A mismatch does not fail quietly: `reset-world.mjs` calls
   `get_account_id_by_email` against these exact emails, and the reset RPC refuses any
   account it resolves to that isn't flagged, so a stale or misspelled env var surfaces as
   a named `is_test_rig` refusal, not a silent no-op.
-- **Migration 0095 applied on staging** — the `account.is_test_rig` column plus the
+- **Migration 0100 applied on staging** — the `account.is_test_rig` column plus the
   one-shot email backfill, and the canonical `reset_test_account_world(p_account_id uuid)`
   function (`SECURITY DEFINER`, `EXECUTE` granted to `service_role` only). Both rig
-  accounts must have **signed in at least once** before 0095 was applied, because the
+  accounts must have **signed in at least once** before 0100 was applied, because the
   backfill flags existing account rows by email — it cannot flag an account that doesn't
   exist yet.
 - **A debug `MyClick.app` built for the simulator** — `cd ios && xcodegen generate` (the

@@ -11,7 +11,7 @@
 //
 // Pass the actual email as the arg — the caller sources it from
 // AB_ACCOUNT_A_EMAIL / AB_ACCOUNT_B_EMAIL (the two rig accounts, which must
-// match the accounts flagged by migration 0095's is_test_rig; see
+// match the accounts flagged by migration 0100's is_test_rig; see
 // reset-world.mjs for the reset side of this pairing).
 const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = process.env;
 const email = process.argv[2];
