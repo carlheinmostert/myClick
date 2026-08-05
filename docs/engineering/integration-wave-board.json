@@ -3737,7 +3737,8 @@
             {
               "id": "F-T19",
               "text": "Same slow turn, watching the screen rather than the numbers. PASS: the two visible walls abut with no sliver, no gap and no scale step between them, and no pale band at any edge. This is the original complaint - loose flat cards instead of a rigid turning box. [F7]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2245"
             }
           ],
           "stack": {
@@ -3894,7 +3895,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "637935a1",
+      "tip": "94237deb",
       "deviceBuild": null
     }
   ],
