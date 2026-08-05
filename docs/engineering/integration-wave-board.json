@@ -3724,7 +3724,8 @@
             {
               "id": "F-T17",
               "text": "Turn to the Light Table with Ring rotation armed and look at its top chrome. PASS: nothing is cut off. A seated surface was being blown up 10.57 percent, cropping roughly 46pt off the top. [F10]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2243"
             }
           ],
           "stack": {
@@ -3881,7 +3882,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "62a74e3c",
+      "tip": "3f27552d",
       "deviceBuild": null
     }
   ],
