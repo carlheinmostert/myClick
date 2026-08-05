@@ -2949,7 +2949,8 @@
             {
               "id": "A-T19",
               "text": "Unmute a clip in the Light Table with the phone's silent switch ON. PASS: you still hear it, like Apple Photos. [A2]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T20",
@@ -3897,7 +3898,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7d53e152",
+      "tip": "5541f709",
       "deviceBuild": null
     }
   ],
