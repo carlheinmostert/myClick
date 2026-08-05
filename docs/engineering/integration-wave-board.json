@@ -3714,6 +3714,11 @@
               "text": "Open the Light Table and look at the top of the loupe chrome, and at where the laser beam sits. PASS: the chrome clears the Dynamic Island and the beam sits just below it. This is issue #153 items 12 and 14, which had silently regressed. [F9]",
               "status": "Pending",
               "notes": "build 2241"
+            },
+            {
+              "id": "F-T16",
+              "text": "Rest the phone pointing at a fixed scene. Flip Settings > Developer > Ring rotation OFF then ON, without moving the phone. PASS: the framing does not change at all. FAIL: the picture jumps bigger and tighter when you arm it - that is the 12 percent magnification the fix removes. [F10]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3870,7 +3875,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a0a67bfe",
+      "tip": "4e41fe53",
       "deviceBuild": null
     }
   ],
