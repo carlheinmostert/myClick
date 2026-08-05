@@ -287,6 +287,11 @@ struct RingNavShell: View {
     /// Matching safe-area freeze for LT open. After the deferred camera `stop()`, the viewfinder root can
     /// briefly report zero insets; lasers + LT→camera bean clamp both need the glass-true top/bottom captured
     /// at bean tap, not a post-stop zero.
+    ///
+    /// FILLED FROM `DeviceGlass.current()`, NOT from `model.deviceSafeArea` — see the freeze in
+    /// `openLightTable`. The model's insets are a true report about an `.ignoresSafeArea()` region and are
+    /// zero on device; freezing those here beat the window reading in `ringSafeArea` and collapsed the loupe
+    /// chrome under the Dynamic Island.
     @State private var frozenRingSafeArea: EdgeInsets = EdgeInsets()
     @State private var hasFrozenRingSafeArea = false
 
@@ -316,6 +321,10 @@ struct RingNavShell: View {
     /// the same order as `ringScreenSize`: the freeze captured at bean tap wins (after the deferred camera
     /// `stop()` the viewfinder root can briefly report zero insets), then the WINDOW's own insets, then the
     /// camera reader's mirrored value.
+    ///
+    /// The freeze WINNING is why `openLightTable` fills it from the window rather than from the model: this
+    /// branch overrides the window reading below for as long as the table is open, so anything captured there
+    /// is the value the loupe, the laser curtain and the bean clamp all lay out against.
     private var ringSafeArea: EdgeInsets {
         if hasFrozenRingSafeArea { return frozenRingSafeArea }
         if let glass = DeviceGlass.current() { return glass.safeArea }
@@ -1876,7 +1885,22 @@ struct RingNavShell: View {
         // Freeze BEFORE remount so a collapsing Viewfinder cannot rewrite the overlay frame / safe area.
         let glass = ringScreenSize
         frozenRingScreenSize = glass
-        frozenRingSafeArea = model.deviceSafeArea
+        // THE SAFE-AREA FREEZE TAKES THE WINDOW'S INSETS, NOT THE MODEL'S, and that is a correction. Setting
+        // `hasFrozenRingSafeArea` makes this value BEAT the window reading inside `ringSafeArea` for as long as
+        // the Light Table is open, so whatever is captured here is what `LightTableView(deviceSafeArea:)` lays
+        // out against — and from there `LoupeFrame.loupeSafeArea(hostTop:)`, the laser curtain's `safeTop`
+        // anchor, and the LT->camera bean clamp. `model.deviceSafeArea` is 0/0/0/0 on device, so freezing it
+        // collapsed the loupe chrome under the Dynamic Island (issue #153 items 12 and 14, silently regressed),
+        // floated the laser beam about 62pt too high, and widened the bean clamp band to the full glass.
+        //
+        // THE MODEL'S ZEROS ARE NOT A BUG TO BE FIXED AT THE WRITER. `ViewfinderView`'s root reader carries
+        // `.ignoresSafeArea()` on itself, so its region genuinely has no remaining insets — zero is a TRUE
+        // report about that region, and the seven other consumers are calibrated against it. Changing what that
+        // reader publishes would push all of them ~62pt down. This is the one consumer that wants the DEVICE's
+        // safe area rather than extra padding on top of an already-inset region, so the correction belongs
+        // here. `DeviceGlass.current()` reads 402x874 62/34/0/0 on both the rotation and the slide path; it
+        // refuses rather than guesses, and the model value stays as the fallback for when it does.
+        frozenRingSafeArea = DeviceGlass.current()?.safeArea ?? model.deviceSafeArea
         hasFrozenRingSafeArea = true
         LightTableOpenTrace.checkpoint("glass.frozen.\(Int(glass.width))x\(Int(glass.height))")
         // Stop feeding the live-preview store on this turn (no AV teardown yet).
