@@ -3254,7 +3254,8 @@
             {
               "id": "A-T70",
               "text": "THE STRIP'S ORDER. Record a LONG clip, then a SHORT one. Wait for the short one to finish rendering while the long one is still going. PASS: the short clip STAYS WHERE YOU RECORDED IT - after the long one - and simply stops showing progress. It must NOT jump backwards to an earlier position. This is what made you think a clip had been deleted on 2345. [A53]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2355"
             }
           ],
           "stack": {
@@ -4027,7 +4028,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "faa34ef5",
+      "tip": "9da6d72d",
       "deviceBuild": null
     }
   ],
