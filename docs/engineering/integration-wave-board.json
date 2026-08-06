@@ -3751,6 +3751,11 @@
               "text": "Turn slowly camera to Light Table and watch the edges. PASS: where the walls do not reach the edge of the screen you see BLACK, like looking into a dark barrel. FAIL: the pale white band is still there. The gap itself cannot be closed - two faces of a three-sided channel cover less than the glass for most of a turn, worst case about 85pt, and it swaps sides halfway. [F7]",
               "status": "Pending",
               "notes": "build 2248"
+            },
+            {
+              "id": "F-T21",
+              "text": "Turn camera to Light Table and watch the incoming wall. PASS: it is BLACK during the turn, then dissolves to the Light Table showing the CURRENT focus photo. FAIL: a previously-focused photo appears mid-turn - that is the stale still Carl identified from its content. [F7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3912,7 +3917,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "da2e8f78",
+      "tip": "ecc02e16",
       "deviceBuild": null
     }
   ],
