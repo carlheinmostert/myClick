@@ -351,6 +351,12 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Set by `cancel(_:)` when the in-flight render is the one being stopped. The render loop reads it at its
     /// frame boundary and throws. Cleared once that render has unwound, so the NEXT clip does not inherit it.
     private var cancelRequestedID: UUID?
+    /// Clips whose Pass-1 timeline was persisted before a stop, so a resume can skip re-recognising the whole
+    /// clip. Kept EXPLICITLY rather than inferred: `kick()`'s existing override branch also demands a decryptable
+    /// RENDER movie, which is how it tells a re-render-after-correction from a first-ever render — and a paused
+    /// clip has a timeline but no render. Loosening that check would let any clip with a stray timeline skip
+    /// recognition; naming the resumable ones cannot.
+    private var resumableFromPass1: Set<UUID> = []
     private var recordingInProgress = false
     /// Closes while a clip is recording, so a render ALREADY in flight parks at its next frame boundary instead
     /// of grinding on through the capture (AN4 A21 phase 3a). `recordingInProgress` beside it still governs
@@ -619,9 +625,14 @@ final class VideoRenderWorker: @unchecked Sendable {
                 // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
                 // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
                 // editorial calls. First-time `.rendering` items have no usable override → Pass 1 as usual.
+                self.lock.lock(); let isResume = self.resumableFromPass1.contains(next); self.lock.unlock()
                 let timelineOverride: VideoTrackTimeline?
                 if let tracks = try? self.store.videoTracks(for: next),
-                   (try? self.store.decryptRenderVideo(next)) != nil {
+                   isResume || (try? self.store.decryptRenderVideo(next)) != nil {
+                    // Two ways to legitimately skip Pass 1. A RE-RENDER after a correction has a sealed render
+                    // movie and a corrected timeline that re-running Pass 1 would wipe. A RESUME after a pause has
+                    // no render movie at all, but its Pass-1 analysis was persisted before the stop and is exactly
+                    // as valid — that head start is the entire reason pausing beats discarding.
                     timelineOverride = tracks
                 } else {
                     timelineOverride = nil
@@ -746,6 +757,19 @@ final class VideoRenderWorker: @unchecked Sendable {
                 self.lock.lock(); defer { self.lock.unlock() }
                 return self.cancelRequestedID
             },
+            // Save the analysis as soon as it exists, and remember that this clip can resume from it. Costs one
+            // sidecar write per render on the ordinary path too, which is the price of a pause being worth using.
+            onPass1Complete: { [weak self] timeline in
+                guard let self else { return }
+                do {
+                    try self.store.setVideoTracks(id: id, timeline: timeline)
+                    self.lock.lock(); self.resumableFromPass1.insert(id); self.lock.unlock()
+                } catch {
+                    // FAIL SOFT, LOUDLY. Losing this costs a resume its head start; it does not corrupt anything
+                    // and must not abort a render that is otherwise fine.
+                    Self.log.error("video render: could not persist the Pass 1 timeline — a pause on this clip will re-analyse: \(String(describing: error), privacy: .public)")
+                }
+            },
             // Read from the pocket above, never re-derived from the live camera settings — see
             // `VideoSampleRecorder.capturedGeometry` for why a second read is a read across a rotation.
             captureGeometry: geometry)
@@ -794,6 +818,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                             onProgress: ((Double, Int, Int) -> Void)? = nil,
                             pauseGate: RenderPauseGate? = nil,
                             cancelledRenderID: (() -> UUID?)? = nil,
+                            onPass1Complete: ((VideoTrackTimeline) -> Void)? = nil,
                             captureGeometry: CaptureGeometry = .legacyPreBaked)
                             throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         // MEASURE ON BOTH PATHS. The diagnostic line is written from a `defer`, so a render that THROWS leaves a
@@ -807,6 +832,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                                            style: style, timelineOverride: timelineOverride,
                                            shutterStill: shutterStill, onProgress: onProgress,
                                            pauseGate: pauseGate, cancelledRenderID: cancelledRenderID,
+                                           onPass1Complete: onPass1Complete,
                                            captureGeometry: captureGeometry,
                                            diag: diag)
         } catch {
@@ -826,6 +852,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                                             onProgress: ((Double, Int, Int) -> Void)?,
                                             pauseGate: RenderPauseGate?,
                                             cancelledRenderID: (() -> UUID?)?,
+                                            onPass1Complete: ((VideoTrackTimeline) -> Void)?,
                                             captureGeometry: CaptureGeometry,
                                             diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
@@ -933,6 +960,20 @@ final class VideoRenderWorker: @unchecked Sendable {
             // however long Pass 2's first frames take, which reads as a stall at exactly the moment it is not.
             emitProgress(pass: 1, frameIndex: estimatedFrames - 1, force: true)
             timeline = analyser.finalize()
+            // PERSIST THE ANALYSIS THE MOMENT IT EXISTS, not at the end of the whole render.
+            //
+            // This is what makes Pause worth having. Pass 1 runs the recognition engine over every frame and is
+            // roughly half the wall clock on a long clip; Pass 2 only needs its verdicts. The machinery to skip
+            // Pass 1 already exists — `timelineOverride`, built for the re-render-after-correction path — and
+            // `kick()` already hands a stored timeline back as an override. The single reason a paused clip could
+            // not use it was that the timeline was returned at the END and so never survived an interrupted
+            // render. Saving it here means a clip stopped during Pass 2 resumes at the halfway mark instead of
+            // re-recognising everything it had already recognised.
+            //
+            // The clip stays `.rendering`: only the timeline is stored, and nothing keys reviewability off its
+            // presence — `kick()`'s override branch additionally requires a decryptable RENDER movie, which does
+            // not exist yet, so a mid-render timeline cannot make a clip look finished.
+            onPass1Complete?(timeline)
         }
 
         // --- Pass 2: apply verdicts, write obscured movie (+ audio passthrough) ---
