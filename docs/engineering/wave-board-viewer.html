@@ -3408,6 +3408,11 @@
               "text": "Regression on the cover. Pull down Control Centre and let it go, then background the app and come straight back. PASS: the cover appears and disappears cleanly each time, the app is exactly where you left it, and nothing is stuck behind it. FAIL: the cover stays up after returning, or a tap lands on the app while it is showing. [A50]",
               "status": "Pass",
               "notes": "build 2345. Cover raises and clears cleanly across Control Centre and background/foreground round trips; nothing stuck behind it. A50 fully verified on device."
+            },
+            {
+              "id": "A-T64",
+              "text": "Record a clip and watch its tile while it renders. PASS: the moving preview stops at the EDGE OF THE PHOTO - the film border with the sprocket holes is clean, and nothing paints over it. The progress line traces around the PICTURE, filling clockwise from the top, and does not run off the tile or the screen. FAIL: the picture spills over the film edge, or the line escapes. [A55]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4180,7 +4185,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "395770c0",
+      "tip": "aff05056",
       "deviceBuild": null
     }
   ],
