@@ -867,7 +867,12 @@ struct MyClickApp: App {
     @ViewBuilder
     private var rootView: some View {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
+            if ProcessInfo.processInfo.arguments.contains("-RenderChromeRepro") {
+                // The rendering tile's chrome, mounted the way the strip mounts it, so the progress ring can be
+                // LOOKED AT. Two reading-the-code diagnoses were wrong about it; the geometry probe proved the
+                // shape is right, which leaves the drawing, and a view is measured with a picture.
+                RenderChromeReproHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()

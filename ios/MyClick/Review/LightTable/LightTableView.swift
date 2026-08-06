@@ -2946,6 +2946,20 @@ var body: some View {
                     Image(decorative: live, scale: 1, orientation: .up)
                         .resizable()
                         .scaledToFill()
+                        // THE FRAME IS LOAD-BEARING AND ITS ABSENCE WAS THE RING BUG. `scaledToFill` reports an
+                        // ideal size larger than what it was offered — that is what filling means — and a ZStack
+                        // sizes itself to its largest child. Without this frame the stack inflated to the image's
+                        // overflowed size, and RenderProgressRing, being a flexible Shape, inflated with it. The
+                        // outer `.frame(aperture)` + clip then cropped an oversized ring back to the picture, so
+                        // only the parts that happened to cross the photo were ever drawn. That is exactly what
+                        // Carl saw twice: "the line is only visible on the vertical edges", surviving a complete
+                        // rewrite of the ring's own geometry — because the ring was never wrong.
+                        //
+                        // Reproduced in `-RenderChromeRepro`: identical chrome renders perfectly with no image
+                        // under it and breaks the moment an unframed scaledToFill image is added. Pinning the
+                        // image to the aperture takes it out of the stack's sizing, and `.clipped()` then means
+                        // what it was always meant to mean.
+                        .frame(width: aperture.width, height: aperture.height)
                         .clipped()
                         .allowsHitTesting(false)
                 }
