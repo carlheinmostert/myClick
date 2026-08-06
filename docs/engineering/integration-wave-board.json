@@ -3745,6 +3745,11 @@
               "text": "Same slow turn, watching the screen rather than the numbers. PASS: the two visible walls abut with no sliver, no gap and no scale step between them, and no pale band at any edge. This is the original complaint - loose flat cards instead of a rigid turning box. [F7]",
               "status": "Pending",
               "notes": "build 2245"
+            },
+            {
+              "id": "F-T20",
+              "text": "Turn slowly camera to Light Table and watch the edges. PASS: where the walls do not reach the edge of the screen you see BLACK, like looking into a dark barrel. FAIL: the pale white band is still there. The gap itself cannot be closed - two faces of a three-sided channel cover less than the glass for most of a turn, worst case about 85pt, and it swaps sides halfway. [F7]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3906,7 +3911,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4b915caa",
+      "tip": "47e1e46f",
       "deviceBuild": null
     }
   ],
