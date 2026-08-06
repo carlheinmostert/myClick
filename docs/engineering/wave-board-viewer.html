@@ -3664,8 +3664,8 @@
             {
               "id": "C-T38",
               "text": "LIVE PHOTO MANUAL-BLUR REFUSAL (the headline fix). Portrait. Take a Live Photo, land on the Light Table, tap the photo to open it full-screen (the loupe). Turn Blur on in the floating toolbar and tap on an empty part of the picture to try to place a blur. PASS: a dark rounded message appears near the top of the photo naming the rule (something like \"can't add a blur to a Live Photo\"), fades in rather than snapping, and fades away on its own about 6 seconds later. FAIL: nothing at all happens (that is the bug this whole change exists to kill). [C49]",
-              "status": "Pending",
-              "notes": "build 2259 (CLEAN REBUILD) - previous verdict VOIDED. The earlier 2259 install was built while xcodegen was rewriting project.pbxproj underneath the compile, so the binary did not match its source. Confirmed stale: on the clean rebuild the refusal banner APPEARS on this exact route, where the stale binary showed nothing. Retest from scratch."
+              "status": "Pass",
+              "notes": "build 2259 clean rebuild - banner appears, fades, and the blur is REFUSED on the Live Photo. The stale-binary fail-open does not reproduce."
             },
             {
               "id": "C-T39",
@@ -4123,7 +4123,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8b6193b2",
+      "tip": "0138e636",
       "deviceBuild": null
     }
   ],
