@@ -310,6 +310,22 @@ final class CameraSession: NSObject {
     /// save, not a lost capture). The message is already user-ready copy; the owner shows it verbatim.
     var onMicrophoneGraphFailed: ((String) -> Void)?
 
+    /// A28 — the camera died and we brought it back. Delivered on the main thread with a ready-to-show sentence.
+    /// Carl held this net back deliberately until the A23 graph fix was device-proven, so a clean build could
+    /// prove the FIX rather than the net catching for it. A-T39 passed on build 2250, so it no longer hides
+    /// anything.
+    var onCameraRestartedAfterFault: ((String) -> Void)?
+
+    /// A28 — the restart is ONCE per session life. A fault that recurs is a real fault and must reach the user
+    /// as one; a net that retries forever is how a broken camera becomes an invisible loop.
+    private var didRestartAfterRuntimeFault = false
+
+    /// The sentence the user sees when the net catches. Plain, and it says what happened rather than reassuring:
+    /// something went wrong and the app dealt with it, so a clip they were about to take is worth re-checking.
+    static let cameraRestartedAfterFaultMessage =
+        "The camera stopped and myClick restarted it. If you were recording, that clip ended where it stopped."
+
+
     /// Variant G zoom: notified on the MAIN thread whenever the attached video device (and thus optical
     /// stops / zoom range) changes — cold start, flip, recovery. `deviceFactor` is the hardware's live
     /// `videoZoomFactor` (1 when unknown / camera-less). SimRig / XCTest publish
@@ -798,6 +814,44 @@ final class CameraSession: NSObject {
             audioInputAttached: audioInputAttached)
         log.error("\(line, privacy: .public)")
         appendDiagFileLine(line)
+
+        // A28 — THE VISIBLE RESTART NET. A session that is NOT RUNNING after a fault is dead until something
+        // restarts it: the preview is frozen, the shutter does nothing, and today the only remedy is for the user
+        // to work out that backgrounding and returning fixes it. Bring it back once, and SAY SO.
+        //
+        // NEVER SILENTLY. A quiet restart would mask exactly the defect this observer exists to surface, and it
+        // breaks the house rule outright — the user would see a camera that "just glitched" and we would see
+        // nothing. The sentence is the point as much as the restart is.
+        //
+        // ONCE, and only when `running == false`. The item-55 self-heal that wedged mediaserverd retried against
+        // a live session; this does not touch a session that is still running, and a fault that recurs after one
+        // restart falls through to the honest `.noInput` below. Note the two faults A24 actually captured read
+        // `running=1` — so on today's known signature this net does NOT fire, which is correct: those were not
+        // dead sessions and the graph fix is what addressed them.
+        let isDeadSession = ns?.domain == AVFoundationErrorDomain
+            && ns?.code == AVError.Code.unknown.rawValue
+            && !session.isRunning
+        if isDeadSession, !didRestartAfterRuntimeFault {
+            didRestartAfterRuntimeFault = true
+            log.error("camera: session is not running after a runtime fault — restarting ONCE and telling the user")
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.session.startRunning()
+                let recovered = self.session.isRunning
+                if recovered {
+                    self.appendDiagFileLine("camera-restart: recovered=1\n")
+                    DispatchQueue.main.async {
+                        self.onCameraRestartedAfterFault?(Self.cameraRestartedAfterFaultMessage)
+                    }
+                } else {
+                    // The restart did not take. Fall through to the honest failure rather than leaving a frozen
+                    // preview with a reassuring sentence over it.
+                    self.appendDiagFileLine("camera-restart: recovered=0\n")
+                    self.delegate?.cameraSession(self, didFailInputWith: .noInput)
+                }
+            }
+            return
+        }
         delegate?.cameraSession(self, didFailInputWith: .noInput)
     }
 

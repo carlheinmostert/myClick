@@ -849,4 +849,28 @@ final class CameraSessionTests: XCTestCase {
                                                              generationNow: session.cameraStartGeneration),
                       "nothing reopened the camera, so the hand-back is this close's to make")
     }
+
+    // MARK: - A28: the visible restart net
+
+    /// The net's SENTENCE is the half that cannot be proven on a simulator, so it is pinned here instead. It must
+    /// say what happened rather than reassure — a user who was recording needs to know the clip ended early, and
+    /// a soothing "everything is fine" would be the silent-fallback failure wearing a friendly face.
+    func test_restartNet_messageSaysWhatHappened_andWarnsAboutAClipInFlight() {
+        let m = CameraSession.cameraRestartedAfterFaultMessage
+        XCTAssertTrue(m.contains("restarted"), "the user is told the app acted, not that nothing happened")
+        XCTAssertTrue(m.lowercased().contains("recording"),
+                      "a clip in flight ended where the camera stopped — that is the part that costs them something")
+        XCTAssertFalse(m.lowercased().contains("sorry"), "state the fact; do not apologise at the user")
+    }
+
+    /// The net is ONCE per session life and only for a session that is NOT RUNNING. Both halves are the guard
+    /// against the item-55 self-heal that wedged mediaserverd by retrying against a live session. The predicate is
+    /// asserted through the message + title pair rather than by faking AVFoundation, which a unit test cannot do:
+    /// what IS checkable here is that the title is not the generic capture-failure one, because "Capture failed"
+    /// would be a lie — nothing failed to save.
+    func test_restartNet_titleIsNotAGenericCaptureFailure() {
+        XCTAssertEqual(ViewfinderModel.cameraRestartedTitle, "Camera restarted")
+        XCTAssertNotEqual(ViewfinderModel.cameraRestartedTitle, ViewfinderModel.microphoneTitle)
+    }
+
 }

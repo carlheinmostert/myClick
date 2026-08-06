@@ -63,6 +63,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the warning about a clip that saved without its sound all read correctly under it, and none of them is a
     /// failed capture.
     static let microphoneTitle = "Microphone"
+    /// A28 — the restart net's title. Not "Capture failed": nothing failed to save, the camera stopped
+    /// and came back, and the user mainly needs to know a clip in flight ended early.
+    static let cameraRestartedTitle = "Camera restarted"
     /// Called on the MAIN thread when the microphone toggle must be returned to MUTED against the user's last tap —
     /// today, a denied microphone permission (workline AN4 decision 5). `AppSettings.micEnabled` is owned by
     /// `ViewfinderView`, not this model, so the model cannot flip it itself; the view sets this closure and pushes
@@ -831,6 +834,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
             guard let self else { return }
             self.lastError = message
             self.lastErrorTitle = Self.microphoneTitle
+        }
+        // A28 — the camera died and the net brought it back. Shown, never swallowed: a silent restart would hide
+        // the very defect the runtime-fault observer exists to surface. Delivered on main by CameraSession.
+        camera.onCameraRestartedAfterFault = { [weak self] message in
+            guard let self else { return }
+            self.lastError = message
+            self.lastErrorTitle = Self.cameraRestartedTitle
         }
         // Format Better/Best availability (no silent downgrade). Delivered on main by CameraSession.
         camera.onVideoQualityAvailabilityChanged = { [weak self] better, best in
