@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "d186a8ab",
+      "tip": "22424660",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3877,7 +3877,7 @@
               "branch": "feat/org-console-tranche-a",
               "role": "spawn",
               "mergeTarget": "staging",
-              "status": "open",
+              "status": "merged",
               "stackId": "A2"
             },
             {
@@ -3900,7 +3900,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f36e4234",
+      "tip": "df5dfc43",
       "deviceBuild": null
     }
   ],
