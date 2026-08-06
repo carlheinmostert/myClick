@@ -3280,6 +3280,11 @@
               "text": "THE LOUPE'S BLACK BANDS ARE GONE. Open any photo or video in the loupe. PASS: above and below the picture you see the frosted backdrop, not solid black bands. The chrome that remains - the transport, Lens/Provenance, the counter - floats on its own translucent capsules. Swipe between photos: the gap between them shows the backdrop too. [A62]",
               "status": "Pending",
               "notes": "build 2355"
+            },
+            {
+              "id": "A-T75",
+              "text": "THE WORDMARK. Look at the sign-in gate (sign out if you need to), the app-switcher card while a render runs, and the What's New sheet. PASS: everywhere the app writes its own name as a MARK, 'my' is in the surrounding colour and 'Click' is in the blue. Body copy is untouched - sentences that merely contain the word are still plain, which is deliberate. [A61]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4052,7 +4057,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ae09fbe4",
+      "tip": "5f52ccc7",
       "deviceBuild": null
     }
   ],
