@@ -240,11 +240,35 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
             controller: EmbeddedRenderMovieController(),
             currentTimeSeconds: nil,
             isFullResShutter: true,
-            onScrubEnded: { _ in }))
+            onScrubEnded: { _ in },
+            soundState: .mutedByUser,
+            onToggleSound: {}))
         let measured = host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude))
         XCTAssertEqual(measured.height, LoupeChromeStack.transportHeight, accuracy: 0.5,
                        "the Live transport row must fit the reserve it is seated into — the button that broke "
                        + "this took it to 84.667pt, which is the device-confirmed defect")
+    }
+
+    /// AN4 Part 2 added the three-state sound glyph to this row, and the row's whole scar is a second control
+    /// growing it past the reserve. The glyph is a HORIZONTAL sibling on the slider line, so the row must
+    /// measure the reserve in EVERY sound state — including the two dimmed ones, which render a different
+    /// symbol. Measured, not argued: the constant said 65 the last time this row silently rendered at 84.667.
+    @MainActor
+    func test_livePhotoTransportRow_soundGlyphAddsNoHeight_inAnyState() {
+        func measure(_ state: PlaybackSoundState) -> CGFloat {
+            let host = UIHostingController(rootView: LivePhotoKeyPhotoScrub(
+                controller: EmbeddedRenderMovieController(),
+                currentTimeSeconds: nil,
+                isFullResShutter: true,
+                onScrubEnded: { _ in },
+                soundState: state,
+                onToggleSound: {}))
+            return host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        for state in [PlaybackSoundState.on, .mutedByUser, .noAudio, .unknown] {
+            XCTAssertEqual(measure(state), LoupeChromeStack.transportHeight, accuracy: 0.5,
+                           "the \(state) sound glyph grew the row past its reserve")
+        }
     }
 
     /// The state that USED to grow the row. `isFullResShutter: false` with a picked time is precisely the
@@ -258,7 +282,9 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
                 controller: EmbeddedRenderMovieController(),
                 currentTimeSeconds: currentTimeSeconds,
                 isFullResShutter: isFullResShutter,
-                onScrubEnded: { _ in }))
+                onScrubEnded: { _ in },
+                soundState: .mutedByUser,
+                onToggleSound: {}))
             return host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude)).height
         }
         XCTAssertEqual(measure(isFullResShutter: false, currentTimeSeconds: 0.7),

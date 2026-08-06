@@ -503,12 +503,26 @@ struct ToggleSpec: Equatable {
 
     /// The microphone / mute toggle. ON = the mic is claiming audio; OFF = muted (other audio keeps playing).
     /// Shared by the viewfinder card, the Light Table card (item 5), and the status HUD on both surfaces.
+    ///
+    /// `onMeaning` IS THE HONESTY SENTENCE (PROTOCOL §8.18, workline AN4). It used to read "Microphone live", which
+    /// cost nothing while no clip could carry sound. Now that one can, a bystander's voice or a child's name spoken
+    /// aloud survives into a published clip, straight past a face obscure that worked perfectly — so the moment the
+    /// photographer reaches for the microphone is the moment the product has to say plainly that it obscures faces
+    /// and does not remove sound. §8.18 requires the copy to say it rather than let the clip imply the result is
+    /// fully anonymised.
+    ///
+    /// WHERE IT ACTUALLY RENDERS (A11): the Format sheet's Audio section reads THIS string into a full-width inline
+    /// note beside the mic chip (`PillL2Row.formatCloudsBody`), visible the whole time the section is open, in both
+    /// toggle states. It is deliberately NOT left to the transient-hint mechanism the other specs use: `onMeaning`
+    /// has exactly one production-reachable renderer, `PillTool.stateMeaning`, and `PillTool` is the retired model
+    /// that neither production mount uses — so for the whole of the chrome era this sentence rendered NOWHERE. It
+    /// stays defined here, once, so the note and any future renderer can never drift apart.
     static let mic = ToggleSpec(
         id: "mic",
         name: "Microphone",
         onGlyph: "mic.fill",
         offGlyph: "mic.slash.fill",
-        onMeaning: "Microphone live",
+        onMeaning: "Recording sound — myClick obscures faces, not voices",
         offMeaning: "Muted — other audio keeps playing")
 
     /// The Light Table "Manual obscure" toggle (default OFF). ON makes a tap-on-photo drop a manual mask.
@@ -981,6 +995,13 @@ enum PillSnap {
 /// even realise is active. So `.toggleDetected` now passes straight through in BOTH modes (the menu opens); you
 /// still place a manual mask anywhere there ISN'T a detected face by tapping empty picture with Blur on.
 /// Pure so `handlePhotoTap` calls straight into it and the test covers the exact routing.
+///
+/// THIS GATE IS MEDIA-BLIND. It answers "what does Blur MODE make of this tap?" and nothing else. Whether the
+/// photo underneath accepts a manual-blur edit AT ALL is the separate, per-photo question
+/// `StillOnlyEditAvailability` answers (stills only, founder decision 2026-07-27); the loupe applies it in
+/// `applyTapAction` on the `.addManual` and `.selectManual` arms, AFTER this resolve. Keeping the two apart is
+/// deliberate — this one is a pure mode law with its own routing tests, and folding a media term into it would
+/// make every one of those cases need a media axis it has nothing to say about.
 enum ManualPlacementGate {
     static func resolve(_ action: PhotoTapRouter.Action, modeOn: Bool) -> PhotoTapRouter.Action {
         guard modeOn else {

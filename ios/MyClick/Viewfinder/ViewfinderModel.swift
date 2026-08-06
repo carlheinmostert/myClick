@@ -45,7 +45,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// (one shared `ViewfinderModel` for the app) so every card screen, however deeply pushed, reads one
     /// source without threading a `CGImage` through every init.
     let liveFrameStore = LiveFrameStore()
-    @Published var lastError: String?
+    @Published var lastError: String? {
+        // EVERY writer of `lastError` except one is reporting a capture that did NOT happen, so the alert title
+        // resets to "Capture failed" here on every write and no existing call site has to know this exists. The
+        // one exception — the microphone warning about a clip that DID save — sets `lastErrorTitle` on the line
+        // AFTER setting `lastError`, so this reset runs first and is then deliberately overwritten.
+        didSet { lastErrorTitle = Self.captureFailedTitle }
+    }
+    /// The TITLE for the `lastError` alert. It exists because "Capture failed" is the wrong words for exactly one
+    /// message: the workline-AN4 microphone warning, which is about a clip that saved perfectly and merely came out
+    /// without the sound the photographer asked for. Titling that "Capture failed" would tell someone they lost a
+    /// video they still have. Every other error keeps the default; see the `didSet` above.
+    @Published var lastErrorTitle: String = ViewfinderModel.captureFailedTitle
+    /// The default alert title — a capture that did not happen.
+    static let captureFailedTitle = "Capture failed"
+    /// The alert title for every microphone message (workline AN4): a refused mic attach, a denied permission, and
+    /// the warning about a clip that saved without its sound all read correctly under it, and none of them is a
+    /// failed capture.
+    static let microphoneTitle = "Microphone"
+    /// Called on the MAIN thread when the microphone toggle must be returned to MUTED against the user's last tap —
+    /// today, a denied microphone permission (workline AN4 decision 5). `AppSettings.micEnabled` is owned by
+    /// `ViewfinderView`, not this model, so the model cannot flip it itself; the view sets this closure and pushes
+    /// the setting back to false. Recording carries on silently, which is the whole point of reverting rather than
+    /// blocking: a permission the user can grant later must not cost them the clip they are taking now.
+    var onMicrophoneReverted: (() -> Void)?
     /// WHERE THE CAMERA IS IN ITS LIFECYCLE, so the viewfinder can draw an INLINE message ("camera access
     /// is off" / "the camera isn't available") in place of the fail-closed spinner, instead of a modal
     /// alert (#299 follow-up). This REPLACES the old `cameraAccessDenied` Bool, which was a permanent
@@ -181,7 +204,24 @@ final class ViewfinderModel: NSObject, ObservableObject {
     let videoRenderWorker: VideoRenderWorker?
     /// True while a Video or Live movie is recording. Mirrored into the worker so background rendering
     /// cannot contend with camera capture. Main-thread only.
-    @Published private(set) var isRecordingVideo = false
+    @Published private(set) var isRecordingVideo = false {
+        // Mirror the recording window into the lock-guarded suspend controller the camera queue reads
+        // (AN4 A21 — the shared-queue starvation fix). The 4 Hz live detect -> embed -> match runs
+        // synchronously on the sample-buffer queue that also feeds the recorder, and build 2235 measured it
+        // costing 39% of the picture (18.3 fps against 30) plus an 871 ms block of the delegate queue on one
+        // real 11.6 s clip. So the overlay pass stands down for the length of a recording.
+        //
+        // DRIVEN FROM THE didSet, exactly as `processingCount` drives `setBurstInFlight` above, and for the
+        // same reason: three call sites set this flag (`recordVideo`, `stopVideoRecording`, and the
+        // `didFinishRecordingTo` delegate), a refused shutter takes only one of them, and a hand-placed call
+        // at each is a fourth path away from being wrong. The property is main-thread only (every writer is
+        // `@MainActor`), so this `didSet` is always main-thread; the controller's own lock makes the
+        // camera-queue read safe.
+        //
+        // The obscuring guarantee is untouched — the live preview is never saved and the recorded original
+        // is fully re-analysed by `VideoRenderWorker` Pass 1 at develop time. See `LiveDetectionSuspend`.
+        didSet { liveDetectionSuspend.setRecordingInFlight(isRecordingVideo) }
+    }
     /// Wall-clock start for Video's elapsed timer. Deliberately nil during Live auto-capture.
     @Published private(set) var recordingStartedAt: Date? = nil
     /// Latched at recording start so changing mode mid-roll cannot add/drop the matching end cue.
@@ -419,9 +459,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Click id at render time). Empty on every degraded path. On-device only; never sent anywhere.
     @Published private(set) var familyClickIDs: Set<UUID> = []
 
-    /// Active non-family Clicks with streaming enabled (`list_my_clicks().streaming_enabled`), in server list
-    /// order. The Light Table Publish rack uses this set (not `contributingClickIDs`) for destination bands.
-    /// Recomputed on every `refreshRoster()` from the snapshot. On-device only.
+    /// The account's PUBLISH DESTINATIONS: active, non-family Clicks with streaming enabled
+    /// (`list_my_clicks().streaming_enabled`) that it also holds `can_capture` in, in server list order. The
+    /// Light Table Publish rack uses this set (not `contributingClickIDs`) for destination bands. Recomputed
+    /// on every `refreshRoster()` from the snapshot. On-device only.
+    ///
+    /// C29: the `can_capture` half is what keeps a DEAD destination off the rack — the server refuses a
+    /// publish into a Click the account has no photographer right in, so offering the band could only ever
+    /// end in a failed flick.
     @Published private(set) var streamingClickIDs: [UUID] = []
 
     /// Display names for `streamingClickIDs` — used when a streaming destination is not in the premises-scoped
@@ -698,6 +743,43 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                    faces: rendered.faces, timeline: rendered.timeline)
             }
         }
+        // A13 — THE FAILURE HOOK, and until now the only one of the three that was never bound. `VideoRenderWorker`
+        // has had `setOnRenderFailed` since the X63 stall guard landed, but nothing in the app called it, so
+        // `_onRenderFailed` was permanently nil: a render that threw wrote one `os_log` line (invisible on device)
+        // and vanished. The tile stayed `.rendering` forever, its progress bar frozen at its last value, with no
+        // message and nothing to press — and the launch drain re-enqueued the same stuck frame on every cold start
+        // to fail identically, burning a full Pass-1 recognition sweep each time. Every mic-on clip did this.
+        videoRenderWorker?.setOnRenderFailed { [weak self] id, reason in
+            Task { @MainActor in
+                self?.lightTable?.markRenderFailed(id: id, reason: reason)
+            }
+        }
+        // A13 — and the way back out: Retry on the failed tile asks the worker for another attempt. Carl's
+        // decision is that the USER presses it; nothing here re-runs a failed render on its own.
+        lightTable?.requestReRender = { [weak self] id in
+            self?.videoRenderWorker?.enqueue(id)
+        }
+        // The photographer asking a render to stop — Pause or Discard. Same late-bound shape as the re-render
+        // above, because the session cannot reach the worker directly.
+        lightTable?.cancelRender = { [weak self] id in
+            self?.videoRenderWorker?.cancel(id)
+        }
+        // A stop is NOT a failure and must not raise the A13 failure tile with a Retry at somebody who just
+        // pressed Discard. This handler exists so the worker has somewhere to say so; the session already knows
+        // what it asked for, so there is nothing to undo here — binding it is what stops the stop going silent.
+        // `setOnRenderFailed` sat unbound for the whole life of the X63 stall guard and every render failure went
+        // quiet; that is the mistake this binding exists not to repeat.
+        // The live frame, about 4/sec while a clip renders. Hop to the main actor to touch @Published state.
+        videoRenderWorker?.setOnLatestRenderedFrame { [weak self] id, image in
+            Task { @MainActor in
+                self?.lightTable?.updateLatestRenderedFrame(id: id, image: image)
+            }
+        }
+        videoRenderWorker?.setOnRenderCancelled { [weak self] id in
+            Task { @MainActor in self?.lightTable?.clearLatestRenderedFrame(id: id) }
+            Logger(subsystem: "camera.myclick", category: "video-render")
+                .info("video render stopped at the user's request: \(id.uuidString, privacy: .public)")
+        }
         // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
         // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
         // the main actor to touch the @Published session state.
@@ -718,6 +800,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Mirror the camera's switching flag into our @Published so the flip button can disable while a
         // switch is in flight (issue #4). The callback is delivered on the main thread by CameraSession.
         camera.onSwitchingChanged = { [weak self] value in self?.isSwitching = value }
+        // MICROPHONE FAILURES, loud (workline AN4). The camera's mic attach is async, so it cannot report through
+        // `setMicrophoneEnabled`'s return value, and a mic-on clip that sealed without sound is only known after the
+        // fact, from the recorder. Both arrive here as ready-to-show sentences. They take the MICROPHONE title, not
+        // "Capture failed": the loudest of them is about a video that saved perfectly and is sitting in the pocket
+        // right now, and telling someone they lost a clip they still have is its own kind of wrong.
+        // Delivered on the main thread by CameraSession.
+        camera.onMicrophoneGraphFailed = { [weak self] message in
+            guard let self else { return }
+            self.lastError = message
+            self.lastErrorTitle = Self.microphoneTitle
+        }
         // Format Better/Best availability (no silent downgrade). Delivered on main by CameraSession.
         camera.onVideoQualityAvailabilityChanged = { [weak self] better, best in
             DispatchQueue.main.async {
@@ -890,13 +983,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
         guard isSuspendedByAuthGate != suspended else { return }
         isSuspendedByAuthGate = suspended
         if suspended {
-            stop()      // pauses publishing, tears down AVFoundation, stops GPS
+            stop(route: .gate)      // pauses publishing, tears down AVFoundation, stops GPS
         } else {
-            start()     // the guard below now passes, so this is an ordinary camera open
+            start(route: .gate)     // the guard below now passes, so this is an ordinary camera open
         }
     }
 
-    func start() {
+    /// Open the camera. `route` names the ENTRY PATH for the capture-side audio diagnostic only — nothing branches
+    /// on it — because `CameraSession.start()` now restores the microphone posture as well as the video session,
+    /// and a silent clip is far easier to reproduce when the run says which surface handed the camera back. The
+    /// default is deliberately honest rather than a guess: a caller that never said reads as `unattributed`.
+    func start(route: CameraSession.MicApplyRoute = .unattributed) {
+        camera.noteMicApplyRoute(route)
         // Refuse to open the camera while the sign-in gate covers it (see `isSuspendedByAuthGate`). This is
         // the authoritative half of the suspension: `onAppear` and scene-activation both call `start()`
         // without knowing about the gate, and one of them WILL fire after the gate raises.
@@ -1023,7 +1121,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return previewPublishingEnabled
     }
 
-    func stop() {
+    /// Close the camera. `route` names the ENTRY PATH for the capture-side audio diagnostic only — see `start`.
+    func stop(route: CameraSession.MicApplyRoute = .unattributed) {
+        camera.noteMicApplyRoute(route)
         pausePreviewPublishing()
         camera.stop()
         // Stop sampling GPS the instant the camera is no longer the active recognition surface (spec
@@ -1566,11 +1666,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
         isRecordingVideo = true
         recordingStartedAt = CaptureModeRouting.showsRecordingElapsedTimer(
             modeRawValue: captureMode.rawValue) ? Date() : nil
+        // THE CUE GOES QUIET WHEN THE MIC IS LIVE (workline AN4, Carl's decision). The begin/end cues are played
+        // through the SPEAKER, so with a microphone on the phone they land in the first fraction of a second of
+        // every clip — the app's own beep, recorded into the photographer's footage. Video already has the elapsed
+        // timer HUD and the haptic to say "you are recording", so the sound is the one cue we can afford to lose.
         recordingUsesAudioCues = CaptureModeRouting.playsRecordingCues(
-            modeRawValue: captureMode.rawValue)
+            modeRawValue: captureMode.rawValue) && !camera.microphoneEnabled
         if recordingUsesAudioCues { Self.playRecordingCue(starting: true) }
         videoRenderWorker?.setRecording(true)   // never render while the camera is recording
-        camera.startVideoRecording(to: url)
+        // READ THE RENDER STATE AFTER THE LINE ABOVE, not before — and it is not a mistake that the answer can
+        // still be `true` (AN4 A20 diagnostic). Since A21 `setRecording(true)` does two things: it blocks the
+        // NEXT render AND parks a render already turning over at its next frame boundary. A parked render still
+        // OWNS the single-flight slot, so `isRenderInFlight` stays true for it — and it is read here, at the
+        // shutter, before that render has necessarily reached the boundary. So `renderInFlight=1` now means "a
+        // render was outstanding", not "the phone was rendering through this clip", which is the reading it
+        // carried on build 2234/2235.
+        camera.startVideoRecording(to: url,
+                                   renderInFlight: videoRenderWorker?.isRenderInFlight ?? false)
     }
 
     /// Stop the in-flight recording. The finished file arrives via
@@ -1592,8 +1704,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         syncCaptureFormatToSession()
     }
 
-    /// Video-only begin/end cues are UI feedback and are never mixed into the sealed movie.
-    /// Live keeps Photo-like one-tap feedback and therefore does not emit Video start/stop sounds.
+    /// Video-only begin/end cues are UI feedback, played through the speaker.
+    ///
+    /// They ARE mixable into the sealed movie, now that a clip can carry sound — which is why `recordVideo` stops
+    /// asking for them whenever the mic is on. (This comment used to assert they "are never mixed into the sealed
+    /// movie"; that was true only while no clip had an audio track, and workline AN4 made it false.) Live keeps
+    /// Photo-like one-tap feedback and therefore does not emit Video start/stop sounds at all.
     private static func playRecordingCue(starting: Bool) {
         AudioServicesPlaySystemSound(SystemSoundID(starting ? 1113 : 1114))
     }
@@ -1611,8 +1727,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// launch's reconciliation instead of leaving an unobscured movie nobody is looking for. It is the delete,
     /// not a substitute for it: the file still goes away on the normal path exactly as before. (Platform
     /// UNLINK, never a crypto-shred — the clear handoff has no app-held key; PROTOCOL §8.4/§8.5.)
+    ///
+    /// `geometry` RIDES IN FROM THE DELEGATE AND IS NOT RE-DERIVED HERE (A24). Capture stopped baking the upright
+    /// + aspect crop + quality scale into the recorded pixels — the per-frame CoreImage pass cost about a quarter
+    /// of every clip's frames — so the render applies them instead and this is the value it reads. The camera
+    /// froze it at the shutter, on the queue a rotation and a lens swap also run on. This method runs about a
+    /// second later on the main actor, so reading `storedAspect` or the orientation HERE would seal whatever the
+    /// phone happened to be doing at seal time and render a clip rotated mid-recording sideways. Carry it, do not
+    /// re-read it.
     @MainActor
-    private func processVideoCapture(url: URL) async {
+    private func processVideoCapture(url: URL, geometry: CaptureGeometry) async {
         defer { destroyScratchRecording(at: url) }
         guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else {
             armLiveShutterStill()
@@ -1645,7 +1769,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                                          placeholderThumbnail: placeholder,
                                                          mode: ProvenanceStamp.Mode.capture.rawValue,
                                                          clickRefs: clickIDs,
-                                                         isLivePhoto: asLivePhoto)
+                                                         isLivePhoto: asLivePhoto,
+                                                         captureGeometry: geometry)
                 if asLivePhoto, let shutterFrame {
                     // NO MIRROR TERM HERE, BY CONSTRUCTION. `CapturedFrame.decode()` applies the orientation the
                     // photo delegate stamped — `CameraSession.captureUprightOrientation()`, which resolves through
@@ -1751,15 +1876,100 @@ final class ViewfinderModel: NSObject, ObservableObject {
         return dir.appendingPathComponent("capture-\(UUID().uuidString).mov")
     }
 
-    /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing
-    /// audio session so other audio keeps playing; ON claims a record-capable session. Surfaces a
-    /// failure with no silent fallback (the toggle stays where the user left it; the alert explains).
-    /// Call on the main thread (ViewfinderView drives it from onAppear / the toggle).
-    func applyMicrophone(enabled: Bool) {
-        if !camera.setMicrophoneEnabled(enabled) {
-            lastError = enabled
-                ? "Couldn't switch the microphone on."
-                : "Couldn't update the microphone setting."
+    /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing audio session so
+    /// other audio keeps playing; ON claims a record-capable session and attaches the mic to the capture graph, so
+    /// the next video or Live Photo records sound (workline AN4). Surfaces every failure with no silent fallback.
+    /// Call on the main thread (ViewfinderView drives it from onAppear and from the toggle).
+    ///
+    /// `userInitiated` is what makes the permission handling honest, and the two call sites differ on it:
+    ///   * `true` — the photographer TAPPED the mic toggle. An undetermined permission is prompted for, because
+    ///     they just asked for the microphone and the prompt is the answer to their tap.
+    ///   * `false` — the camera simply OPENED and is honouring the persisted setting. An undetermined permission is
+    ///     treated as not-granted and the toggle reverts to muted WITHOUT prompting. An existing install carrying a
+    ///     persisted mic-on must never get an unasked-for microphone prompt just for opening the camera.
+    ///
+    /// A DENIED permission returns the toggle to muted, says so in one plain sentence, and lets recording carry on
+    /// silently (decision 5). Blocking the recording would punish the photographer for a permission they can grant
+    /// later, and cost them the clip they are taking now.
+    ///
+    /// `route` names the ENTRY PATH, for the capture-side audio diagnostic only — nothing branches on it. A silent
+    /// clip is nearly impossible to reproduce without knowing whether the photographer arrived from a cold launch,
+    /// a foreground return, or a tap, so the run records which one it was (see `CameraSession.MicApplyRoute`).
+    func applyMicrophone(enabled: Bool, userInitiated: Bool, route: CameraSession.MicApplyRoute) {
+        camera.noteMicApplyRoute(route)
+        // Mic OFF needs no permission at all — it is the polite default and the release of the hardware.
+        guard enabled else {
+            pushMicrophoneState(false)
+            return
+        }
+        // Camera-less hosts (XCTest / SimRig) have no permission dialog and no capture graph; keep the plain path so
+        // the audio-session category still lands and nothing sits waiting on a prompt that can never appear.
+        if CameraSession.isHostedTest || SimRig.active {
+            pushMicrophoneState(true)
+            return
+        }
+        // Mirrors `start()`'s video-permission switch exactly — all four arms, the same shapes, the same `onMain`
+        // hop for every UI write — so the two permissions this surface asks for behave the same way.
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            pushMicrophoneState(true)
+        case .notDetermined:
+            guard userInitiated else {
+                // A camera open must not prompt (see `userInitiated` above). Revert to muted, quietly: nothing has
+                // gone wrong and there is nothing to tell the user — they have simply never been asked yet, and the
+                // next tap on the toggle is what asks.
+                revertMicrophoneToMuted(message: nil)
+                return
+            }
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                guard let self else { return }
+                self.onMain {
+                    if granted {
+                        self.pushMicrophoneState(true)
+                    } else {
+                        self.revertMicrophoneToMuted(message: Self.microphoneDeniedMessage)
+                    }
+                }
+            }
+        case .denied, .restricted:
+            onMain { self.revertMicrophoneToMuted(message: Self.microphoneDeniedMessage) }
+        @unknown default:
+            onMain { self.revertMicrophoneToMuted(message: Self.microphoneDeniedMessage) }
+        }
+    }
+
+    /// One plain sentence for a microphone the user has refused, or that policy forbids. Founder voice: says what is
+    /// true, says where the fix is, does not scold.
+    static let microphoneDeniedMessage =
+        "myClick doesn't have permission to use the microphone, so the mic is back to muted — you can grant access in Settings."
+
+    /// Hand the desired mic state to the camera and surface a failed audio-session change loudly. The CAPTURE-GRAPH
+    /// half of the change is asynchronous and reports separately, through `camera.onMicrophoneGraphFailed`.
+    private func pushMicrophoneState(_ enabled: Bool) {
+        let ok = camera.setMicrophoneEnabled(enabled)
+        // ON is the only direction whose audio-session change is synchronous, so it is the only direction this
+        // return value can speak for (A10). Muting now changes the category AFTER the graph detach, on the camera
+        // queue, and reports a refusal through `camera.onMicrophoneGraphFailed` — the same funnel the attach uses.
+        //
+        // The OFF arm of this used to read "myClick couldn't update the microphone setting.", and that sentence
+        // fired on EVERY mute: the old order downgraded the category to `.ambient` while the mic input was still
+        // attached to a running capture session, iOS refused, and the refusal came back here as `false` — while the
+        // mute itself had worked perfectly. It is gone rather than reworded, because the condition it described
+        // can no longer occur on this path.
+        guard enabled, !ok else { return }
+        lastError = "myClick couldn't switch the microphone on."
+        lastErrorTitle = Self.microphoneTitle
+    }
+
+    /// Return the toggle to muted and, when there is something to tell the user, tell them once. `onMicrophoneReverted`
+    /// is what pushes `AppSettings.micEnabled` back to false — the setting is owned by the view, not this model.
+    /// Main thread.
+    private func revertMicrophoneToMuted(message: String?) {
+        pushMicrophoneState(false)
+        onMicrophoneReverted?()
+        if let message {
+            lastError = message
+            lastErrorTitle = Self.microphoneTitle
         }
     }
 
@@ -2750,18 +2960,32 @@ extension ViewfinderModel: CameraSessionDelegate {
             liveCadence = LiveDetectionCadence(minInterval: liveDetectionInterval)
         }
 
-        // BURST SUSPEND (wave-suspend-detect — the rapid-fire MEMORY / Jetsam fix). While a capture burst is
-        // being obscured AND the lever is on, SKIP the live overlay detect -> embed -> match entirely: run NO
-        // Vision request and NO embedding on this frame, so the live overlay's Vision + MobileFaceNet working
-        // set is freed for the obscure pass that is tipping the process over. This is LIVE PREVIEW ONLY — the
-        // shutter path's `CapturePipeline` still runs the FULL detection + obscure on every captured still, so
-        // a photo captured during this window is still fully obscured (fail-closed; untouched here).
+        // SUSPEND, FOR EITHER OF TWO REASONS — a burst being obscured, or a clip recording. Both skip the
+        // live overlay detect -> embed -> match entirely: NO Vision request and NO embedding on this frame.
+        // `LiveDetectionSuspend` owns the decision and the reasoning for both arms; the short version is:
+        //
+        //   * BURST (wave-suspend-detect — the rapid-fire MEMORY / Jetsam fix). While a capture burst is
+        //     being obscured AND the lever is on, the live overlay's Vision + MobileFaceNet working set is
+        //     freed for the obscure pass that is tipping the process over.
+        //   * RECORDING (AN4 A21 — the shared-queue STARVATION fix). This whole callback runs SYNCHRONOUSLY
+        //     on the camera's sample-buffer queue, the same queue that feeds the recorder's video track. The
+        //     4 Hz pass is the heaviest thing on it, and on a real phone (build 2235) it cost 39% of the
+        //     picture — 212 frames over 11.60 s, 18.3 fps against a 30 fps target — and blocked the delegate
+        //     queue for 871 ms in one stretch, which is where the missing sound went. So it stands down for
+        //     the length of a clip. Unlike the burst arm this one answers to no toggle.
+        //
+        // This is LIVE PREVIEW ONLY — the shutter path's `CapturePipeline` still runs the FULL detection +
+        // obscure on every captured still, so a photo captured during this window is still fully obscured
+        // (fail-closed; untouched here), and a RECORDED clip is fully re-analysed frame by frame by
+        // `VideoRenderWorker` Pass 1 at develop time. The live feed is never saved, so nothing a viewer ever
+        // sees is decided by the pass being skipped here.
         //
         // The preview IMAGE still draws (framing is unaffected): we composite the LAST cached stranger blur
         // boxes onto the frame via `obscureOnly` — a pure CoreImage composite that runs NO ML — so strangers
-        // stay blurred in the viewfinder using the pre-burst boxes. We CLEAR the recognised-face overlay on
+        // stay blurred in the viewfinder using the pre-suspend boxes. We CLEAR the recognised-face overlay on
         // the suspend transition so no stale box floats over the moving scene, and on RESUME we force a fresh
-        // detection (the cached boxes are now up to a whole burst stale).
+        // detection (the cached boxes are now up to a whole burst — or a whole clip — stale). That staleness
+        // is the accepted, and only, user-visible cost of the recording arm.
         let suspended = liveDetectionSuspend.shouldRunLiveDetection() == false
         if suspended {
             if !lastFrameWasSuspended {
@@ -2916,7 +3140,8 @@ extension ViewfinderModel: CameraSessionDelegate {
     /// A video recording finished (video/Live-Photo spine, Stage B). Delivered on AVFoundation's background queue.
     /// On a clean finish, seal + enqueue the clip; on an error with no usable file, drop it (fail-loud in the log,
     /// never a leak — nothing unobscured is ever developed).
-    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?) {
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?,
+                       geometry: CaptureGeometry) {
         // A non-nil error can still leave a usable file (a max-duration stop), but a hard failure may not — guard
         // on the file existing before sealing it. Either way, hop to the main actor for the pocket / Light Table.
         let usable = FileManager.default.fileExists(atPath: url.path)
@@ -2937,7 +3162,7 @@ extension ViewfinderModel: CameraSessionDelegate {
                 if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
                 return
             }
-            await self.processVideoCapture(url: url)
+            await self.processVideoCapture(url: url, geometry: geometry)
         }
     }
 }

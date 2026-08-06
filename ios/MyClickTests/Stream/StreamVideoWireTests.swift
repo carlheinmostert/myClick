@@ -31,6 +31,35 @@ final class StreamVideoWireTests: XCTestCase {
         XCTAssertThrowsError(try StreamVideoWire.decodeVideoComponentMovie(movie))
     }
 
+    /// AN4 Part 2 — the manifest's audio-capability bit (CBOR key 8) now comes BACK out of the decoder.
+    ///
+    /// It was always written and always mandatory on decode, but it was pattern-matched purely as a type
+    /// check (`case .bool(_)`) and the value discarded, which is why no UI could read it. This pins the round
+    /// trip in BOTH directions, because a decoder that hardcoded either answer would pass a one-sided test.
+    /// Nothing about the encoding changed, so an already-published clip decodes exactly as before — which the
+    /// unchanged `decodeVideoComponentMovie` assertions above are the check on.
+    func test_videoComponent_roundTrip_carriesTheAudioBit_bothWays() throws {
+        let movie = Data("ftyp".utf8) + Data(repeating: 7, count: 32)
+        func caps(hasAudio: Bool) -> StreamVideoWire.MeasuredCaps {
+            StreamVideoWire.MeasuredCaps(width: 1280, height: 720, codec: .avc1, timescale: 600,
+                                        durationTicks: 3000, presentedFrames: 90, hasAudio: hasAudio)
+        }
+
+        let withSound = try StreamVideoWire.decodeVideoComponent(
+            try StreamVideoWire.encodeVideoComponent(movie: movie, caps: caps(hasAudio: true)))
+        XCTAssertEqual(withSound.movie, movie)
+        XCTAssertTrue(withSound.hasAudio)
+
+        let silent = try StreamVideoWire.decodeVideoComponent(
+            try StreamVideoWire.encodeVideoComponent(movie: movie, caps: caps(hasAudio: false)))
+        XCTAssertEqual(silent.movie, movie)
+        XCTAssertFalse(silent.hasAudio)
+
+        // The thin wrapper every existing call site uses must still return exactly the movie bytes.
+        XCTAssertEqual(try StreamVideoWire.decodeVideoComponentMovie(
+            try StreamVideoWire.encodeVideoComponent(movie: movie, caps: caps(hasAudio: true))), movie)
+    }
+
     func test_observationSidecar_isCBOR_notFaceRegionJSON() throws {
         let movie = Data(repeating: 3, count: 64)
         let caps = StreamVideoWire.MeasuredCaps(

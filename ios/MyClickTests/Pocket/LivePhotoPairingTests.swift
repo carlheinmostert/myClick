@@ -63,6 +63,50 @@ final class LivePhotoPairingTests: XCTestCase {
         XCTAssertEqual(stillTimeItem?.numberValue?.intValue, -1)
     }
 
+    // MARK: - A12: a two-track movie must interleave, not deadlock
+
+    /// THE PAIRING PATH IS THE DEVELOP-TO-PHOTOS PATH, and it carries the same deadlock the render worker had.
+    ///
+    /// `writePairedMovie` used to drain the whole video track, `markAsFinished()` it, and only then drain audio —
+    /// off a SINGLE reader carrying both outputs, which is the worse of the two shapes: an undrained sibling output
+    /// can stall `copyNextSampleBuffer()` itself, and that call sits outside every bounded spin in the file.
+    /// `AVAssetWriter` muxes by presentation time and will not let one input run far ahead of an unfed sibling, so
+    /// on any mic-on Live Photo long enough to engage back-pressure the video input's `isReadyForMoreMediaData`
+    /// went false and stayed false. Nothing could reach this before workline AN4 — no clip had a second track.
+    ///
+    /// The fixture is 6 seconds, comfortably past the writer's interleave window: a short clip cannot fail here.
+    /// Without the interleave this test does not fail fast, it HANGS until the 10 s bound and then throws — which
+    /// is itself the honest signal, since the bound is what turned the device symptom from a hang into an error.
+    func test_pairedMovie_withAudio_interleavesBothTracks_andLosesNeither() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("live-pair-audio-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let source = directory.appendingPathComponent("source.mov")
+        let paired = directory.appendingPathComponent("paired.mov")
+        let clip = try VideoRenderWorkerTests.makeSyntheticClip(
+            frames: VideoRenderWorkerTests.interleavingFrameCount, includeAudio: true)
+        try clip.write(to: source)
+        let sourceFrames = try VideoRenderWorkerTests.movieVideoSampleCount(clip)
+        let sourceAudioSeconds = try VideoRenderWorkerTests.movieAudioDurationSeconds(clip)
+        XCTAssertGreaterThanOrEqual(sourceAudioSeconds, VideoRenderWorkerTests.minInterleaveSeconds,
+                                    "test precondition: the fixture must be long enough to engage back-pressure")
+
+        try LivePhotoPairing.writePairedMovie(
+            from: source,
+            contentIdentifier: UUID().uuidString,
+            keyPhotoTime: CMTime(value: 1, timescale: 15),
+            to: paired)
+
+        let pairedBytes = try Data(contentsOf: paired)
+        XCTAssertEqual(try VideoRenderWorkerTests.movieVideoSampleCount(pairedBytes), sourceFrames,
+                       "the remux must copy every video sample — a shorter movie is a silent loss")
+        XCTAssertEqual(try VideoRenderWorkerTests.movieAudioDurationSeconds(pairedBytes), sourceAudioSeconds,
+                       accuracy: 0.25,
+                       "the remux must copy the whole audio track, not stop where the writer stalled")
+    }
+
     // MARK: - Provenance (ADR-0014): BOTH halves of the developed Live Photo carry the stamp
 
     private static let clickID = UUID(uuidString: "55555555-5555-5555-5555-555555555555")!

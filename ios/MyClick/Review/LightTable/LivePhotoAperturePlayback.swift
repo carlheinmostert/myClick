@@ -67,6 +67,12 @@ final class LivePhotoApertureController: ObservableObject {
     /// Key-photo time the current paired still was built for (nil = shutter). Part of prepare identity so
     /// Make Key Photo re-pairs the aperture instead of early-returning on the same frame id (AN-T4 B).
     private var preparedKeyPhotoTimeSeconds: Double?
+    /// Render revision the current pairing was built from (AN4 A19). The third axis of the prepare identity,
+    /// added for the same reason `preparedKeyPhotoTimeSeconds` was: the frame id alone does not identify the
+    /// bytes. This controller pairs the obscured still + the obscured RENDER MOVIE, so a Retry or a Show-anyway
+    /// re-render replaces both under an unchanged id — and the id-only early-return below would then keep
+    /// showing the superseded pairing for the rest of the session.
+    private var preparedRenderRevision: Int = 0
     @Published private(set) var loadFailure: String?
 
     private var stillURL: URL?
@@ -77,15 +83,18 @@ final class LivePhotoApertureController: ObservableObject {
     /// Strip play-once: keep `isPlaying` true until `PHLivePhotoView` reports end (or tearDown).
     private var playOncePendingEnd = false
 
-    /// Prefetch paired resources for `frameID`. No-op if already loaded for that id.
+    /// Prefetch paired resources for `frameID`. No-op if the SAME pairing is already loaded — same frame id,
+    /// same key-photo time, and same render revision (`LightTableSession.renderRevision(of:)`).
     func prepare(frameID: UUID, session: LightTableSession, placeholderImage: CGImage?,
-                 keyPhotoTimeSeconds: Double? = nil) {
+                 keyPhotoTimeSeconds: Double? = nil, renderRevision: Int = 0) {
         if loadedFrameID == frameID,
            preparedKeyPhotoTimeSeconds == keyPhotoTimeSeconds,
+           preparedRenderRevision == renderRevision,
            isReady || prepareTask != nil { return }
         tearDown(deleteTemp: true)
         loadedFrameID = frameID
         preparedKeyPhotoTimeSeconds = keyPhotoTimeSeconds
+        preparedRenderRevision = renderRevision
         loadFailure = nil
         if let placeholderImage {
             placeholder = UIImage(cgImage: placeholderImage)
@@ -175,6 +184,7 @@ final class LivePhotoApertureController: ObservableObject {
         livePhoto = nil
         loadedFrameID = nil
         preparedKeyPhotoTimeSeconds = nil
+        preparedRenderRevision = 0
         loadFailure = nil
         placeholder = nil
         if deleteTemp {
@@ -243,7 +253,19 @@ struct LivePhotoApertureView: UIViewRepresentable {
         view.contentMode = videoGravityFill ? .scaleAspectFill : .scaleAspectFit
         view.clipsToBounds = true
         view.backgroundColor = .clear
-        view.isMuted = false
+        // MUTED — and this is a CHANGE from the hardcoded `false` that stood here until AN4 Part 2.
+        //
+        // This one `PHLivePhotoView` serves BOTH the film strip's long-press peek and the loupe's long-press
+        // aperture loop, and Carl scoped that press-and-hold motion preview OUT of the three-state sound
+        // control (AN4 decision 1) — so it gets no glyph here. But an unconditional `isMuted = false` was only
+        // harmless while no clip myClick recorded had an audio track: the moment AN4 Part 1 lands, a long-press
+        // would blast a mic-on Live's sound in two places with no way to silence it.
+        //
+        // Defaulting to muted is therefore the strictly NON-REGRESSIVE choice: no existing clip has audio, so
+        // this plays exactly as silently as it does today, and it does not ship a new noise source ahead of the
+        // control that would govern it. THE CONTROL IS STILL OWED for this surface — a user-controllable sound
+        // toggle on the long-press loop is out of scope for this workline, not resolved by it.
+        view.isMuted = true
         view.isUserInteractionEnabled = false
         view.playbackGestureRecognizer.isEnabled = false
         view.delegate = context.coordinator

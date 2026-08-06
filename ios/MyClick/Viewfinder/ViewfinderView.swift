@@ -305,10 +305,44 @@ private struct CameraStateReadout: View {
     }
 }
 
+/// WHETHER THE CAMERA'S OWN FLOATING CHROME MAY BE MOUNTED (C24b) — the routing decision, pulled out of the body
+/// so it can be pinned by a test rather than read off a view hierarchy.
+///
+/// TWO INDEPENDENT REASONS THE CAMERA MUST HAVE NO TOOLBAR, and conflating them is what shipped the defect:
+///
+///   * `showsInPlaceReview` — this view's OWN Light Table overlay is up (`model.showReview`). That flag hides the
+///     camera chrome AND mounts a `LightTableView` inside this body, which is why the ring must never set it: the
+///     ring owns the Light Table as a PEER SURFACE, and setting `showReview` would stand up a SECOND table under
+///     the ring's own. So the flag stayed false on every ring cross, and with it the camera's toolbar stayed
+///     mounted under the Light Table — invisible, but still planting `ChromeTouchClaim`s over the picture at its
+///     persisted rest position. A full-width dead band, which MOVED WHEN THE CAMERA PILL WAS DRAGGED.
+///   * `isTheSurfaceOnScreen` — the ring is showing some OTHER surface. `ViewfinderView` stays deliberately
+///     mounted underneath (the camera warms up there; unmounting it is a much larger behaviour change), but
+///     nothing it draws is visible, so nothing it draws may own a touch.
+///
+/// The second reason is the one that had no signal. It has one now: `ViewfinderView.isActiveSurface`, fed from
+/// the same `RingNavShell` surface state that drives `OrientationGate`'s mask.
+enum ViewfinderChromeMount {
+    static func showsFloatingChrome(isTheSurfaceOnScreen: Bool, showsInPlaceReview: Bool) -> Bool {
+        isTheSurfaceOnScreen && !showsInPlaceReview
+    }
+}
+
 struct ViewfinderView: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// WHETHER THE CAMERA IS THE SURFACE THE SHELL IS ACTUALLY SHOWING (C24b).
+    ///
+    /// `RingNavShell` keeps this view mounted as its always-present base layer — the camera warms up there and is
+    /// not torn down on every cross — so "mounted" and "on screen" are different facts here, and only the shell
+    /// knows the second one. It feeds this from the same `surface` state that drives `OrientationGate`'s mask on
+    /// every surface change; `true` while the camera room is showing, `false` while the Stream or the Light Table
+    /// covers it.
+    ///
+    /// Defaults to `true` so the hosts that mount this view AS the whole screen (`CameraStreamShell` and the
+    /// `ShutterFeedbackRig` / `ClicksPillRig` sim rigs) are unchanged and need no argument.
+    var isActiveSurface: Bool = true
     /// The signed-in auth session, injected at the app root over the whole nav stack (same instance the
     /// nav-chip-pushed SignInView + RosterListView bind to). The Slice-4 soft-gate card's "Try again" CTA
     /// re-runs `refreshAndProvision()` through it; reading it here also lets the People-route push the
@@ -1571,10 +1605,19 @@ struct ViewfinderView: View {
             if reviewing { collapsePullPresets(clearHint: true) }
         }
         // THE FLOATING TOOL PILL on the viewfinder — Misc · Timer · Capture mode (Mic promotes on
-        // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.
+        // video|live). No chevron / no bottom card. Mounted only while the CAMERA IS THE SURFACE ON SCREEN.
         // Built via a helper so the root body stays under the Swift type-check budget.
+        //
+        // C24b — THE MOUNT IS THE ROOT FIX. This used to read `!model.showReview` alone, and the ring never sets
+        // that flag (it cannot — see `ViewfinderChromeMount`), so the camera's toolbar stayed mounted underneath
+        // the Light Table and kept claiming a full-width band of the picture at its persisted rest. It is the
+        // ONLY camera-surface chrome that plants a `ChromeTouchClaim` (the claim rides `floatingToolsGlassChrome`
+        // / `floatingToolbarSwallowsTouches`, and nothing else on this surface wears either), so gating it here is
+        // both necessary and sufficient for the leak. Everything else on the camera stays gated on `showReview`
+        // as before — it draws nothing that owns a touch, and the ring's camera freeze covers it anyway.
         .overlay {
-            if !model.showReview {
+            if ViewfinderChromeMount.showsFloatingChrome(isTheSurfaceOnScreen: isActiveSurface,
+                                                         showsInPlaceReview: model.showReview) {
                 GeometryReader { proxy in
                     viewfinderFloatingToolPill(safeFrame: pillSafeFrame(proxy: proxy))
                         // Countdown blocks FT until cancel/fire (design §9).
@@ -1585,7 +1628,7 @@ struct ViewfinderView: View {
             }
         }
         .onAppear {
-            model.start()
+            model.start(route: .onAppear)
             // Slice 3 refresh trigger (appear): re-decrypt the backend roster when the viewfinder
             // appears. The cold-launch fetch in the model's init may have landed fail-closed before the
             // auth session + crypto finished bootstrapping (MyClickApp's async launch task); this catches
@@ -1594,9 +1637,17 @@ struct ViewfinderView: View {
             // Freshness §8 moment 1: load the server-blind owed-approval counts on appear so the My Clicks
             // button's summed badge is current the moment the camera shows. Fail-soft (keeps last-known).
             Task { await actionableCounts.load() }
+            // Let the model push the mic toggle back to muted when it has to — a denied microphone permission
+            // (workline AN4 decision 5). `settings.micEnabled` is owned HERE, so the model can only ask.
+            model.onMicrophoneReverted = { settings.micEnabled = false }
             // Apply the persisted mic state so the polite (muted) audio session is in force from the
             // first frame — this is what keeps other audio playing when the camera opens.
-            model.applyMicrophone(enabled: settings.micEnabled)
+            //
+            // `userInitiated: false`: opening the camera must NEVER pop a microphone prompt. An existing install
+            // whose persisted setting says mic-on has not been asked for the microphone yet, and a prompt nobody
+            // tapped for is not something a camera open gets to do — the toggle just reverts to muted, silently,
+            // and the next tap on it is what asks.
+            model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false, route: .onAppear)
             // Seed the live-detection burst-suspend lever into the model from the persisted setting
             // (wave-suspend-detect). `start()` already re-sources it from UserDefaults, but pushing the
             // live `@Published` value here keeps the model in step if the toggle was flipped while the
@@ -1647,7 +1698,28 @@ struct ViewfinderView: View {
                 // (a no-op if it is already running because we never stopped it across a navigation push),
                 // so this only does real work after a true background teardown. This is the start side of
                 // the scene-driven lifecycle that replaced the disappear-driven `model.stop()`.
-                model.start()
+                model.start(route: .scene)
+                // AN4 A18: re-claim the MICROPHONE too, not just the camera. Backgrounding runs `model.stop()`
+                // below, which drops the mic demand and hands the audio session back so the user's music resumes
+                // — correct, and the whole point of that fix. But the RAISE on the way back in was never written:
+                // `applyMicrophone` is reachable only from `onAppear` (which does not re-fire on a foreground
+                // return, because the view never unmounted) and from a tap on the toggle. So the mic tile kept
+                // reading ON from the persisted setting while the session sat at `.ambient`, and — exactly as
+                // `CameraSession.setMicrophoneEnabled` warns — an input attached to a still-`.ambient` session
+                // "connects happily and then never delivers a single buffer". Every recording made after an
+                // app-switch was silent; the capture-side empty-audio check is what caught it on device.
+                // `userInitiated: false` for the same reason `onAppear` uses it: returning to the foreground is
+                // not a tap, and must never pop a microphone prompt nobody asked for.
+                //
+                // SUPERSEDED BY A19, DELIBERATELY KEPT FOR THIS BUILD. `CameraSession.start()` now restores the
+                // whole audio posture — the demand AND the graph attach — on every open, which is the mechanism
+                // this line was a single instance of. The `model.start(route:)` call directly above therefore
+                // already does everything this line does, and this is a redundant duplicate (harmless: the raise
+                // is idempotent per owner and the graph sync is a no-op when the input is already attached).
+                // It stays because A18 is the only mechanism CONFIRMED to work on a real phone, and A19's
+                // replacement is not confirmed yet. REMOVE IT once a device run shows the foreground return
+                // still records sound with this line gone.
+                model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false, route: .scenePhase)
                 Task { await model.refreshRoster() }
                 // Freshness §8 moment 1: refresh the owed-approval counts on foreground so the button
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
@@ -1663,14 +1735,16 @@ struct ViewfinderView: View {
                 // `model.stop()` also stops GPS sampling
                 // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
                 // re-arms location when a Click is premises-gated.
-                model.stop()
+                model.stop(route: .scene)
             }
         }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
         // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies
         // the persisted state on open; this covers a flip while the camera is live).
+        // `userInitiated: true`: this fires from a TAP on the mic toggle, so an undetermined microphone permission
+        // is prompted for here and only here (workline AN4).
         .onChange(of: settings.micEnabled) { _, enabled in
-            model.applyMicrophone(enabled: enabled)
+            model.applyMicrophone(enabled: enabled, userInitiated: true, route: .toggle)
         }
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
@@ -1698,12 +1772,24 @@ struct ViewfinderView: View {
         // `LivePreviewLayer`). What routed here was the OPPOSITE shape — a persistent condition, not an
         // event — so an alert could only ever be dismissed, after which nothing was left on screen. The
         // `.noInput` branch of `cameraSession(_:didFailInputWith:)` no longer writes `lastError` at all.
+        //
+        // THE TITLE IS NO LONGER A CONSTANT (workline AN4). Almost every message here is about a capture that did
+        // not happen, and "Capture failed" is the right words for those — it stays the default and the model resets
+        // to it on every write. The microphone messages are the exception: the loudest of them describes a clip that
+        // saved perfectly and merely came out without sound, and titling that "Capture failed" would tell the
+        // photographer they lost a video that is sitting in the pocket. See `ViewfinderModel.lastErrorTitle`.
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
-        .alert("Capture failed", isPresented: $showError) {
+        .alert(model.lastErrorTitle, isPresented: $showError) {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
         }
+        // C24b — THE SURFACE STAMP, outermost so it covers every overlay this body hangs (the pill above all).
+        // Chrome drawn here claims AS the camera, so it can never bind the Light Table loupe's window-level tap
+        // observer even if it is somehow mounted while the table owns the glass — the belt to the mount's braces.
+        // The in-place `LightTableView` overlay above re-stamps itself `.lightTable`, and the nearest stamp wins,
+        // so the `-LoupeDiagnostic` path keeps working. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.camera)
     }
 }
 

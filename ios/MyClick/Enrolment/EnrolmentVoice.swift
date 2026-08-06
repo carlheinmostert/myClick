@@ -1,7 +1,8 @@
 // MyClick/Enrolment/EnrolmentVoice.swift
 //
-// The IMPURE coordinator for the spoken pose-prompt feature: it owns the `AVSpeechSynthesizer`, the
-// `AVAudioSession`, the VoiceOver gate, and the on/off setting — and it drives the pure `SpeechGate`
+// The IMPURE coordinator for the spoken pose-prompt feature: it owns the `AVSpeechSynthesizer`, its
+// audio-session DEMAND (raised on the app-wide `AppAudioSession` owner, not set on the shared session
+// directly — AN4 Part 2), the VoiceOver gate, and the on/off setting — and it drives the pure `SpeechGate`
 // decision (in EnrolmentSpeech.swift) to decide WHAT to say and WHEN.
 //
 // Everything spoken is on-device and ephemeral: `AVSpeechSynthesizer` is Apple's built-in, fully
@@ -21,8 +22,10 @@ import UIKit
 ///   - runs them through the pure `SpeechGate` so a prompt is spoken ONCE per distinct change (no
 ///     per-frame babble), cancelling and replacing the prior utterance when a new pose is asked,
 ///   - speaks via `AVSpeechSynthesizer`, and
-///   - manages an `AVAudioSession` that DUCKS (not kills) other audio so the camera's own session and any
-///     background audio coexist with the spoken prompt.
+///   - raises an audio-session DEMAND that DUCKS (not kills) other audio so the camera's own posture and any
+///     background audio coexist with the spoken prompt. The demand goes to `AppAudioSession`, the app-wide
+///     owner, which resolves the union of every component's demand into one category (AN4 Part 2) — this
+///     coordinator no longer sets a category on the shared session itself.
 ///
 /// It is silent — does nothing at all — when the feature is toggled off OR when VoiceOver is running (so
 /// the system screen reader, which already reads the on-screen labels, is never doubled up). The
@@ -46,8 +49,8 @@ final class EnrolmentVoice {
     /// coordinator is inert: `update` never speaks and `activate` does not claim the audio session.
     private var isEnabled = false
 
-    /// Whether we have an active audio session we are responsible for tearing down. Tracked so
-    /// `deactivate()` only deactivates a session we activated, and so re-activation is idempotent.
+    /// Whether we hold a raised audio-session demand we are responsible for dropping. Tracked so
+    /// `deactivate()` only drops a demand we raised, and so re-activation is idempotent.
     private var sessionActive = false
 
     /// Injectable VoiceOver probe so the gate-vs-VoiceOver behaviour is testable without the accessibility
@@ -163,29 +166,32 @@ final class EnrolmentVoice {
     /// where no prompt ever fires — never touches the shared audio session. Failures are logged loud, never
     /// silent (no-silent-fallbacks): a session that won't activate just means the prompt may not duck
     /// cleanly, which is non-fatal to enrolment, so we proceed to speak regardless rather than fail the sweep.
+    ///
+    /// AN4 Part 2 — this no longer sets the category itself. It raises a `.spokenPrompt` DEMAND on
+    /// `AppAudioSession`, the app-wide owner, which is what stops this writer and the camera's microphone
+    /// posture from silently overwriting each other. The posture above is unchanged: `AppAudioSessionPlan`'s
+    /// spoken-prompt row is `.playback` / `.spokenAudio` / `[.duckOthers, .mixWithOthers]`, the exact category,
+    /// mode and options this method used to set. That row exists BECAUSE of this writer — the four-row table
+    /// AN4 Part 2 specified could not express "duck rather than interrupt", and folding this into the
+    /// interrupting playback row would have silently turned "lower the parent's music while I read the prompt"
+    /// into "stop the parent's music".
     private func configureSessionIfNeeded() {
         guard !sessionActive else { return }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers, .mixWithOthers])
-            try session.setActive(true)
+        if AppAudioSession.shared.raise(.spokenPrompt, owner: self) {
             sessionActive = true
-        } catch {
-            // Loud, content-free log: the error is an audio-route state error and carries no PII. We do not
-            // abort the prompt — speech may still play on the default route; we just may not duck cleanly.
-            NSLog("EnrolmentVoice: audio session activate failed: \(error.localizedDescription)")
+        } else {
+            // Loud log lives in `AppAudioSession` (content-free — an audio-route state error carries no PII).
+            // We do NOT abort the prompt: speech may still play on the default route; we just may not duck
+            // cleanly. `sessionActive` stays false so the next prompt re-attempts.
+            NSLog("EnrolmentVoice: audio session activate failed")
         }
     }
 
-    /// Deactivate the audio session we claimed, telling other sessions they may resume (un-duck). Only acts
-    /// on a session we actually activated. Failures are logged, not thrown.
+    /// Release the demand we raised, letting other sessions resume (un-duck). Only acts on a demand we
+    /// actually raised, so this stays idempotent and safe to call when nothing is active.
     private func tearDownSession() {
         guard sessionActive else { return }
         sessionActive = false
-        do {
-            try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-        } catch {
-            NSLog("EnrolmentVoice: audio session deactivate failed: \(error.localizedDescription)")
-        }
+        AppAudioSession.shared.drop(.spokenPrompt, owner: self)
     }
 }

@@ -30,14 +30,16 @@ struct StreamProtectedMediaContent: View {
                 StreamProtectedVideoSurface(url: movieURL, big: big,
                                             opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
                                             onOpenOneUp: onOpenOneUp,
-                                            autoplays: autoplays)
+                                            autoplays: autoplays,
+                                            hasAudio: model.videoHasAudioTrack(id))
             } else if let image = model.decryptedImage(id) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let movieURL = model.decryptedVideoURL(id) {
                 StreamProtectedVideoSurface(url: movieURL, big: big,
                                             opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
                                             onOpenOneUp: onOpenOneUp,
-                                            autoplays: autoplays)
+                                            autoplays: autoplays,
+                                            hasAudio: model.videoHasAudioTrack(id))
             } else if model.bytesEncrypted {
                 EncryptedScenePlaceholder(big: big, loading: model.displayDecrypting.contains(id),
                                           failed: model.displayDecryptDidFail(id),
@@ -72,10 +74,20 @@ private struct StreamProtectedVideoSurface: View {
     ///
     /// Autoplay is always MUTED — audio still only ever arrives on an explicit tap of the sound control.
     var autoplays: Bool = false
+    /// Whether this clip carries an audio track — `nil` while the model's asset probe is still in flight
+    /// (`StreamViewModel.videoHasAudio`). AN4 Part 2's third state: before it, this surface offered to unmute
+    /// clips that contain no sound at all, which is an unmute that does nothing with nothing to explain it.
+    var hasAudio: Bool? = nil
 
     @State private var loop: LoopingMoviePlayer?
     @State private var playing = false
+    /// PER-CLIP, and deliberately not lifted anywhere (AN4 decision 5). Stream opens muted for EVERY clip —
+    /// a swipe wheel that blasts audio as you page is hostile — so this stays view `@State` reset on
+    /// `.onDisappear`, unlike the Light Table, which remembers the choice for the run of the app.
     @State private var muted = true
+    /// This surface's stable identity in `AppAudioSession`'s demand set. The five-photo wheel mounts several of
+    /// these at once, and object identity is what stops one dismissal from dropping another's sound demand.
+    @State private var soundOwner = PlaybackSoundOwnerToken()
 
     var body: some View {
         ZStack {
@@ -107,6 +119,9 @@ private struct StreamProtectedVideoSurface: View {
             loop = nil
             playing = false
             muted = true
+            // Hand the audio channel back with the surface (AN4 Part 2). A dismissed clip that still held a
+            // `.playback` demand would keep other apps' audio interrupted with nothing playing.
+            AppAudioSession.shared.drop(.playback, owner: soundOwner)
         }
     }
 
@@ -115,13 +130,17 @@ private struct StreamProtectedVideoSurface: View {
     /// transport beside it. They are kept as two controls because they are two orthogonal states: folding them into
     /// one glyph always loses a transition, and re-muting a looping clip without pausing it is a real one.
     /// A non-autoplaying surface keeps the single play/pause control it has always had.
+    ///
+    /// AN4 Part 2 — the sound glyph now resolves through `PlaybackSoundState`, the SAME pure state machine the
+    /// Light Table's three rows use, so a clip with no audio reads identically on every surface.
     private var controls: some View {
         HStack(spacing: big ? 14 : 8) {
             if autoplays {
-                glyphButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                            label: muted ? "Unmute video" : "Mute video") { loop in
-                    muted.toggle()
-                    loop.isMuted = muted
+                let state = PlaybackSoundState.resolve(hasAudio: hasAudio, userWantsSound: !muted)
+                glyphButton(state.glyphName, label: state.accessibilityLabel,
+                            enabled: state.isInteractive,
+                            opacity: state.glyphOpacity) { loop in
+                    setSoundOn(!muted, on: loop)
                 }
             }
             glyphButton(playing ? "pause.fill" : "play.fill",
@@ -132,8 +151,26 @@ private struct StreamProtectedVideoSurface: View {
         }
     }
 
+    /// Flip this clip's sound. ORDER IS LOAD-BEARING and matches the Light Table's
+    /// `EmbeddedRenderMovieController.setSoundOn`: flip the surface's own state, THEN raise or drop the
+    /// audio-session demand, THEN touch the player. `.ambient` (the polite default) is silenced by the hardware
+    /// silent switch, so unmuting the player before the category changed would produce a clip that is unmuted
+    /// and inaudible on a silenced phone (AN4 decision 3).
+    private func setSoundOn(_ on: Bool, on loop: LoopingMoviePlayer) {
+        muted = !on
+        if on {
+            AppAudioSession.shared.raise(.playback, owner: soundOwner)
+            loop.isMuted = false
+        } else {
+            loop.isMuted = true
+            AppAudioSession.shared.drop(.playback, owner: soundOwner)
+        }
+    }
+
     /// One circular glyph control, styled exactly as this surface's long-standing play button.
     private func glyphButton(_ systemName: String, label: String,
+                             enabled: Bool = true,
+                             opacity: Double = 1,
                              action: @escaping (LoopingMoviePlayer) -> Void) -> some View {
         Button {
             guard let loop else { return }
@@ -141,11 +178,12 @@ private struct StreamProtectedVideoSurface: View {
         } label: {
             Image(systemName: systemName)
                 .font(.system(size: big ? 22 : 13, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.white.opacity(opacity))
                 .padding(big ? 12 : 7)
                 .background(.black.opacity(0.55), in: Circle())
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
         .accessibilityLabel(label)
     }
 }
@@ -612,6 +650,12 @@ struct StreamView: View {
                 model.setDeviceUnlocked(true)
             }
         }
+        // C24b — THE SURFACE STAMP. The Stream's own floating toolbar claims AS the Stream, so its glass can
+        // never bind a tap observer on another surface. Nothing on the Stream ASKS the claim registry today (the
+        // window-level tap observer is the Light Table loupe's), and the ring unmounts this surface while the
+        // Light Table is up — but leaving one of the three rooms unstamped is exactly the hole C24b closes, and
+        // the enum would be lying about a case nothing sets. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.stream)
     }
 
     // MARK: Focus Mode (the full-screen single-photo viewer over the Stream)

@@ -34,9 +34,18 @@ struct LivePhotoKeyPhotoScrub: View {
     let isFullResShutter: Bool
     /// SCRUB-END — the house convention, unchanged: `ExclusiveScrubSlider` fires `onEditingChanged(false)` from
     /// the UISlider's own `touchUpInside/Outside/Cancel`, which is what "the user stopped scrubbing" has always
-    /// meant on this surface (and on the video transport and the strip band). No debounce, no timer: the finger
+    /// meant on this surface (and on the loupe's plain-video transport beside it — the strip's own scrub row was
+    /// removed by C5, so the loupe is the only place a scrub ends). No debounce, no timer: the finger
     /// lifting IS the event. The host raises the prompt from here.
     let onScrubEnded: (Double) -> Void
+    /// AN4 Part 2 / decision 8 — the loupe's Live key-photo scrub IS in scope for the three-state sound
+    /// control, because it drives a REAL `AVPlayer` over the paired clip's obscured render, and a mic-on Live
+    /// Photo's paired clip carries sound through the same path a plain video does. Resolved by the host from
+    /// `LightTableSession.playbackSoundOn` + this controller's audio probe, so the strip, the loupe video
+    /// transport and this row always agree. (The X5 press-and-hold `PHLivePhotoView` motion preview is a
+    /// SEPARATE player and is out of scope — see `LivePhotoApertureView`.)
+    let soundState: PlaybackSoundState
+    let onToggleSound: () -> Void
 
     @State private var scrub: Double = 0
     @State private var isScrubbing = false
@@ -68,6 +77,12 @@ struct LivePhotoKeyPhotoScrub: View {
                     },
                     onValueChanged: { controller.seek(to: $0) })
                     .frame(height: LoupeTransportRow.sliderHeight)
+                // The sound glyph is a TRAILING sibling on the SAME line, never a stacked child: this row's
+                // whole scar is that a second stacked child took it past `LoupeChromeStack.transportHeight`
+                // and rode up over the picture. A horizontal 34pt glyph inside a 36pt line adds no height.
+                PlaybackSoundButton(state: soundState,
+                                    accessibilityIdentifier: PlaybackSoundControlIdentifier.loupeLive,
+                                    onToggle: onToggleSound)
             }
 
             HStack {
@@ -83,6 +98,12 @@ struct LivePhotoKeyPhotoScrub: View {
         .padding(.horizontal, 12)
         .padding(.vertical, LoupeTransportRow.verticalPadding)
         .background(.black.opacity(0.5), in: Capsule())
+        // C24, KNOWN LEAK #2 — the Live half of the transport row. Same story as the video capsule
+        // (`EmbeddedVideoPlaybackControls`): since the screen-bottom stack this capsule OVERLAYS the picture
+        // instead of sitting in a reserved strip below it, and it carried no swallow — so a tap on the scrub bar
+        // or its play button also reached the photo through the loupe's window-level tap observer. Claimed on the
+        // capsule itself so the seat's 22pt of transparent side padding still belongs to the picture.
+        .claimsChromeTouches("loupe.transport.live")
         .accessibilityIdentifier("loupe.live-key-photo-scrub")
         .onAppear {
             scrub = currentTimeSeconds ?? controller.currentSeconds
@@ -151,6 +172,11 @@ struct LoupeKeyPhotoPromptView: View {
         // banner), so this reads as one family rather than a new surface.
         .background(.black.opacity(0.72), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+        // C24 — the prompt joins the general mechanism. Its bespoke gate still runs FIRST and still owns the
+        // OUTSIDE tap (`LoupeKeyPhotoPrompt.route` -> `.dismiss`, which the claim cannot express); what the claim
+        // adds is the inside case stated once, in the same terms as every other drawn surface, so the prompt is
+        // covered by the composition census rather than only by its own hand-written rect.
+        .claimsChromeTouches("loupe.keyPhotoPrompt")
         .frame(width: LoupeKeyPhotoPrompt.size.width, height: LoupeKeyPhotoPrompt.size.height)
         .accessibilityIdentifier("loupe.live-key-photo-prompt")
     }

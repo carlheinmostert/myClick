@@ -11,12 +11,14 @@ final class LoupeDiagnosticTests: XCTestCase {
 
     // MARK: - chrome dump
 
-    func test_chromeDump_recordsReservePlacementAndMeasuredHeight() {
+    func test_chromeDump_recordsReservePlacementScrimAndMeasuredHeight() {
         let region = CGRect(x: 0, y: 59, width: 402, height: 781)
-        let photoBottomY: CGFloat = 650
-        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
-                                                   hasTransport: true, hasBand: true)
-        let reserve = LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true)
+        // A fitted picture NARROWER than the region and ending well above its floor — the letterboxed case that
+        // exercises both halves of the scrim guarantee (a picture-width band, and a row over the backdrop).
+        let picture = CGRect(x: 40, y: 100, width: 322, height: 550)
+        let photoBottomY: CGFloat = picture.maxY
+        let placement = LoupeChromeStack.placement(pictureRect: picture, region: region)
+        let reserve = LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true)
         let dump = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: reserve,
             photoBottomY: photoBottomY,
@@ -27,18 +29,59 @@ final class LoupeDiagnosticTests: XCTestCase {
             region: region,
             interfaceOrientation: .portrait
         )
-        XCTAssertEqual(dump.chromeBottomReserve, Double(reserve), accuracy: 0.0001)
-        XCTAssertEqual(dump.stackHeight, Double(reserve), accuracy: 0.0001)
+        XCTAssertEqual(dump.chromeBottomReserve, 0, accuracy: 0.0001,
+                       "the aperture reserves nothing — a non-zero here is the reserve coming back")
         XCTAssertEqual(dump.photoBottomY, Double(photoBottomY), accuracy: 0.0001)
-        XCTAssertEqual(dump.pictureOverlap, Double(placement?.pictureOverlap ?? -1), accuracy: 0.0001)
-        XCTAssertEqual(dump.transportBottomY ?? -1, Double(placement!.transportBottomY), accuracy: 0.0001)
-        XCTAssertEqual(dump.bandBottomY ?? -1, Double(placement!.bandBottomY), accuracy: 0.0001)
-        XCTAssertEqual(dump.reservedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
+        XCTAssertEqual(dump.bandPictureOverlap, Double(placement.bandPictureOverlap), accuracy: 0.0001)
+        XCTAssertEqual(dump.transportPictureOverlap, Double(placement.transportPictureOverlap), accuracy: 0.0001)
+        XCTAssertEqual(dump.transportBottomY ?? -1, Double(placement.transportBottomY), accuracy: 0.0001)
+        XCTAssertEqual(dump.bandBottomY ?? -1, Double(placement.bandBottomY), accuracy: 0.0001)
+        // BOTH ROWS SIT ON THE SCREEN'S FLOOR, and the dump has to say so — the numbers that would show a
+        // regression back to a picture-anchored seat.
+        XCTAssertEqual(dump.bandBottomY ?? -1, Double(region.maxY), accuracy: 0.0001)
+        XCTAssertEqual(dump.transportBottomY ?? -1, Double(region.maxY - LoupeChromeStack.bandHeight),
+                       accuracy: 0.0001)
+        // THE BAND'S HORIZONTAL EXTENT IS THE PICTURE'S, and the dump says so — the field exists because C3
+        // shipped a band seated at the screen's width and no device-truth number showed it.
+        XCTAssertEqual(dump.bandMinX ?? -1, Double(picture.minX), accuracy: 0.0001)
+        XCTAssertEqual(dump.bandWidth ?? -1, Double(picture.width), accuracy: 0.0001)
+        XCTAssertNotEqual(dump.bandWidth ?? -1, Double(region.width), accuracy: 0.0001,
+                          "a height-limited fit must NOT record the region/screen width")
+        // AND THE VERTICAL HALF. This picture ends 190pt above the floor, so the row is entirely over the
+        // frosted backdrop: no scrim, no overlap. The two must agree — one without the other is the bug.
+        XCTAssertEqual(dump.bandScrimHeight ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(dump.bandPictureOverlap, 0, accuracy: 0.0001)
+        XCTAssertEqual(dump.composedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
         XCTAssertEqual(dump.measuredTransportHeight ?? -1, 65.333, accuracy: 0.0001)
         XCTAssertEqual(dump.regionOrientation, "portrait")
         XCTAssertEqual(dump.interfaceOrientation, "portrait")
         XCTAssertEqual(dump.region["w"] ?? -1, 402, accuracy: 0.0001)
         XCTAssertEqual(dump.region["h"] ?? -1, 781, accuracy: 0.0001)
+    }
+
+    /// The other end of the scrim story: a picture that reaches the region floor. Both rows lie on the photo and
+    /// the whole ramp paints, so the dump records a full scrim and non-zero overlaps. Recorded because "how much
+    /// photo is under chrome" is the AN-T4 question and the founder's accepted trade.
+    func test_chromeDump_recordsAFullScrimAndRealOverlap_whenThePictureReachesTheFloor() {
+        let region = CGRect(x: 0, y: 4, width: 874, height: 373)
+        let picture = CGRect(x: 105.4444, y: 4, width: 663.1111, height: 373)
+        let placement = LoupeChromeStack.placement(pictureRect: picture, region: region)
+        let dump = LoupeDiagnostic.chromeDump(
+            chromeBottomReserve: LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true),
+            photoBottomY: picture.maxY,
+            placement: placement,
+            hasTransport: true,
+            hasBand: true,
+            measuredTransportHeight: 65,
+            region: region,
+            interfaceOrientation: .landscapeLeft
+        )
+        XCTAssertEqual(dump.bandScrimHeight ?? -1, Double(LightTableControlBandLayout.scrimHeight),
+                       accuracy: 0.0001)
+        XCTAssertEqual(dump.bandScrimBottomInset ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(dump.bandPictureOverlap, Double(LoupeChromeStack.bandHeight), accuracy: 0.0001)
+        XCTAssertEqual(dump.transportPictureOverlap, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
+        XCTAssertEqual(dump.regionOrientation, "landscape")
     }
 
     func test_chromeDump_landscapeRegion_labelsOrientation() {
@@ -56,8 +99,13 @@ final class LoupeDiagnosticTests: XCTestCase {
         XCTAssertEqual(dump.regionOrientation, "landscape")
         XCTAssertEqual(dump.interfaceOrientation, "landscapeLeft")
         XCTAssertNil(dump.transportBottomY)
+        XCTAssertNil(dump.bandMinX)
+        XCTAssertNil(dump.bandWidth)
+        XCTAssertNil(dump.bandScrimHeight)
+        XCTAssertNil(dump.bandScrimBottomInset)
         XCTAssertNil(dump.measuredTransportHeight)
-        XCTAssertEqual(dump.pictureOverlap, 0, accuracy: 0.0001)
+        XCTAssertEqual(dump.bandPictureOverlap, 0, accuracy: 0.0001)
+        XCTAssertEqual(dump.transportPictureOverlap, 0, accuracy: 0.0001)
     }
 
     /// Build 2070 regression: a Live dump must still encode when measured transport height is nil
@@ -65,10 +113,10 @@ final class LoupeDiagnosticTests: XCTestCase {
     func test_chromeDump_allowsNilMeasuredTransportHeight_forLiveWrite() {
         let region = CGRect(x: 0, y: 59, width: 402, height: 781)
         let dump = LoupeDiagnostic.chromeDump(
-            chromeBottomReserve: LoupeChromeStack.stackHeight(hasTransport: true, hasBand: true),
+            chromeBottomReserve: LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true),
             photoBottomY: 650,
-            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region,
-                                                  hasTransport: true, hasBand: true),
+            placement: LoupeChromeStack.placement(
+                pictureRect: CGRect(x: 40, y: 100, width: 322, height: 550), region: region),
             hasTransport: true,
             hasBand: true,
             measuredTransportHeight: nil,
@@ -77,7 +125,7 @@ final class LoupeDiagnosticTests: XCTestCase {
         )
         XCTAssertTrue(dump.hasTransport)
         XCTAssertNil(dump.measuredTransportHeight)
-        XCTAssertEqual(dump.reservedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
+        XCTAssertEqual(dump.composedTransportHeight, Double(LoupeChromeStack.transportHeight), accuracy: 0.0001)
     }
 
     // MARK: - faces dump
@@ -141,10 +189,10 @@ final class LoupeDiagnosticTests: XCTestCase {
     func test_snapshot_roundTripsChromeAndFacesThroughJSON() throws {
         let region = CGRect(x: 0, y: 59, width: 402, height: 781)
         let chrome = LoupeDiagnostic.chromeDump(
-            chromeBottomReserve: 107,
+            chromeBottomReserve: LoupeChromeStack.apertureReserve(hasTransport: true, hasBand: true),
             photoBottomY: 650,
-            placement: LoupeChromeStack.placement(photoBottomY: 650, region: region,
-                                                  hasTransport: true, hasBand: true),
+            placement: LoupeChromeStack.placement(
+                pictureRect: CGRect(x: 40, y: 100, width: 322, height: 550), region: region),
             hasTransport: true,
             hasBand: true,
             measuredTransportHeight: 65,
@@ -198,6 +246,9 @@ final class LoupeDiagnosticTests: XCTestCase {
         let decoded = try JSONDecoder().decode(LoupeDiagnostic.Snapshot.self, from: data)
         XCTAssertEqual(decoded.trigger, "loupeOpen")
         XCTAssertEqual(decoded.chrome.measuredTransportHeight ?? -1, 65, accuracy: 0.0001)
+        XCTAssertEqual(decoded.chrome.bandWidth ?? -1, 322, accuracy: 0.0001,
+                       "the band's picture-wide extent survives the JSON round trip")
+        XCTAssertEqual(decoded.chrome.bandMinX ?? -1, 40, accuracy: 0.0001)
         XCTAssertEqual(decoded.faces.sx ?? -1, Double(4032.0 / 1440.0), accuracy: 0.0001)
         XCTAssertNil(decoded.faces.keyPhotoBranch)
     }

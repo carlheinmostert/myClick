@@ -36,11 +36,23 @@ enum StripVideoFocusPlayback {
 
     /// Whether a browse-mode single tap on the centred plate should toggle play/pause
     /// (after face / score / manual-obscure gates have declined the tap).
+    ///
+    /// C5 made this LOAD-BEARING. The control band's play/pause + scrubber row is gone (the loupe owns every
+    /// transport), so this tap is the ONLY way to pause a playing strip video without opening the loupe. It
+    /// survives C5 because it is a GESTURE on the photo, not chrome around it.
+    ///
+    /// `manualBlurAvailable` is the STILLS-ONLY answer for this plate (`StillOnlyEditAvailability`, founder
+    /// decision 2026-07-27). Blur mode only pre-empts this tap where a mask can ACTUALLY be placed. Without
+    /// that term, gating manual blur off video would have quietly killed the only strip pause control for any
+    /// user who left Blur mode switched on: the tap was reserved for a placement that now always refuses, so it
+    /// did nothing at all. Deliberately NOT defaulted — a new call site must state its answer rather than
+    /// silently inherit "yes".
     static func shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: Bool,
                                        surfaceReadyForFocusedFrame: Bool,
-                                       manualObscureMode: Bool) -> Bool {
-        // Blur-mode single tap places a mask — never steal that for play/pause.
-        guard !manualObscureMode else { return false }
+                                       manualObscureMode: Bool,
+                                       manualBlurAvailable: Bool) -> Bool {
+        // Blur-mode single tap places a mask — never steal that for play/pause, but only where it can place one.
+        guard !(manualObscureMode && manualBlurAvailable) else { return false }
         return focusedIsPlayablePlainVideo && surfaceReadyForFocusedFrame
     }
 }

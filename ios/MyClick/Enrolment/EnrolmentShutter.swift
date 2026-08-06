@@ -5,7 +5,8 @@
 // "that one's in" confirmation by ear — even when the phone is on silent.
 //
 // WHY IT IGNORES THE RINGER SWITCH: the cue plays through an `AVAudioPlayer` over an audio session whose
-// category is `.playback`. `.playback` is the OUTPUT-only category iOS treats as "media the user asked
+// category is `.playback` (claimed as an `.audibleCue` demand on `AppAudioSession` since AN4 Part 2, rather
+// than set here directly). `.playback` is the OUTPUT-only category iOS treats as "media the user asked
 // for", so it sounds regardless of the hardware mute/silent switch — exactly the camera-shutter posture.
 // (`AudioServicesPlaySystemSound(1108)`, the system shutter, is SILENCED by the mute switch in most
 // regions, which is the opposite of what enrolment wants; the founder asked for an always-audible snap.)
@@ -15,11 +16,12 @@
 // audio file in git, nothing to licence, and the whole thing is auditable in source. It is ~30 ms, mono,
 // 44.1 kHz, and rendered once then cached.
 //
-// COEXISTENCE WITH THE SPOKEN PROMPT: `EnrolmentVoice` already owns a `.playback` + `.duckOthers` +
-// `.mixWithOthers` session for the spoken pose prompts. This shutter uses the SAME shared
-// `AVAudioSession.sharedInstance()` and the same category posture, so the two coexist: the shutter click
-// mixes with (and briefly ducks) anything else, just like the voice. We never deactivate the session here
-// — `EnrolmentVoice.deactivate()` tears it down when the sweep is left.
+// COEXISTENCE WITH THE SPOKEN PROMPT: `EnrolmentVoice` raises its own `.playback` + `.duckOthers` +
+// `.mixWithOthers` demand for the spoken pose prompts. Both writers now go through ONE owner
+// (`AppAudioSession`), which takes the UNION of the demands in force, so the two coexist by construction
+// rather than by both happening to set the same category: the shutter click mixes with (and briefly ducks)
+// anything else, just like the voice. We never drop our demand here — `EnrolmentVoice.deactivate()` tears
+// the sweep's session down, and the owner's weak references prune this one when the sweep is released.
 //
 // THREADING: always created and driven from the MAIN queue — the capture commit dispatches its haptic +
 // this cue to main (`DispatchQueue.main.async`), matching `EnrolmentVoice`. We never touch the player or the
@@ -40,8 +42,9 @@ final class EnrolmentShutter {
     /// still fires — the audio cue is an enhancement, never load-bearing for the capture itself).
     private var player: AVAudioPlayer?
 
-    /// Whether we have configured the shared audio session for playback at least once. The session is
-    /// shared with `EnrolmentVoice`; configuring it again is harmless but we skip the redundant call.
+    /// Whether we have raised our audio-session demand at least once. The session is shared with
+    /// `EnrolmentVoice` (both go through `AppAudioSession`); raising again is idempotent, but we skip the
+    /// redundant call.
     private var sessionConfigured = false
 
     /// Whether we are running under the XCTest host. A RUNTIME gate (never a `#if`, so the device/app build
@@ -79,19 +82,38 @@ final class EnrolmentShutter {
         player.play()
     }
 
-    /// Configure the shared audio session for ALWAYS-AUDIBLE playback: category `.playback` ignores the
-    /// ringer/mute switch; `.duckOthers` + `.mixWithOthers` keep any background audio (and the spoken
-    /// prompt's own session) alive alongside the click. Lazy + idempotent. Failures are logged, never
-    /// thrown — a session that won't activate just means the click may not duck cleanly, which is non-fatal.
+    /// Claim the ALWAYS-AUDIBLE playback posture for the click: category `.playback` ignores the ringer/mute
+    /// switch; `.duckOthers` + `.mixWithOthers` keep any background audio (and the spoken prompt's own
+    /// content) alive alongside the click. Lazy + idempotent. Failures are logged, never thrown — a session
+    /// that won't activate just means the click may not duck cleanly, which is non-fatal.
+    ///
+    /// AN4 Part 2 — this no longer sets the category on `AVAudioSession.sharedInstance()` itself. It raises an
+    /// `.audibleCue` DEMAND on `AppAudioSession`, the app-wide owner, so this writer and the camera's
+    /// microphone posture can no longer silently overwrite each other. The posture is BYTE-FOR-BYTE the one
+    /// this method used to set: `AppAudioSessionPlan`'s `audibleCue` row is `.playback` / `.default` /
+    /// `[.duckOthers, .mixWithOthers]`. It is a row of its own rather than being folded into the spoken
+    /// prompt's precisely because the MODE differed (`.default` here, `.spokenAudio` there) — a 30 ms snap is
+    /// not continuous spoken content, and rounding it up would have been a silent behaviour change.
+    ///
+    /// THE DEMAND IS NEVER DROPPED HERE, which is the same lifetime this method always had: the click shares
+    /// the enrolment sweep's session and `EnrolmentVoice.deactivate()` is what tears the sweep down. The owner
+    /// holds only a WEAK reference, so when the model releases this object at the end of the sweep the demand
+    /// is pruned on the next resolve — a shutter that outlives its sweep cannot pin the category.
+    ///
+    /// MAIN QUEUE ONLY, which is this class's standing contract (see the threading note at the top of the
+    /// file); `AppAudioSession` is `@MainActor`, and `assumeIsolated` states that contract rather than
+    /// assuming it.
     private func configureSessionIfNeeded() {
         guard !sessionConfigured else { return }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, options: [.duckOthers, .mixWithOthers])
-            try session.setActive(true)
-            sessionConfigured = true
-        } catch {
-            NSLog("EnrolmentShutter: audio session activate failed: \(error.localizedDescription)")
+        MainActor.assumeIsolated {
+            if AppAudioSession.shared.raise(.audibleCue, owner: self) {
+                sessionConfigured = true
+            } else {
+                // Loud log lives in `AppAudioSession` (content-free — this is a synthesised tone and an
+                // audio-route state error; no PII either side). `sessionConfigured` stays false so the next
+                // snap re-attempts, and the click still plays on whatever route is current.
+                NSLog("EnrolmentShutter: audio session activate failed")
+            }
         }
     }
 

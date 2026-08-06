@@ -482,9 +482,16 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// to Apple Photos, and destroyed with the item on crypto-shred. ATOMICITY (ADR-0008): blobs first, sidecar
     /// (the commit marker) LAST — a crash before the sidecar leaves orphan blobs that `reconcile` deletes.
     @discardableResult
+    ///
+    /// `captureGeometry` is the upright + crop + quality-ceiling the RENDER owes this movie, sealed alongside it
+    /// (see `PocketRecord.captureGeometry`). The capture path supplies the value the recorder froze at the
+    /// shutter; it is never re-read here, because a second read a second later is a read across a device rotation.
+    /// It defaults to nil only so store-level tests that never render can keep their call sites — a real capture
+    /// always states it, and `VideoRenderWorker.renderOne` refuses a video item that does not.
     func putRenderingVideo(originalMovie: Data, placeholderThumbnail: CGImage,
                            mode: String? = nil, clickRefs: [UUID]? = nil,
-                           isLivePhoto: Bool = false) throws -> UUID {
+                           isLivePhoto: Bool = false,
+                           captureGeometry: CaptureGeometry? = nil) throws -> UUID {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalVideoName = "\(id).origvid.enc"
@@ -506,7 +513,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
             originalVideoBlob: originalVideoName, renderVideoBlob: nil,   // no render movie yet
             isLivePhoto: isLivePhoto ? true : nil,
             livePhotoContentIdentifier: isLivePhoto ? UUID().uuidString : nil,
-            keyPhotoIsFullResShutter: isLivePhoto ? true : nil)
+            keyPhotoIsFullResShutter: isLivePhoto ? true : nil,
+            captureGeometry: captureGeometry)
         try journal.upsert(record)                // commit marker, written LAST
         return id
     }
@@ -550,6 +558,14 @@ final class EncryptedPocketStore: @unchecked Sendable {
     func videoTracks(for id: UUID) throws -> VideoTrackTimeline? {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         return record.videoTracks
+    }
+
+    /// The render-owed capture geometry for a video item (`PocketRecord.captureGeometry`). O(1) sidecar read,
+    /// mirroring `videoTracks(for:)`. Nil means the record carries no stamp at all — for a video item that is an
+    /// assertion failure after the reconcile migration, and `VideoRenderWorker.renderOne` treats it as one.
+    func captureGeometry(for id: UUID) throws -> CaptureGeometry? {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        return record.captureGeometry
     }
 
     /// Whether a pocket item is a Live Photo (#669). O(1) sidecar read.
@@ -826,6 +842,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// (a torn write), and delete orphan blob files with no sidecar. The pocket persists — it is not emptied.
     /// Sidecar-driven instead of journal-driven, but the same reconcile: torn writes and orphans heal
     /// per item, no global lock.
+    ///
+    /// It also carries the one-time CAPTURE-GEOMETRY migration for video records (see the loop below). That rides
+    /// here rather than in its own pass because this loop already decrypts and re-writes sidecars, so the
+    /// migration costs no additional I/O — and because this is the one sweep guaranteed to see every record.
+    /// Note this is NOT launch-only: `ViewfinderModel` and the streaming rig call it too, so nothing added here
+    /// may log per record or do work that is not already idempotent and cheap on the second run.
     func reconcile() throws {
         // Migration is idempotent and crash-safe; re-running it here too means a launch that calls reconcile
         // without re-init (or after a torn init) still retires any legacy journal (ADR-0008 §Migration).
@@ -841,7 +863,29 @@ final class EncryptedPocketStore: @unchecked Sendable {
             // missing its load-bearing blobs is a torn write and is dropped — its blobs AND sidecar deleted
             // (ADR-0008). The thumbnail blob is NOT load-bearing (re-derived from the render on load).
             if Self.isIntact(record, blobs: blobs) {
-                kept.append(record)
+                // ONE-TIME CAPTURE-GEOMETRY MIGRATION. Every video sealed before the render took over the upright
+                // + crop + scale has those operations ALREADY in its pixels, and says so with an explicit
+                // `.legacyPreBaked` stamp. Stamping it is what lets `VideoRenderWorker.renderOne` treat a MISSING
+                // geometry as the assertion it is — after this pass, an unstamped video record is a record written
+                // wrong, not an old one, and the refusal there becomes unreachable in normal operation.
+                //
+                // IT KEYS OFF `originalVideoBlob`, NEVER OFF THE RECORD'S AGE. Age would stamp a meaningless
+                // geometry onto every still in the pocket and rewrite every sidecar to do it; the movie blob is
+                // the exact and only question being asked.
+                //
+                // IT RIDES THE LOOP THAT WAS ALREADY LOADING AND RE-WRITING SIDECARS, so it adds no I/O pass — and
+                // it runs on the KEPT branch only, because `reconcile` is also what DROPS torn records and an
+                // upsert on the other branch would resurrect one. `reconcile` is called on every camera open, not
+                // only at launch, so there is deliberately no per-record log here: the write happens once per
+                // record and every later run finds the stamp already present and does nothing.
+                if record.originalVideoBlob != nil, record.captureGeometry == nil {
+                    var migrated = record
+                    migrated.captureGeometry = .legacyPreBaked
+                    try journal.upsert(migrated)
+                    kept.append(migrated)
+                } else {
+                    kept.append(record)
+                }
             } else {
                 for name in Self.blobNames(of: record) { try blobs.delete(name: name) }
                 try journal.remove(record.id)     // drop the dangling sidecar

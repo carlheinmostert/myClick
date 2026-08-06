@@ -66,6 +66,11 @@ struct BrushSubMenu: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        // C24 — the row carries no background of its own (it inherits the pill container's fill + clip), so in
+        // the pill it is already inside the container's claim. It claims anyway, for the same reason it draws its
+        // own chip: the row is a standalone view and the next host to mount it must not have to remember that a
+        // window-level tap observer exists. Claiming twice costs one rect test.
+        .claimsChromeTouches("toolbar.cascade.brush.\(modeID)")
         .accessibilityIdentifier("brushSubMenu.\(modeID)")
     }
 }

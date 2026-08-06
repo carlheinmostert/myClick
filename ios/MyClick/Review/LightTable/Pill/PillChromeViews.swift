@@ -213,10 +213,15 @@ struct PillL2Tile: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
+        // A disabled ACTION stays SwiftUI-`disabled` (it is inert — `ActionGate` ignores it anyway). A disabled
+        // BRANCH or TOGGLE keeps its button live on purpose: the tap is refused in `FloatingToolPill`, which
+        // then floats the node's `disabledHint` — a control that swallows the touch silently could not teach
+        // the user why it is off. Both dim, so "off" reads before the finger lands.
         .disabled(!node.isEnabled() && node.kind == .action)
-        .opacity(node.isEnabled() || node.kind != .action ? 1 : 0.4)
+        .opacity(node.isEnabled() ? 1 : 0.4)
         .accessibilityIdentifier("toolbar.l2.\(node.id)")
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(node.disabledHint ?? "")
     }
 
     /// AK9 — an ARMED action speaks its CONSEQUENCE, not just "Tap again". VoiceOver users get exactly what
@@ -270,6 +275,12 @@ struct PillArmedCueCapsule: View {
             .padding(.horizontal, 14).padding(.vertical, 7)
             .background(.black.opacity(0.9), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+            // C24 — INERT IS NOT THE SAME AS ABSENT. `allowsHitTesting(false)` keeps the confirming tap with the
+            // armed tile (a capsule that swallowed it in SwiftUI would strand the user mid-gate), but the Light
+            // Table loupe's tap observer is a WINDOW-level recogniser that ignores `allowsHitTesting` entirely —
+            // so without a claim, a tap on this 90%-black capsule ALSO placed a mask on the photo behind it.
+            // The claim refuses that tap at the loupe's gate without giving it to this view.
+            .claimsChromeTouches("toolbar.chrome.armedCue")
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -479,6 +490,44 @@ struct PillL2Row: View {
                                     .accessibilityIdentifier("toolbar.l2.cloud.\(chip.id)")
                                 }
                             }
+                        }
+                        // A11 — THE §8.18 HONESTY SENTENCE, rendered where the photographer can actually read it.
+                        //
+                        // It is supposed to appear the moment someone reaches for the microphone, and it appeared
+                        // NOWHERE. `ToggleSpec.onMeaning` — where the sentence is written — has exactly one
+                        // production-reachable renderer, `PillTool.stateMeaning`, and `PillTool` is the RETIRED
+                        // model: both production mounts pass `tools: []` and supply `chrome:` instead. The chrome
+                        // path feeds its own hint capsule `node.statusLine()`, which for an `.onOff` node returns
+                        // "On"/"Off", and those two strings are explicitly discarded. So tapping the mic produced a
+                        // haptic and zero words, by two independent mechanisms.
+                        //
+                        // Carl's decision: put it HERE, inline in the Audio section, beside the chip it is about.
+                        // Full-width, wrapping, always visible while the section is open — no tap, no 2-second
+                        // capsule, no discoverability puzzle. A legal-posture sentence about a bystander's voice
+                        // surviving a face obscure does not belong behind a transient pop-up, and rebuilding
+                        // `stateMeaning` on `PillNode` is a pill-architecture project, not this fix.
+                        //
+                        // The copy is READ FROM `ToggleSpec.mic.onMeaning` rather than duplicated, so the sentence
+                        // still lives in exactly one place. It is shown in BOTH toggle states on purpose: someone
+                        // deciding whether to switch sound on is precisely who needs to know what sound means.
+                        if section.children.contains(where: { $0.kind == .toggle && $0.id.hasSuffix(".mic") }) {
+                            Text(ToggleSpec.mic.onMeaning)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(.white.opacity(0.07))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(.white.opacity(0.16), lineWidth: 1)
+                                )
+                                .accessibilityIdentifier("toolbar.format.audioHonestyNote")
                         }
                     }
                 }

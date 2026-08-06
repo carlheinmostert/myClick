@@ -39,7 +39,8 @@ final class VideoRenderWorkerTests: XCTestCase {
 
         // Seal the (unobscured) original movie as a `.rendering` item.
         let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
-                                             mode: "c", clickRefs: nil)
+                                             mode: "c", clickRefs: nil,
+                                             captureGeometry: .legacyPreBaked)
         XCTAssertEqual(try store.loadAll().first?.state, .rendering)
         XCTAssertThrowsError(try store.decryptRenderVideo(id))   // no render yet
         XCTAssertThrowsError(try store.decryptRender(id))        // no poster yet
@@ -79,6 +80,139 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertTrue(photoSaver.saved.isEmpty)
     }
 
+    // MARK: - AN4: audio survives the obscure render, and a muted clip never gains sound
+
+    /// PROTOCOL §8.18: Pass 2 remuxes the sealed original's audio track into the obscured render UNCHANGED — it
+    /// never analyses, strips, or rewrites the samples. Now that capture can actually produce a clip with sound
+    /// (workline AN4), that promise is load-bearing rather than theoretical: a mic-on recording whose audio quietly
+    /// vanished in the render would be a clip the photographer believes has sound and does not.
+    ///
+    /// Also pins the privacy invariant alongside it: the sealed ORIGINAL is unchanged by rendering, audio included.
+    ///
+    /// THE CLIP LENGTH IS THE TEST (A12). This used to render a 6-frame, 0.4-second fixture — SHORTER than
+    /// `AVAssetWriter`'s interleave window, so writer back-pressure never engaged and the test was structurally
+    /// incapable of catching the deadlock it sat next to. On device every mic-on clip hit it: Pass 2 wrote every
+    /// video frame, marked the video input finished, and only then opened a reader for audio; the writer would not
+    /// let the video input run that far ahead of a sibling that had been neither fed nor finished, so
+    /// `isReadyForMoreMediaData` went false and stayed false and the X63 bound threw ten seconds later, every time.
+    /// `MIN_INTERLEAVE_SECONDS` is generously past any plausible window — the point is to be unambiguously longer
+    /// than it, not to sit near it.
+    func test_renderWorker_carriesAudioTrackThroughToTheObscuredRender() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: Self.interleavingFrameCount, includeAudio: true)
+        XCTAssertTrue(try Self.movieHasAudioTrack(clip), "test precondition: the fixture must carry an audio track")
+        let sourceAudioSeconds = try Self.movieAudioDurationSeconds(clip)
+        XCTAssertGreaterThanOrEqual(sourceAudioSeconds, Self.minInterleaveSeconds,
+                                    "test precondition: the fixture must be long enough to engage writer back-pressure")
+
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                            mode: "c", clickRefs: nil,
+                                            captureGeometry: .legacyPreBaked)
+        // PASS 2 IS THE WHOLE SUBJECT HERE, so Pass 1 and the segmentation obscurer are taken out of the way: a
+        // 6-second clip through Vision face detection AND person segmentation is minutes of simulator time per
+        // frame-pair, and neither has anything to do with the writer plumbing this test exists for. An empty
+        // `timelineOverride` skips Pass 1 exactly as the re-render-after-correction path does, and the recording
+        // obscurer passes frames through. Every line of the audio interleave still runs, unmodified.
+        let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer())
+        _ = try worker.renderOne(id: id, timelineOverride: VideoTrackTimeline(tracks: []))
+
+        let render = try store.decryptRenderVideo(id)
+        XCTAssertTrue(try Self.movieHasAudioTrack(render),
+                      "the obscured render must remux the original's audio unchanged (PROTOCOL §8.18)")
+        // UNCHANGED means the whole track, not its first second: a truncated remux is exactly what a sequential
+        // drain produces when the writer stalls partway.
+        XCTAssertEqual(try Self.movieAudioDurationSeconds(render), sourceAudioSeconds, accuracy: 0.25,
+                       "the render's audio must run the length of the original's, not stop partway")
+        XCTAssertEqual(try store.decryptOriginalVideo(id), clip,
+                       "rendering must leave the sealed original — audio and all — byte-identical")
+    }
+
+    /// A render must come back with EVERY frame it read. A dropped or rejected video frame used to be silent:
+    /// the two pixel-buffer guards `return`ed, and `adaptor.append`'s result was discarded while `wroteAny` was set
+    /// regardless — so a render in which every append was rejected still passed the `noFramesProduced` guard,
+    /// sealed an EMPTY movie as the obscured render, and developed it to Photos reporting success. This is the
+    /// behavioural half of that fix: the sealed render's frame count must equal the source's.
+    func test_renderWorker_sealsEveryFrameItRead_neverASilentlyShortenedRender() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 30)
+        // Measured, not assumed: the count is whatever the H.264 track actually presents on this host, and the
+        // invariant is a COMPARISON — the render must present as many frames as the source did. Pinning a literal
+        // would be asserting something about the encoder rather than about the render.
+        let sourceFrames = try Self.movieVideoSampleCount(clip)
+        XCTAssertGreaterThan(sourceFrames, 0, "test precondition: the fixture must present frames at all")
+
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        // Pass 1 + segmentation skipped for cost, as above — the frame accounting this asserts is entirely Pass 2's.
+        let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer())
+        _ = try worker.renderOne(id: id, timelineOverride: VideoTrackTimeline(tracks: []))
+
+        XCTAssertEqual(try Self.movieVideoSampleCount(try store.decryptRenderVideo(id)), sourceFrames,
+                       "the obscured render must carry every frame the source did — a shorter movie is a silent loss")
+    }
+
+    /// A13 — A FAILED RENDER MUST BE LOUD, AND MUST SEAL NOTHING.
+    ///
+    /// `VideoRenderWorker.setOnRenderFailed` existed for the whole life of the X63 stall guard and NOTHING in the
+    /// app ever called it, so `_onRenderFailed` was permanently nil: `kick()`'s catch wrote one `os_log` line
+    /// (invisible on a device) and called nil. The tile stayed `.rendering` forever with its progress bar frozen,
+    /// there was no Retry, and the launch drain re-enqueued the same stuck frame on every cold start to fail
+    /// identically. This pins both halves of the contract the fix restores: the callback fires with the frame's id,
+    /// and the pocket item is untouched — still `.rendering`, still holding its intact original, with no render
+    /// movie and no poster sealed. Nothing half-written, nothing developed.
+    func test_renderWorker_failedRender_firesOnRenderFailed_andSealsNothing() throws {
+        let store = try makeStore()
+        // Not a movie. `AVURLAsset` finds no video track, so Pass 1 throws before anything can be written.
+        let notAMovie = Data((0..<4096).map { _ in UInt8.random(in: 0...255) })
+        let id = try store.putRenderingVideo(originalMovie: notAMovie, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+
+        let worker = VideoRenderWorker(store: store)
+        // DispatchSemaphore is Sendable, so it can be captured in the @Sendable callback without a data-race warning.
+        let failed = DispatchSemaphore(value: 0)
+        let reasonBox = FailureReasonBox()
+        worker.setOnRenderFailed { failedID, reason in
+            guard failedID == id else { return }
+            reasonBox.set(reason)
+            failed.signal()
+        }
+        worker.enqueue(id)
+        XCTAssertEqual(failed.wait(timeout: .now() + 60), .success,
+                       "a failed render must report through onRenderFailed, not vanish into a log line")
+        XCTAssertFalse(reasonBox.value.isEmpty, "the failure must carry a reason the tile can show")
+
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertEqual(item.state, .rendering, "a failed render must leave the item retryable, not flipped")
+        XCTAssertThrowsError(try store.decryptRenderVideo(id),
+                             "a failed render must seal no render movie — an empty one would develop to Photos")
+        XCTAssertThrowsError(try store.decryptRender(id), "and no poster")
+        XCTAssertEqual(try store.decryptOriginalVideo(id), notAMovie,
+                       "the sealed original is untouched, which is what makes a retry a real offer")
+    }
+
+    /// Long enough that `AVAssetWriter` genuinely applies back-pressure between the two inputs. 15 fps, so
+    /// 90 frames is 6 seconds.
+    static let interleavingFrameCount = 90
+    static let minInterleaveSeconds = 5.0
+
+    /// The other direction, and it matters just as much: a MUTED capture records no audio track at all (that is what
+    /// lets other apps' audio keep playing), and the render must not invent one. A silent-but-present track would
+    /// make every muted clip look sound-bearing to the playback surfaces, which decide what to offer from exactly
+    /// this signal.
+    func test_renderWorker_leavesAMutedClipWithNoAudioTrack() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 4, includeAudio: false)
+        XCTAssertFalse(try Self.movieHasAudioTrack(clip), "test precondition: the fixture must be video-only")
+
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                            mode: "c", clickRefs: nil,
+                                            captureGeometry: .legacyPreBaked)
+        _ = try VideoRenderWorker(store: store).renderOne(id: id)
+
+        XCTAssertFalse(try Self.movieHasAudioTrack(try store.decryptRenderVideo(id)),
+                       "a muted original must not gain an audio track on the render")
+    }
+
     // MARK: - UI2S-3: the video render persists the obscure-style token it developed in
 
     /// The render worker resolves `AppSettings.storedObscureStyle()` once and seals its token onto the pocket
@@ -107,7 +241,8 @@ final class VideoRenderWorkerTests: XCTestCase {
         let store = try EncryptedPocketStore(directory: dir, keyProvider: keyProvider)
         let journal = PocketJournal(directory: dir, storeKey: try keyProvider.storeKey())
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
-                                             placeholderThumbnail: solid(16, 128), mode: "c", clickRefs: nil)
+                                             placeholderThumbnail: solid(16, 128), mode: "c", clickRefs: nil,
+                                             captureGeometry: .legacyPreBaked)
         _ = try VideoRenderWorker(store: store).renderOne(id: id)
 
         // (1) the item carries the render-time token (surfaced to the UI via PocketItem).
@@ -135,7 +270,8 @@ final class VideoRenderWorkerTests: XCTestCase {
     func test_setVideoRender_nilStyleToken_leavesRecordedStyleUnchanged() throws {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 3),
-                                             placeholderThumbnail: solid(16, 128))
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
         try store.setVideoRender(id: id, renderMovie: Data([1, 2, 3]), posterRender: solid(8, 200),
                                  faces: [], styleToken: ObscureStyle.sticker(.star).token)
         XCTAssertEqual(try store.loadAll().first { $0.id == id }?.styleToken, ObscureStyle.sticker(.star).token)
@@ -152,13 +288,95 @@ final class VideoRenderWorkerTests: XCTestCase {
     func test_renderWorker_enqueue_firesOnRendered_andFlipsItem() throws {
         let store = try makeStore()
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
-                                             placeholderThumbnail: solid(16, 128))
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
         // DispatchSemaphore is Sendable, so it can be captured in the @Sendable callback without a data-race warning.
         let done = DispatchSemaphore(value: 0)
         let worker = VideoRenderWorker(store: store)
         worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
         worker.enqueue(id)
         XCTAssertEqual(done.wait(timeout: .now() + 60), .success, "the background render did not complete in time")
+        XCTAssertEqual(try store.loadAll().first?.state, .undecided)
+        XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
+    }
+
+    // MARK: - AN4 A21 phase 3a: setRecording actually PAUSES an in-flight render
+
+    /// An open gate must not cost a render anything. This is the per-frame path — it runs once for every frame of
+    /// every pass — so "returns immediately when not paused" is a correctness property, not a nicety.
+    func test_pauseGate_openGate_doesNotBlock() {
+        let gate = RenderPauseGate()
+        XCTAssertFalse(gate.isPaused)
+        gate.waitWhilePaused()   // must return; a hang here fails the suite by timeout, which is the assertion
+        gate.setPaused(true)
+        gate.setPaused(false)
+        XCTAssertFalse(gate.isPaused)
+        gate.waitWhilePaused()
+    }
+
+    /// THE WHOLE POINT OF PHASE 3a. A closed gate parks the calling thread and keeps it parked — `setRecording(true)`
+    /// used only to block the NEXT render, so a render already turning over competed with the capture for the
+    /// entire clip (build 2235 recorded `renderInFlight=1` against a clip that came out at 18.3 fps).
+    ///
+    /// The "still parked" half is load-safe: if the gate is correct the flag stays false no matter how starved the
+    /// machine is, so a heavily loaded CI box cannot turn this red spuriously. Only a gate that wrongly RELEASED
+    /// could fail it.
+    func test_pauseGate_closedGate_parksTheThread_untilItReopens() {
+        let gate = RenderPauseGate()
+        gate.setPaused(true)
+        XCTAssertTrue(gate.isPaused)
+
+        let entered = XCTestExpectation(description: "the render thread reached the gate")
+        let released = XCTestExpectation(description: "the render thread was released")
+        let releasedFlag = NSLock()
+        var didRelease = false
+        Thread.detachNewThread {
+            entered.fulfill()
+            gate.waitWhilePaused()
+            releasedFlag.lock(); didRelease = true; releasedFlag.unlock()
+            released.fulfill()
+        }
+        wait(for: [entered], timeout: 10)
+
+        // Give it a real chance to wrongly pass through before asserting it did not.
+        Thread.sleep(forTimeInterval: 0.25)
+        releasedFlag.lock(); let escapedEarly = didRelease; releasedFlag.unlock()
+        XCTAssertFalse(escapedEarly, "a closed gate let a render through — 3a is not pausing anything")
+
+        gate.setPaused(false)
+        wait(for: [released], timeout: 10)
+        XCTAssertFalse(gate.isPaused)
+    }
+
+    /// The worker drives the gate from `setRecording`, which is the ONE signal the viewfinder sends on both the
+    /// start and the end of a clip. Pins the wiring, not just the gate: a gate nobody closes is no fix.
+    func test_renderWorker_setRecording_drivesThePauseGate() throws {
+        let worker = VideoRenderWorker(store: try makeStore())
+        XCTAssertFalse(worker.isRenderPaused, "a fresh worker must not be paused")
+        worker.setRecording(true)
+        XCTAssertTrue(worker.isRenderPaused, "a recording must park an in-flight render")
+        worker.setRecording(false)
+        XCTAssertFalse(worker.isRenderPaused, "the end of a recording must release it")
+    }
+
+    /// A worker whose gate is CLOSED must still render correctly once released — the pause is a delay, never a
+    /// truncation. The render is enqueued while "recording", so it cannot start; the recording then ends, and the
+    /// clip must come out whole and sealed exactly as an unpaused one does.
+    func test_renderWorker_renderHeldByARecording_stillCompletesWhole_onceReleased() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 4),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let done = DispatchSemaphore(value: 0)
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
+        worker.setRecording(true)
+        worker.enqueue(id)
+        XCTAssertEqual(done.wait(timeout: .now() + 2), .timedOut,
+                       "a render must not complete while a clip is recording")
+        worker.setRecording(false)
+        XCTAssertEqual(done.wait(timeout: .now() + 60), .success,
+                       "the render did not complete after the recording ended")
         XCTAssertEqual(try store.loadAll().first?.state, .undecided)
         XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
     }
@@ -317,6 +535,169 @@ final class VideoRenderWorkerTests: XCTestCase {
                           "sealing movie-space faces against a full-res poster is the top-left pile bug")
     }
 
+    // MARK: - Deferred capture geometry (AN4 A24): the render does the upright + crop + scale
+
+    /// THE WHOLE CHANGE, END TO END, THROUGH THE ONE PATH THAT CAN HIDE A REGRESSION.
+    ///
+    /// Capture used to orient, crop and scale every frame on the camera queue and lost about a quarter of them to
+    /// `FrameWasLate`. Now the scratch original is written raw and `renderMovie` applies the identical three
+    /// operations. What must hold afterwards is that the RENDER'S PIXEL SPACE is the derived one everywhere at
+    /// once — the writer's dimensions, the poster's extent, and the timeline's boxes — because those are read
+    /// from three different places in the function and any one of them left on the SOURCE size is a silent
+    /// mis-framing rather than an error.
+    ///
+    /// THE POSTER IS THE ONE THAT FAILS QUIETLY, and it is why the fixture is shaped the way it is. The source
+    /// clip is 128x96 (landscape 4:3). Recorded in portrait (`.right`) it is upright 96x128 and crops to 96x128
+    /// at 3:4. The shutter still is 192x256 — the SAME 3:4 framing at 2x, which is exactly the full-res-still
+    /// against movie-res-clip shape production produces. `posterFramingMatches` compares aspects: fed the derived
+    /// 96x128 it matches and the full-res still becomes the key photo; fed the SOURCE 128x96 it sees 4:3 against
+    /// 3:4, refuses, and every Live Photo quietly drops to a movie-derived poster. So asserting the poster comes
+    /// back at 192x256 is asserting `movieExtent` was derived — and it is the assertion that fails first if
+    /// anyone reconnects `naturalSize` to the source track.
+    func test_renderMovie_deferredGeometry_rendersUpright_croppedAndScaled_inOneSpace() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("deferred-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("deferred-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        let sourceSize = CGSize(width: 128, height: 96)
+        try Self.makeSyntheticClip(frames: 3, size: sourceSize).write(to: inURL)
+
+        // Portrait 4:3 — the ordinary phone-held-upright capture, and the case where an un-applied orientation
+        // shows up as a 90-degree error rather than a subtle one.
+        let geometry = CaptureGeometry.deferred(upright: .right, aspect: .fourByThree,
+                                                maxLongEdge: 1920, maxShortEdge: 1440)
+        let derived = try XCTUnwrap(geometry.renderedSize(forSourceSize: sourceSize))
+        XCTAssertEqual(derived.width, 96)
+        XCTAssertEqual(derived.height, 128)
+
+        // A shutter still at 2x the DERIVED extent, sharing its 3:4 framing.
+        let shutterStill = rectImage(width: 192, height: 256, gray: 200)
+        // One observation, obscured, so both the poster blur and Pass 2 have something to place. The box is in
+        // the render's own (derived) space, which is where Pass 1 would have produced it.
+        let derivedBox = CGRect(x: 10, y: 20, width: 30, height: 40)
+        let timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: UUID(),
+                       observations: [VideoTrackObservation(frameIndex: 0, rect: derivedBox, isMatch: false,
+                                                            similarity: 0, personID: nil, personName: nil,
+                                                            associationAmbiguous: false)],
+                       personID: nil, personName: nil, verdict: .obscure)
+        ])
+
+        let obscurer = RecordingObscurer()
+        let (poster, _, _) = try VideoRenderWorker.renderMovie(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: obscurer,
+            roster: [],
+            timelineOverride: timeline,
+            shutterStill: shutterStill,
+            captureGeometry: geometry)
+
+        // (1) THE MOVIE. Written at the derived size, upright IN ITS PIXELS, with no residual rotation left on
+        //     the track — a transform here on top of already-rotated pixels would rotate the clip twice.
+        let renderedTrack = try XCTUnwrap(
+            AVURLAsset(url: outURL).tracks(withMediaType: .video).first, "the render must produce a video track")
+        XCTAssertEqual(renderedTrack.naturalSize.width, 96, accuracy: 1,
+                       "the render movie must be the DERIVED width — the source's 128 means the crop never ran")
+        XCTAssertEqual(renderedTrack.naturalSize.height, 128, accuracy: 1,
+                       "the render movie must be the DERIVED height — the source's 96 means the upright never ran")
+        XCTAssertTrue(renderedTrack.preferredTransform.isIdentity,
+                      "the rotation is in the pixels now; leaving it on the track too rotates the clip twice")
+
+        // (2) PASS 2 saw frames in the derived space, not the source's.
+        XCTAssertNotNil(obscurer.calls.first { $0.size == CGSize(width: 96, height: 128) },
+                        "Pass 2 must obscure frames at the derived size")
+        XCTAssertNil(obscurer.calls.first { $0.size == sourceSize },
+                     "a frame at the SOURCE size means the geometry was never applied")
+
+        // (3) THE POSTER. 192x256 back means `posterFramingMatches` was asked about the DERIVED extent and said
+        //     yes. A 96x128 poster here is the fail-closed movie-derived fallback — the silent Live Photo
+        //     regression this whole assertion exists for.
+        XCTAssertEqual(poster.width, 192,
+                       "the full-res shutter still must survive as the key photo — 96 here means the poster fell "
+                       + "back to a movie frame because movieExtent was taken from the source track")
+        XCTAssertEqual(poster.height, 256)
+
+        // …and its blur was scaled onto it, 2x from the derived space.
+        let posterCall = try XCTUnwrap(obscurer.calls.first { $0.size == CGSize(width: 192, height: 256) })
+        let posterBox = try XCTUnwrap(posterCall.boxes.first)
+        XCTAssertEqual(posterBox.minX, 20, accuracy: 0.001)
+        XCTAssertEqual(posterBox.minY, 40, accuracy: 0.001)
+        XCTAssertEqual(posterBox.width, 60, accuracy: 0.001)
+        XCTAssertEqual(posterBox.height, 80, accuracy: 0.001)
+    }
+
+    /// THE LEGACY BRANCH IS UNTOUCHED. The same clip with no geometry to apply renders at the SOURCE size, which
+    /// is what every already-final movie (the Stream recipient re-mask, every synthetic test fixture) depends on.
+    /// Paired with the test above, this is what makes the derived-size assertions mean "because of the geometry"
+    /// rather than "because of something else that changed".
+    func test_renderMovie_legacyPreBaked_rendersAtTheSourceSize() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("prebaked-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("prebaked-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        try Self.makeSyntheticClip(frames: 3, size: CGSize(width: 128, height: 96)).write(to: inURL)
+
+        let obscurer = RecordingObscurer()
+        _ = try VideoRenderWorker.renderMovie(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: obscurer,
+            roster: [],
+            timelineOverride: VideoTrackTimeline(tracks: []),
+            captureGeometry: .legacyPreBaked)
+
+        let renderedTrack = try XCTUnwrap(AVURLAsset(url: outURL).tracks(withMediaType: .video).first)
+        XCTAssertEqual(renderedTrack.naturalSize.width, 128, accuracy: 1)
+        XCTAssertEqual(renderedTrack.naturalSize.height, 96, accuracy: 1)
+        XCTAssertNotNil(obscurer.calls.first { $0.size == CGSize(width: 128, height: 96) },
+                        "an already-final movie must render in its own geometry, unchanged")
+    }
+
+    /// A VIDEO ITEM WITH NO GEOMETRY IS REFUSED, AND REFUSED BEFORE ANY CLEARTEXT IS STAGED.
+    ///
+    /// Since capture stopped baking, the stamp is the only statement of how a clip is framed. There is nothing to
+    /// fall back on and guessing would silently re-frame somebody's footage, so `renderOne` throws.
+    ///
+    /// THE ORDERING IS ASSERTED, NOT ASSUMED, and the fixture is what makes it observable: the item's original
+    /// movie blob is DELETED from disk first. If the geometry guard runs first we get `captureGeometryMissing`;
+    /// if `decryptOriginalVideo` ran first we would get a `blobMissing` instead. Getting the right error here is
+    /// therefore proof that no unobscured original was decrypted onto disk for a clip that could never render.
+    func test_renderOne_withNoCaptureGeometry_refusesBeforeStagingAnyCleartext() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 3),
+                                             placeholderThumbnail: solid(16, 128))
+        XCTAssertNil(try store.captureGeometry(for: id), "the fixture must be an unstamped video item")
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("\(id).origvid.enc"))
+
+        XCTAssertThrowsError(try VideoRenderWorker(store: store).renderOne(id: id)) { error in
+            guard case VideoRenderWorker.VideoRenderError.captureGeometryMissing(let failed) = error else {
+                return XCTFail("expected captureGeometryMissing, got \(error) — a blobMissing here means the "
+                               + "refusal runs AFTER the original was decrypted to disk")
+            }
+            XCTAssertEqual(failed, id)
+        }
+    }
+
+    /// A STAMPED ITEM STILL RENDERS. The mirror of the refusal above: without it, a guard that threw
+    /// unconditionally would pass that test and break every clip.
+    func test_renderOne_withCaptureGeometry_rendersNormally() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 3),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let rendered = try VideoRenderWorker(store: store, obscurer: RecordingObscurer())
+            .renderOne(id: id, timelineOverride: VideoTrackTimeline(tracks: []))
+        XCTAssertEqual(rendered.id, id)
+        XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
+    }
+
     // MARK: - Live Photo poster handedness: the photo-output still needs no straightening
 
     /// THE POSTER MUST BE SEALED IN THE MOVIE'S HANDEDNESS — and now it is, at source.
@@ -418,6 +799,90 @@ final class VideoRenderWorkerTests: XCTestCase {
             stillWidth: 0, stillHeight: 3024, movieExtent: CGSize(width: 1440, height: 1080)))
     }
 
+    // MARK: - A12: the audio pump's decision, and the CMTime trap that wedged it
+
+    /// THE REGRESSION TEST FOR THE BUILD-2230 WEDGE, stated as the property that failed rather than as a story.
+    ///
+    /// On device, `copyNextSampleBuffer()` made its FIRST read past the end of a fully-drained audio track, came
+    /// back NON-nil, and carried a NON-NUMERIC presentation timestamp. The pump's ceiling guard rejected it, the
+    /// one-sample lookahead PARKED it, and every later iteration skipped the read, re-failed the same compare and
+    /// returned — about five thousand times. The audio input was never finished, the video input was never
+    /// released, and the ten-second stall guard threw away the whole clip. Every mic-on capture did this.
+    ///
+    /// The property: a sample the pump cannot reason about must never be HELD. `.unplaceable` is what releases it.
+    func test_audioPumpDecision_neverHoldsASampleItCannotReasonAbout() {
+        // Every flavour of non-numeric CMTime, against every kind of ceiling. None may hold.
+        let unplaceable: [(String, CMTime)] = [
+            ("invalid", .invalid),
+            ("indefinite", .indefinite),
+            ("+infinity", .positiveInfinity),
+            ("-infinity", .negativeInfinity),
+            // The shape the device actually produced: a zeroed CMTime, whose flags carry no `valid` bit.
+            ("zero flags", CMTime(value: 0, timescale: 0, flags: CMTimeFlags(rawValue: 0), epoch: 0))
+        ]
+        let ceilings: [(String, CMTime?)] = [
+            ("no ceiling", nil),
+            ("a video PTS", CMTime(seconds: 3.670, preferredTimescale: 600)),
+            ("zero", .zero)
+        ]
+        for (timeLabel, time) in unplaceable {
+            XCTAssertFalse(time.isNumeric, "test premise: \(timeLabel) must be non-numeric")
+            for (ceilingLabel, ceiling) in ceilings {
+                XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: time, limit: ceiling), .unplaceable,
+                               "a \(timeLabel) PTS against \(ceilingLabel) must be released, never parked in the lookahead")
+            }
+        }
+    }
+
+    /// `nil` IS NOT `.positiveInfinity`, and this is the measurement that proves why the ceiling had to stop being
+    /// a `CMTime`. `.positiveInfinity` is a no-op ceiling for every NUMERIC time and a HARD BLOCKING ceiling for
+    /// exactly one class: non-numeric. That one asymmetry is the entire defect.
+    ///
+    /// The first two assertions are on CoreMedia itself, deliberately: the fix rests on this behaviour, so if a
+    /// future OS changes it this test says so rather than the next device build saying so.
+    func test_positiveInfinityCeiling_blocksExactlyTheNonNumericSample_whichIsWhyTheCeilingIsOptional() {
+        let real = CMTime(seconds: 4.011, preferredTimescale: 44_100)
+        // CoreMedia, measured: a normal time compares LESS than positive infinity (the sentinel looks harmless)...
+        XCTAssertEqual(CMTimeCompare(real, .positiveInfinity), -1)
+        // ...and an INVALID time compares GREATER than positive infinity. This is the trap.
+        XCTAssertEqual(CMTimeCompare(.invalid, .positiveInfinity), 1)
+
+        // So the OLD ceiling expression would have rejected — and therefore parked — the invalid sample.
+        XCTAssertFalse(CMTimeCompare(CMTime.invalid, .positiveInfinity) <= 0,
+                       "premise: the old `<= 0` ceiling guard rejects an invalid PTS even at an infinite ceiling")
+
+        // The NEW expression cannot: `nil` skips the compare instead of making it vacuous.
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: real, limit: nil), .place)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: .invalid, limit: nil), .unplaceable)
+    }
+
+    /// The ordinary ceiling behaviour the interleave still depends on — a numeric sample past the current video
+    /// PTS is HELD for a later pump, and one at or before it is placed. Fixing the wedge must not have turned the
+    /// top-of-frame ceiling into a no-op, which would let audio run arbitrarily ahead of video.
+    func test_audioPumpDecision_holdsNumericSamplesPastTheCeiling_placesTheRest() {
+        let videoPTS = CMTime(seconds: 3.670, preferredTimescale: 600)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(
+            samplePTS: CMTime(seconds: 4.011, preferredTimescale: 44_100), limit: videoPTS), .holdForCeiling)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(
+            samplePTS: CMTime(seconds: 3.500, preferredTimescale: 44_100), limit: videoPTS), .place)
+        XCTAssertEqual(VideoRenderWorker.audioPumpDecision(samplePTS: videoPTS, limit: videoPTS), .place,
+                       "at the ceiling is inside it — the pump drains up to AND INCLUDING the current video PTS")
+    }
+
+    /// THE DIAGNOSTIC THAT HID THE BUG. `pendingPTS=none` read as "the lookahead was empty" while the lookahead was
+    /// in fact holding one unplaceable sample and re-failing on it thousands of times, because `diagSeconds`
+    /// collapsed nil and non-numeric into the same word. A field that reports "nothing is wrong" and "the exact
+    /// thing that is wrong" identically is worse than no field.
+    func test_diagSeconds_saysInvalid_forANonNumericTime_andNone_onlyForNil() {
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(nil), "none")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.invalid), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.indefinite), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.positiveInfinity), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.negativeInfinity), "invalid")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(CMTime(seconds: 4.011, preferredTimescale: 44_100)), "4.011")
+        XCTAssertEqual(VideoRenderWorker.diagSeconds(.zero), "0.000")
+    }
+
     // MARK: - Pixel fixtures + comparison (EllipseObscurerTests / ImageCodecTests idiom)
 
     /// A flat `width`x`height` grey image. Non-square on purpose where the callers use it.
@@ -476,7 +941,22 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// Write a short real `.mov` — `frames` H.264 frames, each a solid backdrop with a drawn rectangle standing in
     /// for a face — and return its bytes. Uses the same AVAssetWriter + pixel-buffer-adaptor machinery the worker
     /// reads, so it is a faithful stand-in for a camera recording (minus the camera).
-    static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96)) throws -> Data {
+    ///
+    /// `includeAudio` adds a real AAC track carrying silence for the clip's duration (workline AN4). Silence, not a
+    /// recording: what the render worker's Pass-2 leg is asserted on is whether it REMUXES an audio track it finds,
+    /// which is a question about track plumbing, not about what the samples sound like. Everything here runs
+    /// headless on the simulator.
+    ///
+    /// THE TWO TRACKS ARE INTERLEAVED BY PRESENTATION TIME, exactly as the render worker writes them (A12). This
+    /// used to append every video frame first and only then feed the audio, which is the ordering the worker had
+    /// and the ordering that DEADLOCKS: `AVAssetWriter` will not let one input run far ahead of an unfed sibling.
+    /// The fixture got away with it only because it was 0.4 s long — shorter than the writer's interleave window,
+    /// so back-pressure never engaged. So the test did the right thing and asserted the wrong one: it could not
+    /// have caught the bug it was standing next to, and lengthening the clip without fixing the ordering would
+    /// simply hang the fixture instead. The generator now mirrors the worker: drain audio up to each video frame's
+    /// PTS, and drain again inside the ready-wait.
+    static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96),
+                                  includeAudio: Bool = false) throws -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("synthetic-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -492,12 +972,37 @@ final class VideoRenderWorkerTests: XCTestCase {
                                           kCVPixelBufferWidthKey as String: Int(size.width),
                                           kCVPixelBufferHeightKey as String: Int(size.height)])
         writer.add(input)
+
+        // Added BEFORE startWriting, because AVAssetWriter refuses any input after it — the same constraint that
+        // forces the capture recorder to build its audio input up front rather than lazily.
+        var audioInput: AVAssetWriterInput?
+        if includeAudio {
+            let a = AVAssetWriterInput(mediaType: .audio,
+                                       outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC,
+                                                        AVNumberOfChannelsKey: 1,
+                                                        AVSampleRateKey: 44_100,
+                                                        AVEncoderBitRateKey: 64_000])
+            a.expectsMediaDataInRealTime = false
+            guard writer.canAdd(a) else { throw XCTSkip("AVAssetWriter refused an AAC input on this host") }
+            writer.add(a)
+            audioInput = a
+        }
+
         guard writer.startWriting() else { throw XCTSkip("AVAssetWriter could not start on this host") }
         writer.startSession(atSourceTime: .zero)
 
         let fps: Int32 = 15
+        // The audio generator, fed in step with the video below rather than in a block after it.
+        let feeder: SilentAudioFeeder? = try audioInput.map {
+            try SilentAudioFeeder(input: $0, duration: CMTime(value: CMTimeValue(frames), timescale: fps))
+        }
         for i in 0..<frames {
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
+            let pts = CMTime(value: CMTimeValue(i), timescale: fps)
+            try feeder?.feed(upTo: pts)
+            while !input.isReadyForMoreMediaData {
+                try feeder?.feed(upTo: pts)   // the only thing that releases a two-input writer
+                Thread.sleep(forTimeInterval: 0.005)
+            }
             guard let pool = adaptor.pixelBufferPool else { throw NSError(domain: "synthetic", code: 1) }
             var pb: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb) == kCVReturnSuccess, let buffer = pb else {
@@ -516,9 +1021,16 @@ final class VideoRenderWorkerTests: XCTestCase {
                 ctx.fill(CGRect(x: 44, y: 28, width: 40, height: 40))
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
+            guard adaptor.append(buffer, withPresentationTime: pts) else {
+                throw NSError(domain: "synthetic", code: 4,
+                              userInfo: [NSLocalizedDescriptionKey:
+                                            "the fixture writer rejected video frame \(i): \(String(describing: writer.error))"])
+            }
         }
+        // Video first, then the remaining audio, then finish the audio input — the worker's exact ordering.
         input.markAsFinished()
+        try feeder?.flush()
+        feeder?.finish()
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
@@ -526,6 +1038,183 @@ final class VideoRenderWorkerTests: XCTestCase {
             throw writer.error ?? NSError(domain: "synthetic", code: 3)
         }
         return try Data(contentsOf: url)
+    }
+
+    /// Whether `movie`'s bytes carry at least one audio track — the assertion the AN4 passthrough tests turn on.
+    static func movieHasAudioTrack(_ movie: Data) throws -> Bool {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try movie.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let sem = DispatchSemaphore(value: 0)
+        var tracks: [AVAssetTrack] = []
+        var loadError: Error?
+        // `Task.detached`, not an inherited-actor Task: a MainActor caller that then `sem.wait()`s would otherwise
+        // deadlock the load continuation (the same trap the app's own sync AVFoundation bridges call out).
+        Task.detached {
+            do { tracks = try await asset.loadTracks(withMediaType: .audio) }
+            catch { loadError = error }
+            sem.signal()
+        }
+        sem.wait()
+        if let loadError { throw loadError }
+        return !tracks.isEmpty
+    }
+
+    /// Count the VIDEO samples a movie actually presents. The render must not come back shorter than what it read:
+    /// a silently dropped or rejected frame is a clip that lost time with nothing said, which is precisely what a
+    /// discarded `adaptor.append` result allowed.
+    static func movieVideoSampleCount(_ movie: Data) throws -> Int {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("count-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try movie.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let sem = DispatchSemaphore(value: 0)
+        var tracks: [AVAssetTrack] = []
+        Task.detached {
+            tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+            sem.signal()
+        }
+        sem.wait()
+        guard let track = tracks.first else { return 0 }
+        let reader = try AVAssetReader(asset: asset)
+        let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        out.alwaysCopiesSampleData = false
+        guard reader.canAdd(out) else { return 0 }
+        reader.add(out)
+        guard reader.startReading() else { return 0 }
+        var count = 0
+        while let sample = out.copyNextSampleBuffer() {
+            count += 1
+            CMSampleBufferInvalidate(sample)
+        }
+        return count
+    }
+
+    /// The DURATION of a movie's audio track, in seconds; 0 when it has none. The AN4 passthrough test turns on
+    /// this as well as track presence — a track that survives the remux but stops a second in is still a clip
+    /// whose sound went missing.
+    static func movieAudioDurationSeconds(_ movie: Data) throws -> Double {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("adur-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try movie.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let sem = DispatchSemaphore(value: 0)
+        var seconds = 0.0
+        Task.detached {
+            if let track = try? await asset.loadTracks(withMediaType: .audio).first,
+               let duration = try? await track.load(.timeRange).duration {
+                seconds = CMTimeGetSeconds(duration)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        return seconds.isFinite ? seconds : 0
+    }
+}
+
+/// Generates silent PCM for the fixture's AAC input, INCREMENTALLY — `feed(upTo:)` places only what is due by a
+/// given presentation time and returns rather than spinning, so the fixture's video loop can interleave the two
+/// tracks exactly as `VideoRenderWorker`'s Pass 2 does. Written as real `CMSampleBuffer`s rather than a canned
+/// file so the fixture's audio track is produced by the same machinery a capture produces one with.
+///
+/// It replaced a `appendSilentAAC(to:duration:)` that fed the WHOLE track in one blocking pass after the video
+/// was written. That shape cannot generate a clip long enough to exercise writer back-pressure — it deadlocks on
+/// itself first — which is why the audio fixture was 0.4 s and why the audio test could not fail on the bug.
+private final class SilentAudioFeeder {
+    private let input: AVAssetWriterInput
+    private let format: CMAudioFormatDescription
+    private let sampleRate = 44_100
+    private let framesPerBuffer = 1024
+    private var pts = CMTime.zero
+    private var remaining: Int
+    private var finished = false
+    private var silence: [Int16]
+
+    init(input: AVAssetWriterInput, duration: CMTime) throws {
+        self.input = input
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Float64(44_100),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 2,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 2,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 16,
+            mReserved: 0)
+        var format: CMAudioFormatDescription?
+        let status = CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
+        guard status == noErr, let format else {
+            throw NSError(domain: "synthetic", code: 5,
+                          userInfo: [NSLocalizedDescriptionKey: "could not create the PCM format description"])
+        }
+        self.format = format
+        self.remaining = max(1024, Int((duration.seconds * 44_100.0).rounded(.up)))
+        self.silence = [Int16](repeating: 0, count: 1024)
+    }
+
+    /// Place every buffer due at or before `limit`, while the input will take them. Returns — never spins — so the
+    /// video side can advance and release the writer.
+    func feed(upTo limit: CMTime) throws {
+        guard !finished else { return }
+        while remaining > 0 {
+            guard CMTimeCompare(pts, limit) <= 0 else { return }
+            guard input.isReadyForMoreMediaData else { return }
+            try appendOne()
+        }
+    }
+
+    /// Place everything that is left. Called only after the VIDEO input is finished, so the writer has no sibling
+    /// left to hold this back and the spin is a formality.
+    func flush() throws {
+        guard !finished else { return }
+        while remaining > 0 {
+            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
+            try appendOne()
+        }
+    }
+
+    /// Finish the input exactly once (twice is a crash).
+    func finish() {
+        guard !finished else { return }
+        input.markAsFinished()
+        finished = true
+    }
+
+    private func appendOne() throws {
+        let n = min(framesPerBuffer, remaining)
+        let dataSize = n * MemoryLayout<Int16>.size
+        var blockBuffer: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: dataSize,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+            dataLength: dataSize, flags: 0, blockBufferOut: &blockBuffer) == noErr,
+              let blockBuffer else { throw NSError(domain: "synthetic", code: 6) }
+        try silence.withUnsafeMutableBytes { raw in
+            let st = CMBlockBufferReplaceDataBytes(
+                with: raw.baseAddress!, blockBuffer: blockBuffer,
+                offsetIntoDestination: 0, dataLength: dataSize)
+            if st != noErr { throw NSError(domain: "synthetic", code: 7) }
+        }
+        var sample: CMSampleBuffer?
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid)
+        guard CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
+            sampleCount: n, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil,
+            sampleBufferOut: &sample) == noErr, let sample else {
+            throw NSError(domain: "synthetic", code: 8)
+        }
+        guard input.append(sample) else { throw NSError(domain: "synthetic", code: 9) }
+        pts = CMTimeAdd(pts, CMTime(value: CMTimeValue(n), timescale: CMTimeScale(sampleRate)))
+        remaining -= n
     }
 }
 
@@ -542,6 +1231,14 @@ private final class RecordingObscurer: ImageObscuring {
         calls.append(Call(size: CGSize(width: image.width, height: image.height), boxes: boxes))
         return image
     }
+}
+
+/// A lock-guarded box so the `@Sendable` failure callback can hand its reason back to the test body.
+private final class FailureReasonBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = ""
+    var value: String { lock.lock(); defer { lock.unlock() }; return stored }
+    func set(_ reason: String) { lock.lock(); stored = reason; lock.unlock() }
 }
 
 private final class SpyVideoSaver: VideoSaving {

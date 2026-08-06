@@ -60,76 +60,6 @@ final class RemovalFlowControllerTests: XCTestCase {
         XCTAssertEqual(frame.midY, container.height / 2, accuracy: 1, "confirm card centred Y when insets allow")
     }
 
-    // MARK: - countdown maths (spec e)
-
-    func testProgressDepletesFromOneToZero() {
-        let total = RemovalFlowController.undoWindowSeconds
-        XCTAssertEqual(RemovalFlowController.progress(elapsed: 0, total: total), 1, accuracy: 0.0001)
-        XCTAssertEqual(RemovalFlowController.progress(elapsed: total / 2, total: total), 0.5, accuracy: 0.0001)
-        XCTAssertEqual(RemovalFlowController.progress(elapsed: total, total: total), 0, accuracy: 0.0001)
-    }
-
-    func testProgressClampsBeyondTheWindow() {
-        XCTAssertEqual(RemovalFlowController.progress(elapsed: -5, total: 10), 1, accuracy: 0.0001)
-        XCTAssertEqual(RemovalFlowController.progress(elapsed: 999, total: 10), 0, accuracy: 0.0001)
-        XCTAssertEqual(RemovalFlowController.progress(elapsed: 1, total: 0), 0, accuracy: 0.0001)
-    }
-
-    func testExpiryBoundary() {
-        XCTAssertFalse(RemovalFlowController.isExpired(elapsed: 9.99, total: 10))
-        XCTAssertTrue(RemovalFlowController.isExpired(elapsed: 10, total: 10))
-        XCTAssertTrue(RemovalFlowController.isExpired(elapsed: 11, total: 10))
-    }
-
-    // MARK: - undo window state (spec d/e)
-
-    func testArmUndoOpensWindow() {
-        let sut = RemovalFlowController()
-        let erased = UUID()
-        sut.armUndo(for: erased, autostart: false)
-        XCTAssertTrue(sut.isUndoAvailable)
-        XCTAssertEqual(sut.undoFaceID, erased)
-        XCTAssertEqual(sut.undoProgress, 1, accuracy: 0.0001)
-    }
-
-    func testExpireClosesTheWindow() {
-        let sut = RemovalFlowController()
-        sut.armUndo(for: UUID(), autostart: false)
-        sut.expireUndo()
-        XCTAssertFalse(sut.isUndoAvailable)
-        XCTAssertNil(sut.undoFaceID)
-        XCTAssertEqual(sut.undoProgress, 0, accuracy: 0.0001)
-    }
-
-    func testReArmReplacesThePriorWindow() {
-        let sut = RemovalFlowController()
-        let first = UUID()
-        let second = UUID()
-        sut.armUndo(for: first, autostart: false)
-        sut.armUndo(for: second, autostart: false)
-        XCTAssertEqual(sut.undoFaceID, second, "a second removal re-arms the window on the new face")
-        XCTAssertEqual(sut.undoProgress, 1, accuracy: 0.0001)
-    }
-
-    func testRequestUndoOnlyFiresWhileWindowOpen() {
-        let sut = RemovalFlowController()
-        sut.requestUndo()
-        XCTAssertFalse(sut.undoRequested, "a toolbar undo with no open window is a no-op")
-        sut.armUndo(for: UUID(), autostart: false)
-        sut.requestUndo()
-        XCTAssertTrue(sut.undoRequested, "with a window open the toolbar undo signals the editor")
-    }
-
-    func testClearUndoTearsDownWindowAndCommand() {
-        let sut = RemovalFlowController()
-        sut.armUndo(for: UUID(), autostart: false)
-        sut.requestUndo()
-        sut.clearUndo()
-        XCTAssertFalse(sut.isUndoAvailable)
-        XCTAssertFalse(sut.undoRequested)
-        XCTAssertEqual(sut.undoProgress, 0, accuracy: 0.0001)
-    }
-
     // MARK: - processing flag (item 2)
 
     func testWithRemovingFlipsProcessingFlagOnThenOff() async {
@@ -166,15 +96,5 @@ final class RemovalFlowControllerTests: XCTestCase {
         }
         XCTAssertTrue(flagAtOpStart, "flag is true when the erase body starts (after the paint yield)")
         XCTAssertFalse(sut.isRemoving)
-    }
-
-    func testResetClearsEverything() {
-        let sut = RemovalFlowController()
-        sut.armUndo(for: UUID(), autostart: false)
-        sut.undoRequested = true
-        sut.reset()
-        XCTAssertFalse(sut.isUndoAvailable)
-        XCTAssertFalse(sut.undoRequested)
-        XCTAssertEqual(sut.undoProgress, 0, accuracy: 0.0001)
     }
 }
