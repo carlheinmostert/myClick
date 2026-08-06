@@ -3291,7 +3291,7 @@
               "id": "A-T76",
               "text": "ROTATION IS HELD WHILE RECORDING. Start recording a video in portrait, then turn the phone to landscape. PASS: the chrome does NOT rotate, and a line appears on the recording HUD reading 'Rotation is held while recording' which fades after a few seconds. Stop recording: rotation works normally again. The clip plays back the way it started. [A37]",
               "status": "Pending",
-              "notes": "build 2355"
+              "notes": "build 2357"
             }
           ],
           "stack": {
@@ -4064,7 +4064,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "223ad804",
+      "tip": "a6d37b7f",
       "deviceBuild": null
     }
   ],
