@@ -3236,8 +3236,8 @@
             {
               "id": "A-T67",
               "text": "Record a clip and watch the frame around the picture from 0 percent to done. PASS: at the start it is a WHITE frame tracing all four edges of the photo. As work happens it fills with the app's BLUE, starting at TOP CENTRE and going clockwise - along the top, down the right, across the bottom, up the left. The blue is visible on every edge including the top, even over a bright part of the picture. The 'Processing N / M frames' caption sits at the TOP of the photo and is readable, not hidden behind the Lens row. [A55+A57]",
-              "status": "Pending",
-              "notes": "build 2349 - re-test after the real cause was found and reproduced in the simulator (the unframed scaledToFill image inflating the stack, not the ring)"
+              "status": "Pass",
+              "notes": "build 2349. White frame on all four edges filling with the key blue from top-centre clockwise; caption readable at the top. The real cause was an unframed scaledToFill live frame inflating the ZStack and dragging the flexible ring out with it - the ring's own geometry was correct throughout. Reproduced and fixed under -RenderChromeRepro before shipping."
             }
           ],
           "stack": {
@@ -4010,7 +4010,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0a96f174",
+      "tip": "26bbac4b",
       "deviceBuild": null
     }
   ],
