@@ -645,8 +645,12 @@ final class CameraSession: NSObject {
         // freezes on its last frame, no delegate fires, and the only escape is a force-quit. The item-55 REVERT
         // (see the top-of-file note) removed the OLD observer because the SELF-HEAL loop inside it (re-pinning a
         // rejected 48MP format) wedged mediaserverd — the observer itself was never the problem. This one is
-        // MINIMAL: it only SURFACES the error (log + delegate). No self-heal, no format re-pin, no session
-        // restart — so it cannot reintroduce the wedge. Registered alongside the orientation observer (both
+        // NARROW rather than minimal, and the distinction now matters because A28 gave it ONE action. It still
+        // does no format re-pin — the re-pin is what wedged mediaserverd — and it never touches a session that is
+        // still RUNNING. What it will do is restart a session that has stopped, exactly once per session life,
+        // and tell the user it did. A dead session is not something surfacing alone can fix: the preview is
+        // frozen and the shutter does nothing until something restarts it. See `sessionRuntimeError`.
+        // Registered alongside the orientation observer (both
         // re-registered on every configure() and removed in stop()); scoped to `session` so only this session's
         // faults fire it. Harmless when the session never runs (SimRig / XCTest host): no runtime error is ever
         // posted for a session that isn't started.
@@ -964,10 +968,20 @@ final class CameraSession: NSObject {
         //         here as `false` and popped "myClick couldn't update the microphone setting" on every single mute,
         //         while the mute itself worked perfectly. Detach the input first and the downgrade is accepted.
         //
-        // The graph mutation CANNOT run inline on main either way. Every other session-graph mutation in this file —
-        // `configure()`'s input retry, `swap(to:)`, `recoverInputIfNeeded()`, `applyCaptureFormat` — runs on the
-        // camera sample-buffer `queue`, and that single-queue serialisation is what keeps a reconfigure from racing
-        // a recording start. So the OFF direction's category change has to hop BACK to main after the detach:
+        // The graph mutation CANNOT run inline on main either way. Every mutation of a LIVE session in this file —
+        // `swap(to:)`, `recoverInputIfNeeded()`, `applyCaptureFormat`, `syncAudioCaptureGraph` — runs on the camera
+        // sample-buffer `queue`, and that single-queue serialisation is what keeps a reconfigure from racing a
+        // recording start.
+        //
+        // A25 — THIS USED TO SAY "EVERY OTHER SESSION-GRAPH MUTATION" AND NAME `configure()`'s INPUT RETRY AMONG
+        // THEM, AND THAT WAS FALSE. `configure()` is called straight from `ViewfinderModel` on the main actor and
+        // never hops; both of its `beginConfiguration`/`commitConfiguration` pairs run on MAIN. That is not the
+        // same defect it looks like, which is why the claim is corrected rather than the code moved: `configure()`
+        // builds the graph BEFORE the session runs, where there is no sample-buffer delivery and no recording to
+        // race, and configuring a not-yet-running session from the main thread is ordinary AVFoundation usage. The
+        // rule the queue exists to enforce is about mutating a session that is ALREADY LIVE. A sweeping "every"
+        // hid that distinction, and a comment that overstates a rule is how the wrong half of a bracket gets
+        // blamed — which is exactly what happened to A23 for a day. So the OFF direction's category change has to hop BACK to main after the detach:
         // `applyAudioSession` is `MainActor.assumeIsolated` over a `@MainActor` type, and running it on the camera
         // queue would TRAP at runtime, not warn.
         guard enabled else {
@@ -1084,8 +1098,10 @@ final class CameraSession: NSObject {
     /// is what goes away when the toggle is muted. Nothing else makes the polite default true at the hardware level.
     ///
     /// MUST run on the camera sample-buffer `queue`. It owns its own `beginConfiguration`/`commitConfiguration`
-    /// pair, and that queue is where every other graph mutation in this file runs — serialising here is the whole
-    /// reason a reconfigure cannot land mid-clip.
+    /// pair, and that queue is where every mutation of a LIVE session in this file runs — serialising there is the
+    /// whole reason a reconfigure cannot land mid-clip. (A25: this said "every other graph mutation", which was
+    /// not true — `configure()` builds the graph on MAIN before the session runs. The queue rule is about a
+    /// session that is already live, and that is the version worth stating.)
     ///
     /// MID-RECORDING IS INERT, deliberately (workline AN4 decision 6): a toggle flipped while a clip is rolling
     /// changes nothing until the NEXT clip. `beginConfiguration` on a running session mid-write is precisely the
