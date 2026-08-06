@@ -3249,7 +3249,7 @@
               "id": "A-T69",
               "text": "Camera > Format > Video > Better (1080p60). Record ~10 seconds, then tell Claude to pull the capture diagnostic. This is a MEASUREMENT, not a pass/fail on a fix - it settles why Better delivers 30fps. The diagnostic now carries a 'framerate-pin' line saying what the tier asked for, what the format the preset chose can actually deliver, and whether the pin was applied. Also do it on Good and on Best so all three tiers are on record. [A44]",
               "status": "Pending",
-              "notes": "build 2354"
+              "notes": "build 2357"
             },
             {
               "id": "A-T70",
@@ -4064,7 +4064,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "63843d1b",
+      "tip": "9792256d",
       "deviceBuild": null
     }
   ],
