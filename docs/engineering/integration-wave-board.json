@@ -3755,7 +3755,8 @@
             {
               "id": "F-T21",
               "text": "Turn camera to Light Table and watch the incoming wall. PASS: it is BLACK during the turn, then dissolves to the Light Table showing the CURRENT focus photo. FAIL: a previously-focused photo appears mid-turn - that is the stale still Carl identified from its content. [F7]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2248"
             }
           ],
           "stack": {
@@ -3917,7 +3918,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ecc02e16",
+      "tip": "383f6485",
       "deviceBuild": null
     }
   ],
