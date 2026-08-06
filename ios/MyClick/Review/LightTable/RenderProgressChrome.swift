@@ -55,12 +55,12 @@ enum RenderProgressChrome {
         CGPoint(x: picture.width / 2, y: picture.height / 2)
     }
 
-    /// Where the frame CAPTION sits — low on the picture, never the middle (Carl 2026-08-06).
+    /// Where the frame CAPTION sits — the TOP of the picture (Carl 2026-08-06).
     ///
-    /// It cannot be centred any more: pause lives there now. Low is also where it belongs on its own merits,
-    /// clear of a subject who is usually in the middle of frame. `controlBottomInset` is reused so the caption
-    /// and the controls share one edge distance rather than drifting apart on two constants.
-    static var captionBottomInset: CGFloat { controlBottomInset }
+    /// It cannot be centred: pause lives there. It cannot sit low either, which is where it went first — the
+    /// Lens / Provenance band and the frame counter are drawn over the bottom of the picture, and the caption
+    /// disappeared behind them on build 2347. The top of the picture is the only edge with nothing on it.
+    static var captionTopInset: CGFloat { controlBottomInset }
 
     /// True when the picture is too small to carry the controls without covering most of it. A strip thumbnail at
     /// the far end of the filmstrip is a few dozen points across; two 44pt buttons on it would be absurd, so the
@@ -122,14 +122,23 @@ struct RenderProgressRing: View {
     var body: some View {
         let drawn = RenderProgressChrome.drawableFraction(fraction)
         ZStack {
-            // The unfilled track, so the line reads as a proportion rather than a stray mark. Faint: it is the
-            // background of a background. Drawn from the SAME shape as the fill so the two cannot drift.
+            // THE UNFILLED FRAME IS WHITE, and the work fills it with the app's key blue (Carl 2026-08-06). It
+            // reads as a frame around the picture that fills up, rather than a faint hint plus a bright mark.
+            // Drawn from the SAME shape as the fill so the two cannot drift.
+            //
+            // WHY THE COLOUR CHANGE IS ALSO A LEGIBILITY FIX: at 25% on build 2347 the line appeared to exist
+            // only on the vertical edges. The top edge WAS being drawn — it was white against a white ceiling.
+            // Blue survives a bright frame where white cannot, so the part that carries the information is the
+            // part that is now legible. The empty white frame will still fade into a bright picture; that is the
+            // state with nothing to say.
             RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
-                .stroke(.white.opacity(0.18), lineWidth: RenderProgressChrome.lineWidth)
+                .stroke(.white, lineWidth: RenderProgressChrome.lineWidth)
             RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
                 .trim(from: 0, to: drawn)
-                .stroke(.white, style: StrokeStyle(lineWidth: RenderProgressChrome.lineWidth,
-                                                   lineCap: .round))
+                // `Color.accentColor` rather than a fresh literal: this is the same blue every action fill in the
+                // app already resolves, so the progress cannot drift away from the key colour when it is chosen.
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: RenderProgressChrome.lineWidth,
+                                                              lineCap: .round))
                 .animation(.linear(duration: 0.25), value: drawn)
         }
         .allowsHitTesting(false)   // the line is information; it must never eat a tap meant for the picture

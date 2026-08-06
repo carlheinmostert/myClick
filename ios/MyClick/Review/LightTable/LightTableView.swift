@@ -2961,17 +2961,22 @@ var body: some View {
                 // and the bar said it across the middle of the subject — the ring round the picture is the whole
                 // statement of proportion now. The CAPTION stays, on his call: the ring shows how far along the
                 // work is, never where, and a render runs half an hour on a long clip, so the frame numbers are
-                // the only place the actual position appears. Low, because pause now owns the centre.
+                // the only place the actual position appears.
+                //
+                // AT THE TOP, not the bottom. It went low first, and on build 2347 it vanished behind the
+                // Lens / Provenance band and the frame counter, which are drawn over the bottom of the picture.
+                // Pause owns the centre and the bottom is spoken for, so the top edge is the one place left.
                 if let counts, counts.total > 0 {
                     Text("Processing \(counts.current) / \(counts.total) frames")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .allowsTightening(true)
                         .frame(maxWidth: aperture.width * 0.9)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, RenderProgressChrome.captionBottomInset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, RenderProgressChrome.captionTopInset)
                 }
             }
             // Bound to the PICTURE and clipped to its rounding, so the preview stops at the photo's edge instead
