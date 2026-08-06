@@ -3164,7 +3164,8 @@
             {
               "id": "A-T55",
               "text": "THE ONE THAT MATTERS. Record a ~2 minute clip. While its tile is still processing, record a SHORT second clip. PASS: the short one just sits there queued (that is today's behaviour). Now press PAUSE on the long clip's tile. PASS: the short clip starts rendering within a second or two and finishes. This is the whole point - the worker comes back. [A47]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2345 - never run on 2296, the clip finished before the pause could be tested"
             },
             {
               "id": "A-T56",
@@ -3983,7 +3984,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d47a250d",
+      "tip": "94b096bb",
       "deviceBuild": null
     }
   ],
