@@ -3272,7 +3272,8 @@
             {
               "id": "A-T73",
               "text": "THE TRANSPORT, ON BOTH KINDS. Open a VIDEO in the loupe, then a LIVE PHOTO. PASS: both show the SAME bottom row - sound, play/pause, scrubber, times - in the same order. There is NO play disc in the middle of the picture any more, so tapping a face in the middle of a video HIGHLIGHTS THE FACE instead of playing the clip. Play and the scrubber still work from the row on both. The Live Photo's scrubber still picks the key frame and still offers rather than commits. [A59, and this is what finally flips A-T50]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2355"
             }
           ],
           "stack": {
@@ -4045,7 +4046,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "703cffb2",
+      "tip": "b571ef94",
       "deviceBuild": null
     }
   ],
