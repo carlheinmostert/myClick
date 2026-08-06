@@ -479,10 +479,18 @@ struct RingNavShell: View {
     /// camera in 954.
     @State private var dragStartAngle: Double? = nil
 
-    /// Last screen each surface painted before we turned away from it, keyed by surface. Populated on departure,
-    /// so it is always exactly one turn stale — which is all a veil needs to be. The camera is never in here: its
-    /// veil comes from `model.displayImage` because a hardware preview layer screenshots black.
+    /// Last screen each surface painted before we turned away from it, keyed by surface. Populated on DEPARTURE
+    /// only, so at any moment exactly ONE entry — the wall this turn left — is one turn stale, which is all a
+    /// veil needs to be; every other entry is a whole visit old and must not be shown. `veilSource` is what
+    /// tells them apart. The camera is never in here: its veil comes from `model.displayImage` because a
+    /// hardware preview layer screenshots black.
     @State private var wallSnapshots: [Surface: UIImage] = [:]
+
+    /// Which wall the CURRENT veil set was photographed from. Only THAT wall's still is real: `captureWall`
+    /// only ever photographs the surface being DEPARTED, so every other wall's cached still is at least one
+    /// full visit old. Showing it is what made an incoming Light Table wear the photo it was focused on
+    /// last time - which reads on device as the wall being live but wrong.
+    @State private var veilSource: Surface? = nil
 
     @Environment(\.accessibilityReduceMotion) private var ringReduceMotion
 
@@ -662,8 +670,10 @@ struct RingNavShell: View {
             // Light Table. `ringTarget(surface)` puts the channel where the current surface actually is.
             //
             // Same transaction, animations DISABLED: the flip is a state correction, not a turn, and a spring
-            // here would look like a spontaneous rotation nobody asked for. The veil trio is cleared with it so
-            // a toggle thrown mid-turn (or mid-finger-drag) cannot strand a still over a live surface.
+            // here would look like a spontaneous rotation nobody asked for. The veil state is cleared with it so
+            // a toggle thrown mid-turn (or mid-finger-drag) cannot strand a still over a live surface —
+            // `veilSource` included, since a source left behind here would vouch for a still the NEXT turn never
+            // took (see `veilSource`).
             .onChange(of: settings.ringRotation) { _, _ in
                 var txn = Transaction()
                 txn.disablesAnimations = true
@@ -671,6 +681,7 @@ struct RingNavShell: View {
                     rotationArmed = rotationGateNow
                     ringAngle = ringTarget(surface)
                     veilMounted = false
+                    veilSource = nil
                     wallVeil = 0
                     dragStartAngle = nil
                 }
@@ -1383,18 +1394,27 @@ struct RingNavShell: View {
             withAnimation(.easeOut(duration: RingRotation.dissolve), completionCriteria: .removed) {
                 wallVeil = 0
             } completion: {
+                // `veilSource` retires WITH the mount: it vouches for the still that is coming down, and a
+                // source outliving its veils would vouch for the next turn's stills, which nobody took yet.
                 veilMounted = false
+                veilSource = nil
             }
         }
     }
 
-    /// The cached still for a surface — the last screen it painted before we turned away from it. Black when we
-    /// have never been there: on a first visit there is genuinely nothing to show, and a black wall dissolving
-    /// into the real thing is honest. Black is also what that surface's own empty state looks like, so the first
-    /// turn reads as the room being dark rather than as a missing asset.
+    /// The cached still for a surface — the screen it painted as we turned away from it, and ONLY when this turn
+    /// is the one that photographed it. Black otherwise: on a first visit there is genuinely nothing to show, and
+    /// a black wall dissolving into the real thing is honest. Black is also what that surface's own empty state
+    /// looks like, so the first turn reads as the room being dark rather than as a missing asset.
+    ///
+    /// GATED ON `veilSource` because a cached still that is not this turn's is a LIE, not a stale nicety.
+    /// `captureWall` only ever photographs the surface being DEPARTED and early-returns for the camera, so
+    /// turning camera → Light Table captures nothing and the Light Table's entry in `wallSnapshots` is whatever
+    /// it painted the last time we LEFT it — one full visit old. Ungated, an incoming wall wore the photo it was
+    /// focused on last visit, which on device reads as a live view showing the wrong thing.
     @ViewBuilder
     private func snapshotVeil(_ s: Surface) -> some View {
-        if let shot = wallSnapshots[s] {
+        if s == veilSource, let shot = wallSnapshots[s] {
             Image(uiImage: shot)
                 .resizable()
                 .scaledToFill()
@@ -1434,9 +1454,16 @@ struct RingNavShell: View {
     /// sit on and should rotate away with it.
     ///
     /// Returns nil rather than a blank image when there is no key window, so `snapshotVeil` falls back to black
-    /// instead of caching a white rectangle. Never called for the camera — see `wallSnapshots`.
+    /// instead of caching a white rectangle. Never captures the camera — see `wallSnapshots`.
+    ///
+    /// STAMPS `veilSource` FIRST, before the camera early-return, because the stamp is about the whole veil set
+    /// and not about this screenshot: it records which wall the veils now up were sourced from, so every OTHER
+    /// wall shows black instead of a still from a previous visit (see `veilSource`). The camera is correctly
+    /// stamped on its way out even though nothing is photographed — its veil is `cameraFreeze`, built from the
+    /// live `model.displayImage`, which is genuinely current.
     @MainActor
     private func captureWall(_ s: Surface) {
+        veilSource = s
         guard s != .camera else { return }
         guard let window = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
@@ -1951,8 +1978,10 @@ struct RingNavShell: View {
                           completionCriteria: .removed) {
                 wallVeil = 0
             } completion: {
-                // Only now unmount, so a settled ring is back to one surface and no veil composite.
+                // Only now unmount, so a settled ring is back to one surface and no veil composite. The veil's
+                // source retires with it — it vouches for these stills only, never for the next turn's.
                 veilMounted = false
+                veilSource = nil
             }
         }
     }
