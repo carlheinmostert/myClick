@@ -2898,7 +2898,8 @@
             {
               "id": "A-T9",
               "text": "Open the camera with the mic already ON from a previous session: NO microphone prompt appears just for opening the camera. [A1]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T10",
@@ -3929,7 +3930,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0138e636",
+      "tip": "f3594989",
       "deviceBuild": null
     }
   ],
