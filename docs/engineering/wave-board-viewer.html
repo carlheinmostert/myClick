@@ -3951,6 +3951,11 @@
               "text": "Turn camera to Light Table and watch the incoming wall. PASS: it is BLACK during the turn, then dissolves to the Light Table showing the CURRENT focus photo. FAIL: a previously-focused photo appears mid-turn - that is the stale still Carl identified from its content. [F7]",
               "status": "Pending",
               "notes": "build 2248"
+            },
+            {
+              "id": "F-T22",
+              "text": "REGRESSION. After any turn, check the shutter and front/back toggle are still correctly placed. Build 2248 adds a black backdrop using ignoresSafeArea, a modifier this file bans by name after the build 954 camera collapse. It is applied to background content rather than the camera, which is a different shape - but if the cluster drifts down, that is the cause and the one-line fallback is to drop ignoresSafeArea.",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4112,7 +4117,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "383f6485",
+      "tip": "2ba00664",
       "deviceBuild": null
     }
   ],
