@@ -3364,8 +3364,8 @@
             {
               "id": "A-T56",
               "text": "Press CONTINUE on the clip you paused in A-T55, once the short one has finished. PASS: it picks up around the HALFWAY mark rather than starting from zero - the recognition pass is not repeated. If it restarts at 0 percent, the Pass-1 timeline did not survive the pause. [A47]",
-              "status": "Pending",
-              "notes": "build 2345"
+              "status": "Pass",
+              "notes": "build 2345. Paused AFTER the Pass-1 boundary (faces visibly blurred, so the analysis was persisted) and Continue picked up at the halfway mark rather than restarting. The persisted Pass-1 timeline survives a pause - the head start that makes pausing beat discarding is real on device."
             },
             {
               "id": "A-T57",
@@ -4180,7 +4180,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "49703c9b",
+      "tip": "5c082cc4",
       "deviceBuild": null
     }
   ],
