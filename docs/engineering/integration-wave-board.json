@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-08-05",
+    "updatedAt": "2026-08-06",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -3132,7 +3132,8 @@
             {
               "id": "A-T50",
               "text": "Open a video in the Light Table loupe and tap a face AWAY from the centre play glyph. PASS: the tap registers - the face highlights - instead of playing or pausing. Then tap the centre glyph: PASS: it still plays and pauses normally. [A33]",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "build 2259"
             },
             {
               "id": "A-T51",
@@ -3889,7 +3890,7 @@
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md"
         }
       ],
-      "tip": "feb3a1d2",
+      "tip": "9475fdb8",
       "deviceBuild": null
     },
     {
@@ -3898,7 +3899,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9e65d421",
+      "tip": "7b4d3f97",
       "deviceBuild": null
     }
   ],
