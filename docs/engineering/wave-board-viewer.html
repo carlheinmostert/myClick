@@ -3418,8 +3418,8 @@
             {
               "id": "A-T65",
               "text": "While a clip renders, look at the two controls on its tile. PASS: PAUSE sits DEAD CENTRE of the picture like a video player's play button, and neither control touches the Lens / Provenance row or the frame counter. Press pause, then continue: PASS both still work from their new homes. FAIL: either control sits on the toolbar band, or pause is anywhere but the middle. [A57+A55]",
-              "status": "Pending",
-              "notes": "build 2346"
+              "status": "Fail",
+              "notes": "build 2346. Pause is correctly centred (A57 half PASSES). Three things wrong: (1) the discard button is still there - Carl expected it gone with the swipe replacement, not kept as an interim; (2) the ring around the picture is completely broken; (3) the centre bar must be removed entirely."
             }
           ],
           "stack": {
@@ -4192,7 +4192,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a6257d52",
+      "tip": "42136063",
       "deviceBuild": null
     }
   ],
