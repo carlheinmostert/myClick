@@ -3358,8 +3358,8 @@
             {
               "id": "A-T55",
               "text": "THE ONE THAT MATTERS. Record a ~2 minute clip. While its tile is still processing, record a SHORT second clip. PASS: the short one just sits there queued (that is today's behaviour). Now press PAUSE on the long clip's tile. PASS: the short clip starts rendering within a second or two and finishes. This is the whole point - the worker comes back. [A47]",
-              "status": "Pending",
-              "notes": "build 2345 - never run on 2296, the clip finished before the pause could be tested"
+              "status": "Pass",
+              "notes": "build 2345. CONFIRMED BY DEVICE DIAGNOSTIC, not inference: the 56s/1681-frame clip was stopped at the user's request twice (both Carl, at frames 111 and 1299) and a 3.5s/103-frame clip then rendered to completion OUTCOME=ok. The worker comes back. Carl initially read it as the short clip being REMOVED because a finished clip REORDERS ahead of the still-rendering one in the strip - see A53."
             },
             {
               "id": "A-T56",
@@ -4180,7 +4180,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c4e2301c",
+      "tip": "49703c9b",
       "deviceBuild": null
     }
   ],
