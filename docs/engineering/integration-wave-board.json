@@ -3258,7 +3258,7 @@
           },
           "notes": "Build 2349 on Phone B. TODAY (2026-08-06): A50 shipped and verified - the tile is alive from the first frame (raw frame in Pass 1, Carl's call) plus an always-on branded privacy cover, since the app-switcher snapshot is the one place unobscured pixels could reach disk. A55/A57 shipped and verified - the render chrome moved from PLATE space to PICTURE space, which fixed the preview bleeding over the film border, the control collision with the Lens row, and the ring at once; pause moved to the centre of the picture, the centre bar went, the discard button went. THE RING TOOK THREE ROUNDS: diagnosed wrong twice from reading code, then reproduced in a new simulator rig (-RenderChromeRepro) - an unframed scaledToFill live frame was inflating the ZStack and dragging the flexible ring out with it. The ring's own geometry was correct throughout. 52 pass / 5 fail. Remaining fails: A-T36+A-T49 (marker tap on video, needs Carl's cause answer), A-T46 (Better delivers 30fps), A-T50 (loupe play disc - STALE, last tested 2259), A-T59 (discard never shreds - fixed by A56). NEXT: A53 ordering rework is the foundation A56 and A48 both need; A58 flaky test will block a promotion; A52 records recognition running at ~1 frame/sec.",
           "onDeviceBuild": "Not merged",
-          "build": "2349",
+          "build": "2355",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
           "branches": [
             {
@@ -4022,7 +4022,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "98939850",
+      "tip": "90344bf2",
       "deviceBuild": null
     }
   ],
