@@ -3174,8 +3174,8 @@
             {
               "id": "A-T57",
               "text": "While a clip renders, look at the tile. PASS: you can see the VIDEO ITSELF updating, roughly a few frames a second, with faces already blurred - not a grey rectangle. The blurring should be visible as it happens. FAIL: grey, or any frame where a face is NOT blurred (that would be a serious defect - report it immediately). [A47]",
-              "status": "Pending",
-              "notes": "build 2296. NOT YET DECIDED - both looks (frame 24 and frame 197 of 1562) were inside PASS 1, where no obscured frame exists yet, so a black tile there is correct. VideoRenderWorker.emitProgress maps overall = pass1 ? within*0.5 : 0.5 + within*0.5 onto the displayed count, so frames 1-781 are ANALYSIS and 782-1562 are WRITING. onLatestRenderedFrame is only emitted from the Pass-2 loop (VideoRenderWorker.swift:1258). Re-check past the halfway mark. The wiring is fully bound end to end (worker -> ViewfinderModel.swift:773 -> LightTableSession.updateLatestRenderedFrame), unlike the five never-reachable features this wave found."
+              "status": "Pass",
+              "notes": "build 2296. The live obscured frame DOES appear once the render passes the halfway mark - the picture updates on the tile with faces already blurred, exactly as designed. The worker-to-tile chain is proven end to end. Black before halfway is correct (Pass 1 produces no obscured frame); that half is the A50 gap, not a defect in this feature."
             },
             {
               "id": "A-T58",
@@ -3965,7 +3965,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ccc972b7",
+      "tip": "c6d71c54",
       "deviceBuild": null
     }
   ],
