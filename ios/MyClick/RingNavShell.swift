@@ -800,6 +800,16 @@ struct RingNavShell: View {
             // `#if DEBUG` block above deliberately: in RELEASE `glassProbeReader` is a bare `Color.clear`, so
             // the call site stays unconditional and this chain does not fork between configurations.
             .background(glassProbeReader("post"))
+            // THE INSIDE OF THE CHANNEL. Between seats the two visible faces project to a silhouette NARROWER
+            // than the glass - 85pt at worst, about 21% of the width, and it swaps edges mid-turn. That is not a
+            // coverage bug to be closed: an equilateral channel cannot cover its own window between seats, and
+            // sweeping `perspective` from 0.72 to 0 moves the worst case by half a point. What was showing
+            // through was the NavigationStack root, which sets no background and is WHITE in light appearance.
+            // A `.background` is proposed its primary's size and cannot change it - the same layout transparency
+            // both probe legs already rely on - so this cannot perturb the camera, and `ignoresSafeArea` here
+            // applies to the BACKGROUND CONTENT ONLY. It never reaches `ViewfinderView`'s own root, which is the
+            // thing this file bans by name.
+            .background(Color.black.ignoresSafeArea())
     }
 
     /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
