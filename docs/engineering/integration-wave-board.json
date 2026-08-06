@@ -3260,7 +3260,8 @@
             {
               "id": "A-T71",
               "text": "THE LOUPE REACHES A RENDERING CLIP. With one clip still rendering, open a finished photo in the loupe and swipe sideways towards it. PASS: you land ON the rendering clip and see its live picture with the progress frame - you are no longer walled off, and you can keep swiping past it to whatever is on the other side. You must NOT be able to edit it: the tools refuse with their usual message. [A48]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2355"
             }
           ],
           "stack": {
@@ -4033,7 +4034,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "103b6810",
+      "tip": "29a8304b",
       "deviceBuild": null
     }
   ],
