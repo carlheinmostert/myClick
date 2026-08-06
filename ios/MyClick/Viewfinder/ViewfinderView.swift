@@ -1153,7 +1153,8 @@ struct ViewfinderView: View {
                model.isRecordingVideo,
                CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureMode.rawValue),
                let started = model.recordingStartedAt {
-                RecordingCapCountdownHUD(startedAt: started)
+                RecordingCapCountdownHUD(startedAt: started,
+                                         rotationHeld: model.rotationHeldDuringRecording)
                     .padding(.top, max(deviceSafeArea.top, 12) + 8)
                     .transition(.opacity)
                     .allowsHitTesting(false)
@@ -1800,9 +1801,32 @@ struct ViewfinderView: View {
 /// Mounted only for Video, never Live (Live auto-stops with still-like chrome).
 private struct RecordingCapCountdownHUD: View {
     let startedAt: Date
+    /// A37 — the phone was turned while recording. The line below is why nothing rotated.
+    var rotationHeld: Bool = false
     private let cap = StreamDistributionCap.current
 
     var body: some View {
+        VStack(spacing: 6) {
+            countdown
+            // SAY IT, rather than let a control quietly stop responding. A clip carries ONE orientation, fixed
+            // at the shutter, so turning the phone mid-recording cannot change the clip — and chrome that turned
+            // anyway would be promising something the recording never delivers. Transient: it answers the
+            // question the user just asked by turning the phone.
+            if rotationHeld {
+                Text("Rotation is held while recording")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .transition(.opacity)
+                    .accessibilityLabel("Rotation is held while recording")
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: rotationHeld)
+    }
+
+    private var countdown: some View {
         TimelineView(.periodic(from: startedAt, by: 1)) { context in
             let elapsed = context.date.timeIntervalSince(startedAt)
             let remaining = RecordingCountdown.remainingWholeSeconds(elapsed: elapsed, cap: cap)

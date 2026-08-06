@@ -204,6 +204,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     let videoRenderWorker: VideoRenderWorker?
     /// True while a Video or Live movie is recording. Mirrored into the worker so background rendering
     /// cannot contend with camera capture. Main-thread only.
+    /// A37 — the phone was turned while recording and the app held the orientation. Drives the recording HUD's
+    /// one-line explanation; transient (see `noteRotationHeldDuringRecording`).
+    @Published private(set) var rotationHeldDuringRecording = false
+    private var rotationHeldNoticeTask: Task<Void, Never>?
+
     @Published private(set) var isRecordingVideo = false {
         // Mirror the recording window into the lock-guarded suspend controller the camera queue reads
         // (AN4 A21 — the shared-queue starvation fix). The 4 Hz live detect -> embed -> match runs
@@ -1303,6 +1308,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// window scene is found (e.g. very early launch). If BOTH resolve to nil, KEEPS the previous value so
     /// the shutter anchor never flip-flops. Call on the main thread (it touches the @Published value).
     func refreshPhysicalOrientation() {
+        // A37 — ORIENTATION IS HELD FOR THE DURATION OF A RECORDING (Carl's call, 2026-07-31).
+        //
+        // Rotating mid-clip never worked: `uprightOrientation` is frozen at `recorder.start` and passed in ONCE,
+        // in both the old and the new capture code. What CHANGED is the cost of ever supporting it. Since A26,
+        // rotation travels as a single FILE-LEVEL transform, and a movie track carries exactly one preferred
+        // transform — so a clip whose orientation changes partway literally cannot be expressed that way.
+        // Supporting it would mean baking orientation per frame again (giving back the frame-rate win that
+        // change bought) or splitting the recording into segments.
+        //
+        // So the chrome no longer rotates either, and that is the honest half. Letting the glyphs turn while the
+        // recording could not follow was a promise the clip never kept. The user is TOLD — see the recording
+        // HUD's held-rotation line — because a control that quietly stops responding is a silent fallback.
+        if isRecordingVideo {
+            if physicalOrientation != resolvedPhysicalOrientation() { noteRotationHeldDuringRecording() }
+            return
+        }
         let interfaceOrientation = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }?
@@ -1314,6 +1335,32 @@ final class ViewfinderModel: NSObject, ObservableObject {
             physicalOrientation = resolved
         }
         // Both nil: keep the previous value (no flip-flop).
+    }
+
+    /// What `refreshPhysicalOrientation` WOULD resolve right now. Extracted so the recording-held branch can ask
+    /// "did the phone actually turn?" without mutating anything — the notice must fire on a real rotation, never
+    /// on the periodic refreshes that also call through here.
+    private func resolvedPhysicalOrientation() -> ViewfinderPhysicalOrientation {
+        let io = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .interfaceOrientation
+        if let io, let resolved = Self.physicalOrientation(forInterface: io) { return resolved }
+        if let resolved = Self.physicalOrientation(for: UIDevice.current.orientation) { return resolved }
+        return physicalOrientation
+    }
+
+    /// Raise the transient "rotation is held" line on the recording HUD, and drop it again a few seconds later.
+    /// Transient rather than permanent: it answers the question the user just asked by turning the phone, and a
+    /// banner that never leaves becomes furniture nobody reads.
+    private func noteRotationHeldDuringRecording() {
+        rotationHeldDuringRecording = true
+        rotationHeldNoticeTask?.cancel()
+        rotationHeldNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.rotationHeldDuringRecording = false
+        }
     }
 
     private func startObservingOrientation() {

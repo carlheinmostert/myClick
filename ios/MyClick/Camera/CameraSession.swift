@@ -1364,8 +1364,26 @@ final class CameraSession: NSObject {
         return true
     }
 
-    /// Pin the active device's frame rate to the Format video quality. Fail loud (log) when the
-    /// active format cannot deliver — never silently set a different fps under the same label.
+    /// Pin the active device's frame rate to the Format video quality. Fail loud when the active format cannot
+    /// deliver — never silently set a different fps under the same label.
+    ///
+    /// A44 — THE FAIL-LOUD WAS A LIE IN PRACTICE, and that is what this change fixes. The refusal below went to
+    /// `os_log` alone, which is invisible on a device: from the user's side, selecting Better (1080p60) and
+    /// getting 30 fps was completely silent. Carl measured exactly that on build 2259 (A-T46): 324 frames over
+    /// 10.77s = 30.1 fps with zero late drops — the camera never delivered 60, we did not lose them.
+    ///
+    /// THE CAUSE IS THAT TWO PLACES ASK DIFFERENT QUESTIONS. `CaptureFormatPipeline.isVideoQualityDeliverable`
+    /// offers Better when ANY of `device.formats` can do 1920x1080@60. This function then pins against
+    /// `device.activeFormat` — the format the `.hd1920x1080` PRESET chose — and if that one caps at 30 it
+    /// returns without pinning. So the tier is offered and then quietly declines.
+    ///
+    /// WHAT THIS CHANGE DOES AND DELIBERATELY DOES NOT DO. It makes the refusal MEASURABLE: the verdict now
+    /// reaches `capture-audio-diag.txt`, the file this workline actually gets evidence off a phone with, along
+    /// with the active format's dimensions and its supported ranges — so one clip settles it. It does NOT yet
+    /// select a format that can deliver 60. That is the real fix, and it means taking the session off its preset
+    /// (`.inputPriority`) and setting `activeFormat` by hand — the exact manoeuvre that wedged `mediaserverd` on
+    /// this project once before, reproduces only on device, and cannot be verified on a simulator. Built blind
+    /// overnight it could leave Carl with no camera at all. The measurement comes first.
     private func applyVideoFrameRate(_ quality: VideoCaptureQuality) {
         guard let device = videoInput?.device else { return }
         let fps = Int32(quality.targetFrameRate)
@@ -1375,8 +1393,12 @@ final class CameraSession: NSObject {
         }
         guard supports else {
             log.error("camera: active format cannot deliver \(fps) fps for \(quality.rawValue, privacy: .public)")
+            appendDiagFileLine(Self.frameRatePinDiagLine(quality: quality, requestedFps: fps,
+                                                         format: device.activeFormat, pinned: false))
             return
         }
+        appendDiagFileLine(Self.frameRatePinDiagLine(quality: quality, requestedFps: fps,
+                                                     format: device.activeFormat, pinned: true))
         do {
             try device.lockForConfiguration()
             device.activeVideoMinFrameDuration = duration
@@ -2995,6 +3017,24 @@ final class CameraSession: NSObject {
         } else {
             try? line.data(using: .utf8)?.write(to: url)
         }
+    }
+
+    /// A44 — the frame-rate pin's verdict, as a pure function so the FORMAT is testable without a camera.
+    ///
+    /// It carries the two numbers that settle the argument: what the tier ASKED for, and what the format the
+    /// preset actually chose can DELIVER. A device reading either shows `pinned=1` with the requested rate in
+    /// range — the tier is honest — or `pinned=0` with a range that stops short of it, which is the tier being
+    /// offered and then declining. Dimensions ride along because a 1080-labelled tier landing on a
+    /// different-sized format is the other way this can be wrong.
+    static func frameRatePinDiagLine(quality: VideoCaptureQuality, requestedFps: Int32,
+                                     format: AVCaptureDevice.Format, pinned: Bool) -> String {
+        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let ranges = format.videoSupportedFrameRateRanges
+            .map { "\(Int($0.minFrameRate.rounded()))-\(Int($0.maxFrameRate.rounded()))" }
+            .joined(separator: ",")
+        return "framerate-pin: tier=\(quality.rawValue) requestedFps=\(requestedFps) "
+            + "activeFormat=\(dims.width)x\(dims.height) supportedRanges=[\(ranges.isEmpty ? "none" : ranges)] "
+            + "pinned=\(pinned ? 1 : 0)\n"
     }
 
     /// The line itself, as a pure function — separated from the file write so the FORMAT can be pinned by a test.
