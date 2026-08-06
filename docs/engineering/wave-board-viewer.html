@@ -3382,8 +3382,8 @@
             {
               "id": "A-T59",
               "text": "Press DISCARD (the x) on a rendering clip's tile. PASS: the clip goes, the undo disc appears, and any queued clip starts rendering within a second or two. Then force-quit and relaunch: PASS the discarded clip does NOT come back. [A47]",
-              "status": "Pending",
-              "notes": "build 2345"
+              "status": "Fail",
+              "notes": "build 2345. Discarded clip RETURNS after a relaunch and re-renders from scratch. CAUSE FOUND IN CODE, not inferred from the symptom: the render-discard path (LightTableView.swift:2997 -> LightTableSession.discardRender:797) calls session.requestShred(id) and NOTHING ELSE. requestShred only inserts into the in-memory pendingShred set, which hides the tile. The photo cut path (finishCut, LightTableView.swift:4952) additionally sets pendingUndo, arms the undo ring, and starts undoTask - and undoTask is the ONLY thing that ever calls commitShredFailLoud, the actual crypto-shred. So the render discard never arms an undo window, never shows the disc (undoAvailable:3947 keys off pendingUndo), and NEVER SHREDS. commitPendingShred on background returns immediately at 'guard let id = pendingUndo'. WORSE THAN REPORTED: the clip is not merely un-deleted on relaunch, it was never deleted at all - Discard is cosmetic for the session and the original stays in the encrypted pocket. Fix: route the render discard through the same arming path finishCut uses."
             },
             {
               "id": "A-T60",
@@ -4180,7 +4180,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5c082cc4",
+      "tip": "981591d1",
       "deviceBuild": null
     }
   ],
