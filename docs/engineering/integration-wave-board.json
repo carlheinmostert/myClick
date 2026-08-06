@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "a52da879",
+      "tip": "d186a8ab",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3778,7 +3778,7 @@
           "label": "A",
           "featureBranch": "feat/org-portal",
           "base": "staging",
-          "mergeTarget": "staging",
+          "mergeTarget": "integ/post-2217-wave",
           "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
@@ -3862,7 +3862,7 @@
             {
               "branch": "feat/org-portal",
               "role": "head",
-              "mergeTarget": "staging",
+              "mergeTarget": "integ/post-2217-wave",
               "status": "merged"
             },
             {
@@ -3899,7 +3899,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7b4d3f97",
+      "tip": "bdf50cdf",
       "deviceBuild": null
     }
   ],
