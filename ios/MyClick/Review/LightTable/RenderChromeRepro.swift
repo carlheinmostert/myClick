@@ -114,3 +114,45 @@ struct RenderChromeReproHarness: View {
     }
 }
 #endif
+
+/// THE TRANSPORT REPRO (`-TransportRepro`). Both modes of `LoupeTransportControls` side by side, so the A59
+/// claim — "they should be the same control, in fact" — can be LOOKED AT rather than asserted.
+///
+/// The two used to be separate structs that disagreed: the Live row carried a play button and put sound on the
+/// right, the video row had no play button and put sound on the left. If a future change re-introduces a
+/// difference between them, it shows up here as two rows that do not match.
+#if DEBUG
+struct TransportReproHarness: View {
+    @StateObject private var videoController = EmbeddedRenderMovieController()
+    @StateObject private var liveController = EmbeddedRenderMovieController()
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Text("TRANSPORT REPRO — the same control, two modes")
+                .font(.caption2.monospaced()).foregroundStyle(.white)
+
+            VStack(spacing: 6) {
+                Text("video · playback seek").font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.6))
+                LoupeTransportControls(controller: videoController,
+                                       soundState: .unknown,
+                                       onToggleSound: {})
+                    .padding(.horizontal, 22)
+            }
+
+            VStack(spacing: 6) {
+                Text("live · key-frame pick").font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.6))
+                LoupeTransportControls(controller: liveController,
+                                       soundState: .unknown,
+                                       onToggleSound: {},
+                                       keyPhoto: .init(currentTimeSeconds: nil,
+                                                       isFullResShutter: true,
+                                                       onScrubEnded: { _ in }))
+                    .padding(.horizontal, 22)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(white: 0.12))
+        .accessibilityIdentifier("transportRepro.root")
+    }
+}
+#endif

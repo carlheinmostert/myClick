@@ -867,7 +867,10 @@ struct MyClickApp: App {
     @ViewBuilder
     private var rootView: some View {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-RenderChromeRepro") {
+            if ProcessInfo.processInfo.arguments.contains("-TransportRepro") {
+                // A59 — both modes of the one transport, side by side, so "the same control" is verifiable.
+                TransportReproHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-RenderChromeRepro") {
                 // The rendering tile's chrome, mounted the way the strip mounts it, so the progress ring can be
                 // LOOKED AT. Two reading-the-code diagnoses were wrong about it; the geometry probe proved the
                 // shape is right, which leaves the drawing, and a view is measured with a picture.

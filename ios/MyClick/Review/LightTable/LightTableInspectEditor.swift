@@ -755,8 +755,10 @@ struct LightTableInspectEditor: View {
                 if EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(
                     isEmbeddedVideo: isEmbeddedVideo,
                     surfaceReady: videoSurface.isReady) {
-                    loupePlayPauseControl(screen: screen, geo: geo)
-                        .zIndex(20)
+                    // A59 / A-T50 — THE CENTRE PLAY DISC IS GONE. It sat in the middle of the picture, which is
+                    // where faces are: it physically covered them, and a tap meant for a face played the clip
+                    // instead. Carl reported it on 2259, 2346 and 2349. Play now lives in the transport row
+                    // below, with the sound glyph and the scrubber, exactly as it does for a Live Photo.
 
                     // The play/scrub transport is a SCREEN-BOTTOM OVERLAY stacked directly above the
                     // Lens/Provenance band — its bottom edge is the band's top edge (`LoupeChromeStack`). The
@@ -781,7 +783,7 @@ struct LightTableInspectEditor: View {
                     // free of the session. Since C5 took the transport off the filmstrip band, this is the only
                     // sound control a plain video has.
                     let stack = chromeStackPlacement(region: region)
-                    seatChromeRow(EmbeddedVideoPlaybackControls(
+                    seatChromeRow(LoupeTransportControls(
                                     controller: videoSurface,
                                     soundState: PlaybackSoundState.resolve(
                                         hasAudio: videoSurface.hasAudioTrack,
@@ -810,15 +812,16 @@ struct LightTableInspectEditor: View {
                     // surplus rode UP over the picture and lifted the row off the Provenance band below. Carl
                     // rejected that on device; the button is gone and the prompt that replaced it mounts
                     // SEPARATELY below. The rule stands: nothing else goes in this row.
-                    seatChromeRow(LivePhotoKeyPhotoScrub(
+                    seatChromeRow(LoupeTransportControls(
                                     controller: liveScrubSurface,
-                                    currentTimeSeconds: frame.keyPhotoTimeSeconds,
-                                    isFullResShutter: frame.keyPhotoIsFullResShutter,
-                                    onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) },
                                     soundState: PlaybackSoundState.resolve(
                                         hasAudio: liveScrubSurface.hasAudioTrack,
                                         userWantsSound: session.playbackSoundOn),
-                                    onToggleSound: { togglePlaybackSound(on: liveScrubSurface) })
+                                    onToggleSound: { togglePlaybackSound(on: liveScrubSurface) },
+                                    keyPhoto: .init(
+                                        currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                                        isFullResShutter: frame.keyPhotoIsFullResShutter,
+                                        onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) }))
                                     .padding(.horizontal, 22)
                                     .modifier(LoupeTransportFrameReporter()),
                                   bottomY: stack.transportBottomY, screen: screen, geo: geo)
@@ -1126,39 +1129,17 @@ struct LightTableInspectEditor: View {
         .scoreExplanationAlert($scoreExplanation)
     }
 
-    // MARK: the loupe's play/pause glyph (X8 — visible everywhere, hit-testable only at its own 56pt target)
+    // A59 / A-T50 — THE LOUPE'S CENTRE PLAY DISC IS GONE. It was mounted centred on the video aperture,
+    // which is where faces are: it covered them, and a tap aimed at one played the clip instead. Carl
+    // reported it on 2259, 2346 and 2349. Play now rides the transport row with the sound glyph and the
+    // scrubber (`LoupeTransportControls`), which is where a player's play button belongs and which also
+    // makes the video and Live Photo surfaces one control rather than two that drift.
+    //
+    // The hard-won note this replaces is worth keeping in one line: the glyph once sat on a FULL-SCREEN
+    // `Color.clear` overlay, and because `Color` is a hit-testable shape rather than a transparent hole it
+    // owned every tap on the glass. If a centred control is ever reintroduced here, it claims its own 56pt
+    // target and nothing more.
 
-    /// THE LOUPE'S PLAY / PAUSE AFFORDANCE, centred on the video aperture.
-    ///
-    /// IT USED TO EAT EVERY TAP ON THE GLASS. The glyph was mounted as the `.overlay` of a FULL-SCREEN
-    /// `Color.clear` — `screen.width` x `screen.height`, `.allowsHitTesting(true)`, `.zIndex(20)`. `Color` is a
-    /// hit-testable shape in SwiftUI, not a transparent hole, so that clear rectangle owned the entire loupe at
-    /// the top of the z-order: every tap on a face marker, every tap meant for `LoupeTapCatcher`, went to it. The
-    /// control itself was never the problem — it is a 56pt frame plus `.contentShape(Rectangle())`, and this
-    /// file's own stated law is a 56pt target (`EmbeddedVideoPlayPauseChrome.shouldSwallowTap`, and
-    /// `minimumHitSize == 56`). The `Color.clear` contradicted that law; it is gone.
-    ///
-    /// WHY A BARE OVERSIZED FRAME WORKS. `.frame(width:height:)` is a LAYOUT container, not a shape: it positions
-    /// its child and claims no hit area of its own. So the glyph still lands in exactly the same place — centred
-    /// in a `screen`-sized box whose centre is re-anchored at the phantom geo centre, the same ladder
-    /// `LoupeTapCatcher` and `EmbeddedVideoPlayPauseChrome.loupeControlCenter` use — while only the button's own
-    /// 56pt `contentShape` is touchable. Nothing about the picture moved; only the hit area shrank to the law.
-    ///
-    /// This is Z-ORDER HIT OWNERSHIP, not gesture starvation — `.highPriorityGesture` has no bearing on it. The
-    /// starvation problem is a different one, already solved by mounting this as a SIBLING of `trueGlass`.
-    ///
-    /// Hoisted out of `body` because that body is AT the SwiftUI type-checker ceiling: one call replacing five
-    /// chained modifiers takes load OFF it rather than adding any.
-    @ViewBuilder
-    private func loupePlayPauseControl(screen: CGSize, geo: GeometryProxy) -> some View {
-        EmbeddedVideoPlayPauseControl(
-            isPlaying: videoSurface.isPlaying,
-            surface: .loupe,
-            onToggle: { videoSurface.togglePlayPause() }
-        )
-        .frame(width: screen.width, height: screen.height)
-        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-    }
 
     // MARK: the true-glass container (issue #153 item 22 wave-6 — the single coordinate basis)
 
@@ -4265,75 +4246,10 @@ private struct MarkerShape: View {
         .position(x: rect.midX, y: rect.midY)
     }
 }
-
-/// In-loupe seek bar for the embedded obscured movie. Exclusive touch keeps it out of the photo-pan lane.
-///
-/// AN4 Part 2 adds the three-state SOUND glyph as a LEADING control on the slider line (Carl's decision 7 —
-/// the control lives in each surface's existing transport row). The addition is strictly HORIZONTAL: the
-/// glyph is 34pt inside a 36pt slider line, so `LoupeTransportRow.height` (slider + spacing + caption +
-/// padding) is untouched and the `LoupeChromeStack` stacking distance — and the tests that pin the row against
-/// it — keep measuring the same 65.33pt.
-///
-/// INTERNAL, not private, so `ChromeTouchClaimTests` can mount the real row and prove its capsule claims its own
-/// taps (C24 known leak #2). Its Live sibling `LivePhotoKeyPhotoScrub` is already internal for the same class of
-/// reason — a row that overlays the picture has to be testable as a mounted view, not only as arithmetic.
-struct EmbeddedVideoPlaybackControls: View {
-    @ObservedObject var controller: EmbeddedRenderMovieController
-    /// Resolved by the host from `LightTableSession.playbackSoundOn` + the controller's audio probe.
-    let soundState: PlaybackSoundState
-    let onToggleSound: () -> Void
-    @State private var scrubSeconds: Double = 0
-    @State private var isScrubbing = false
-
-    var body: some View {
-        VStack(spacing: LoupeTransportRow.rowSpacing) {
-            HStack(spacing: 10) {
-                PlaybackSoundButton(state: soundState,
-                                    accessibilityIdentifier: PlaybackSoundControlIdentifier.loupeVideo,
-                                    onToggle: onToggleSound)
-                ExclusiveScrubSlider(
-                    value: $scrubSeconds,
-                    range: 0...max(controller.durationSeconds, 0.01),
-                    onEditingChanged: { editing in
-                        isScrubbing = editing
-                        controller.setScrubbing(editing)
-                    },
-                    onValueChanged: { controller.seek(to: $0) }
-                )
-                .frame(height: LoupeTransportRow.sliderHeight)
-            }
-
-            HStack {
-                Text(String(format: "%.1fs", scrubSeconds))
-                Spacer()
-                Text(String(format: "%.1fs", controller.durationSeconds))
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.8))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, LoupeTransportRow.verticalPadding)
-        .background(.black.opacity(0.5), in: Capsule())
-        // C24, KNOWN LEAK #2 — THE TRANSPORT ROW NOW OVERLAYS THE PICTURE. It used to sit in a reserved strip
-        // strictly BELOW the photo, where a tap could not reach the picture at all; since the screen-bottom stack
-        // it is an overlay on the region floor, measured at 65pt of overlap on a 9:16 seed. It had no swallow of
-        // any kind, so with manual-obscure armed a tap on the scrubber or play/pause ALSO dropped a blur mask —
-        // and could equally deselect, select a marker, or open the identity menu. The claim rides the CAPSULE, so
-        // the 22pt of transparent padding the seat adds either side still belongs to the photo (the corollary).
-        //
-        // NOT covered by the media-type blur gate. That gate refuses manual masks on Live Photos and video, which
-        // narrows this to stills whose picture reaches the floor — it never closed it, and the non-mask outcomes
-        // were never in its scope. Tap ownership is the fix; the gate is a different rule.
-        .claimsChromeTouches("loupe.transport.video")
-        .accessibilityIdentifier("loupe.video.scrub")
-        .onChange(of: controller.currentSeconds) { _, seconds in
-            if !isScrubbing { scrubSeconds = seconds }
-        }
-        .onChange(of: controller.loadedFrameID) { _, _ in
-            scrubSeconds = 0
-        }
-    }
-}
+/// `EmbeddedVideoPlaybackControls` IS GONE (A59). It and the Live Photo row were two implementations of
+/// one control; they are now `LoupeTransportControls`. Play moved into that row from the centre of the
+/// picture, which is what fixes A-T50 — a disc in the middle of the frame sat on faces and swallowed the
+/// taps meant for them.
 
 /// The kind of marker handle — the move/resize DRAG routing key (item 14) plus, since K31, the DELETE button's
 /// frame-report key. Delete never routes a drag (it stays a discrete tap), but its reported rect lets the touch
