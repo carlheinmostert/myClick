@@ -3232,6 +3232,11 @@
               "text": "Record a clip and watch the ring around the picture from the start. PASS: ONE thin line, starting at the TOP CENTRE of the photo and filling CLOCKWISE around it - down the right side, across the bottom, up the left, back to the top. It follows the picture's edges the whole way and never cuts across the middle or hangs off a side. There is NO bar across the middle any more, and NO close button - only pause in the centre, and the 'Processing N / M frames' caption low on the picture. [A55+A57]",
               "status": "Pending",
               "notes": "build 2347"
+            },
+            {
+              "id": "A-T67",
+              "text": "Record a clip and watch the frame around the picture from 0 percent to done. PASS: at the start it is a WHITE frame tracing all four edges of the photo. As work happens it fills with the app's BLUE, starting at TOP CENTRE and going clockwise - along the top, down the right, across the bottom, up the left. The blue is visible on every edge including the top, even over a bright part of the picture. The 'Processing N / M frames' caption sits at the TOP of the photo and is readable, not hidden behind the Lens row. [A55+A57]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4004,7 +4009,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0e4e780d",
+      "tip": "693c97dd",
       "deviceBuild": null
     }
   ],
