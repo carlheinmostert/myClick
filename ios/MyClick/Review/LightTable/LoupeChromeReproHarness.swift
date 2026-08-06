@@ -57,11 +57,20 @@ struct LoupeChromeReproHarness: View {
                             safeArea: threaded,
                             onClose: {},
                             // THE LENS/PROVENANCE BAND. The rig used to leave this at its EmptyView default, so
-                            // the loupe's LOWER bottom-chrome row never rendered here and the rig could not show
-                            // the two rows' ORDER — the very thing it is named for. Mount the REAL
-                            // `LightTableControlBand` with the same `.none` playback kind and 22pt inset the
-                            // production host uses, so the rig's band has production height and shape.
-                            bottomBandRack: { f in
+                            // the loupe's other bottom-chrome row never rendered here and the rig could not show
+                            // where the two rows land relative to the picture — the very thing it is named for.
+                            // Mount the REAL `LightTableControlBand` with the same 22pt content inset the
+                            // production host uses, so the rig's band has production height, width and scrim.
+                            // Since C5 the band takes no playback argument at all — it is one row on every
+                            // surface for every media type; since the screen-bottom stack it hangs off the
+                            // SCREEN's floor with the transport stacked above it, which is what this rig now
+                            // photographs.
+                            //
+                            // PASS THE SCRIM EXTENT THROUGH, exactly as the production host does. It is the
+                            // number that decides whether the gradient paints at all, and the rig exists to show
+                            // where the scrim lands over each seeded shape — hard-coding `.full` here would
+                            // photograph a picture-anchored scrim the app never draws.
+                            bottomBandRack: { f, scrim in
                                 AnyView(LightTableControlBand(
                                     lens: (label: LensCornerLabel(activeLensName: nil),
                                            context: ContributingClicksContext(contributingClickIDs: [],
@@ -71,8 +80,8 @@ struct LoupeChromeReproHarness: View {
                                     statusMode: CaptureMode.forLightTableMedia(isVideo: f.isVideo,
                                                                                isLivePhoto: f.isLivePhoto),
                                     statusDot: LightTableStatusDot.resolve(isKept: f.isKept),
-                                    playbackKind: .none) { EmptyView() }
-                                    .padding(.horizontal, 22))
+                                    contentInset: 22,
+                                    scrim: scrim))
                             }
                         )
                         // MEASUREMENT HUD — the threaded inset the loupe actually receives, stated in points so a
@@ -119,9 +128,11 @@ private final class ChromeReproModel: ObservableObject {
             // aperture, so the picture's bottom edge sits well above the safe floor: the case where the bottom
             // chrome stack has room to sit BELOW the picture, and the case whose mis-anchoring put the
             // Lens/Provenance band 148pt ABOVE the transport it should sit under.
-            // `-LoupeChromeTall` seeds the 9:16 shape a portrait VIDEO has: it nearly fills the region, leaving
-            // less room under the picture than the chrome stack needs, which is the case that exercises the
-            // stack's CLAMP (chrome rides up OVER the picture rather than off the glass).
+            // `-LoupeChromeTall` seeds the 9:16 shape a portrait VIDEO has: it nearly fills the region, so it is
+            // the shape with the least slack under the picture — and since the screen-bottom stack it is the one
+            // seed where the chrome genuinely lies ON the photo (the founder's accepted case) and where the band
+            // scrim therefore paints. The portrait / landscape seeds are the opposite end: their pictures end
+            // well above the screen floor, so both rows sit on the frosted backdrop and no scrim draws at all.
             let original: CGImage
             if args.contains("-LoupeChromeLandscape") {
                 original = DeviceShapedImage.landscape()

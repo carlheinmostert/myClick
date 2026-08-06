@@ -459,9 +459,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Click id at render time). Empty on every degraded path. On-device only; never sent anywhere.
     @Published private(set) var familyClickIDs: Set<UUID> = []
 
-    /// Active non-family Clicks with streaming enabled (`list_my_clicks().streaming_enabled`), in server list
-    /// order. The Light Table Publish rack uses this set (not `contributingClickIDs`) for destination bands.
-    /// Recomputed on every `refreshRoster()` from the snapshot. On-device only.
+    /// The account's PUBLISH DESTINATIONS: active, non-family Clicks with streaming enabled
+    /// (`list_my_clicks().streaming_enabled`) that it also holds `can_capture` in, in server list order. The
+    /// Light Table Publish rack uses this set (not `contributingClickIDs`) for destination bands. Recomputed
+    /// on every `refreshRoster()` from the snapshot. On-device only.
+    ///
+    /// C29: the `can_capture` half is what keeps a DEAD destination off the rack — the server refuses a
+    /// publish into a Click the account has no photographer right in, so offering the band could only ever
+    /// end in a failed flick.
     @Published private(set) var streamingClickIDs: [UUID] = []
 
     /// Display names for `streamingClickIDs` — used when a streaming destination is not in the premises-scoped

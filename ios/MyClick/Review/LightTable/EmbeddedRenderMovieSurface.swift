@@ -110,7 +110,8 @@ final class EmbeddedRenderMovieController: ObservableObject {
     func load(url: URL, frameID: UUID? = nil, revision: Int = 0, restoringAt seconds: Double = 0) {
         // NEVER delete the file we are about to play. An unconditional delete here unlinks the incoming asset
         // before `AVPlayerItem` ever opens it; the item then fails validation, `markLoadFailed` tears the surface
-        // down, and the band's play/pause + scrubber sit disabled until the user pages away and back (OCD3).
+        // down, and the centred video sits dead until the user pages away and back (OCD3) — on the strip that is
+        // no autoplay and a plate tap that toggles nothing; in the loupe, a disabled play/scrub transport.
         //
         // Decrypts now mint a UNIQUE path each (`LightTablePlaybackTemp`), so overlapping loads of one frame no
         // longer arrive on a shared URL and this guard rarely fires in practice. It stays, and stays pinned by a

@@ -1,43 +1,77 @@
 // MyClick/Review/LightTable/LightTableControlBand.swift
 //
-// THE LIGHT TABLE CONTROL BAND (feat/lt-overlay-band). Moves the Light Table's system chrome OFF the centred
-// photo and into ONE static band directly BELOW it, so the picture is a clean editing canvas carrying only the
-// content-anchored face markers. The band ALWAYS shows the Lens + Provenance tap-to-popup labels (left) and a
-// merged Status chip (right); for plain VIDEO it GROWS a playback row on top (play/pause + a full-width
-// scrubber) — one continuous band with an internal seam.
+// THE LIGHT TABLE CONTROL BAND (feat/lt-overlay-band). Gathers the Light Table's system chrome out of the
+// photo's corners into ONE static band on the picture's bottom edge, so the rest of the frame is a clean
+// editing canvas carrying only the content-anchored face markers. The band is ONE row for EVERY media type:
+// the Lens + Provenance tap-to-popup labels (left) and a merged Status chip (right). Since C3 (below) it lies
+// ON the picture under a soft scrim and takes no space from it.
 //
-// AN12 / AN-T6 (Carl 2026-07-22): Live Photos do NOT grow strip transport. Strip Live plays via long-press
-// play-once in the aperture; slider + play + Make Key Photo live only in the loupe.
+// C5 (Carl 2026-07-26, the standing set-vs-photo rule): THE BAND CARRIES NO PLAYBACK TRANSPORT. The FILMSTRIP
+// owns the SET of photos (import, shred, publish); the LOUPE owns the PHOTO — every edit and every transport.
+// The band used to GROW a second row (play/pause + a full-width scrubber, joined by an internal hairline seam)
+// for a plain video; AN12 / AN-T6 had already taken that row away from Live Photos on 2026-07-22, and C5 takes
+// it away from plain video too, so the whole two-row mechanism — the playback-kind resolver, the row height and
+// the seam — is gone rather than left as one-case scaffolding.
 //
-// TWO COORDINATED PIECES, ONE GEOMETRY. The band is drawn as a ROOT overlay (a sibling of the filmstrip, not a
-// plate descendant) so the strip's `.highPriorityGesture(drag)` can never starve its buttons/scrubber — the
-// same reason the in-aperture play/pause is a root overlay (EmbeddedVideoPlayPauseChrome / build 1594). The
-// centred plate meanwhile RESERVES the band's height at the bottom of its picture aperture so the photo lifts
-// to make room. Both the reserved space and the overlay frame come from `LightTableControlBandLayout`, from the
-// SAME numbers, so they cannot drift.
+// WHAT PLAYS A STRIP MOVIE NOW, none of it chrome:
+//   - plain video: AUTOPLAYS when its plate is centred, and TAPPING THE CENTRED PLATE toggles play/pause
+//     (AN35 / AN-T9 — `StripVideoFocusPlayback`, wired in `LightTableView`). The plate tap is the only way to
+//     pause a strip video without opening the loupe.
+//   - Live Photo: LONG-PRESS plays through once, then returns to the key still (`StripLivePressCatcher` /
+//     `LivePhotoAperturePlayback`). Live-only — it is NOT a fallback transport for plain video.
+// Scrubbing, seeking and Make Key Photo live in the loupe (`LoupeTransportRow` / `LightTableInspectEditor`).
+//
+// C3 (Carl 2026-07-26, filmed on device): THE BAND RESERVES NOTHING. IT NEVER RESIZES A PHOTO. Until C3 the
+// CENTRED plate reserved the band's height at the bottom of its picture aperture "so the photo lifts to make
+// room" — which meant every photo shrank by `bandHeight` the moment it became centred and grew back the moment
+// it left, so scrolling the strip made the whole reel pulse. The founder's instruction was literal: "I want no
+// photo resize." The band is now a PURE OVERLAY drawn on the picture's bottom edge, on the filmstrip and in the
+// loupe alike, and no plate — centred or not — is a different size from any other.
+//
+// THE TWO SURFACES NO LONGER SHARE AN ANCHOR (the SCREEN-BOTTOM STACK, Carl 2026-07-27). C3's filmstrip half
+// was device-tested and PASSED, and the strip is untouched: its band still seats on the CENTRED PLATE's picture
+// bottom edge (`bandCentreOffsetY`). The LOUPE's copy moved — it is now anchored to the BOTTOM OF THE SCREEN
+// (the safe-inset floor) with the play/scrub transport stacked directly above it, because C3's loupe half made
+// the picture surrender a permanent 65pt to an always-reserved transport strip and the founder rejected that on
+// device. See `LoupeChromeStack`. What that costs the band here is that it can now sit BELOW the picture's
+// bottom edge — over the frosted backdrop rather than over the photo — which is why the scrim's painted extent
+// became a parameter (`LightTableBandScrimExtent`) instead of always being the whole ramp.
+//
+// THAT IS WHY THE BAND IS A SCRIM AND NOT A PLATE. It used to be a solid ~72%-black rounded rectangle with a
+// hairline stroke, which cost the photo nothing while it sat in reserved film black. Laid straight over the
+// picture, that same plate would be a heavy black bar across the bottom of every frame. It is now a soft
+// gradient scrim that fades up into the photo (`LightTableControlBandLayout.scrimStops`) — no plate, no outline
+// — dark enough under the text to hold Lens / Provenance / the counter legible over a blown-out sky or sand.
+//
+// THE MOUNT. The band is drawn as a ROOT overlay (a sibling of the filmstrip, not a plate descendant) so the
+// strip's `.highPriorityGesture(drag)` can never starve the taps that open its Lens and Provenance popovers —
+// the rule that also put the in-aperture play/pause at the root when the band still had interactive transport
+// controls to protect (EmbeddedVideoPlayPauseChrome / build 1594). Its frame comes from
+// `LightTableControlBandLayout`, which seats it by its BOTTOM edge on the plate's picture-aperture bottom; the
+// scrim reaches UP over the picture from there. In the LOUPE the seat comes from `LoupeChromeStack.placement`,
+// which anchors the band's BOTTOM at the screen's safe-inset floor and hands it the FITTED PICTURE's x-origin
+// and width — see `contentInset` below for why that width matters.
+//
+// WHO TAKES A TAP, AND WHO LETS IT THROUGH (the C3 follow-up, device-proven 2026-07-26). Losing the solid plate
+// means the band's row is LIVE PHOTO: whatever the band does not claim, the picture underneath gets. Both halves
+// of that are deliberate, and they are a pair — change one and the other stops making sense:
+//
+//   - EVERY DRAWN ELEMENT CLAIMS THE FULL ROW HEIGHT. The Lens label, the Provenance label and the Status chip
+//     each carry a `contentShape` padded out to `baseRowHeight` (plus `labelHitSlop` either side of the labels'
+//     glyphs). Before that they were bare 11pt `Text` with a glyph-tight shape — a ~14pt target inside a 34pt
+//     row — so a tap a few points off "As Taken" fell through and PLACED A MANUAL MASK on the photo behind it.
+//     The chip has nothing to open, so its tap is a deliberate no-op SWALLOW: a tap on a thing that draws as a
+//     control must never edit the picture. In the LOUPE each of the three also REPORTS its rect
+//     (`LightTableBandTargetsKey`), because a `contentShape` alone cannot outrank that surface's window-level
+//     tap observer — see `LightTableBandHitGate`.
+//   - THE GAPS BETWEEN THEM STAY TRANSPARENT ON PURPOSE. The scrim is `allowsHitTesting(false)` and the band
+//     adds no full-width shape, so a face in the bottom 34pt of the picture is still tappable through the empty
+//     middle of the band. DO NOT "fix" that by restoring a band-wide swallow: it would take the bottom strip of
+//     every photo away from face taps and manual masks, which is the whole reason C3 dropped the solid plate.
 
-import AVFoundation
 import SwiftUI
 
 // MARK: - Pure models (testable without SwiftUI)
-
-/// Which playback controls the band grows for the centred item. Resolved purely from the frame's media flags
-/// (never from surface readiness), so the band's height is stable per frame and never jumps as a movie loads.
-enum ControlBandPlaybackKind: Equatable {
-    case none      // still photo OR Live Photo — no strip playback row (Live: long-press play-once in aperture)
-    case video     // plain video — play/pause + a seek scrubber
-
-    static func resolve(isVideo: Bool, isLivePhoto: Bool, isRendering: Bool) -> ControlBandPlaybackKind {
-        guard !isRendering else { return .none }   // mid-render: not yet playable, no transport
-        // Live carries isVideo == true but strip transport is loupe-only (AN-T6). Long-press play-once
-        // is the strip affordance; developing still uses the shutter key unless loupe Make Key Photo.
-        if isLivePhoto { return .none }
-        if isVideo { return .video }
-        return .none
-    }
-
-    var showsPlaybackRow: Bool { self != .none }
-}
 
 /// The band's per-photo state dot. The Light Table (pocket review) has no Stream "seen / heart" read-state —
 /// pocket photos are pre-publish — so the honest local per-photo signal is KEPT vs still PENDING: a filled dot
@@ -53,31 +87,126 @@ enum LightTableStatusDot: Equatable {
     var accessibilityName: String { self == .kept ? "kept" : "pending" }
 }
 
-/// Band vertical layout — heights + the root-overlay frame over the reserved bottom strip of the centred plate.
-/// PURE so the reserved space (inside the plate) and the interactive overlay (outside the filmstrip's pan) are
-/// computed from the SAME numbers and can never separate.
+/// Band vertical layout — the row height, the scrim's ramp, and the root-overlay frame seated on the picture's
+/// bottom edge. PURE so the seating law and the scrim are regression-checkable without a device.
 enum LightTableControlBandLayout {
-    /// The always-present row (Lens · Provenance … Status). Device-tunable.
+    /// The base row (Lens · Provenance … Status) — since C5 the band's ONLY row. Device-tunable.
     static let baseRowHeight: CGFloat = 34
-    /// The playback row (play/pause + scrubber) that plain video grows on top. Device-tunable.
-    static let playbackRowHeight: CGFloat = 44
-    /// The internal hairline between the two rows ("one continuous band with an internal seam").
-    static let seam: CGFloat = 1
 
-    static func bandHeight(playback: ControlBandPlaybackKind) -> CGFloat {
-        playback.showsPlaybackRow ? playbackRowHeight + seam + baseRowHeight : baseRowHeight
-    }
+    /// The band's TOTAL height — what the root overlay draws. C5: exactly the base row, for stills, Live Photos
+    /// and plain video alike, because no media type grows a playback row on the strip any more. It takes no
+    /// media argument on purpose: a band height that could vary by media type is precisely the mechanism C5
+    /// removed. C3: it is no longer a RESERVE either — nothing subtracts it from a picture aperture; it is the
+    /// height of an overlay laid on top of the photo.
+    static var bandHeight: CGFloat { baseRowHeight }
 
-    /// The band spans the plate's picture APERTURE width (plate width minus the two black gutters), so it lines
-    /// up exactly under the photo, not under the film sprocket margins.
+    /// The soft scrim's DESIGNED ramp height, measured UP from the band's bottom edge: the text row plus the
+    /// fade above it. Chosen as a little over two rows so the darkening under the labels arrives gradually — a
+    /// fade shorter than the row it protects reads as an edge, which is the bar C3 set out to remove.
+    ///
+    /// This is the ramp's height, NOT necessarily the painted height. On the FILMSTRIP the two are the same
+    /// (the band sits on the picture's bottom edge, so the whole ramp lands on the photo). In the LOUPE the band
+    /// is anchored to the SCREEN's bottom and the picture may end well above it, so only the part of the ramp
+    /// that actually overlaps the photo is painted — `LightTableBandScrimExtent`, computed by
+    /// `LoupeChromeStack.placement`. The ramp itself is never compressed: it is drawn at this height and
+    /// CLIPPED, so the fade's shape is identical on both surfaces.
+    static let scrimHeight: CGFloat = 72
+
+    /// The scrim's gradient ramp, top (0) to bottom (1), as black opacities. Values, not a formula, because the
+    /// shape is a judgement about legibility and is meant to be read and tuned on device:
+    ///   - it must reach ~0.5 by the time it is behind the 11pt labels (locations ~0.6–0.75) so white text holds
+    ///     against the worst case, a blown-out sky or sand;
+    ///   - it must still be near zero for the top third, or the fade reads as an edge;
+    ///   - it never reaches full black — the bottom of the photo must stay visible THROUGH it.
+    /// Monotonic non-decreasing, starting at 0 — pinned by test, because a non-monotonic ramp draws a visible
+    /// band edge in exactly the place this exists to avoid one.
+    static let scrimStops: [(location: CGFloat, opacity: CGFloat)] = [
+        (0.00, 0.00),
+        (0.18, 0.05),
+        (0.34, 0.15),
+        (0.48, 0.32),
+        (0.62, 0.50),
+        (0.80, 0.65),
+        (1.00, 0.74),
+    ]
+
+    /// THE FILMSTRIP's band width: the plate's picture APERTURE width (plate width minus the two black gutters),
+    /// so it lines up exactly with the photo, not with the film sprocket margins. On the strip the photo FILLS
+    /// its aperture, so aperture width IS picture width and this one number serves both.
+    ///
+    /// THE LOUPE DOES NOT USE THIS. There the photo is aspect-FIT inside a full-screen-wide aperture, so the
+    /// aperture is wider than the picture on every height-limited fit, and the loupe seats its band at the
+    /// FITTED PICTURE's width instead (`LoupeChromeStack.Placement.bandWidth`). Reaching for this function there
+    /// is what painted the scrim across the frosted backdrop either side of the photo.
     static func bandWidth(plateSize: CGSize, gutter: CGFloat) -> CGFloat {
         max(0, plateSize.width - 2 * gutter)
     }
 
-    /// The band's centre Y as an offset from SCREEN CENTRE, matching the reserved strip at the aperture bottom of
-    /// the centred plate. `plateCentreOffsetY` is the strip's `centreOffset` (the plate is centred then lifted by
-    /// it — the same value the in-aperture play/pause offsets by). aperture bottom (from the plate centre) =
-    /// plateHeight/2 − rebate; the band's centre sits half a band above that edge.
+    // MARK: the band's TAP TARGETS (C3 follow-up — the near-miss that edited the photo)
+
+    /// How far a tap-to-popup label's hit rect reaches PAST its glyphs, left and right. Small on purpose: the
+    /// Lens and Provenance targets sit `labelGap` apart on the drawn band, and a slop that ate the whole gap
+    /// would let a tap aimed at one label open the other's popover.
+    static let labelHitSlop: CGFloat = 4
+
+    /// The gap DRAWN between the Lens and Provenance labels. Held as a constant rather than written into the
+    /// `HStack` so `labelStackSpacing` can trade spacing for slop without the gap on screen changing.
+    static let labelGap: CGFloat = 12
+
+    /// The `HStack` spacing that still DRAWS `labelGap` once each label carries `labelHitSlop` on both sides:
+    /// `slop + spacing + slop == labelGap`. Floored at zero, and pinned by test to stay strictly positive — at
+    /// zero the two labels' hit rects would touch, and a tap on the boundary is a coin flip between two popovers.
+    static var labelStackSpacing: CGFloat { max(0, labelGap - 2 * labelHitSlop) }
+
+    /// A tap-to-popup label's HIT RECT for glyphs measuring `textSize` — the glyphs plus `labelHitSlop` either
+    /// side, and ALWAYS the band's full row height.
+    ///
+    /// THE DEFECT THIS EXISTS TO PIN. C3 took away the band's opaque plate (so face taps reach the photo behind
+    /// the scrim) but left the labels as bare 11pt `Text` with a glyph-tight `contentShape` — roughly 14pt tall
+    /// inside a 34pt row that is now live photo. On device a tap at the right-hand glyph edge of "As Taken", and
+    /// a tap in the band's empty middle, BOTH fell through and placed a manual mask. The empty middle falling
+    /// through is the deliberate trade (see the file header); the near-miss on a label is not.
+    static func labelHitSize(textSize: CGSize) -> CGSize {
+        hitSize(contentSize: textSize, horizontalSlop: labelHitSlop)
+    }
+
+    /// The Status chip's HIT RECT: its drawn plate widened by nothing (the plate already carries its own
+    /// padding) and raised to the full row height. The chip opens nothing — its tap is a SWALLOW, so that a tap
+    /// on a thing that draws as a control cannot place a mask on the photo underneath it.
+    static func chipHitSize(plateSize: CGSize) -> CGSize {
+        hitSize(contentSize: plateSize, horizontalSlop: 0)
+    }
+
+    /// THE ROW-HEIGHT LAW, in one place: anything in the band that takes a tap claims the row's FULL vertical
+    /// extent, whatever its glyphs measure. Horizontal reach is per-element (`horizontalSlop`) because widening
+    /// sideways is what risks two neighbours overlapping; widening vertically cannot.
+    static func hitSize(contentSize: CGSize, horizontalSlop: CGFloat) -> CGSize {
+        CGSize(width: max(0, contentSize.width) + 2 * max(0, horizontalSlop), height: baseRowHeight)
+    }
+
+    /// THE PLATE'S PICTURE APERTURE — the container `NegativeTrimFrame` hands the photo, and the basis every
+    /// projection off the strip reads (the tap un-projection, the marker layer, the score-caption band, the
+    /// teleport photo rect). Plate size inset by the film gutter left/right and the rebate top/bottom.
+    ///
+    /// `isCentrePlate` and `bandVisible` ARE DELIBERATELY IGNORED. They are on the signature so C3's contract is
+    /// stated in the type and provable in a test: the centred plate's picture is exactly the same size as every
+    /// neighbour's, band up or band down. Before C3 the centred plate subtracted `bandHeight` here — which is
+    /// both the pulse the founder filmed AND the reason the drawn picture (aperture minus the reserve) stopped
+    /// matching the un-projection basis (the full aperture), so a tap on a face near the bottom of a centred
+    /// plate mapped to the wrong image point. One reserve, two defects; deleting it fixes both.
+    static func pictureAperture(plateSize: CGSize, gutter: CGFloat, rebate: CGFloat,
+                                isCentrePlate: Bool, bandVisible: Bool) -> CGSize {
+        CGSize(width: max(0, plateSize.width - 2 * gutter),
+               height: max(0, plateSize.height - 2 * rebate))
+    }
+
+    /// The band's centre Y as an offset from SCREEN CENTRE, seating the band's BOTTOM edge on the picture
+    /// aperture's bottom edge — the bottom of the photo itself. `plateCentreOffsetY` is the strip's
+    /// `centreOffset` (the plate is centred then lifted by it — the same value the in-aperture play/pause
+    /// offsets by). aperture bottom (from the plate centre) = plateHeight/2 − rebate; the band's centre sits
+    /// half a band above that edge, so the band (and the scrim above it) lies ON the picture. Nothing is
+    /// reserved for it, and the seating is bottom-pinned, so a taller band reaches further up the photo rather
+    /// than pushing anything.
     static func bandCentreOffsetY(plateCentreOffsetY: CGFloat, plateSize: CGSize,
                                   rebate: CGFloat, bandHeight: CGFloat) -> CGFloat {
         let apertureBottomFromPlateCentre = plateSize.height / 2 - rebate
@@ -85,11 +214,114 @@ enum LightTableControlBandLayout {
     }
 }
 
+// MARK: - How much of the scrim actually paints (the SCREEN-BOTTOM STACK — a band that can miss the picture)
+
+/// THE PAINTED EXTENT OF THE BAND'S SCRIM — the C3-fallout guarantee, carried across the loupe's move to the
+/// screen bottom.
+///
+/// WHAT IT PROTECTS. `7a888a36` fixed a shipped defect: the loupe seated the band at `screen.width` while the
+/// photo is aspect-FIT, so on every height-limited fit the scrim painted black onto the
+/// `FrostedViewfinderBackdrop` either side of the picture (~163pt per side for a 16:9 photo in landscape). The
+/// rule it established — THE SCRIM DARKENS THE PICTURE, NEVER THE BACKDROP — is unchanged. What changed is that
+/// the loupe's band now anchors to the SCREEN's bottom rather than the picture's, so it can miss the picture
+/// VERTICALLY as well as horizontally: aspect-fit almost any photo into the loupe's aperture and the picture's
+/// bottom edge lands well above the safe-inset floor the band sits on.
+///
+/// Horizontal containment is still handled by the SEAT (the band is seated at the fitted picture's `minX` /
+/// `width`, so its scrim can never be wider than the photo). This value handles the VERTICAL half: how tall the
+/// ramp is allowed to paint, and how far above the band's own bottom edge it has to stop.
+///
+/// WHEN THE ROW MISSES THE PICTURE ENTIRELY the height is ZERO and no scrim draws at all — the frosted backdrop
+/// already carries white text, and a gradient laid on it would be the black bar C3 removed, just relocated.
+struct LightTableBandScrimExtent: Equatable {
+    /// How tall the scrim PAINTS, measured up from its own bottom edge. Zero draws nothing.
+    let height: CGFloat
+    /// How far ABOVE the band's own bottom edge the painted scrim stops — the strip of the row that lies below
+    /// the picture and must stay clean.
+    let bottomInset: CGFloat
+
+    /// THE FILMSTRIP's, and the default: the plate photo FILLS its aperture and the band seats on that
+    /// aperture's bottom edge, so the whole designed ramp lands on the photo and nothing is trimmed. The strip
+    /// passed on device with exactly this; it does not compute an extent and must not start.
+    static let full = LightTableBandScrimExtent(height: LightTableControlBandLayout.scrimHeight, bottomInset: 0)
+
+    /// No scrim at all — the row is entirely off the picture. Named `unpainted` rather than `none` on purpose:
+    /// `.none` on an optional of this type would silently mean `nil`, and the two must never be confused.
+    static let unpainted = LightTableBandScrimExtent(height: 0, bottomInset: 0)
+}
+
+// MARK: - The band's tap targets, reported (so the loupe's window-level tap observer can swallow them)
+
+/// WHY A REPORTED RECT AND NOT JUST A `contentShape`. On the FILMSTRIP a bigger `contentShape` is the whole fix:
+/// the strip routes taps through SwiftUI's hit-test graph, so the topmost shape wins and the label takes it. The
+/// LOUPE does not work that way. `LoupeTapCatcher` is a WINDOW-LEVEL `UITapGestureRecognizer` that observes every
+/// touch, recognises simultaneously with everything, and is scoped only by "is the point inside the loupe's
+/// bounds" — it never hit-tests, so a SwiftUI view on top of it cannot take a tap away from it. Device-proven:
+/// after the labels were widened, a tap 13pt above "As Taken" opened the Lens popover AND placed a manual mask,
+/// because both the label's SwiftUI gesture and the window recogniser saw the same touch.
+///
+/// So the band joins the catcher's existing SWALLOW-FIRST convention (the same one the video play/pause, the Live
+/// key-photo prompt and the marker handles use): each drawn element publishes its hit rect, and
+/// `LightTableInspectEditor.handleCatcherTap` returns early for a tap inside one. The rects are REPORTED rather
+/// than computed because their widths are text — "Lens: As Taken" measures what the type renderer says it does.
+struct LightTableBandTargetsKey: PreferenceKey {
+    static var defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+extension View {
+    /// Publish this band element's frame as a tap target, in `space`. Applied AFTER the element's `contentShape`
+    /// so the reported rect is the padded target, not the glyph box.
+    func lightTableBandTarget(in space: CoordinateSpace) -> some View {
+        background(
+            GeometryReader { g in
+                Color.clear.preference(key: LightTableBandTargetsKey.self, value: [g.frame(in: space)])
+            }
+        )
+    }
+}
+
+/// THE SWALLOW DECISION, pure — which loupe taps belong to the band's chrome rather than to the photo.
+///
+/// WHY THE BAND STILL HAS ITS OWN GATE AFTER C24. C24 introduced ONE general mechanism for exactly this problem
+/// (`ChromeTouchClaim`: a drawn surface plants a live claim, and `LoupeTapCatcher` refuses any touch inside one),
+/// and every floating-toolbar surface plus the loupe's own transport rows now use it. The band does NOT, for one
+/// specific reason: it is the only chrome with TWO SIMULTANEOUS COPIES on screen. The filmstrip draws a band on
+/// the centred plate and the loupe draws its own, so the STRIP's copy would register claims at the strip's screen
+/// position and swallow loupe taps there. C24b's surface scope does NOT help: it is per-ROOM (camera / Stream /
+/// Light Table), which is what makes it a stamp applied once at a surface's root instead of a flag every plate
+/// has to carry — and both copies of this band are in the same room. Distinguishing them would mean passing a
+/// flag down into the shared band, i.e. going back to the thing someone has to remember, which is what C24
+/// removed. Reported rects, plumbed by the loupe alone, stay the honest answer here.
+///
+/// The two mechanisms are the same rule stated twice, and the band's version is the device-proven one; if the band
+/// ever stops being drawn on both surfaces at once, it should move to `claimsChromeTouches` and this can go.
+enum LightTableBandHitGate {
+    /// The coordinate space the band's targets report into. The loupe names its band SEAT with this, and the
+    /// seat is a screen-sized box positioned exactly where `LoupeTapCatcher`'s tracked view sits, so a reported
+    /// rect and the catcher's tap point are in the SAME space with no conversion.
+    static let targetSpace = "lightTableBandTargets"
+
+    /// True when a loupe-space tap lands on one of the band's drawn elements and must NOT reach the photo.
+    ///
+    /// THE GAPS ARE NOT IN `targets`, DELIBERATELY. Only the Lens label, the Provenance label and the Status chip
+    /// report, so a tap in the band's empty middle returns false and goes on to the photo — a face in the bottom
+    /// 34pt of the picture stays reachable. That is the trade C3 bought by dropping the band's opaque plate; do
+    /// not "fix" a near-miss by swallowing the whole band row instead.
+    static func swallowsTap(_ point: CGPoint, targets: [CGRect], bandVisible: Bool) -> Bool {
+        guard bandVisible else { return false }
+        return targets.contains { !$0.isNull && $0.width > 0 && $0.height > 0 && $0.contains(point) }
+    }
+}
+
 // MARK: - Status chip (merged counter + media glyph + state dot)
 
 /// The RIGHT-hand chip: the media-type shutter glyph, the `index / total` counter, and the per-photo state dot,
 /// merged into ONE chip — the on-photo `NegativeTrimFrame.numberChip` (glyph + counter) plus the state dot,
-/// relocated off the picture. Subtle chip background so it reads as one control on the band's dark surface.
+/// relocated out of the picture's corner. Subtle chip background so it reads as one control; it sits on the
+/// darkest part of the band's scrim, which is what carries it over a bright photo.
 struct LightTableStatusChip: View {
     let counter: String
     let mode: CaptureMode
@@ -113,6 +345,14 @@ struct LightTableStatusChip: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
         .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        // FULL-ROW TARGET, AND IT SWALLOWS (`chipHitSize`). The chip is a READ — it opens nothing — but it draws
+        // as a control on a band that now lies ON the photo, so a tap that lands on it must do NOTHING rather
+        // than fall through and place a manual mask on the picture behind it. The empty tap gesture is the
+        // swallow; the frame + shape are what make the plate's ~21pt of glyphs a 34pt target.
+        .frame(height: LightTableControlBandLayout.baseRowHeight)
+        .contentShape(Rectangle())
+        .onTapGesture { }
+        .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("lt-band-status-chip")
         .accessibilityLabel(
@@ -156,11 +396,21 @@ struct LensBandLabel: View {
         }
         .font(.system(size: 11, weight: .medium))
         .lineLimit(1)
+        // FULL-ROW TARGET (`labelHitSize`). 11pt glyphs are a ~14pt-tall target inside a 34pt row, and since C3
+        // the rest of that row is live photo — so a tap a few points high, low or wide of "As Taken" placed a
+        // manual mask instead of opening the popover. Slop first, then the row height, then the shape, so the
+        // shape covers the padded box and not just the glyphs. The popover anchors off this box too, which is
+        // why its arrow now points at the band's row edge rather than at the text's own baseline.
+        .padding(.horizontal, LightTableControlBandLayout.labelHitSlop)
+        .frame(height: LightTableControlBandLayout.baseRowHeight)
         .contentShape(Rectangle())
+        // A tap while a lens is ACTIVE opens nothing — and must still be swallowed here rather than fall
+        // through to the photo, for the same reason the Status chip swallows.
         .onTapGesture {
             guard label.opensContextPopover else { return }
             showingContext = true
         }
+        .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
         .popover(isPresented: $showingContext, arrowEdge: .bottom) {
             ContributingClicksPopover(context: context)
                 .presentationCompactAdaptation(.popover)
@@ -216,8 +466,13 @@ struct ProvenanceBandLabel: View {
             .foregroundStyle(.white)
             .underline(true, color: .white.opacity(0.6))
             .lineLimit(1)
+            // FULL-ROW TARGET (`labelHitSize`) — same law as the Lens label beside it: since C3 the band's row
+            // is live photo, so a glyph-tight shape means a near-miss places a manual mask.
+            .padding(.horizontal, LightTableControlBandLayout.labelHitSlop)
+            .frame(height: LightTableControlBandLayout.baseRowHeight)
             .contentShape(Rectangle())
             .onTapGesture { showing.toggle() }
+            .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
             .popover(isPresented: $showing, arrowEdge: .bottom) {
                 ProvenanceBandPopover(content: content)
                     .presentationCompactAdaptation(.popover)
@@ -245,11 +500,14 @@ private struct ProvenanceBandPopover: View {
     }
 }
 
-// MARK: - Compact play/pause (band-sized)
+// MARK: - Compact play/pause
 
-/// A band-sized play/pause. The in-aperture `EmbeddedVideoPlayPauseControl` is a 56pt centre-of-photo control;
-/// the band needs a compact one, so this is its small sibling — same accessibility identifiers
-/// (`EmbeddedVideoPlayPauseChrome.accessibilityIdentifier`) so automation still finds it.
+/// A compact play/pause. The in-aperture `EmbeddedVideoPlayPauseControl` is a 56pt centre-of-photo control; this
+/// is its small sibling — same accessibility identifiers (`EmbeddedVideoPlayPauseChrome.accessibilityIdentifier`)
+/// so automation still finds it. It was named for the band, which is where it started; since C5 the band grows no
+/// playback row and the ONLY caller is the loupe's Live key-photo scrub row (`LivePhotoKeyPhotoScrub`, which
+/// passes `surface: .loupe`). It stays here because it is the band file's compact-chrome vocabulary, not because
+/// the band still mounts it.
 struct BandPlayPauseButton: View {
     let isPlaying: Bool
     let surface: EmbeddedVideoPlayPauseChrome.Surface
@@ -270,95 +528,112 @@ struct BandPlayPauseButton: View {
     }
 }
 
-// MARK: - Playback rows
+// MARK: - The scrim (C3 — the soft gradient that replaced the solid plate)
 
-/// Plain-video playback row: play/pause + a full-width seek scrubber over the strip's `EmbeddedRenderMovieController`.
-/// Disabled until the obscured render movie is loaded (honest — never a fake transport).
+/// The band's backing: black fading UP into the photo, drawn from `LightTableControlBandLayout.scrimStops`.
 ///
-/// AN4 Part 2 adds the three-state SOUND glyph as a TRAILING control, beside the scrubber. It belongs in this
-/// existing transport row (Carl's decision 7) — not on the floating tool pill and not in the band's
-/// always-present base row, both of which are present for stills that have no transport at all. The row's
-/// height is pinned at `playbackRowHeight = 44` and the glyph is a 34pt sibling of `BandPlayPauseButton`, so
-/// this adds nothing to the band's geometry.
-struct BandVideoPlaybackRow: View {
-    @ObservedObject var controller: EmbeddedRenderMovieController
-    /// The state the sound glyph shows, resolved by the host from `LightTableSession.playbackSoundOn` and the
-    /// controller's audio probe. Passed in rather than resolved here so this row stays free of the session,
-    /// exactly as `LightTableControlBand` stays free of the surface controllers.
-    let soundState: PlaybackSoundState
-    let onToggleSound: () -> Void
-
-    @State private var scrub: Double = 0
-    @State private var isScrubbing = false
-
+/// NON-INTERACTIVE BY CONTRACT. The band lies on the picture (on the strip always; in the loupe whenever the
+/// photo reaches down to the screen's bottom), so anything in it that takes a hit takes it away from the photo
+/// — a face tap, a manual mask placement. Only the three DRAWN elements have shapes (the Lens label, the
+/// Provenance label, and the Status chip, which swallows rather than acts); the scrim behind them must not, or
+/// the bottom 34pt of the photo becomes untappable. The caller applies `allowsHitTesting(false)`; this view
+/// adds no shape of its own.
+///
+/// That is the other half of the tap-target law in the file header: the drawn elements' targets were widened to
+/// the full row height precisely BECAUSE the scrim between them stays transparent to taps.
+struct LightTableBandScrim: View {
     var body: some View {
-        HStack(spacing: 10) {
-            BandPlayPauseButton(isPlaying: controller.isPlaying, surface: .strip,
-                                onToggle: { controller.togglePlayPause() })
-            ExclusiveScrubSlider(
-                value: $scrub,
-                range: 0...max(controller.durationSeconds, 0.01),
-                onEditingChanged: { editing in
-                    isScrubbing = editing
-                    controller.setScrubbing(editing)
-                },
-                onValueChanged: { controller.seek(to: $0) })
-                .frame(height: 30)
-                .accessibilityIdentifier("lt-band-video-scrub")
-            PlaybackSoundButton(state: soundState,
-                                accessibilityIdentifier: PlaybackSoundControlIdentifier.strip,
-                                onToggle: onToggleSound)
-        }
-        .disabled(!controller.isReady)
-        .opacity(controller.isReady ? 1 : 0.5)
-        .onAppear { scrub = controller.currentSeconds }
-        .onChange(of: controller.currentSeconds) { _, s in if !isScrubbing { scrub = s } }
+        LinearGradient(
+            stops: LightTableControlBandLayout.scrimStops.map {
+                Gradient.Stop(color: .black.opacity($0.opacity), location: $0.location)
+            },
+            startPoint: .top, endPoint: .bottom)
     }
 }
 
 // MARK: - The assembled band
 
-/// The static control band under the centred photo. `playbackRow` is supplied by the host (plain video) so this
-/// view stays free of the surface controllers; when nil, only the base row shows.
-struct LightTableControlBand<Playback: View>: View {
+/// The static control band on the bottom edge of the photo: ONE row, identical for every media type. C5 removed
+/// the host-supplied `playbackRow` slot (and with it the `playbackKind` selector and the internal seam) — the
+/// band is chrome for the SET's context labels, never a transport, so it stays free of the surface controllers
+/// by construction rather than by the host politely passing `EmptyView`.
+///
+/// C3: it OVERLAYS the picture and reserves nothing (see the file header). The soft scrim is bottom-aligned and
+/// TALLER than the row, so it reaches up over the photo and fades out; the row's own text stays inside
+/// `baseRowHeight`. The text carries a tight shadow as well as the scrim: over sand or a blown-out sky the
+/// gradient alone is a thin margin, and the shadow is what makes the labels read without darkening the whole
+/// bottom of the frame. That shadow is what carries the labels in the loupe's common case now, where the row
+/// sits below the picture on the frosted backdrop and there is no scrim behind it at all (`scrim`).
+struct LightTableControlBand: View {
     let lens: (label: LensCornerLabel, context: ContributingClicksContext)?
     let provenance: ProvenanceOverlaySummary?
     let statusCounter: String
     let statusMode: CaptureMode
     let statusDot: LightTableStatusDot
-    let playbackKind: ControlBandPlaybackKind
-    @ViewBuilder var playbackRow: () -> Playback
+    /// Inset from the band's own left/right edges to its content. The band's WIDTH is the PICTURE's width on
+    /// both surfaces (so the scrim's vertical edges land on the photo's edges and are invisible); the text is
+    /// inset by this instead. The strip's plate is narrow (10); the loupe is full-glass and breathes wider (22).
+    ///
+    /// HOW EACH SURFACE ACTUALLY DELIVERS THAT WIDTH — they do it differently, and assuming otherwise was a
+    /// shipped defect. On the FILMSTRIP the photo fills its plate aperture, so `bandWidth(plateSize:gutter:)`
+    /// is both. In the LOUPE the photo is aspect-FIT inside a full-screen-wide aperture, so the band must be
+    /// seated at the FITTED PICTURE's x-origin and width (`LoupeChromeStack.Placement.bandMinX` / `.bandWidth`);
+    /// it used to be seated at `screen.width`, which painted the scrim onto the frosted backdrop either side of
+    /// the picture — ~163pt each side of a 16:9 photo in landscape.
+    var contentInset: CGFloat = 10
+    /// How much of the scrim's designed ramp actually paints, and where its bottom edge stops. Defaults to the
+    /// WHOLE ramp, which is the FILMSTRIP's case and stays untouched: there the band seats on the plate's
+    /// picture-aperture bottom, so every point of the ramp is over the photo.
+    ///
+    /// The LOUPE passes a computed extent (`LoupeChromeStack.Placement.bandScrim`) because its band anchors to
+    /// the SCREEN's bottom now: on a letterboxed photo the row sits below the picture entirely, and darkening
+    /// the frosted backdrop there would be the black bar C3 removed, relocated. See `LightTableBandScrimExtent`.
+    var scrim: LightTableBandScrimExtent = .full
 
     var body: some View {
-        VStack(spacing: 0) {
-            if playbackKind.showsPlaybackRow {
-                playbackRow()
-                    .frame(height: LightTableControlBandLayout.playbackRowHeight)
-                    .padding(.horizontal, 10)
-                Rectangle()                              // the internal seam
-                    .fill(.white.opacity(0.12))
-                    .frame(height: LightTableControlBandLayout.seam)
+        // SPACING PAYS FOR SLOP. Each label carries `labelHitSlop` either side so its hit rect is not glyph-
+        // tight; the `HStack` gives back exactly that much, so the DRAWN gap is still `labelGap` and the two
+        // targets stay `labelStackSpacing` apart rather than touching.
+        HStack(spacing: LightTableControlBandLayout.labelStackSpacing) {
+            if let lens {
+                LensBandLabel(label: lens.label, context: lens.context)
             }
-            HStack(spacing: 12) {
-                if let lens {
-                    LensBandLabel(label: lens.label, context: lens.context)
-                }
-                if let provenance {
-                    ProvenanceBandLabel(summary: provenance)
-                }
-                Spacer(minLength: 8)
-                // X66 — give the Status chip layout priority so it holds its one-line `index / total` and the
-                // Lens / Provenance labels give way (truncate) when the aperture is narrow.
-                LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
-                    .layoutPriority(1)
+            if let provenance {
+                ProvenanceBandLabel(summary: provenance)
             }
-            .frame(height: LightTableControlBandLayout.baseRowHeight)
-            .padding(.horizontal, 10)
+            Spacer(minLength: 8)
+            // X66 — give the Status chip layout priority so it holds its one-line `index / total` and the
+            // Lens / Provenance labels give way (truncate) when the aperture is narrow.
+            LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
+                .layoutPriority(1)
         }
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(.white.opacity(0.08), lineWidth: 1))
+        .frame(height: LightTableControlBandLayout.baseRowHeight)
+        // ASYMMETRIC, so the hit slop costs the layout nothing: the leading inset gives back the leading
+        // label's slop, which puts the first glyph back at exactly `contentInset` from the band's edge (and
+        // lets its target reach that much closer to the edge). The trailing side is untouched — the Status
+        // chip carries no slop, so it still sits `contentInset` in.
+        .padding(.leading, max(0, contentInset - LightTableControlBandLayout.labelHitSlop))
+        .padding(.trailing, contentInset)
+        // Legibility over the worst case (a blown-out sky). Applied BEFORE the scrim so it shadows the text and
+        // the chip, not the gradient.
+        .shadow(color: .black.opacity(0.65), radius: 2.5, y: 0.5)
+        .background(alignment: .bottom) {
+            // DRAW THE RAMP AT ITS DESIGNED HEIGHT AND CLIP IT — never compress it into the painted height. The
+            // stops are a legibility judgement tuned against a blown-out sky; squeezing 72pt of fade into the
+            // 20pt that happens to overlap a letterboxed photo would put 0.74 black straight onto the picture's
+            // bottom edge, which is the hard bar this scrim exists to avoid. Clipping keeps the fade's shape and
+            // simply stops it where the photo stops. `padding(.bottom,)` then lifts it off the band's own bottom
+            // edge by the strip of row that lies below the picture. Nothing draws at all when the row misses the
+            // picture entirely — see `LightTableBandScrimExtent`.
+            if scrim.height > 0 {
+                LightTableBandScrim()
+                    .frame(height: LightTableControlBandLayout.scrimHeight)
+                    .frame(height: scrim.height, alignment: .top)
+                    .clipped()
+                    .padding(.bottom, max(0, scrim.bottomInset))
+                    .allowsHitTesting(false)
+            }
+        }
         .accessibilityIdentifier("lt-control-band")
     }
 }

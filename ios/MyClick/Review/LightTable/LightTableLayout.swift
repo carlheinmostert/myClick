@@ -544,7 +544,7 @@ enum LoupeFrame {
     }
 }
 
-/// THE LOUPE'S BOTTOM CHROME STACK — the ONE photo-relative anchor both bottom bands read.
+/// THE LOUPE'S BOTTOM CHROME STACK — the ONE anchor both bottom rows read.
 ///
 /// THE BUG THIS PINS. The loupe grew its two bottom bands at different times and they ended up anchored to
 /// DIFFERENT things. `ef2f9d7d` (AF4) seated the Lens/Provenance band's bottom edge on the photo's aspect-fit
@@ -552,31 +552,72 @@ enum LoupeFrame {
 /// to the SCREEN bottom by `max(safeBottom, 12) + 64`. That `+ 64` had been the BAND's clearance back when the
 /// band was screen-pinned too; once AF4 moved the band onto the picture edge the number meant nothing. Measured
 /// consequence on a 402x874 glass (safe 59 / 34) with a 16:9 landscape video: the band landed at 528.6…562.6 and
-/// the transport at 711…776 — the band 148pt ABOVE the transport, i.e. the two bands rendered in the WRONG ORDER.
-/// The band also overlapped the picture by its full height in every case, because its bottom was seated ON the
-/// picture's bottom edge rather than starting there.
+/// the transport at 711…776 — the band 148pt ABOVE the transport, i.e. the two rows rendered in the WRONG ORDER,
+/// with the transport hanging off the screen bottom while the band hung off the photo. ONE anchor for both rows
+/// fixed that and still does; which anchor it is has changed twice since (AF4's picture bottom, then the screen
+/// bottom below), and the ordering guarantee has survived both because the rows are placed from one line.
 ///
-/// THE MODEL. Both bands are ONE stack with ONE anchor: the picture's bottom edge. The order matches the
-/// filmstrip's composite `LightTableControlBand` — transport on top, Lens/Provenance beneath it — so the two
-/// review surfaces read identically. The stack prefers to sit BELOW the picture, and is CLAMPED so its bottom
-/// never passes `region.maxY`, the same safe-inset floor the film region itself already respects.
+/// AF4's OTHER MOVE — the band's bottom ON the picture's bottom edge, so the band lay over the photo — was read
+/// as a second defect at the time and "fixed" by reserving space for it; C3 restored it deliberately, because
+/// reserving for the band is what made the photo pulse. In the LOUPE that anchor is gone again (below): the
+/// band's bottom is the screen's floor. On the FILMSTRIP it stands — the strip band still seats on the centred
+/// plate's picture-aperture bottom, device-tested and passed, and nothing here touches it.
 ///
-/// THE PICTURE MAKES ROOM — same law as the filmstrip band. A portrait Live Photo / video fills the glass, so
-/// there is not naturally ~107pt under the picture for the stack. The loupe therefore RESERVES
-/// `stackHeight(hasTransport:hasBand:)` at the bottom of the photo aperture (see
-/// `LightTableInspectEditor.apertureSize` / `centreFrame`) so the photo lifts/shrinks slightly and the stack
-/// sits snug above Lens/Provenance with `pictureOverlap == 0`. AN-T4 / OCD46 rejected the earlier "overlay the
-/// picture when there is no room" fork: Carl's device report was the play/scrub capsule cutting the hoodie.
-/// Pinch anchor, pan clamp and marker projection all read the SAME reserved aperture, so they stay coherent —
-/// the filmstrip already proved that shape when it reserved `LightTableControlBandLayout.bandHeight`.
+/// THE MODEL, AS OF THE SCREEN-BOTTOM STACK (Carl 2026-07-27). BOTH ROWS ARE OVERLAYS ANCHORED TO THE BOTTOM OF
+/// THE SCREEN, STACKED, AND THE PICTURE RESERVES NOTHING FOR EITHER. In his words: "in the Loupe, could we not
+/// show the Lens bar and the Play Controls for videos and simply align them with the bottom of the screen,
+/// stacked on each other. They will be an overlay so if the photo/video needs to go underneath them it can. That
+/// way we will not have any movement or resizing."
+///
+///   - the Lens/Provenance BAND's bottom edge sits on `region.maxY` — the film region's floor, which is the
+///     glass bottom already inset by the real safe-area inset plus `safeEdgeMargin`, so it clears the home
+///     indicator. It is the row NEAREST the screen edge.
+///   - the play/scrub TRANSPORT is stacked directly ABOVE it: its bottom edge is the band's TOP edge. Same
+///     order the two rows have always drawn in; only the anchor changed.
+///
+/// BOTH Ys ARE CONSTANTS FOR A GIVEN REGION. They do not read the picture, the media type, the clip's
+/// readiness, the zoom, or each other's mounted-ness. A still shows the band alone at the screen bottom and
+/// nothing shifts; pinching past fit hides the band and the transport does NOT slide down into its place. That
+/// is the "no movement" half of the instruction, and it is why `placement` has no `hasTransport` / `hasBand`
+/// argument to gate on.
+///
+/// WHY C3's LOUPE HALF WAS REPLACED. C3 (2026-07-26 — "I want no photo resize") stopped the resizing by making
+/// the transport's reserve UNCONDITIONAL: the aperture surrendered `transportHeight` whether or not a transport
+/// was mounted. It did hold the photo still, and its FILMSTRIP half was device-tested and PASSED (and is
+/// untouched — see `LightTableControlBandLayout`). But on device the loupe half cost every STILL a permanent
+/// 65pt to an empty strip, and the founder rejected it as annoying. The reserve is now ZERO in every state, so
+/// the photo uses the FULL region: still or video, transport mounted or not, clip loading or ready, at fit or
+/// zoomed, portrait or landscape. That is the whole point of this change — the picture's size cannot depend on
+/// what chrome is showing.
+///
+/// THIS IS NOT A REVERSAL OF AN-T4 / OCD46 — READ THIS BEFORE "RESTORING" THE RESERVE. Carl DID reject the
+/// play/scrub capsule overlaying the picture on device: it cut across a subject's hoodie. That rejection was
+/// about the capsule seated against the PICTURE's bottom edge, which on a letterboxed photo rides UP into the
+/// image — the capsule landed inside the frame with photo above AND below it. Anchoring to the SCREEN's bottom
+/// is a different placement: the loupe aspect-FITS, so on almost every photo the stack lands in the letterbox
+/// region BELOW the picture and touches no pixels at all. For the shapes where the picture does reach that far
+/// down (a photo taller than the region's own aspect) the founder explicitly accepted the overlap in the same
+/// sentence — "if the photo/video needs to go underneath them it can". So AN-T4 is honoured, not overturned; do
+/// not re-derive a reserve from the AN-T4 note alone.
+///
+/// Pinch anchor, pan clamp and marker projection all read the SAME (now full-region) aperture, so they stay
+/// coherent, and the tap un-projection reads the same rect the picture is drawn at.
+///
+/// THE SCRIM STILL ONLY DARKENS THE PICTURE. `7a888a36` constrained the band's gradient to the fitted picture's
+/// WIDTH so it stopped painting black onto the `FrostedViewfinderBackdrop` (~163pt each side of a 16:9 photo in
+/// landscape). Moving the row to the screen bottom opened the same hole VERTICALLY — the row now commonly sits
+/// BELOW the picture — so `Placement` also returns how much of the scrim may paint (`bandScrim`). Where the row
+/// is over the backdrop there is no scrim; the frosted backdrop plus the band's own text shadow carry the
+/// labels. See `LightTableBandScrimExtent`.
 ///
 /// THE TRANSPORT ROW'S COMPOSITION — the arithmetic behind `LoupeChromeStack.transportHeight`.
 ///
 /// The loupe mounts exactly two rows into the transport slot, and they are the SAME capsule: a play/scrub line
 /// over a caption line (`EmbeddedVideoPlaybackControls` for a plain video, `LivePhotoKeyPhotoScrub` for a Live
 /// Photo). Spelling the terms out here — rather than writing `65` and describing it in prose — is what lets a
-/// test prove the reserve still matches the thing being reserved for, and what makes a future change to the
-/// slider height or padding move the reserve WITH it instead of silently overflowing it.
+/// test prove the composed height still matches the thing being composed, and what makes a future change to the
+/// slider height or padding move `transportHeight` WITH it instead of silently overflowing the seat and the Live
+/// key-photo prompt's hang.
 ///
 /// `captionRowHeight` is the one term no `.frame` imposes: it is the measured line height of the `.caption2`
 /// monospaced-digit caption. It is stated as a constant and pinned by test rather than left implicit.
@@ -587,9 +628,9 @@ enum LoupeTransportRow {
     /// The capsule's internal `VStack` spacing between the scrub line and the caption line.
     static let rowSpacing: CGFloat = 4
     /// The `.caption2` monospaced-digit caption line's height. The line actually RENDERS at 13.33 at default
-    /// Dynamic Type, so the real row measures 65.33 against a 65 reserve. The constant stays 13 deliberately: a
+    /// Dynamic Type, so the real row measures 65.33 against a composed 65. The constant stays 13 deliberately: a
     /// third of a point is not a layout defect, and 65 is the figure every loupe chrome row has always been
-    /// seated against — chasing the rounding would shift the band below it for no visible gain.
+    /// seated against — chasing the rounding would buy nothing visible.
     /// `LoupeKeyPhotoPromptTests` measures the real row and records both numbers.
     static let captionRowHeight: CGFloat = 13
     /// The capsule's `.padding(.vertical, _)`, applied top and bottom.
@@ -604,99 +645,194 @@ enum LoupeTransportRow {
     /// scrubber's retired "Use shutter still" button did.
     ///
     /// Exists so the defect is expressible as a test rather than only as prose: with an empty list this is
-    /// `height`, and any non-empty list exceeds the reserve. Production passes nothing — there is no call site
-    /// that stacks a child, and there must not be one.
+    /// `height`, and any non-empty list exceeds the composed floor. Production passes nothing — there is no
+    /// call site that stacks a child, and there must not be one.
     static func height(extraStackedChildren: [CGFloat], stackSpacing: CGFloat = 6) -> CGFloat {
         height + extraStackedChildren.reduce(0) { $0 + stackSpacing + $1 }
     }
 }
 
-/// Pure so the ORDER and the CLAMP are regression-checkable without a device — the geometry needs no view.
+/// Pure so the ANCHOR, the ORDER, the ZERO RESERVE and the SCRIM's extent are all regression-checkable without
+/// a device — the geometry needs no view.
 enum LoupeChromeStack {
     /// The play/scrub transport row's COMPOSED floor — derived from `LoupeTransportRow`, not a magic number.
     ///
-    /// The clamp seats the row by its BOTTOM edge, so a taller rendered row extends UP over the picture unless
-    /// the reserve matches. Carl rejected that on device (2026-07-21): a stacked "Use shutter still" button
-    /// (~19pt) pushed the row to ~84pt; later (2026-07-22) Dynamic Type grew the caption alone to ~20.33pt and
-    /// the same seat produced a measured 72.33 against this 65 floor (7.33pt ride-up).
+    /// IT IS NOT A RESERVE ANY MORE (the SCREEN-BOTTOM STACK). C3 briefly made it the constant strip the photo
+    /// aperture gave up below the picture; the founder rejected that on device because a still surrendered 65pt
+    /// to an empty strip. The aperture reserves nothing now (`apertureReserve`), and this is simply how tall the
+    /// transport row is — the SEAT it is drawn into, and the amount the Live key-photo prompt hangs above.
+    ///
+    /// WHY THE HEIGHT OF THE MOUNTED ROW STILL MATTERS. Carl rejected an overflowing row on device (2026-07-21):
+    /// a stacked "Use shutter still" button (~19pt) pushed the row to ~84pt; later (2026-07-22) Dynamic Type grew
+    /// the caption alone to ~20.33pt and the row measured 72.33 against this 65 floor. The row is seated by its
+    /// BOTTOM edge on the band's top edge, so a surplus now grows UPWARD over the picture — which is an overlay
+    /// doing what an overlay does, not a layout defect, but it still eats picture the founder did not ask it to.
     ///
     /// SO: do not stack children into the transport row (the Live key-photo prompt is a positioned SIBLING).
-    /// AND: when the mounted row still measures above this floor, `effectiveTransportHeight(measured:)` widens
-    /// the reserve and the prompt hang — the floor stays the composition check; the measured height is the
-    /// seat. Prefer measuring over guessing a bigger caption constant for every Dynamic Type size.
+    /// AND: when the mounted row measures above this floor, `effectiveTransportHeight(measured:)` widens the
+    /// SEAT and the prompt hang. Prefer measuring over guessing a bigger caption constant for every Dynamic Type
+    /// size.
     static let transportHeight: CGFloat = LoupeTransportRow.height
-    /// The Lens/Provenance band's height. The loupe mounts the control band with `.none` playback (it drives its
-    /// own transport, so the band never duplicates one), which is exactly the base row.
+    /// The Lens/Provenance band's height — exactly the control band's base row, which since C5 is the whole
+    /// band on every surface. This is NOT a reserve (C3): it is how deep the band draws, and it is also the
+    /// exact distance the transport row is stacked above the screen floor. The strip's band draws at the same
+    /// height, which is what keeps the two review surfaces reading as one band even though they now hang off
+    /// different anchors.
     static let bandHeight: CGFloat = LightTableControlBandLayout.baseRowHeight
-    /// The breathing gap between the transport row and the band below it. The two are separate floating rows in
-    /// the loupe (unlike the filmstrip, where one composite band joins them with a hairline seam).
-    static let rowGap: CGFloat = 8
 
     /// Seat height for the transport slot: the composed floor, or the mounted row's measured height when it is
-    /// taller. Never shrinks below the floor (a missing/zero measure must not collapse the reserve).
+    /// taller. Never shrinks below the floor (a missing/zero measure must not collapse the seat).
+    ///
+    /// THIS CANNOT MOVE THE PHOTO OR EITHER ROW'S SEAT. It never could touch the aperture (C3 took that away
+    /// because the measurement arrives when the row mounts, so the picture shrank a third of a point at default
+    /// Dynamic Type and up to 7.33pt at large type, every time a clip finished loading); and since the
+    /// screen-bottom stack it does not move a row's bottom edge either — both Ys are fixed off `region.maxY`.
+    /// A taller-than-composed row simply reaches further UP over the picture from the same bottom edge.
     static func effectiveTransportHeight(measured: CGFloat?) -> CGFloat {
         guard let measured, measured.isFinite, measured > 0 else { return transportHeight }
         return max(transportHeight, measured)
     }
 
-    /// Total height the loupe photo aperture must reserve at its bottom so this stack sits clear of the picture.
-    /// Same numbers `placement` uses — one arithmetic for the reserve and the overlay, so they cannot drift.
-    static func stackHeight(hasTransport: Bool,
-                            hasBand: Bool,
-                            transportHeight: CGFloat = LoupeChromeStack.transportHeight,
-                            bandHeight: CGFloat = LoupeChromeStack.bandHeight,
-                            rowGap: CGFloat = LoupeChromeStack.rowGap) -> CGFloat {
-        guard hasTransport || hasBand else { return 0 }
-        return (hasTransport ? transportHeight : 0)
-            + (hasTransport && hasBand ? rowGap : 0)
-            + (hasBand ? bandHeight : 0)
+    /// What the loupe photo aperture reserves for bottom chrome (`LightTableInspectEditor.apertureSize` /
+    /// `centreFrame`): NOTHING. Zero, in every state.
+    ///
+    /// THIS IS THE LAW THE WHOLE CHANGE IS ABOUT, so it is a named, tested function rather than a deleted line
+    /// of arithmetic. The picture uses the FULL region — still or video, transport mounted or not, clip loading
+    /// or ready, at fit or zoomed, portrait or landscape — because a photo whose size depends on what chrome is
+    /// showing is exactly what the founder rejected twice.
+    ///
+    /// EVERY PARAMETER IS DELIBERATELY IGNORED, and they stay on the signature so the contract is stated in the
+    /// type and provable in a test: the editor passes its LIVE gates and the live measured height in, and zero
+    /// comes back regardless. The history is worth keeping straight, because both previous shapes were rejected
+    /// on device:
+    ///   - before C3: `(hasTransport ? transportHeight : 0) + gap + (hasBand ? bandHeight : 0)` — three separate
+    ///     resizes (paging still→video, a clip finishing its load, a pinch past fit), which Carl filmed;
+    ///   - C3: `transportHeight`, unconditional — no resize, but a permanent 65pt tax on every still, which Carl
+    ///     called annoying on device.
+    /// If a reserve ever looks necessary again, the answer is an overlay, not a reserve.
+    static func apertureReserve(hasTransport: Bool,
+                                hasBand: Bool,
+                                transportHeight: CGFloat = LoupeChromeStack.transportHeight) -> CGFloat {
+        0
     }
 
-    /// Where each bottom-chrome row's BOTTOM edge sits, in true-glass screen space.
+    /// Where each bottom-chrome row sits, in true-glass screen space: both rows' BOTTOM edge, the band's
+    /// horizontal extent (the transport's is the screen — it is padded chrome inside its own capsule, not a
+    /// thing laid on the photo), how much picture each row covers, and how much of the band's scrim may paint.
     struct Placement: Equatable {
-        /// Bottom edge of the play/scrub transport row. Only meaningful when `placement` was asked for one.
+        /// Bottom edge of the play/scrub transport row — the band's TOP edge, i.e. one `bandHeight` above the
+        /// screen floor. Constant for a given region: it does not move when the band hides at zoom, and a
+        /// transport that measures taller grows UPWARD from here rather than shifting this line.
         let transportBottomY: CGFloat
-        /// Bottom edge of the Lens/Provenance band. Only meaningful when `placement` was asked for one.
+        /// Bottom edge of the Lens/Provenance band — `region.maxY`, the film region's floor, which is the glass
+        /// bottom already inset by the real safe-area inset plus `safeEdgeMargin`. It is the row nearest the
+        /// screen edge, and it is NOT the picture's bottom edge any more (that anchor is the filmstrip's, and
+        /// the filmstrip keeps it).
         let bandBottomY: CGFloat
-        /// The whole stack's outer edges.
-        let top: CGFloat
-        let bottom: CGFloat
-        /// How far the stack rides UP over the picture because the clamp ran out of room below it. Zero when the
-        /// loupe reserved `stackHeight` in the photo aperture (the AN-T4 path). Non-zero only as a fail-safe if
-        /// a caller feeds a `photoBottomY` that still leaves no room — never the steady-state for Live/video.
-        let pictureOverlap: CGFloat
+        /// LEFT edge of the Lens/Provenance band: the fitted picture's own left edge, not the screen's.
+        let bandMinX: CGFloat
+        /// WIDTH of the Lens/Provenance band: the FITTED PICTURE's width.
+        ///
+        /// THE DEFECT THIS FIXES (shipped with C3, caught 2026-07-26). The band's scrim is only invisible if its
+        /// vertical edges land ON the photo's edges; C3 stated that as a contract ("the band's width is the
+        /// picture's width on both surfaces") but the loupe's seat used `screen.width` regardless, and the loupe
+        /// aspect-FITS the picture. On every height-limited fit the scrim therefore painted black onto the
+        /// `FrostedViewfinderBackdrop` either side of the photo — which is documented as never opaque black.
+        /// Measured: portrait 402pt glass with a 9:16 photo, band 402 vs picture 398.25 (~2pt each side); a
+        /// LANDSCAPE 874x402 glass with a 16:9 photo, band 874 vs picture 547.6 — ~163pt of black scrim EACH
+        /// SIDE, and ~350pt each side for a portrait photo held landscape. Seating by the picture survives the
+        /// move to the screen bottom: the row's Y changed, its horizontal extent did not.
+        let bandWidth: CGFloat
+        /// How much of the picture the BAND row covers, in points of height. Zero on any photo whose bottom edge
+        /// sits above the band — which, because the loupe aspect-FITS into a region-shaped aperture, is most of
+        /// them. Reported, not prevented: the founder accepted the overlap ("if the photo/video needs to go
+        /// underneath them it can").
+        let bandPictureOverlap: CGFloat
+        /// How much of the picture the TRANSPORT row covers, same units. This is the number AN-T4 cared about,
+        /// so it is recorded rather than assumed zero — but it is no longer a defect when non-zero. See the type
+        /// comment above for why screen-bottom overlap is not the placement AN-T4 rejected.
+        let transportPictureOverlap: CGFloat
+        /// How much of the band's gradient may PAINT, and where it must stop. Zero height whenever the row does
+        /// not touch the picture at all, so the frosted backdrop never gets a black wash.
+        let bandScrim: LightTableBandScrimExtent
     }
 
-    /// Place the bottom chrome stack against the picture's bottom edge, clamped inside the film region.
+    /// Place the bottom chrome at the screen's floor and report what it covers.
     ///
     /// - Parameters:
-    ///   - photoBottomY: the picture's aspect-fit BOTTOM edge in true-glass screen space.
-    ///   - region: the loupe's film-frame region (`LoupeFrame.region`) — its `maxY` is the clamp floor and its
-    ///     `minY` the ceiling, so the stack always stays inside the safe insets.
-    ///   - hasTransport: is a play/scrub row mounted right now (video ready, or a settled Live photo)?
-    ///   - hasBand: is the Lens/Provenance band mounted right now (it shows only at fit)?
-    /// - Returns: the placement, or `nil` when neither row is showing and there is nothing to place.
-    static func placement(photoBottomY: CGFloat,
+    ///   - pictureRect: the photo's aspect-FIT rect in true-glass screen space — the same rect the marker layer
+    ///     and the pan clamp read. Its `minX` / `width` seat the band; its vertical extent decides the overlaps
+    ///     and the scrim. It no longer seats either row's Y: that is the change.
+    ///   - region: the loupe's film-frame region (`LoupeFrame.region`). Its `maxY` IS the anchor — the safe
+    ///     floor the film region itself already respects — so the chrome clears the home indicator by
+    ///     construction rather than by a clamp.
+    ///   - transportHeight: the SEAT height for the transport row — `effectiveTransportHeight`, which may exceed
+    ///     the composed floor under large Dynamic Type. It is read ONLY to report `transportPictureOverlap`;
+    ///     neither row's seat depends on it, which is what stops a late measurement from moving chrome.
+    ///   - bandHeight: how tall the band row draws, and therefore how far above the floor the transport stacks.
+    ///   - scrimHeight: the band scrim's designed ramp height, for the painted-extent calculation.
+    ///
+    /// FAIL-SAFE: a degenerate `pictureRect` (mid-render, when `displayedImageSize` is still zero) falls back to
+    /// the REGION, so the band spans the region rather than collapsing to a zero-width sliver and the scrim
+    /// behaves as it would over a full-bleed photo. That fallback lives here rather than at the call site so the
+    /// loupe and the diagnostic dump cannot disagree about it.
+    ///
+    /// THERE IS NO CLAMP, and none is needed: the anchor is the region's own floor and the stack grows upward
+    /// from it, so nothing can run past the glass edge. (A region shorter than `bandHeight + transportHeight`
+    /// would push the transport off the region's top; the loupe region is the screen minus its insets — ~373pt
+    /// in landscape on the smallest supported glass against a 99pt stack — so that is not a reachable state, and
+    /// inventing a clamp for it would be untestable dead code.)
+    static func placement(pictureRect: CGRect,
                           region: CGRect,
-                          hasTransport: Bool,
-                          hasBand: Bool,
                           transportHeight: CGFloat = LoupeChromeStack.transportHeight,
                           bandHeight: CGFloat = LoupeChromeStack.bandHeight,
-                          rowGap: CGFloat = LoupeChromeStack.rowGap) -> Placement? {
-        guard hasTransport || hasBand else { return nil }
-        let stackHeight = Self.stackHeight(hasTransport: hasTransport, hasBand: hasBand,
-                                           transportHeight: transportHeight, bandHeight: bandHeight,
-                                           rowGap: rowGap)
-        // Prefer to start at the picture's bottom edge (chrome BELOW the picture), then clamp the stack's bottom
-        // to the region floor, then keep its top inside the region ceiling. `max` last so a stack taller than the
-        // whole region degrades to "pinned at the top" rather than escaping upward off the glass.
-        let top = max(region.minY, min(photoBottomY, region.maxY - stackHeight))
-        let bottom = top + stackHeight
-        return Placement(transportBottomY: top + (hasTransport ? transportHeight : 0),
-                         bandBottomY: bottom,
-                         top: top,
-                         bottom: bottom,
-                         pictureOverlap: max(0, photoBottomY - top))
+                          scrimHeight: CGFloat = LightTableControlBandLayout.scrimHeight) -> Placement {
+        let picture = (pictureRect.width > 0 && pictureRect.height > 0) ? pictureRect : region
+        let band = max(0, bandHeight)
+        let seat = max(0, transportHeight)
+        // THE ONE ANCHOR: the region floor. Band on it, transport stacked directly above.
+        let bandBottom = region.maxY
+        let bandTop = bandBottom - band
+        let transportBottom = bandTop
+
+        return Placement(transportBottomY: transportBottom,
+                         bandBottomY: bandBottom,
+                         bandMinX: picture.minX,
+                         bandWidth: picture.width,
+                         bandPictureOverlap: rowPictureOverlap(rowTop: bandTop, rowBottom: bandBottom,
+                                                               picture: picture),
+                         transportPictureOverlap: rowPictureOverlap(rowTop: transportBottom - seat,
+                                                                    rowBottom: transportBottom,
+                                                                    picture: picture),
+                         bandScrim: scrimExtent(bandBottomY: bandBottom, picture: picture,
+                                                scrimHeight: max(0, scrimHeight)))
+    }
+
+    /// How many points of `picture` a row spanning `rowTop…rowBottom` actually covers — the vertical
+    /// intersection, floored at zero. Horizontal containment is the seat's job (the band is seated at the
+    /// picture's `minX` / `width`), so this is a one-axis question.
+    private static func rowPictureOverlap(rowTop: CGFloat, rowBottom: CGFloat, picture: CGRect) -> CGFloat {
+        max(0, min(rowBottom, picture.maxY) - max(rowTop, picture.minY))
+    }
+
+    /// The band scrim's PAINTED extent: the part of the designed ramp that lands on the photo.
+    ///
+    /// The ramp reaches `scrimHeight` UP from the band's bottom edge. The picture's bottom edge is at or above
+    /// that bottom edge (the picture is fitted inside the region, and the band sits on the region's floor), so
+    /// the trim is always taken off the ramp's BOTTOM: the scrim stops where the photo stops, and the strip of
+    /// row below the picture stays clean. When the picture ends more than a full ramp above the floor there is
+    /// nothing left to paint and the extent is zero.
+    ///
+    /// A picture SHORTER than the remaining ramp would also need trimming at the top; `min(_, picture.height)`
+    /// covers it arithmetically. It is not a reachable state — the picture is centred in the aperture, so a
+    /// photo short enough to matter (under 72pt tall) has its bottom edge hundreds of points above the floor and
+    /// scores zero on the first term anyway.
+    private static func scrimExtent(bandBottomY: CGFloat, picture: CGRect,
+                                    scrimHeight: CGFloat) -> LightTableBandScrimExtent {
+        let bottomInset = min(scrimHeight, max(0, bandBottomY - picture.maxY))
+        let painted = max(0, min(scrimHeight - bottomInset, picture.height))
+        guard painted > 0 else { return .unpainted }
+        return LightTableBandScrimExtent(height: painted, bottomInset: bottomInset)
     }
 }
 
@@ -708,8 +844,8 @@ enum LoupeChromeStack {
 /// moment the finger lifted) and carried a permanent "Use shutter still" button to undo that. Two problems, one
 /// cause. The commit was silent and automatic, so merely LOOKING through the movie rewrote the stored key photo;
 /// and because `setKeyPhoto` persists `keyPhotoIsFullResShutter`, one scrub turned that button on permanently —
-/// growing the transport row past its reserve and producing the layout defect `LoupeChromeStack.transportHeight`
-/// now documents.
+/// growing the transport row past its composed height and producing the layout defect
+/// `LoupeChromeStack.transportHeight` now documents.
 ///
 /// THE MODEL Carl settled on (2026-07-21). Scrubbing is LOOKING; committing is a separate deliberate act. A
 /// scrub-end raises a transient two-option prompt above the slider — "Make Key Photo" commits the frame under
@@ -810,7 +946,9 @@ enum LoupeKeyPhotoPrompt {
     /// that row, never as a child of it. That is the whole point: the prompt sits over the picture, above the
     /// slider, WITHOUT adding height to the row and re-creating the overflow it exists to replace.
     /// - Parameter transportHeight: the seated transport row's height (composed floor, or measured when taller).
-    ///   Must match what `LoupeChromeStack` reserved — otherwise the prompt overlaps the capsule by the surplus.
+    ///   Must match the height the transport row was SEATED at — otherwise the prompt overlaps the capsule by
+    ///   the surplus. Since the screen-bottom stack the row is bottom-pinned and grows upward, so a taller row
+    ///   pushes the prompt up with it; that is exactly what passing the measured height here achieves.
     static func frame(transportBottomY: CGFloat,
                       screenWidth: CGFloat,
                       transportHeight: CGFloat = LoupeTransportRow.height) -> CGRect {

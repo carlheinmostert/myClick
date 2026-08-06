@@ -12,9 +12,10 @@ import UIKit
 /// hypothesis is that the safe-area / geometry the loupe RECEIVES on device differs from the sim, skewing chrome
 /// placement and the fit pipeline — or the displayed image's reported size differs from what the fit math uses.
 ///
-/// AN-T4 ADDITION. The same dump also records the bottom chrome stack (reserve / placement / measured transport
-/// height) and the Live key-photo face spaces (poster vs movie extent, editFaces vs displayFaces, sx/sy, whether
-/// Reset / Make Key Photo just ran). Fresh Live Photos fail the same way as legacy ones — this is the on-device
+/// AN-T4 ADDITION. The same dump also records the bottom chrome stack (the aperture reserve, both rows' seats,
+/// how much picture each row covers, the band's scrim extent, and the measured transport height) and the Live
+/// key-photo face spaces (poster vs movie extent, editFaces vs displayFaces, sx/sy, whether Reset / Make Key
+/// Photo just ran). Fresh Live Photos fail the same way as legacy ones — this is the on-device
 /// evidence capture for that path.
 ///
 /// This writes a single JSON file of NUMBERS ONLY (never image pixels / content — privacy law) into the app's
@@ -50,16 +51,40 @@ enum LoupeDiagnostic {
         let rect: [String: Double]
     }
 
-    /// Bottom chrome stack numbers that diagnose AN-T4 (hoodie cut by transport / reserve drift).
+    /// Bottom chrome numbers that diagnose AN-T4 (hoodie cut by transport), C3 (the photo resizing under the
+    /// band) and the SCREEN-BOTTOM STACK that replaced C3's loupe half. `stackHeight` is gone: the reserve is a
+    /// constant zero and the only number worth recording is `chromeBottomReserve`, which a second derived field
+    /// could only ever disagree with.
     struct ChromeDump: Codable, Equatable {
+        /// What the photo aperture gave up to chrome. MUST read 0 — a non-zero here is the reserve coming back,
+        /// which is the thing the founder rejected twice.
         let chromeBottomReserve: Double
-        let stackHeight: Double
         let photoBottomY: Double
-        let pictureOverlap: Double
+        /// How many points of the PICTURE each chrome row covers. Both are legitimate now (the rows are
+        /// screen-bottom overlays and the founder accepted the overlap), so they are a measurement rather than
+        /// an alarm — but they are the numbers that say how much photo a given shape loses under chrome, and
+        /// `transportPictureOverlap` is the AN-T4 one specifically.
+        let bandPictureOverlap: Double
+        let transportPictureOverlap: Double
         let transportBottomY: Double?
         let bandBottomY: Double?
-        /// Constant reserved for the transport row (`LoupeChromeStack.transportHeight`).
-        let reservedTransportHeight: Double
+        /// The Lens/Provenance band's LEFT edge and WIDTH — which must equal the FITTED PICTURE's, or the band's
+        /// scrim is painting black onto the frosted backdrop either side of the photo. Recorded because that is
+        /// exactly what C3 shipped (the band was seated at `screen.width`) and the dump could not show it.
+        let bandMinX: Double?
+        let bandWidth: Double?
+        /// How much of the band's scrim actually PAINTED, and how far above the band's bottom edge it stopped.
+        /// The vertical half of the same guarantee `bandMinX` / `bandWidth` cover horizontally: with the row
+        /// anchored to the screen's floor it usually sits below the picture, and the gradient must not draw on
+        /// the frosted backdrop. A `bandScrimHeight` of 0 with a positive `bandPictureOverlap` (or the reverse)
+        /// is the contradiction to look for.
+        let bandScrimHeight: Double?
+        let bandScrimBottomInset: Double?
+        /// The transport row's COMPOSED height (`LoupeChromeStack.transportHeight`) — the floor the mounted row
+        /// is expected to measure. It was called `reservedTransportHeight` while the aperture actually reserved
+        /// it; it reserves nothing now, and a field name that still said "reserved" would be the one number in
+        /// this dump that lies.
+        let composedTransportHeight: Double
         /// Measured on-screen transport row height from the preference reporter, when available.
         let measuredTransportHeight: Double?
         let hasTransport: Bool
@@ -174,7 +199,9 @@ enum LoupeDiagnostic {
          "leading": Double(insets.leading), "trailing": Double(insets.trailing)]
     }
 
-    /// Pure chrome dump builder — unit-tested without a device. `placement` nil means neither row is showing.
+    /// Pure chrome dump builder — unit-tested without a device. `placement` stays optional so a caller that has
+    /// not laid out yet can still write a dump; production always has one (both rows are placed unconditionally,
+    /// from the region floor).
     static func chromeDump(chromeBottomReserve: CGFloat,
                            photoBottomY: CGFloat,
                            placement: LoupeChromeStack.Placement?,
@@ -183,7 +210,6 @@ enum LoupeDiagnostic {
                            measuredTransportHeight: CGFloat?,
                            region: CGRect,
                            interfaceOrientation: UIInterfaceOrientation) -> ChromeDump {
-        let stackHeight = LoupeChromeStack.stackHeight(hasTransport: hasTransport, hasBand: hasBand)
         let regionOrientation: String
         if region.width > region.height + 0.5 {
             regionOrientation = "landscape"
@@ -194,12 +220,16 @@ enum LoupeDiagnostic {
         }
         return ChromeDump(
             chromeBottomReserve: Double(chromeBottomReserve),
-            stackHeight: Double(stackHeight),
             photoBottomY: Double(photoBottomY),
-            pictureOverlap: Double(placement?.pictureOverlap ?? 0),
+            bandPictureOverlap: Double(placement?.bandPictureOverlap ?? 0),
+            transportPictureOverlap: Double(placement?.transportPictureOverlap ?? 0),
             transportBottomY: placement.map { Double($0.transportBottomY) },
             bandBottomY: placement.map { Double($0.bandBottomY) },
-            reservedTransportHeight: Double(LoupeChromeStack.transportHeight),
+            bandMinX: placement.map { Double($0.bandMinX) },
+            bandWidth: placement.map { Double($0.bandWidth) },
+            bandScrimHeight: placement.map { Double($0.bandScrim.height) },
+            bandScrimBottomInset: placement.map { Double($0.bandScrim.bottomInset) },
+            composedTransportHeight: Double(LoupeChromeStack.transportHeight),
             measuredTransportHeight: measuredTransportHeight.map { Double($0) },
             hasTransport: hasTransport,
             hasBand: hasBand,
@@ -295,7 +325,8 @@ enum LoupeChromeElement: String, Hashable {
     case exit
     case chip
     case photo
-    /// Transport row (Live scrub / video controls) — measured height diagnoses reserve drift (AN-T4).
+    /// Transport row (Live scrub / video controls) — its measured height against the composed 65pt floor is
+    /// what diagnoses a row that overflows its seat (AN-T4).
     case transport
 }
 

@@ -1,24 +1,26 @@
 import XCTest
 @testable import MyClick
 
-/// Pure loupe brush-vs-paging policy + named-confirm copy (build 1568 F6 / F3).
+/// Pure loupe drag policies + named-confirm copy: brush-vs-paging (build 1568 F6 / F3) and the C7
+/// vertical-drag-is-inert contract (2026-07-26 — the filmstrip owns the set, the loupe owns the photo).
 final class LoupeBrushGesturePolicyTests: XCTestCase {
 
     func testBrushArmed_removalBrushOnEditablePhoto() {
+        // `removalAllowed: true` = the stills case. Motion media is covered by the stills-only tests below.
         XCTAssertTrue(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: false, dofOnThisPhoto: false,
-            removeMode: true, removeBrushMode: true))
+            removeMode: true, removeBrushMode: true, removalAllowed: true))
         XCTAssertFalse(LoupeBrushGesturePolicy.pagingEnabled(brushArmed: true))
     }
 
     func testBrushArmed_dofBrushOnlyWhenDoFOnThisPhoto() {
         XCTAssertTrue(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: true, dofOnThisPhoto: true,
-            removeMode: false, removeBrushMode: false))
+            removeMode: false, removeBrushMode: false, removalAllowed: true))
         // DoF brush mode on but this photo does not carry DoF — paging stays live.
         XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: true, dofOnThisPhoto: false,
-            removeMode: false, removeBrushMode: false))
+            removeMode: false, removeBrushMode: false, removalAllowed: true))
         XCTAssertTrue(LoupeBrushGesturePolicy.pagingEnabled(brushArmed: false))
     }
 
@@ -26,13 +28,69 @@ final class LoupeBrushGesturePolicyTests: XCTestCase {
         // Remove mode alone (brush not armed) must leave paging live — the sub-menu brush button arms it.
         XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
             editable: true, dofBrushMode: false, dofOnThisPhoto: false,
-            removeMode: true, removeBrushMode: false))
+            removeMode: true, removeBrushMode: false, removalAllowed: true))
     }
 
     func testBrushArmed_notEditableKeepsPaging() {
         XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
             editable: false, dofBrushMode: false, dofOnThisPhoto: false,
-            removeMode: true, removeBrushMode: true))
+            removeMode: true, removeBrushMode: true, removalAllowed: true))
+    }
+
+    // MARK: - stills-only person removal (founder decision 2026-07-26)
+
+    func testBrushArmed_removalRefusedByMediaKindNeverArms() {
+        // The filmstrip used to hardcode `editable: true` with no media test at all, so the erase brush mounted
+        // on a Live Photo / video plate. With the gate refused, the removal arm can never claim the drag —
+        // whatever the mode flags say — and paging stays live.
+        XCTAssertFalse(LoupeBrushGesturePolicy.brushArmed(
+            editable: true, dofBrushMode: false, dofOnThisPhoto: false,
+            removeMode: true, removeBrushMode: true, removalAllowed: false))
+        XCTAssertTrue(LoupeBrushGesturePolicy.pagingEnabled(brushArmed: false))
+    }
+
+    func testBrushArmed_refusedRemovalDoesNotDisarmTheFocusBrush() {
+        // The gate is REMOVAL-only. A Live Photo may still carry a DoF refine brush, so `removalAllowed: false`
+        // must not ride on `editable` and switch the focus tool off with it.
+        XCTAssertTrue(LoupeBrushGesturePolicy.brushArmed(
+            editable: true, dofBrushMode: true, dofOnThisPhoto: true,
+            removeMode: true, removeBrushMode: true, removalAllowed: false))
+    }
+
+    // MARK: - C7 — the loupe's vertical decision swipe is switched OFF
+
+    func testVerticalDragAtFit_isInert_northAndSouth() {
+        // NORTH used to crypto-shred the inspected frame (4s undo window) and SOUTH used to advance the index.
+        // Under the founder's set-vs-photo rule (2026-07-26) the filmstrip owns the SET and the loupe owns the
+        // PHOTO, so BOTH directions now perform nothing at all — at any magnitude, well past the old 22%
+        // commit threshold.
+        for dy in [-40.0, -200.0, -900.0, 40.0, 200.0, 900.0] {
+            XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 0, height: dy)), .inert,
+                           "a vertical drag of \(dy)pt at fit must decide nothing")
+        }
+    }
+
+    func testNearVerticalDrag_doesNotTripThePageCommit() {
+        // The dominance test is the guard that keeps a sloppy near-vertical flick out of the horizontal page
+        // commit: while |dy| leads, the drag stays inert no matter how much sideways drift it carries.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 30, height: -200)), .inert)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: -30, height: 200)), .inert)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 119, height: -120)), .inert)
+    }
+
+    func testHorizontalDragAtFit_stillPages() {
+        // The way OUT and the way ON must survive: the horizontal loupe-slide is untouched by C7.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: -140, height: 0)), .page)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 140, height: 0)), .page)
+        // Sideways-dominant with vertical drift still pages.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: -140, height: 40)), .page)
+    }
+
+    func testDiagonalTieAndZero_pageRatherThanInert() {
+        // A perfect 45-degree tie (and the degenerate zero drag) keep the historic `abs(dy) > abs(dx)` bias
+        // toward paging — the release then measures it against `slideCommitFraction` and usually springs back.
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: CGSize(width: 100, height: 100)), .page)
+        XCTAssertEqual(LoupeFitDragPolicy.outcome(translation: .zero), .page)
     }
 
     func testRemovalConfirmCopy_namesRecognisedPerson() {

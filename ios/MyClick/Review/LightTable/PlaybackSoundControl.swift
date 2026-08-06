@@ -3,13 +3,18 @@
 // THE THREE-STATE PLAYBACK SOUND CONTROL (workline AN4 Part 2).
 //
 // Until AN4 Part 1 no clip myClick recorded had an audio track, so no playback surface needed a sound
-// control and two of the three did not have one. The moment a mic-on clip exists, an unmutable player is a
-// product defect — and an unmute offered on a clip that has no sound at all is a different one.
+// control and most did not have one. The moment a mic-on clip exists, an unmutable player is a product
+// defect — and an unmute offered on a clip that has no sound at all is a different one.
 //
 // This file is the WHOLE state machine: a pure function of two inputs (does the asset carry audio, has the
-// user asked for sound) and the glyph names that go with it. It lives in one place precisely so the film
-// strip, the loupe, the loupe's Live key-photo scrub and the Stream cannot drift into showing three
-// different answers for the same clip.
+// user asked for sound) and the glyph names that go with it. It lives in one place precisely so the loupe's
+// video transport, the loupe's Live key-photo scrub and the Stream cannot drift into showing different
+// answers for the same clip.
+//
+// THERE WERE FOUR SURFACES; THERE ARE THREE. AN4 Part 2 put a glyph in the filmstrip band's plain-video
+// transport row too, and C5 then took that whole row off the band (the filmstrip owns the SET, the loupe owns
+// the PHOTO, including every transport). The strip's player still HONOURS the preference on every load — it
+// simply no longer offers a control to change it.
 
 import SwiftUI
 
@@ -68,7 +73,7 @@ enum PlaybackSoundState: Equatable {
     }
 
     /// Glyph opacity. The two inert states are dimmed to the same degree the surrounding transport controls
-    /// dim when they are not ready (`opacity(0.5)` in `BandVideoPlaybackRow` / `LivePhotoKeyPhotoScrub`).
+    /// dim when they are not ready (`opacity(0.5)` in `EmbeddedVideoPlaybackControls` / `LivePhotoKeyPhotoScrub`).
     var glyphOpacity: Double { isInteractive ? 1 : 0.5 }
 
     /// VoiceOver label. States the CLIP's condition for the inert cases rather than naming an action the
@@ -84,8 +89,8 @@ enum PlaybackSoundState: Equatable {
 }
 
 /// The Light Table's sound glyph, sized and styled as `BandPlayPauseButton`'s sibling — same 34pt frame,
-/// same 15pt semibold symbol, same plain button style — so it seats into the film strip's playback row, the
-/// loupe's video transport and the loupe's Live key-photo scrub without touching any of their heights.
+/// same 15pt semibold symbol, same plain button style — so it seats into the loupe's video transport and the
+/// loupe's Live key-photo scrub without touching either of their heights.
 ///
 /// ORIENTATION: no counter-rotation, deliberately, matching `BandPlayPauseButton` and `ExclusiveScrubSlider`
 /// beside it — these rows rotate WITH the interface, so a counter-rotated glyph here would be the only
@@ -123,11 +128,12 @@ struct PlaybackSoundButton: View {
 /// instance IS the whole payload.
 final class PlaybackSoundOwnerToken {}
 
-/// The accessibility identifiers the three Light Table sound glyphs carry, spelled out in one place so
-/// automation and the views cannot disagree.
+/// The accessibility identifiers the Light Table sound glyphs carry, spelled out in one place so automation and
+/// the views cannot disagree.
+///
+/// There were three. The filmstrip's went with the band's plain-video transport row (C5 — the filmstrip owns the
+/// SET, the loupe owns the PHOTO, including every transport), so both remaining glyphs are the loupe's.
 enum PlaybackSoundControlIdentifier {
-    /// The film strip's control band playback row.
-    static let strip = "lighttable.video.sound"
     /// The loupe's plain-video transport row.
     static let loupeVideo = "loupe.video.sound"
     /// The loupe's Live key-photo scrub row (AN4 decision 8 — in scope, and it gets the same control).

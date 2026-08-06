@@ -951,9 +951,13 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// The device PUTs the ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
     /// Supabase). The edge fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
     /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so this transport layer
-    /// throws a generic `.forbidden` and the publish model (`LightTablePublishModel.describe`) resolves
-    /// the honest cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is an
-    /// auth failure (no valid session) → `.notAMember` keeps the existing fail-loud surface.
+    /// throws a generic `.forbidden` and the publish model (`LightTablePublishModel.failurePresentation`)
+    /// resolves the honest cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is
+    /// an auth failure (no valid session) → `.notAMember` keeps the existing fail-loud surface.
+    ///
+    /// THIS IS THE GATE A REVOKED PHOTOGRAPHER ACTUALLY HITS. It runs inside `sealAndUpload`, i.e. BEFORE the
+    /// `publish_stream_blob` RPC, so on the real byte path it is this `.forbidden` — not `publishErrorMap`'s
+    /// classification of the publish RPC — that reaches the failure sheet.
     private func requestUploadSlot(clickID: ClickID) async throws -> UploadSlot {
         do {
             let resp: StreamUploadResponse = try await client.functions.invoke(
@@ -1094,7 +1098,10 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     /// SQLSTATE codes the stream RPCs raise. Read structurally off `PostgrestError.code` (the SDK's typed
     /// SQLSTATE field) so classification never depends on the error's stringified description (#526).
-    private enum SQLState: String {
+    ///
+    /// Internal (not private) so `classifyPublishError(sqlState:text:)` — the pure, unit-tested half of
+    /// `publishErrorMap` — can name it in its signature.
+    enum SQLState: String {
         case insufficientPrivilege = "42501"   // authz: membership / can_capture / guardian
         case serializationFailure = "40001"    // stale group-key version on publish; CAS conflict class
     }
@@ -1128,13 +1135,43 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
     }
     private var publishErrorMap: (Error) -> StreamRelayError? {
-        { e in
-            let t = self.text(e)
-            if self.sqlState(e) == .serializationFailure || t.contains("not current") || t.contains("re-sync") { return .staleGroupKeyVersion }
-            if t.contains("can_capture") { return .notAMember }
-            if self.sqlState(e) == .insufficientPrivilege || t.contains("not an active member") { return .notAMember }
-            return nil
+        { e in Self.classifyPublishError(sqlState: self.sqlState(e), text: self.text(e)) }
+    }
+
+    /// Classify a `publish_stream_blob` rejection from the only two signals the RPC gives us — the SQLSTATE
+    /// and the lower-cased `RAISE` MESSAGE text. Pure and `static` so the ORDER, which is load-bearing, is
+    /// unit-tested without standing up a live client.
+    ///
+    /// The order, most specific first:
+    ///   1. **stale group key** — the serialization-failure class, or the "not current" / "re-sync" wording:
+    ///      a retryable key race, and it must win over the authz checks below.
+    ///   2. **`can_capture`** → `.forbidden`, NOT `.notAMember`. The gate raises
+    ///      `'publish_stream_blob: caller lacks can_capture in click %'` for a caller who IS a current active
+    ///      member and has only lost the PHOTOGRAPHER right. Classifying that as `.notAMember` produced copy
+    ///      that contradicted itself — "Not a member" over a body about photographer rights — and told the
+    ///      user they had been removed from a Click they are still in. `.forbidden` is the case whose copy
+    ///      resolves the honest cause per Click from `ClickNameCache` ("Not authorized to capture"), which is
+    ///      exactly the same surface the sibling upload gate already lands on: `authorize_stream_upload`
+    ///      returns a bare boolean, the edge fn maps false to a 403, and `requestUploadSlot` throws
+    ///      `.forbidden`. Since the upload slot is requested BEFORE this RPC on the real byte path, that is
+    ///      the branch a revoked photographer normally hits; this one covers the metadata-only stub path and
+    ///      the narrow race where the right is revoked between the slot grant and the publish.
+    ///   3. **`streaming is not enabled`** → `.forbidden`, for the same reason and by the same symmetry: the
+    ///      sibling upload gate folds streaming-off into its single boolean and already surfaces it as a 403 /
+    ///      `.forbidden`, so classifying the publish RPC's explicit streaming-off raise as `.notAMember` would
+    ///      have the two gates describe one condition two contradictory ways. `.forbidden`'s copy checks
+    ///      `streamingEnabled` BEFORE `canCapture`, so it lands on "Streaming is off".
+    ///   4. **anything else insufficient-privilege**, incl. the explicit "not an active member" wording →
+    ///      `.notAMember`, which now means only what it says.
+    /// An unrecognised error returns nil and is rethrown verbatim by the caller (fail loud, never a wrong map).
+    static func classifyPublishError(sqlState: SQLState?, text: String) -> StreamRelayError? {
+        if sqlState == .serializationFailure || text.contains("not current") || text.contains("re-sync") {
+            return .staleGroupKeyVersion
         }
+        if text.contains("can_capture") { return .forbidden }
+        if text.contains("streaming is not enabled") { return .forbidden }
+        if sqlState == .insufficientPrivilege || text.contains("not an active member") { return .notAMember }
+        return nil
     }
     private func casErrorMap(_ expected: Int) -> (Error) -> StreamRelayError? {
         { e in

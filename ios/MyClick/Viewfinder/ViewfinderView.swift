@@ -305,10 +305,44 @@ private struct CameraStateReadout: View {
     }
 }
 
+/// WHETHER THE CAMERA'S OWN FLOATING CHROME MAY BE MOUNTED (C24b) — the routing decision, pulled out of the body
+/// so it can be pinned by a test rather than read off a view hierarchy.
+///
+/// TWO INDEPENDENT REASONS THE CAMERA MUST HAVE NO TOOLBAR, and conflating them is what shipped the defect:
+///
+///   * `showsInPlaceReview` — this view's OWN Light Table overlay is up (`model.showReview`). That flag hides the
+///     camera chrome AND mounts a `LightTableView` inside this body, which is why the ring must never set it: the
+///     ring owns the Light Table as a PEER SURFACE, and setting `showReview` would stand up a SECOND table under
+///     the ring's own. So the flag stayed false on every ring cross, and with it the camera's toolbar stayed
+///     mounted under the Light Table — invisible, but still planting `ChromeTouchClaim`s over the picture at its
+///     persisted rest position. A full-width dead band, which MOVED WHEN THE CAMERA PILL WAS DRAGGED.
+///   * `isTheSurfaceOnScreen` — the ring is showing some OTHER surface. `ViewfinderView` stays deliberately
+///     mounted underneath (the camera warms up there; unmounting it is a much larger behaviour change), but
+///     nothing it draws is visible, so nothing it draws may own a touch.
+///
+/// The second reason is the one that had no signal. It has one now: `ViewfinderView.isActiveSurface`, fed from
+/// the same `RingNavShell` surface state that drives `OrientationGate`'s mask.
+enum ViewfinderChromeMount {
+    static func showsFloatingChrome(isTheSurfaceOnScreen: Bool, showsInPlaceReview: Bool) -> Bool {
+        isTheSurfaceOnScreen && !showsInPlaceReview
+    }
+}
+
 struct ViewfinderView: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// WHETHER THE CAMERA IS THE SURFACE THE SHELL IS ACTUALLY SHOWING (C24b).
+    ///
+    /// `RingNavShell` keeps this view mounted as its always-present base layer — the camera warms up there and is
+    /// not torn down on every cross — so "mounted" and "on screen" are different facts here, and only the shell
+    /// knows the second one. It feeds this from the same `surface` state that drives `OrientationGate`'s mask on
+    /// every surface change; `true` while the camera room is showing, `false` while the Stream or the Light Table
+    /// covers it.
+    ///
+    /// Defaults to `true` so the hosts that mount this view AS the whole screen (`CameraStreamShell` and the
+    /// `ShutterFeedbackRig` / `ClicksPillRig` sim rigs) are unchanged and need no argument.
+    var isActiveSurface: Bool = true
     /// The signed-in auth session, injected at the app root over the whole nav stack (same instance the
     /// nav-chip-pushed SignInView + RosterListView bind to). The Slice-4 soft-gate card's "Try again" CTA
     /// re-runs `refreshAndProvision()` through it; reading it here also lets the People-route push the
@@ -1571,10 +1605,19 @@ struct ViewfinderView: View {
             if reviewing { collapsePullPresets(clearHint: true) }
         }
         // THE FLOATING TOOL PILL on the viewfinder — Misc · Timer · Capture mode (Mic promotes on
-        // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.
+        // video|live). No chevron / no bottom card. Mounted only while the CAMERA IS THE SURFACE ON SCREEN.
         // Built via a helper so the root body stays under the Swift type-check budget.
+        //
+        // C24b — THE MOUNT IS THE ROOT FIX. This used to read `!model.showReview` alone, and the ring never sets
+        // that flag (it cannot — see `ViewfinderChromeMount`), so the camera's toolbar stayed mounted underneath
+        // the Light Table and kept claiming a full-width band of the picture at its persisted rest. It is the
+        // ONLY camera-surface chrome that plants a `ChromeTouchClaim` (the claim rides `floatingToolsGlassChrome`
+        // / `floatingToolbarSwallowsTouches`, and nothing else on this surface wears either), so gating it here is
+        // both necessary and sufficient for the leak. Everything else on the camera stays gated on `showReview`
+        // as before — it draws nothing that owns a touch, and the ring's camera freeze covers it anyway.
         .overlay {
-            if !model.showReview {
+            if ViewfinderChromeMount.showsFloatingChrome(isTheSurfaceOnScreen: isActiveSurface,
+                                                         showsInPlaceReview: model.showReview) {
                 GeometryReader { proxy in
                     viewfinderFloatingToolPill(safeFrame: pillSafeFrame(proxy: proxy))
                         // Countdown blocks FT until cancel/fire (design §9).
@@ -1741,6 +1784,12 @@ struct ViewfinderView: View {
         } message: {
             Text(model.lastError ?? "")
         }
+        // C24b — THE SURFACE STAMP, outermost so it covers every overlay this body hangs (the pill above all).
+        // Chrome drawn here claims AS the camera, so it can never bind the Light Table loupe's window-level tap
+        // observer even if it is somehow mounted while the table owns the glass — the belt to the mount's braces.
+        // The in-place `LightTableView` overlay above re-stamps itself `.lightTable`, and the nearest stamp wins,
+        // so the `-LoupeDiagnostic` path keeps working. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.camera)
     }
 }
 

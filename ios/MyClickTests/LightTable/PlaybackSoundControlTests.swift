@@ -108,11 +108,11 @@ final class PlaybackSoundControlTests: XCTestCase {
         }
     }
 
-    /// The three Light Table surfaces carry DISTINCT accessibility identifiers, so a device test can tell the
-    /// strip's glyph from the loupe's and from the Live scrub's.
+    /// The two Light Table surfaces that still carry a sound glyph have DISTINCT accessibility identifiers, so a
+    /// device test can tell the loupe's plain-video glyph from the Live scrub's. The strip's third identifier
+    /// went with the band's transport row (C5).
     func test_identifiers_areDistinctPerSurface() {
-        let ids = [PlaybackSoundControlIdentifier.strip,
-                   PlaybackSoundControlIdentifier.loupeVideo,
+        let ids = [PlaybackSoundControlIdentifier.loupeVideo,
                    PlaybackSoundControlIdentifier.loupeLive]
         XCTAssertEqual(Set(ids).count, ids.count)
         XCTAssertFalse(ids.contains(where: \.isEmpty))

@@ -11,8 +11,11 @@
 -- True-latest definition taken from 0005_predicates.sql.
 
 -- ---------------------------------------------------------------------------
--- is_licence_owner(licence_id) — does the caller own the seat? (§8.2)
--- Owner gates assign / revoke / transfer.
+-- is_licence_owner(licence_id) — may the caller assign / revoke / transfer it?
+-- Two arms (ADR-0055):
+--   personal seat — the caller IS the owner account
+--   organisation seat — the caller is an ACTIVE ADMIN of the owning organisation
+-- A plain organisation member is not an owner.
 -- ---------------------------------------------------------------------------
 create or replace function public.is_licence_owner(p_licence_id uuid)
 returns boolean
@@ -25,12 +28,16 @@ as $$
         select 1
         from public.licence l
         where l.id = p_licence_id
-          and l.owner_id = auth.uid()
+          and (
+                l.owner_id = auth.uid()
+             or (l.organisation_id is not null
+                 and public.is_organisation_admin(l.organisation_id))
+          )
     );
 $$;
 
 comment on function public.is_licence_owner(uuid) is
-    'data-model.md §8.2 — true when the caller owns the licence seat.';
+    'data-model.md §8.2 / ADR-0055 — true when the caller owns the seat: the owning account, or an active admin of the owning organisation.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.is_licence_owner(uuid)    from public, anon;

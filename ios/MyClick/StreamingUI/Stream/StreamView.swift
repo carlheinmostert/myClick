@@ -650,6 +650,12 @@ struct StreamView: View {
                 model.setDeviceUnlocked(true)
             }
         }
+        // C24b — THE SURFACE STAMP. The Stream's own floating toolbar claims AS the Stream, so its glass can
+        // never bind a tap observer on another surface. Nothing on the Stream ASKS the claim registry today (the
+        // window-level tap observer is the Light Table loupe's), and the ring unmounts this surface while the
+        // Light Table is up — but leaving one of the three rooms unstamped is exactly the hole C24b closes, and
+        // the enum would be lying about a case nothing sets. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.stream)
     }
 
     // MARK: Focus Mode (the full-screen single-photo viewer over the Stream)

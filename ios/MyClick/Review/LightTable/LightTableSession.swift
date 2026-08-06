@@ -51,16 +51,20 @@ final class LightTableSession: ObservableObject {
             // (per-face `isRemoved`); only the tool mode resets.
             removeMode = false
             removeBrushMode = false
-            // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
-            // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
-            removalFlow.reset()
+            // Tear down any pending confirm too, so reopening the table never starts mid-confirm.
             stripPendingRemoval = nil
-            removalUndoPayload = nil
             // The DoF brush is a live REFINE tool mode, not a persisted toggle: reset it on close so
             // reopening never starts mid-brush (mirroring `removeMode`). The corrected pixels persisted in
             // each frame's render remain — only the tool mode + its transient notice reset.
             dofBrushMode = false
             dofBrushRejectionNotice = nil
+            // C49 — the refusal notice is transient by definition, and powering the table down
+            // removes BOTH render sites. Drop it and hand ownership back to the table, so a
+            // re-open can never start holding a stale refusal or pointing at a loupe that is no
+            // longer up, and no clear-task dangles. (This is not a behaviour change: the old
+            // view-owned `.task` already nilled the string on unmount.)
+            dismissNotice()
+            noticeSurface = .table
             pendingFocusRefineIDs.removeAll()
             focusRefineBaseline.removeAll()
             focusRefinePending = false
@@ -71,9 +75,95 @@ final class LightTableSession: ObservableObject {
             // written on every change). Carl: "if I kill the app it must remember my settings."
         }
     }
-    /// A user-facing message for the most recent failed action; nil when there's nothing to surface.
-    /// The view shows it as a banner and clears it (tap or auto-dismiss).
-    @Published var lastError: String?
+
+    // MARK: - The refusal notice (C49 — the session owns the message AND its clock)
+
+    /// THE LIVE REFUSAL. Carries its own owner and raise-instant so a message can never exist
+    /// without a surface to draw it on. Read by exactly two banners; written only through
+    /// `raiseNotice` / `dismissNotice`.
+    @Published private(set) var notice: LightTableNotice?
+
+    /// WHICH SURFACE IS PRESENTING. Set by `LightTableView.openInspect` / `closeInspect` — the
+    /// only two writers of `inspecting` — and NOT by the loupe view's own lifecycle hooks: the
+    /// loupe is `.id`-reminted on every page, so `onAppear`/`onDisappear` would toggle this
+    /// spuriously mid-page. `@Published` because both banners gate on it; it changes only when
+    /// the loupe opens or closes, moments at which both bodies re-render anyway.
+    @Published private(set) var noticeSurface: LightTableNoticeSurface = .table
+
+    /// Monotonic token. Every raise/dismiss bumps it; a sleeping clear compares before acting,
+    /// so a stale completion is inert. This is what fixes "an identical string raised twice
+    /// inherits the first countdown" — re-raising the same text bumps the generation, so the
+    /// first clear can never take the second raise down.
+    private var noticeGeneration: UInt64 = 0
+    private var noticeTask: Task<Void, Never>?
+    private let noticeClock = ContinuousClock()
+
+    /// A user-facing message for the most recent failed or REFUSED action; nil when there's
+    /// nothing to surface. FAÇADE over `notice` (C49) — kept under this name so all ~67 raise
+    /// sites read exactly as they did, and so no refusal site can raise a message WITHOUT
+    /// arming a dwell. It is no longer `@Published` itself, and that is safe: `notice` is, every
+    /// reader observes the session, so `objectWillChange` still fires and
+    /// `.animation(…, value: session.lastError)` still sees the change. Verified repo-wide at
+    /// the time of writing: no `$lastError` binding, no `onChange(of: session.lastError)`, and
+    /// nothing in production BRANCHES on it — all four reads are display reads.
+    ///
+    /// The DWELL is the session's: 4s raised on the table, 6s raised in the loupe. The banners
+    /// only draw and (where they are tappable) dismiss.
+    var lastError: String? {
+        get { notice?.text }
+        set {
+            if let newValue { raiseNotice(newValue) } else { dismissNotice() }
+        }
+    }
+
+    /// Raise a refusal on the surface that is currently presenting, and arm its dwell.
+    func raiseNotice(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { dismissNotice(); return }
+        notice = LightTableNotice(text: trimmed, surface: noticeSurface, raisedAt: noticeClock.now)
+        scheduleNoticeClear(after: LightTableNoticeDwell.dwell(for: noticeSurface))
+    }
+
+    /// Clear the notice AND cancel its pending auto-clear. Cancelling is the point: the old
+    /// tap-to-dismiss only nilled the string, leaving a live task that would later clear a
+    /// message it was never armed for.
+    func dismissNotice() {
+        noticeGeneration &+= 1
+        noticeTask?.cancel()
+        noticeTask = nil
+        notice = nil
+    }
+
+    /// Re-point the OWNER without touching the clock. Opening or closing the loupe changes
+    /// which banner draws a live message; it does NOT restart or shorten its life. (Re-arming
+    /// against the new surface was considered and rejected: it deleted a 6s loupe refusal on
+    /// the spot if the loupe closed past 4s, and flashed a table refusal for 0.1s if the loupe
+    /// opened at 3.9s.)
+    func setNoticeSurface(_ surface: LightTableNoticeSurface) {
+        noticeSurface = surface
+    }
+
+    /// ONE cancel-and-replace timer, main-actor by construction (`LightTableSession` is
+    /// `@MainActor`, so this Task is a same-actor enqueue — no hop, no off-main `@Published`
+    /// mutation). `do/catch { return }` rather than `try?` is deliberate: `try?` was the
+    /// cancellation fallthrough that let an UNMOUNT destroy the message.
+    private func scheduleNoticeClear(after dwell: Duration) {
+        noticeGeneration &+= 1
+        let generation = noticeGeneration
+        noticeTask?.cancel()
+        guard dwell > .zero else { notice = nil; noticeTask = nil; return }
+        noticeTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: dwell) } catch { return }
+            guard !Task.isCancelled else { return }
+            guard let self, self.noticeGeneration == generation else { return }
+            self.notice = nil
+            self.noticeTask = nil
+        }
+    }
+
+    /// Test seam — whether an auto-clear is currently armed. Lets the unit tests assert
+    /// cancellation structurally instead of racing a 6s wall clock.
+    var noticeAutoClearIsArmed: Bool { noticeTask != nil }
 
     /// Light Table "manual obscure mode" — the floating tool pill's MANUAL OBSCURE toggle. SHARED across the
     /// strip and the loupe (one mode for the whole Light Table, NOT one per surface), which is why it lives
@@ -83,6 +173,12 @@ final class LightTableSession: ObservableObject {
     /// accidentally while browsing zoomed (placement used to have no mode and competed with pan). Read LIVE by
     /// the pill toggle (never cached). Persisted (AH11): seeded from the stored toggle at init and written on
     /// every change, so it survives table-close and app-kill; it is deliberately NOT reset on surface deactivate.
+    ///
+    /// It stays MEDIA-BLIND on purpose, like `editToolArmed`: whether a mask may actually be placed is the
+    /// separate, per-photo question `StillOnlyEditAvailability` answers (stills only, founder decision
+    /// 2026-07-27), asked at every placement / edit seam. This flag is one persisted global; the photo under it
+    /// changes with every scroll, so a mode that tried to also mean "and this photo accepts a mask" would be
+    /// wrong the moment the strip moved.
     @Published var manualObscureMode: Bool = false {
         didSet { AppSettings.storeManualObscureMode(manualObscureMode, defaults: settingsDefaults) }   // AH11
     }
@@ -103,10 +199,11 @@ final class LightTableSession: ObservableObject {
     }
 
     /// THE LIGHT TABLE'S SOUND PREFERENCE (AN4 Part 2, decision 5/6). ONE flag for the whole surface — the
-    /// film strip's playback row, the loupe's video transport and the loupe's Live key-photo scrub all read
-    /// and write this same value, so reviewing a batch does not mean unmuting every clip.
+    /// loupe's video transport and the loupe's Live key-photo scrub read and write it, and the film strip's
+    /// player follows it, so reviewing a batch does not mean unmuting every clip. The strip had a control of
+    /// its own until C5 took the band's transport row off the filmstrip; it now only ever READS this.
     ///
-    /// WHY IT LIVES HERE. Those three rows drive THREE SEPARATE `@StateObject` instances of
+    /// WHY IT LIVES HERE. Those three players are THREE SEPARATE `@StateObject` instances of
     /// `EmbeddedRenderMovieController` (`LightTableView.stripVideoSurface`,
     /// `LightTableInspectEditor.videoSurface`, `LightTableInspectEditor.liveScrubSurface`) — they do not share
     /// an instance, so a `@State` in either view would silently desync them, and the loupe is `.id`-reminted on
@@ -203,15 +300,6 @@ final class LightTableSession: ObservableObject {
     }
     @Published var stripPendingRemoval: StripPendingRemoval?
 
-    /// Legacy pre-erase snapshot for the retired ~10s quick-undo window. Never populated since ADR-0035 made the
-    /// photo-level edit stack the take-back authority; kept only until `performSessionRemovalUndo` is removed.
-    struct RemovalUndoPayload {
-        let photoID: UUID
-        let faces: [ReviewFace]
-        let render: CGImage
-    }
-    var removalUndoPayload: RemovalUndoPayload?
-
     /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
     /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
     /// photo and a tap on one erases them (LaMa inpaint); while OFF it just browses. A pill-TOGGLED tool mode,
@@ -236,16 +324,20 @@ final class LightTableSession: ObservableObject {
     /// un-zoomed strip level paints instead of scrolling the film (memory `gotcha_swiftui_drag_starved_by_child
     /// _gestures` — a parent scroll starves a child drag). Manual-obscure is a TAP, not a drag, so it is excluded.
     /// Photo-scoped brush mount (`LoupeBrushGesturePolicy.brushArmed`) also requires `removeMode` for the
-    /// removal brush — `removeBrushMode` alone must not freeze the strip scroll without mounting a brush.
+    /// removal brush — `removeBrushMode` alone must not freeze the strip scroll without mounting a brush — AND,
+    /// since 2026-07-26, that the photo is a STILL (`StillOnlyEditAvailability`). This coarse session flag stays
+    /// media-blind on purpose: the modes cannot be armed on a Live Photo or a video in the first place (every
+    /// surface gates before calling `toggleRemoveBrushMode`), so a stale `true` here would only ever cost a
+    /// frozen strip scroll, never an erase.
     var editToolArmed: Bool { (removeMode && removeBrushMode) || dofBrushMode }
 
     /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
     /// the zoom-gate (tap-while-zoomed-out magnifies) and the brush -> X54 arm-confirm ring (two-tap; the second
-    /// tap erases). Take-back is the photo-level stack Undo (ADR-0035); the retired centre-confirm card and the
-    /// ~10s quick-undo window with its depleting countdown are gone (the legacy armUndo/undoProgress window
-    /// survives only for its unit tests + the toolbar-chip availability plumbing). SHARED like `removeMode` so
-    /// BOTH the loupe editor (which drives the taps + the on-photo overlays) and the host toolbar (whose Undo
-    /// chip + `undoAvailable` read it) observe one truth.
+    /// tap erases), plus the `isRemoving` spinner flag. Take-back is the photo-level stack Undo (ADR-0035) and
+    /// nothing else: the toolbar's Undo chip reads `editUndoDepth`, so the retired centre-confirm card AND the
+    /// ~10s quick-undo window with its depleting countdown are DELETED, not merely unwired. SHARED like
+    /// `removeMode` so BOTH the loupe editor (which drives the taps + the on-photo overlays) and the host
+    /// toolbar observe one truth.
     /// The session forwards its `objectWillChange` (below), so a view observing the session re-renders on any
     /// flow change. Reset whenever the surface deactivates so reopening never starts mid-flow.
     let removalFlow = RemovalFlowController()
@@ -260,8 +352,8 @@ final class LightTableSession: ObservableObject {
 
     /// PER-PHOTO removal OPTION set (Obscure Styles spec section 4.2): the photos that carry at least one erased
     /// stranger. DERIVED from the persisted per-face `isRemoved` flags (removal is inherently per-face, so it
-    /// rides the faces sidecar — no separate pocket field), seeded on `load()` and patched on every
-    /// `removeStranger`. A deliberate per-photo act; pre-develop only by construction (develop removes the frame
+    /// rides the faces sidecar — no separate pocket field), seeded on `load()` and reconciled on every
+    /// `applyFaceFix`. A deliberate per-photo act; pre-develop only by construction (develop removes the frame
     /// and the persisted render — with the stranger already erased — IS what develops).
     @Published private(set) var removedPhotos: Set<UUID> = []
 
@@ -404,6 +496,36 @@ final class LightTableSession: ObservableObject {
         let current = pageableFrames
         guard current.indices.contains(currentIndex) else { return nil }
         return current[currentIndex]
+    }
+
+    /// THE EDIT TARGET — "which photo is the user actually looking at?", answered ONCE, here, for every per-photo
+    /// tool on every surface. `LightTableView` resolves the toolbar's target through this, and
+    /// `LightTableInspectEditor.frame` (the picture the loupe DRAWS) resolves through the same call, so the
+    /// toolbar cannot arm against a different photo than the one on screen.
+    ///
+    /// WHY IT IS A SESSION SEAM AND NOT A HOST COMPUTED PROPERTY (the wrong-photo-edit bug, C-series). The Light
+    /// Table draws its photo on two surfaces and BOTH resolve it from `currentIndex`: the strip centres
+    /// `currentPageableFrame`, and the loupe draws `currentNegativeFrame` — its loupe-slide advances
+    /// `currentIndex` and reports nothing back to the host (`onClose` is its only callback). The host used to
+    /// answer this question for itself and got it wrong in two independent ways:
+    ///   1. it FROZE on the frame the loupe opened on, so the instant the user paged, every per-photo tool —
+    ///      the stills-only gate, Style, Focus/DoF, Undo depth, `chromeTargetPhotoID` — targeted the photo the
+    ///      user had paged AWAY from, silently mutating it;
+    ///   2. on the strip it indexed `negativeFrames` ALONE while the strip pages `pageableFrames`, so a centred
+    ///      still-RENDERING tile fell through to `negativeFrames.first` — an unrelated still. That is the DEFAULT
+    ///      state right after capturing a video or Live Photo, because `focusNewestNegative()` lands on exactly
+    ///      that tile, and it is how the stills-only gate came to read `.available` there.
+    ///
+    /// `inspectingID` is the id of the frame the loupe is open on, or nil when the loupe is closed and the strip
+    /// is the surface. `nil` out means there is genuinely nothing under the tool (an empty table); every gate
+    /// treats that as fail-closed (`StillOnlyEditAvailability.Verdict.noPhoto`), never as permission.
+    func editTargetFrame(inspectingID: UUID?) -> LightTableFrame? {
+        guard let inspectingID else { return currentPageableFrame }
+        // THE LOUPE'S OWN RESOLUTION, verbatim: it pages the NEGATIVES strip, so the live index is the answer
+        // whenever it is in range. Out of range (the strip shrank under it) it falls back to the frame it opened
+        // on — looked up LIVE from `frames` so an edit landed since is reflected, and finally to the caller's own
+        // copy when the frame has left the table entirely (`LightTableInspectEditor.frame`'s `?? initialFrame`).
+        return currentNegativeFrame ?? frames.first(where: { $0.id == inspectingID })
     }
 
     /// X57 — the signed-in account email, resolved the SAME way `develop` resolves it (the injected
@@ -1243,7 +1365,6 @@ final class LightTableSession: ObservableObject {
     func recordLoupeRemoval(faceID: UUID, on photoID: UUID, checkpointRender: CGImage?) {
         recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: photoID,
                           checkpointRender: checkpointRender)
-        removalUndoPayload = nil
     }
 
     /// Clear op-list + checkpoints for one photo and persist the empty list (burn while the sidecar still exists).
@@ -1253,12 +1374,14 @@ final class LightTableSession: ObservableObject {
 
     /// Photo-level Undo: restore the prior picture, then truncate the stack. Fail-closed: if the
     /// inverse re-derive / persist fails, the op-list and checkpoint stay intact (nothing was changed).
+    ///
+    /// THE LOUPE DOES NOT ROUTE THROUGH HERE — the host toolbar calls this directly while the loupe may be open
+    /// drawing its own working copy of the SAME photo. Every op therefore rewrites state under a live view; the
+    /// loupe adopts the result off the stack DEPTH (`LoupeEditStackResync`), because a `.removal` inverts into
+    /// `frames[i].faces[].isRemoved` — which the loupe mirrors privately, so nothing else it watches moves.
     @discardableResult
     func undoEdit(on photoID: UUID) -> Bool {
         guard let peeked = editHistory.peekUndo(for: photoID) else { return false }
-        // Retire the removal 10s countdown as the take-back path: stack undo is the authority now.
-        removalFlow.clearUndo()
-        removalUndoPayload = nil
         let ok = applyInverse(of: peeked.op, on: photoID, checkpoint: peeked.checkpoint)
         guard ok else { return false }
         do {
@@ -1543,6 +1666,18 @@ final class LightTableSession: ObservableObject {
     func setDepthOfField(_ on: Bool, for id: UUID, recordHistory: Bool) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
         guard on != isDepthOfField(id) else { return true }
+        // VIDEO ONLY (founder decision 2026-07-28) — the LAST backstop under the pill's gate and the host's
+        // guards. A plain video has no still `original` (`originalBlob` is a phantom name never written for one),
+        // so the decrypt below used to throw and surface "Couldn't re-render that photo. Nothing was changed." —
+        // a storage accident blaming the photo instead of naming the rule. Refuse BEFORE the decrypt and say why.
+        // Asked as `.focus`, so a Live Photo passes: it has a real original and renders its still half fine.
+        // See `StillOnlyEditAvailability`.
+        let mediaVerdict = StillOnlyEditAvailability.verdict(for: frames.first(where: { $0.id == id }))
+        guard mediaVerdict.isAvailable(for: .focus) else {
+            lastError = mediaVerdict.refusalHint(for: .focus)
+            print("[LightTable] dof: refused for \(id) — media verdict \(mediaVerdict). No change.")
+            return false
+        }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
@@ -1722,6 +1857,49 @@ final class LightTableSession: ObservableObject {
 
     var hasPendingRemoveBrush: Bool { removeBrushPending }
 
+    // MARK: - C19/C45 — the LOUPE's pending removal, published so the SHARED toolbar can host its confirm
+
+    /// WHY THIS EXISTS. Carl on device, 2026-07-27: "If I'm in the strip and I erase somebody, I get the correct
+    /// floating toolbar behavior — all the action buttons are in the actual menu. If I do it in the loupe, the
+    /// button is outside of the menu." The strip was already right; the loupe raised its own arm-confirm ring and
+    /// a Cancel ON THE GLASS, positioned by `RemovalFlowController.confirmFrame`.
+    ///
+    /// The root of that divergence was structural, not cosmetic: the loupe's resolved target lived in the
+    /// editor's private `@State`, and the toolbar is hosted by `LightTableView` — so the shared Apply-brush tile
+    /// could not confirm a target it could not see, and the loupe had no choice but to draw its own. These three
+    /// properties are the seam that removes the choice. The PAYLOAD stays in the editor (it resolves against
+    /// `editFaces`, the loupe's own working copy); only the facts the toolbar needs are published.
+    ///
+    /// This is the fifth defect of one shape on this branch — a fix applied where the bug was reported, with
+    /// nobody checking the sibling surface (the stills-only gate, the tap leaks, the edit target, the erase
+    /// confirm). `EraseConfirmHostingParityTests` asserts the two surfaces now answer the same.
+
+    /// Something is resolved and awaiting confirm IN THE LOUPE. Distinct from `removeBrushPending`, which only
+    /// says a stroke exists — this says the stroke resolved to a target.
+    @Published private(set) var loupeRemovalPending: Bool = false
+
+    /// The recognised person's name under that pending removal, or nil for a stranger / an undetected trace.
+    /// Feeds the toolbar's named cue ("Tap again to remove Alex") so the loupe keeps the named confirm it always
+    /// had — the strip now gets it too, because it resolves on finger-lift as well (C42).
+    @Published private(set) var loupeRemovalTargetName: String?
+
+    /// Raised by the toolbar's confirming tap; the loupe observes it and runs its own `confirmRemoval`. A token
+    /// rather than a bool so two confirms in a row are distinguishable, and so the loupe cannot miss an edge.
+    @Published private(set) var loupeRemovalConfirmToken: UUID?
+
+    /// The loupe reports a resolved target (on finger-lift). `name` is nil for a stranger or a trace.
+    func setLoupeRemovalPending(_ pending: Bool, targetName name: String?) {
+        loupeRemovalPending = pending
+        loupeRemovalTargetName = pending ? name : nil
+        if !pending { loupeRemovalConfirmToken = nil }
+    }
+
+    /// The toolbar's confirming tap. Never erases here — the loupe owns the working copy and does the work.
+    func requestLoupeRemovalConfirm() {
+        guard loupeRemovalPending else { return }
+        loupeRemovalConfirmToken = UUID()
+    }
+
     /// Hand pending erase brush to the host for the existing resolve/confirm commit path.
     func takePendingRemoveBrushForCommit() -> PersonBrushMask? {
         guard removeBrushPending, let mask = pendingRemoveBrushMask, !mask.strokes.isEmpty else { return nil }
@@ -1745,15 +1923,13 @@ final class LightTableSession: ObservableObject {
         }
     }
 
-    /// Fully leave Remove mode: clear the mode flag, the armed brush, the transient rejection notice, and the
-    /// guarded flow (any pending confirm / undo window). Shared by the mode switch + the toggle-off path.
+    /// Fully leave Remove mode: clear the mode flag, the armed brush, the transient rejection notice, and any
+    /// pending confirm. Shared by the mode switch + the toggle-off path.
     private func deactivateRemoveMode() {
         removeMode = false
         removeBrushMode = false
         removalRejectionNotice = nil
         stripPendingRemoval = nil
-        removalUndoPayload = nil
-        removalFlow.reset()
     }
 
     // MARK: - Depth-of-field "auto-first-then-brush" refine (Obscure Styles spec section 4.1)
@@ -1873,10 +2049,10 @@ final class LightTableSession: ObservableObject {
     /// Whether this photo currently carries at least one erased stranger.
     func isRemoved(_ id: UUID) -> Bool { removedPhotos.contains(id) }
 
-    /// The strangers on this photo that the removal tool may highlight for the legacy tap path — the hidden,
-    /// not-yet-removed faces. (Brush-to-trace also targets recognised people via named confirm — build 1568 F3;
-    /// those are not in this highlight set.) An already-erased stranger is gone. The tool-mode UI draws a
-    /// highlight over each of these and routes a tap to `removeStranger(faceRect:on:)`.
+    /// The strangers on this photo the removal tool may highlight — the hidden, not-yet-removed faces.
+    /// (Brush-to-trace also targets recognised people via named confirm — build 1568 F3; those are not in this
+    /// highlight set.) An already-erased stranger is gone. The tool-mode UI draws a highlight over each of these;
+    /// the erase itself runs through `confirmStripRemoval` (strip) or the loupe's own removal overlay.
     func removableStrangers(for id: UUID) -> [ReviewFace] {
         (frames.first(where: { $0.id == id })?.faces ?? [])
             .map(FaceBridge.face)
@@ -1915,7 +2091,7 @@ final class LightTableSession: ObservableObject {
     func confirmStripRemoval() async {
         let pending = stripPendingRemoval
         stripPendingRemoval = nil
-        lastError = nil
+        dismissNotice()
         guard let pending else { return }
         await removalFlow.withRemoving {
             switch pending {
@@ -1933,23 +2109,6 @@ final class LightTableSession: ObservableObject {
         removalRejectionNotice = nil
     }
 
-    /// Restore the last strip (or session-owned) removal from `removalUndoPayload`. Shared by the strip UI and
-    /// the toolbar Undo when the loupe is not holding its own snapshot.
-    func performSessionRemovalUndo() {
-        defer {
-            removalFlow.clearUndo()
-            removalUndoPayload = nil
-        }
-        guard let snap = removalUndoPayload else { return }
-        do {
-            try applyFaceFix(id: snap.photoID, render: snap.render, faces: snap.faces)
-            Haptics.tap()
-        } catch {
-            lastError = "Couldn't undo that removal. Nothing was changed."
-            print("[LightTable] strip removal-undo persist failed for \(snap.photoID): \(error).")
-        }
-    }
-
     private func eraseFaceOnStrip(faceID: UUID, photoID: UUID) async {
         let original: CGImage
         do { original = try store.decryptOriginal(photoID) }
@@ -1962,9 +2121,12 @@ final class LightTableSession: ObservableObject {
             lastError = "Couldn't find that person to remove. Nothing was changed."
             return
         }
+        // THE UNDO CHECKPOINT IS THE FULL-RES RENDER OR NOTHING. It must never fall back to `displayRender`,
+        // which yields the THUMBNAIL on a dehydrated frame — `undoRemoval` persists the checkpoint verbatim as
+        // the restored render, so a thumbnail here would silently downgrade the photo to strip-plate resolution
+        // on take-back. nil is the correct answer when the frame holds no full render: undo then re-derives from
+        // the encrypted original (slower, always right).
         let preRender = frames.first(where: { $0.id == photoID })?.render
-            ?? frames.first(where: { $0.id == photoID })?.displayRender
-        let snapshotFaces = faces
         faces[i].isRemoved = true
         faces[i].isHidden = false
         guard let out = await rerenderOffMain(original: original, faces: faces,
@@ -1978,8 +2140,6 @@ final class LightTableSession: ObservableObject {
             let opID = UUID()
             recordAppliedEdit(.removal(id: opID, faceID: faceID), for: photoID,
                               checkpointRender: preRender)
-            removalUndoPayload = nil
-            removalFlow.clearUndo()
             Haptics.shutter()
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
@@ -1998,8 +2158,8 @@ final class LightTableSession: ObservableObject {
             return
         }
         let faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        // Full-res render or nil — never the thumbnail `displayRender` falls back to. See `eraseFaceOnStrip`.
         let preRender = frames.first(where: { $0.id == photoID })?.render
-            ?? frames.first(where: { $0.id == photoID })?.displayRender
         let recognisedRects = faces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
         let keptUnion = recognisedBodyMask(in: original, recognisedRects: recognisedRects)
         guard let out = await rerenderOffMain(original: original, faces: faces,
@@ -2015,68 +2175,9 @@ final class LightTableSession: ObservableObject {
             let opID = UUID()
             recordAppliedEdit(.removal(id: opID, faceID: synth.id), for: photoID,
                               checkpointRender: preRender)
-            removalUndoPayload = nil
-            removalFlow.clearUndo()
             Haptics.shutter()
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
-        }
-    }
-
-    /// ERASE one tapped stranger from a photo (spec section 4.2): decrypt the original (Flow A — never written),
-    /// find the hidden face at `faceRect`, mark it `isRemoved = true` / `isHidden = false`, re-render (which
-    /// inpaints it out of the base and obscures the rest), and persist render + faces via `applyFaceFix`. A
-    /// deliberate per-photo act — never a default, never cascaded (spec section 2). Lossless up to the leak
-    /// boundary: the encrypted original is untouched, so removal composes freely with style / DoF pre-develop;
-    /// develop locks it. FAIL-CLOSED end to end: a decrypt failure, a face not found at the rect, an ENTANGLED
-    /// refusal ("too close to someone you're keeping"), a missing model, or a persist failure all change +
-    /// persist NOTHING and surface `lastError` — the stranger stays obscured in the current style; the clear
-    /// original is never surfaced. Removal only ever ERASES or REFUSES; it can never reveal anyone. Returns true
-    /// on a successful erase.
-    @discardableResult
-    func removeStranger(faceRect: CGRect, on id: UUID) -> Bool {
-        guard frames.contains(where: { $0.id == id }) else { return false }
-        let original: CGImage
-        do {
-            original = try store.decryptOriginal(id)
-        } catch {
-            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
-            print("[LightTable] remove: could not decrypt original for \(id): \(error). No change.")
-            return false
-        }
-        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
-        // Match the hidden stranger under the tap by rect (CGRect equality), mirroring the strip/loupe hit-test.
-        // Only a HIDDEN, not-yet-removed face is a removal target — a recognised subject is never erased.
-        guard let i = faces.firstIndex(where: { $0.rect == faceRect && $0.isHidden && !$0.isRemoved }) else {
-            // No silent nothing (house rule): a tap that lands on no removable stranger tells the user why.
-            lastError = "Couldn't find that person to remove. Nothing was changed."
-            return false
-        }
-        let faceID = faces[i].id
-        let preRender = frames.first(where: { $0.id == id })?.render
-            ?? frames.first(where: { $0.id == id })?.displayRender
-        faces[i].isRemoved = true
-        faces[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
-        guard let render = rerender(original: original, faces: faces,
-                                    style: effectiveStyle(for: id), for: id) else {
-            // A refusal (entangled / no instance / model absent) is fail-closed: nothing changes, the stranger
-            // stays obscured, and the caller surfaces the honest reason.
-            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping."
-            print("[LightTable] remove: re-render refused for \(id). No change (fail-closed).")
-            return false
-        }
-        do {
-            try applyFaceFix(id: id, render: render, faces: faces)
-            removedPhotos.insert(id)
-            recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: id,
-                              checkpointRender: preRender)
-            removalUndoPayload = nil
-            removalFlow.clearUndo()
-            return true
-        } catch {
-            lastError = "Couldn't save that change. Nothing was changed."
-            print("[LightTable] remove: persist failed for \(id): \(error). No change persisted.")
-            return false
         }
     }
 
@@ -2129,10 +2230,32 @@ final class LightTableSession: ObservableObject {
         }
     }
 
-    /// Whether a frame can accept a strip-placed manual mask: a recognised id whose original is still decryptable.
-    /// Pure read used by the view to gate the single-tap (so a tap on a frame we can't decrypt is a clean no-op,
-    /// never a fake or a leak).
-    func canPlaceManualMask(on id: UUID) -> Bool { frames.contains { $0.id == id } }
+    /// Whether a frame can accept a strip-placed manual mask: a recognised id whose original is still decryptable
+    /// AND — since 2026-07-27 — a STILL (`StillOnlyEditAvailability`). Pure read used by the view to gate the
+    /// single-tap (so a tap on a frame we can't decrypt, or on motion media the mask could never reach, is a
+    /// clean no-op, never a fake or a leak).
+    func canPlaceManualMask(on id: UUID) -> Bool {
+        StillOnlyEditAvailability.allows(frames.first(where: { $0.id == id }))
+    }
+
+    /// THE MANUAL-BLUR MEDIA GATE, resolved for one frame (founder decision 2026-07-27). Every manual-blur seam
+    /// on this session runs it BEFORE touching the store, so a refusal names the RULE ("Photos only for now…")
+    /// instead of the storage accident underneath it. Returns true when the edit may proceed; on a refusal it
+    /// sets `lastError` to the founder-voice reason and returns false. A `.noPhoto` verdict carries no copy (the
+    /// limit is "there is nothing here"), so it refuses silently — the callers all guard the id first anyway.
+    ///
+    /// WHY manual blur is gated at all: an edit persists through `applyFaceFix`, which writes `renderBlob` only
+    /// and never `renderVideoBlob`. A hand-placed mask on a Live Photo therefore covers the still while develop
+    /// ships the untreated movie beside it — and because manual blur is the fallback for a person the DETECTOR
+    /// MISSED, that person has no track on the movie either, so they are fully visible there. See
+    /// `StillOnlyEditAvailability` for the whole shape.
+    private func allowManualBlur(on id: UUID) -> Bool {
+        let verdict = StillOnlyEditAvailability.verdict(for: frames.first(where: { $0.id == id }))
+        guard !verdict.isAvailable else { return true }
+        if let hint = verdict.refusalHint(for: .manualBlur) { lastError = hint }
+        print("[LightTable] manual blur: refused on \(id) — verdict \(verdict) (stills only).")
+        return false
+    }
 
     /// STRIP single-tap manual-obscure placement (Fix 3 — Carl's locked "option B"). Drops a COARSE manual mask
     /// AT THE TAPPED POINT on the frame WITHOUT opening the loupe, reusing the EXACT model the loupe uses so the
@@ -2152,9 +2275,15 @@ final class LightTableSession: ObservableObject {
     /// (double-tap), where the same persisted region is already shown. Returns the NEW mask's id on success
     /// (AH16: the caller opens the loupe with it selected, so the dashed outline + handles appear), or nil on any
     /// fail-closed bail (the caller surfaces nothing extra; `lastError` carries the reason on a real failure).
+    ///
+    /// STILLS ONLY (founder decision 2026-07-27), refused BEFORE step 1. A Live Photo used to sail through here:
+    /// the mask covered the still and develop shipped the untreated movie beside it, with the person the
+    /// detector missed fully visible on play. A plain video refused only by accident, at the decrypt in step 1,
+    /// with a message that blamed the photo. See `StillOnlyEditAvailability`.
     @discardableResult
     func placeManualMask(atImagePoint imagePoint: CGPoint, on id: UUID) -> UUID? {
         guard frames.contains(where: { $0.id == id }) else { return nil }
+        guard allowManualBlur(on: id) else { return nil }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
@@ -2189,10 +2318,13 @@ final class LightTableSession: ObservableObject {
     /// (e.g. a non-spatial trigger). The strip tap path now passes the tapped image point to
     /// `placeManualMask(atImagePoint:on:)`; this preserves the prior centred behaviour for any caller without a
     /// location. Decrypts ONLY to read the image dimensions for the centre; a decrypt failure is the same
-    /// fail-closed bail as the placement itself (nothing placed, `lastError` set).
+    /// fail-closed bail as the placement itself (nothing placed, `lastError` set). STILLS ONLY, refused before
+    /// its own decrypt as well as inside `placeManualMask` — this path decrypts FIRST, so leaning on the
+    /// placement's gate alone would still have opened the original on media the mask can never reach.
     @discardableResult
     func placeManualMaskCentered(on id: UUID) -> UUID? {
         guard frames.contains(where: { $0.id == id }) else { return nil }
+        guard allowManualBlur(on: id) else { return nil }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)
@@ -2274,13 +2406,24 @@ final class LightTableSession: ObservableObject {
     /// (`setLivePhotoShutterStill`), so the still path succeeded and wrote a poster-only blur change the movie
     /// never honoured and the next re-render discarded. Asking the frame's real media kind routes every clip to
     /// the track path, which then refuses loudly when there are no tracks to act on.
+    ///
+    /// THE STILL PATH IS STILL MANUAL BLUR, AND STILL GATED (founder decision 2026-07-27). `allowManualBlur` runs
+    /// on everything the video branch did NOT claim, BEFORE step 1, so a `.rendering` frame refuses with the rule
+    /// named rather than dying at the decrypt. The two gates do not overlap and neither is redundant: the video
+    /// branch owns every clip because a clip now has a REAL path (`setVideoTrackHidden` -> `showAnywayTrack` /
+    /// `obscureTrack`, which re-enqueue the render movie, so the still/movie pair cannot disagree), and
+    /// `StillOnlyEditAvailability` deliberately trusts `isLivePhoto` on its own even when a caller passes
+    /// `isVideo: false` — so the gate below is also the backstop if a frame's two media flags ever disagree.
     @discardableResult
     func setDetectedFaceHidden(_ hidden: Bool, faceRect: CGRect, faceID: UUID? = nil, on id: UUID) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
-        // VIDEO FIRST — before `decryptOriginal`, which has no still original to hand back for a clip.
+        // VIDEO FIRST — before the still-only gate and before `decryptOriginal`, neither of which has anything
+        // to offer a clip: the gate would refuse the whole-track reveal that DOES work, and the decrypt has no
+        // still original to hand back.
         if frames.first(where: { $0.id == id })?.isVideo == true {
             return setVideoTrackHidden(hidden, faceID: faceID, on: id)
         }
+        guard allowManualBlur(on: id) else { return false }
         let original: CGImage
         do {
             original = try store.decryptOriginal(id)

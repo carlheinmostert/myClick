@@ -149,6 +149,26 @@ implemented:
       - ios/MyClick/Review/AppSettings.swift
       tests:
       - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
+  - id: refusal-shows-where-you-are
+    statement: A refused edit says so on the surface you are actually on. On the film strip the message
+      appears over the table; with a photo open in the loupe it appears over that photo, for every kind of
+      item and whatever tool is armed, rather than only while the erase brush happens to be up. It stays
+      long enough to read, fades in and out rather than snapping, and clears on a tap or on its own. A
+      Publish notice arriving alongside it no longer covers it or takes it away early, and the same message
+      raised twice in a row gets its own full turn instead of inheriting the first one's remaining time.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
   honest_limits:
   - Publishing cannot retract copies already delivered to another person's Photos.
   - Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that
@@ -164,5 +184,6 @@ help:
   - post-shutter-review
   - where-photos-go
   - finished-photo-and-originals
+  - fail-closed
   concepts: []
   icons: []

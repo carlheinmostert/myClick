@@ -995,6 +995,13 @@ enum PillSnap {
 /// even realise is active. So `.toggleDetected` now passes straight through in BOTH modes (the menu opens); you
 /// still place a manual mask anywhere there ISN'T a detected face by tapping empty picture with Blur on.
 /// Pure so `handlePhotoTap` calls straight into it and the test covers the exact routing.
+///
+/// THIS GATE IS MEDIA-BLIND. It answers "what does Blur MODE make of this tap?" and nothing else. Whether the
+/// photo underneath accepts a manual-blur edit AT ALL is the separate, per-photo question
+/// `StillOnlyEditAvailability` answers (stills only, founder decision 2026-07-27); the loupe applies it in
+/// `applyTapAction` on the `.addManual` and `.selectManual` arms, AFTER this resolve. Keeping the two apart is
+/// deliberate — this one is a pure mode law with its own routing tests, and folding a media term into it would
+/// make every one of those cases need a media axis it has nothing to say about.
 enum ManualPlacementGate {
     static func resolve(_ action: PhotoTapRouter.Action, modeOn: Bool) -> PhotoTapRouter.Action {
         guard modeOn else {

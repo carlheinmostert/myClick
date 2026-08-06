@@ -127,6 +127,16 @@ struct PillNode: Identifiable {
     /// A CLOSURE, not a String, so live session truth (a count, a name) can be woven in at arm time — the
     /// same pattern as `isOn` / `isEnabled` / `badge`. nil for every toggle, branch, and reversible action.
     var confirmCueText: (() -> String)? = nil
+    /// THE DISABLED-REASON COPY for a node that `isEnabled()` turns off — plain-English text naming WHY the
+    /// tool cannot act right now. A refused tap floats it in the pill's existing transient hint capsule
+    /// (`FloatingToolPill.barTransient`, the same capsule a toggle's flip-time explanation uses), so the user
+    /// learns the limit instead of tapping a dead control. Seeded by the stills-only edit gate
+    /// (`StillOnlyEditAvailability` — the Remove branch and its children, and the Face blur toggle); nil for
+    /// every node whose disabled state needs no explanation.
+    ///
+    /// A CLOSURE, not a String, so live session truth (which photo is centred, what kind of media it is) is
+    /// read at tap time — the same pattern as `isOn` / `isEnabled` / `badge` / `confirmCueText`.
+    var disabledHintText: (() -> String)? = nil
     var visibility: PillVisibility? = nil
     var placement: PillPlacement? = nil
     var children: [PillNode] = []
@@ -148,6 +158,16 @@ struct PillNode: Identifiable {
     var confirmCue: String? {
         guard isEnabled() else { return nil }
         guard let text = confirmCueText?() else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The live REASON this node is currently refusing taps, or nil when it is enabled (an enabled tool has
+    /// nothing to excuse). The exact INVERSE guard of `confirmCue` above — the two can never both speak.
+    /// Blank copy reads as NO hint rather than flashing an empty capsule.
+    var disabledHint: String? {
+        guard !isEnabled() else { return nil }
+        guard let text = disabledHintText?() else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
