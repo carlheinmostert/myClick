@@ -3205,6 +3205,11 @@
               "text": "While a clip is rendering with the raw picture showing on its tile, swipe up to the app switcher. PASS: myClick's card shows a BLACK screen with the myClick mark and wordmark centred on it - not the faces that were on screen a moment ago, and not a blank black rectangle either. Look carefully for a flash of the real screen as the card is made: there must not be one. [A50]",
               "status": "Pending",
               "notes": "build 2344"
+            },
+            {
+              "id": "A-T63",
+              "text": "Regression on the cover. Pull down Control Centre and let it go, then background the app and come straight back. PASS: the cover appears and disappears cleanly each time, the app is exactly where you left it, and nothing is stuck behind it. FAIL: the cover stays up after returning, or a tap lands on the app while it is showing. [A50]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3977,7 +3982,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "598b18e2",
+      "tip": "7d40541a",
       "deviceBuild": null
     }
   ],
