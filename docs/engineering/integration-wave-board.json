@@ -3218,8 +3218,8 @@
             {
               "id": "A-T64",
               "text": "Record a clip and watch its tile while it renders. PASS: the moving preview stops at the EDGE OF THE PHOTO - the film border with the sprocket holes is clean, and nothing paints over it. The progress line traces around the PICTURE, filling clockwise from the top, and does not run off the tile or the screen. FAIL: the picture spills over the film edge, or the line escapes. [A55]",
-              "status": "Pending",
-              "notes": "build 2346"
+              "status": "Pass",
+              "notes": "build 2346. The preview now stops at the edge of the photo and the film border is clean - A55's picture-space fix confirmed on device."
             },
             {
               "id": "A-T65",
@@ -3998,7 +3998,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ca72bd56",
+      "tip": "a6257d52",
       "deviceBuild": null
     }
   ],
