@@ -3116,7 +3116,8 @@
             {
               "id": "A-T47",
               "text": "GREEDY TEST. Format > Video > Best (4K30). Record ~10 seconds with the mic ON, then tell Claude to pull the diagnostic. PASS: at or near 30 fps with videoDropOutOfBuffers still zero. This is the ONLY tier that actually changes the session preset, so it also re-tests the mic fix under the exact condition the deleted bracket was written for. [A26+A23]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T48",
@@ -3899,7 +3900,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "29668cc8",
+      "tip": "61196cc6",
       "deviceBuild": null
     }
   ],
