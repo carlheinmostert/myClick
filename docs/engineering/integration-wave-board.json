@@ -3196,7 +3196,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Build 2259 INSTALLED to Phone B 2026-07-31, NOT launched. Device-verified as 0.2 / 2259. HEAD 464e229f = origin. Adds since 2255: the frame-budget instrument (three lanes, three denominators, per-segment maxima - 408d0487), the audio ordering gate with the refused-raise announce the refuter caught (230c4bc9), and the roster-names-on-clips fix merged from its own branch (5714e863). 306 + 96 tests green, every mutation killed. VERDICTS SO FAR: A-T33/34/35/39 Pass, A-T36 Fail on a blocked route (retest), A-T22 Fail predates its fix (retest). NO DEVICE TEST EXISTS for the audio ordering gate - unit-proven only, stated openly. AWAITING CARL: the enrol prompt (his answer rested on a false premise - emptyRoster also means all Clicks muted, and keys absent on a new phone), four strings to veto, and the 'Nothing was recorded' wording on the new announce.",
+          "notes": "LANDED into integ/post-2217-wave as a708bf33 on 2026-07-31. 3787 tests 0 failures at the merge. Carries: audio capture and playback end to end, the deferred rotate+crop that took the recorded rate from 22 to a true 30 fps, the measured mic-attach camera fault fix, the roster-names-on-clips fix, the cross-workline merge of feat/lt-ui-string-optimise, and the render pause/resume/discard with a progress ring and a live rendered frame on the tile. 41 device verdicts passing across builds 2250-2296. FOUR KNOWN FAILURES LANDED WITH IT, all pre-existing and none from this wave: A-T36 and A-T49 (cannot reliably tap a face marker on a video - stacked A36, needs Carl's answer on which cause), A-T50 (the loupe play disc covers the face - fixed by C39, approved and ungated, stacked A42), A-T46 (Better delivers 30fps not 60 - stacked A44, Carl agreed to fix the pin). SIX TESTS NOT YET RUN: A-T55 to A-T60, the render chrome, on build 2296.",
           "onDeviceBuild": null,
           "build": "2259",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
@@ -3962,7 +3962,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "18817099",
+      "tip": "73e91a1a",
       "deviceBuild": null
     }
   ],
