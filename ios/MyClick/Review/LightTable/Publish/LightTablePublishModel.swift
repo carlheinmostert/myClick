@@ -1345,6 +1345,17 @@ final class LightTablePublishModel: ObservableObject {
                         message: "You're no longer a photographer for \(destination), so this photo can't be published there.",
                         technicalDetail: nil,
                         shortSummary: "not a member")
+            case .licenceLapsed:
+                // The honest sentence for the ONE screen where this person would otherwise pay us. It says
+                // three things on purpose: what ran out, what still works (the camera and its blurring —
+                // money stops sending, never seeing), and what the two seats actually buy, because a
+                // streaming seat is the thing a sponsored parent already holds and it does NOT restore
+                // sending. Before this arm existed a lapsed trial fell through to `.notAMember` and told
+                // them they were "no longer a photographer", which was simply untrue.
+                return (title: "Your free trial has ended",
+                        message: "The 30 days you got at signup are up, so myClick can't send this photo to \(destination). Your camera still works and still blurs strangers — this only stops photos leaving the phone. A photographer seat turns sending back on; a streaming seat only lets you receive.",
+                        technicalDetail: nil,
+                        shortSummary: "free trial has ended")
             case .streamingDisabled:
                 return (title: "Streaming is off",
                         message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",

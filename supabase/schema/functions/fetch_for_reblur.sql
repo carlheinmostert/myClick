@@ -16,6 +16,9 @@
 -- Gated on: current member ∧ guardian-of-a-StreamBlobSubject ∧ the blob's click.
 -- Bypasses clause 2 (entitlement) and clause 5 (standing withdrawal). NEVER stamps
 -- trial_started_at — a privacy operation must never start anyone's paid clock.
+-- (Since ADR-0042 nothing on the receive path stamps it: fetch_stream_blob_ciphertext
+-- used to, on first receive, and that lazy bootstrap is gone. This exemption is now
+-- one nobody else needs — kept stated because the reason for it has not changed.)
 -- ---------------------------------------------------------------------
 create or replace function public.fetch_for_reblur(p_blob_id uuid)
   returns table(
@@ -77,8 +80,9 @@ begin
   end if;
 
   -- NOTE: NO entitlement check (clause 2 exempt), NO standing-withdrawal check
-  -- (clause 5 exempt), and NO trial_started_at stamp. That is the whole point of
-  -- this path: retrieve the very blob the ordinary gate is refusing, to tighten it.
+  -- (clause 5 exempt), and NO trial_started_at stamp — which since ADR-0042 no path
+  -- makes any more. That is the whole point of this path: retrieve the very blob the
+  -- ordinary gate is refusing, to tighten it.
   return query
   select sb.id, sb.click_id, sb.group_key_version_id, sb.storage_path,
          encode(sb.wrapped_blob_key, 'base64'),

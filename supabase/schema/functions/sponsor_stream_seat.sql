@@ -85,8 +85,20 @@
 -- IT TAKES A SNAPSHOT ON THE WAY IN (founder decision D2), so withdrawal can put
 -- the parent back. pre_sponsorship_status / pre_sponsorship_source record what
 -- the row held immediately before sponsorship overwrote it — for an account with
--- no row at all that is ('none', null), which is exactly the latent-trial state
--- the plain insert would otherwise have destroyed.
+-- no row at all that is ('none', null), the UNTOUCHED state.
+--
+-- ('none', null) ADMITS NOTHING BY ITSELF since ADR-0042 removed the latent arms
+-- from _stream_entitlement_admits. Whether such a parent actually receives is
+-- answered somewhere else entirely: by their SIGNUP LICENCE, the free_personal
+-- photographer seat create_account mints once per account, for as long as
+-- _signup_trial_window() from its created_at is still open. Inside that window
+-- they receive; outside it they do not, and nothing on this row changes either
+-- answer.
+--
+-- The snapshot is still load-bearing for exactly one reason: restoring a parent
+-- ABOVE where they stood would be the school silently buying them something.
+-- Overwrite ('none', null) with an invented 'trial' or 'active' on the way out
+-- and withdrawal starts handing out access nobody funded.
 --
 -- IT PRESERVES AN EXISTING SNAPSHOT (founder decisions D2 and D3). If the row is
 -- ALREADY school_sponsored with a snapshot held, re-sponsoring it — or a SECOND
@@ -215,7 +227,10 @@ begin
          pre_sponsorship_status, pre_sponsorship_source, updated_at)
     values
         (p_account_id, 'active', 'school_sponsored', v_org,
-         -- No row existed: the state being displaced is the latent-trial arm.
+         -- No row existed: the state being displaced is the untouched one,
+         -- ('none', null). It grants nothing on its own — the parent's signup
+         -- licence is what says whether they receive — but withdrawal must put
+         -- exactly this back, never something better.
          'none', null, now())
     on conflict (account_id) do update
         set status                     = 'active',

@@ -278,6 +278,13 @@ public enum StreamRelayError: Error, Equatable, Sendable {
     /// generic "not allowed" surface. Distinct from `.notAMember` so the relay client does not lie about
     /// the cause before the publish model disambiguates.
     case forbidden
+    /// The caller IS an eligible photographer here, but no licence currently covers SENDING from this
+    /// Click: their signup trial has run out and they hold no paid photographer seat (ADR-0012 §3 /
+    /// ADR-0042). Kept sharply distinct from `.notAMember`, which would be a lie on this path — the
+    /// person's membership and `can_capture` are untouched, their camera still recognises their people
+    /// and still blurs strangers, and only distribution stopped. Saying "you're no longer a photographer"
+    /// here would be false on the one screen where they'd otherwise pay us.
+    case licenceLapsed
     /// Caller holds no active entitlement (gate clause 2) — the UI shows a count-only state.
     case noEntitlement
     /// The caller's receive-scope does not admit this blob (gate clause 3).

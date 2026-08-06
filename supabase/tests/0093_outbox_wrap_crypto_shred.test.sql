@@ -49,9 +49,16 @@ begin
         (v_publisher, 'an17-publisher@test.local'),
         (v_recipient, 'an17-recipient@test.local');
 
-    insert into public.account (id, auth_ref) values
-        (v_publisher, 'an17-publisher@test.local'),
-        (v_recipient, 'an17-recipient@test.local');
+    -- MINT THE PRINCIPALS THROUGH create_account, not with a bare INSERT.
+    -- A direct insert produces an account no real signup can produce: no
+    -- free_personal licence. That was survivable while _stream_entitlement_admits
+    -- carried a latent-trial arm admitting anyone with no stream_entitlement row.
+    -- ADR-0042 removed that arm and the signup licence replaced it, so a
+    -- hand-built recipient now holds no entitlement of any kind, the enqueue gate
+    -- denies them, and the SETUP assertion below fails before this file gets
+    -- anywhere near the shred it is actually testing.
+    perform pg_temp.become(v_publisher); perform public.create_account('an17-publisher@test.local');
+    perform pg_temp.become(v_recipient); perform public.create_account('an17-recipient@test.local');
 
     perform pg_temp.become(v_publisher);
     v_click := public.create_click(encode('an17-click'::bytea, 'base64'), 'peer');

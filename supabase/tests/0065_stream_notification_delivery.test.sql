@@ -45,11 +45,20 @@ begin
         (v_off_scope, 'stream-off-scope@test.local'),
         (v_opted_out, 'stream-opted-out@test.local');
 
-    insert into public.account (id, auth_ref) values
-        (v_publisher, 'stream-publisher@test.local'),
-        (v_recipient, 'stream-recipient@test.local'),
-        (v_off_scope, 'stream-off-scope@test.local'),
-        (v_opted_out, 'stream-opted-out@test.local');
+    -- MINT THE PRINCIPALS THROUGH create_account, not with a bare INSERT.
+    -- This rig used to insert public.account rows directly, which produced
+    -- accounts that no real signup can produce: no free_personal licence. That
+    -- was survivable while _stream_entitlement_admits carried a latent-trial arm
+    -- admitting anyone with no stream_entitlement row. ADR-0042 removed that arm,
+    -- and the signup licence is what replaced it — so a hand-built account is now
+    -- an account with no entitlement of any kind, the enqueue gate denies it, and
+    -- CASE A fails with "found 0" for reasons that have nothing to do with
+    -- notifications. create_account is the only thing that mints a principal that
+    -- looks like a principal.
+    perform pg_temp.become(v_publisher); perform public.create_account('stream-publisher@test.local');
+    perform pg_temp.become(v_recipient); perform public.create_account('stream-recipient@test.local');
+    perform pg_temp.become(v_off_scope); perform public.create_account('stream-off-scope@test.local');
+    perform pg_temp.become(v_opted_out); perform public.create_account('stream-opted-out@test.local');
 
     perform pg_temp.become(v_publisher);
     v_click := public.create_click(encode('stream-click'::bytea, 'base64'), 'peer');

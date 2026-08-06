@@ -1,0 +1,79 @@
+// Shared helpers for the owed-notice email drain.
+//
+// Same split as app-notifications.ts: every pure decision -- the copy, the request
+// shape, the idempotency key, the retryable/terminal classification -- lives in
+// email-core.mjs where `node --test` can reach it, and this file is the thin layer
+// that holds the network call and the one secret it needs.
+//
+// Required Supabase secret:
+//   RESEND_API_KEY — Resend API key for support@myclick.camera
+
+import {
+  buildResendRequest,
+  classifyEmailFailure,
+} from "./email-core.mjs";
+
+export {
+  buildAccountNoticeEmail,
+  buildResendRequest,
+  buildSponsorshipWithdrawnEmail,
+  canonicalOccurredAt,
+  classifyEmailFailure,
+  idempotencyKeyFor,
+  isRetryableEmailStatus,
+  NOTICE_FROM_ADDRESS,
+  RESEND_ENDPOINT,
+} from "./email-core.mjs";
+
+export type AccountNoticeKind = "sponsorship-withdrawn";
+
+export interface AccountNoticeDelivery {
+  delivery_id: string;
+  kind: AccountNoticeKind;
+  channel: string;
+  organisation_id: string | null;
+  organisation_name: string | null;
+  recipient_email: string | null;
+  occurred_at: string;
+  // Set by claim_account_notice_deliveries when the row must NOT be sent:
+  // a closed account, a missing or unconfirmed address, a missing organisation.
+  // Non-null means "mark this failed with this reason", never "skip it".
+  undeliverable_reason: string | null;
+}
+
+export interface EmailSendResult {
+  ok: boolean;
+  status: number;
+  retry: boolean;
+  reason?: string;
+}
+
+export async function sendAccountNoticeEmail(
+  delivery: AccountNoticeDelivery,
+): Promise<EmailSendResult> {
+  const apiKey = requiredEnv("RESEND_API_KEY");
+  const request = buildResendRequest(delivery, apiKey);
+  const response = await fetch(request.url, request.init);
+
+  if (response.ok) return { ok: true, status: response.status, retry: false };
+
+  let reason = response.statusText;
+  try {
+    const body = await response.json();
+    // Resend returns { name, message } on error; message is the human half.
+    if (typeof body?.message === "string") reason = body.message;
+    else if (typeof body?.error === "string") reason = body.error;
+  } catch {
+    // Resend usually returns JSON errors, but statusText is enough if it does not.
+  }
+
+  return classifyEmailFailure(response.status, reason);
+}
+
+function requiredEnv(name: string): string {
+  const value = Deno.env.get(name);
+  if (!value || value.trim().length === 0) {
+    throw new Error(`email: missing ${name}`);
+  }
+  return value;
+}
