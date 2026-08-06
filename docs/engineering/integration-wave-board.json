@@ -3199,6 +3199,11 @@
               "text": "Record a ~1 minute clip of a person and watch its tile in the Light Table from the very first second. PASS: the picture is alive IMMEDIATELY - you can see the video updating from the start, not a black rectangle for the first half. Faces are NOT blurred during the first half and that is now correct and deliberate: the app has not decided who anyone is yet. They become blurred once the counter passes the halfway mark. FAIL: black at the start like build 2296, or faces still unblurred AFTER halfway. [A50]",
               "status": "Pending",
               "notes": "build 2344"
+            },
+            {
+              "id": "A-T62",
+              "text": "While a clip is rendering with the raw picture showing on its tile, swipe up to the app switcher. PASS: myClick's card shows a BLACK screen with the myClick mark and wordmark centred on it - not the faces that were on screen a moment ago, and not a blank black rectangle either. Look carefully for a flash of the real screen as the card is made: there must not be one. [A50]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3971,7 +3976,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ff7054eb",
+      "tip": "fad43240",
       "deviceBuild": null
     }
   ],
