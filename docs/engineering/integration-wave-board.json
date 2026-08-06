@@ -2910,7 +2910,8 @@
             {
               "id": "A-T12",
               "text": "Mic ON, record a 20-30 SECOND clip. PASS: the tile renders all the way to full, develops, and the sound is there to the end. This is the length that exposed the deadlock - a short clip can pass while a long one hangs. [A12]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T13",
@@ -3924,7 +3925,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2989752b",
+      "tip": "06a8d45e",
       "deviceBuild": null
     }
   ],
