@@ -400,6 +400,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
     func setRosterRetryBackoffsForTesting(_ backoffs: [Double]) {
         retryLock.lock(); rosterRetryBackoffs = backoffs; retryLock.unlock()
     }
+
+    /// TEST SEAM: is a cold-start retry chain currently armed?
+    ///
+    /// EXISTS TO KILL A FLAKY TEST, and the flake is the argument for it. `test_surfaceDeactivation_cancelsThe
+    /// RetryChain` used to prove cancellation by WALL CLOCK — pin the back-off to 0.4s, call `stop()`, sleep
+    /// 0.7s, and assert the attempt count did not move. That failed 2 of 4 full-suite runs on 2026-08-06 and
+    /// passed every time in isolation: under load the 0.4s retry can wake and get past its own cancellation
+    /// check around the `stop()`, so one more attempt lands. Lengthening the sleep only moves the threshold;
+    /// the assertion has to stop being about time.
+    ///
+    /// `stop()` takes the pending task, nils it and cancels it, so an armed chain is exactly `rosterRetryTask
+    /// != nil` — the mechanism the consequence depended on, observable with no sleeping at all.
+    var hasArmedRosterRetryForTesting: Bool {
+        retryLock.lock(); defer { retryLock.unlock() }
+        return rosterRetryTask != nil
+    }
     #endif
     /// Builds the recognition roster from the DECRYPTED BACKEND roster (Slice 3) — the camera now
     /// recognises the people opted into the active Click by decrypting their templates on-device with

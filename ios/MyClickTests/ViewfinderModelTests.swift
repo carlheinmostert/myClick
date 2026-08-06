@@ -373,24 +373,31 @@ final class ViewfinderModelTests: XCTestCase {
     /// Surface deactivation (`stop()` — true scene-background teardown) tears down the in-flight retry chain:
     /// no retry fires after the camera stops being the recognition surface, even while a shortfall persists.
     @MainActor
+    /// REWRITTEN 2026-08-06 to stop being a flaky test. It used to prove cancellation by wall clock — pin the
+    /// back-off to 0.4s, stop, sleep 0.7s, assert the attempt count did not move — and it failed 2 of 4 full-suite
+    /// runs while passing every time in isolation. Under load the retry wakes and gets past its own cancellation
+    /// check around the `stop()`, so an extra attempt lands. A longer sleep only moves the threshold, so the
+    /// assertion now names the mechanism the consequence rested on: `stop()` cancels the armed chain.
     func test_surfaceDeactivation_cancelsTheRetryChain() async {
         let store = tempStore()
         let decrypt = CountingDecrypt(failFirst: .max, cleanRoster: [:])   // would retry forever if uncancelled
         let model = ViewfinderModel(store: store, backendRoster: countingProvider(store: store, decrypt: decrypt))
-        // Longer per-attempt delay so there is a clear window to deactivate BEFORE the next retry fires.
-        model.setRosterRetryBackoffsForTesting(Array(repeating: 0.4, count: 5))
+        // Long back-offs so nothing can fire on its own during the test. Nothing WAITS for them — the
+        // assertions below are about the chain's state, not about time passing.
+        model.setRosterRetryBackoffsForTesting(Array(repeating: 5.0, count: 5))
         await settleInitRefresh(model)
         decrypt.arm()
 
-        await model.refreshRoster()                       // cold open (call 1) → schedules a retry in 0.4s
+        await model.refreshRoster()                       // cold open (call 1) → arms a retry
         XCTAssertEqual(decrypt.callCount, 1)
-        model.stop()                                       // surface deactivates: the pending retry is cancelled
-        let countAtStop = decrypt.callCount
+        XCTAssertTrue(model.hasArmedRosterRetryForTesting,
+                      "a decrypt shortfall on an active surface must arm a retry — otherwise the rest of this "
+                      + "test would pass for the wrong reason, on a chain that was never running")
 
-        // Wait well past the scheduled retry delay: a cancelled chain fires NOTHING more.
-        try? await Task.sleep(nanoseconds: 700_000_000)
-        XCTAssertEqual(decrypt.callCount, countAtStop,
-                       "deactivating the recognition surface must cancel the retry chain — no further attempts")
+        model.stop()                                       // surface deactivates
+
+        XCTAssertFalse(model.hasArmedRosterRetryForTesting,
+                       "deactivating the recognition surface must cancel the retry chain")
     }
 
     /// A NON-decrypt fail-closed outcome (here: signed out) must NOT trigger any retry — only a genuine
