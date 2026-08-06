@@ -2881,7 +2881,8 @@
             {
               "id": "A-T6",
               "text": "Mic ON, record a Video: there is no beep at the start of the clip. The elapsed timer and haptic still tell you it started. [A1]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T7",
@@ -3927,7 +3928,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "49a1cf06",
+      "tip": "ca476f78",
       "deviceBuild": null
     }
   ],
