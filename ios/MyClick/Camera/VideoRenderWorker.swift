@@ -106,6 +106,25 @@ final class RenderPauseGate: @unchecked Sendable {
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
 final class VideoRenderWorker: @unchecked Sendable {
+    /// How often render progress may be PUBLISHED, in seconds. Four times a second.
+    ///
+    /// Not a cosmetic throttle. Each publish reaches `LightTableSession`'s `@Published` progress and is relayed
+    /// onto `ViewfinderModel`, so an un-coalesced per-frame emit republishes the entire shell once per frame per
+    /// pass — about 7,500 times for a two-minute clip, which is why the Light Table stopped answering the user
+    /// while a long clip rendered. A human reading "Processing N / M" cannot tell 4 Hz from 60 Hz.
+    ///
+    /// A pass BOUNDARY bypasses this (see `emitProgress`'s `force`): a boundary is a state change, not a sample.
+    static let progressPublishInterval: CFTimeInterval = 0.25
+
+    /// Whether a progress tick may be published now. Pure, so the rate limit is unit-testable without a live
+    /// render — the emit itself lives inside `renderMovie` and needs a real asset, which is exactly how an
+    /// un-exercised rate limit would rot unnoticed.
+    ///
+    /// `force` wins unconditionally: it marks a pass boundary, which is a state change rather than a sample.
+    static func shouldPublishProgress(now: CFTimeInterval, lastPublish: CFTimeInterval, force: Bool) -> Bool {
+        force || now - lastPublish >= progressPublishInterval
+    }
+
     /// The render outcome the worker hands back so the caller can flip the in-memory Light Table frame from the
     /// `.rendering` placeholder to the obscured poster. The store is already updated by the time this fires.
     struct Rendered: Sendable {
@@ -747,8 +766,25 @@ final class VideoRenderWorker: @unchecked Sendable {
         if onProgress != nil, estimatedFrames <= 0 {
             log.error("video render progress unavailable: could not estimate the clip's frame count")
         }
-        func emitProgress(pass: Int, frameIndex: Int) {
+        // COALESCED TO `progressPublishInterval`, and this is a rate limit rather than a sampling accident.
+        // Every tick lands on `LightTableSession`'s `@Published` render progress, and `ViewfinderModel`'s
+        // session observer relays that onto the shell — so a per-frame emit republished the whole model once
+        // per frame per pass. A 2-minute clip is ~3750 frames, so ~7500 republishes, and the Light Table stops
+        // answering the user for the length of the render. Nothing is locked; the interface is simply too busy
+        // repainting to respond. Publishing four times a second is indistinguishable to a human reading a
+        // counter and costs two orders of magnitude less.
+        //
+        // WHAT IS NEVER COALESCED: `force`. A pass BOUNDARY publishes unconditionally, because that is a state
+        // change and not a sample — without it a clip can sit reading 97% for the whole of Pass 2's tail, which
+        // is precisely the "is it stuck?" question the counter exists to answer.
+        //
+        // The number itself is untouched. This changes HOW OFTEN progress is published, never what it says.
+        var lastProgressEmit: CFAbsoluteTime = 0
+        func emitProgress(pass: Int, frameIndex: Int, force: Bool = false) {
             guard let onProgress, estimatedFrames > 0 else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            guard Self.shouldPublishProgress(now: now, lastPublish: lastProgressEmit, force: force) else { return }
+            lastProgressEmit = now
             let within = min(1.0, Double(frameIndex + 1) / Double(estimatedFrames))
             let overall = hasPass1 ? (pass == 1 ? within * 0.5 : 0.5 + within * 0.5) : within
             // Frame counts for the tile's "Processing N / M frames" label. Total is the estimated clip length;
@@ -778,6 +814,10 @@ final class VideoRenderWorker: @unchecked Sendable {
                 emitProgress(pass: 1, frameIndex: frame.frameIndex)
             }
             diag.p1Wall = CFAbsoluteTimeGetCurrent() - _p1s
+            // PASS BOUNDARY — forced. Analyse is done and the bar must read half, whatever the coalescer's
+            // clock says. Without this a clip whose Pass 1 ends mid-interval shows a stale sub-50% figure for
+            // however long Pass 2's first frames take, which reads as a stall at exactly the moment it is not.
+            emitProgress(pass: 1, frameIndex: estimatedFrames - 1, force: true)
             timeline = analyser.finalize()
         }
 
