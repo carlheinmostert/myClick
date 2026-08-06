@@ -2919,7 +2919,18 @@ var body: some View {
             let progress = session.renderProgress[frame.id] ?? 0
             let clamped = min(max(progress, 0), 1)
             let counts = session.renderFrameCounts[frame.id]
-            let barWidth = plateSize.width * 0.55
+            // A55 — THE CHROME BELONGS TO THE PICTURE, NOT THE PLATE. This overlay is mounted on a view framed
+            // to `plateSize`, which is the whole film CELL: the photo plus the border carrying the sprocket
+            // holes. Laying the chrome out in that space put every piece of it in the wrong place at once — the
+            // live preview painted over the film edges (Carl's screenshot, build 2345), the ring traced the
+            // cell's outer rectangle instead of going round the photo, and the controls sat 12pt above the
+            // CELL's bottom, which is inside the border and on top of the Lens / Provenance band. One rect, three
+            // symptoms. `pictureAperture` is the same rect the teleport geometry and the projection maths already
+            // resolve, so this is the existing answer rather than a second opinion about where the photo is.
+            let aperture = LightTableControlBandLayout.pictureAperture(
+                plateSize: plateSize, gutter: plateGutter, rebate: plateRebate,
+                isCentrePlate: true, bandVisible: centreBandVisible)
+            let barWidth = aperture.width * 0.55
             // Enrich the a11y label with the frame count when the worker could estimate a total.
             let a11yLabel: String = {
                 let base = "Finishing video, \(Int(clamped * 100)) percent"
@@ -2965,38 +2976,59 @@ var body: some View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .allowsTightening(true)
-                            .frame(maxWidth: plateSize.width * 0.9)
+                            .frame(maxWidth: aperture.width * 0.9)
                     }
                 }
             }
+            // Bound to the PICTURE and clipped to its rounding, so the preview stops at the photo's edge instead
+            // of running out over the film border.
+            .frame(width: aperture.width, height: aperture.height)
+            .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous))
             .allowsHitTesting(false)
             .accessibilityIdentifier("lighttable.tile.renderProgress")
             .accessibilityLabel(a11yLabel)
             // THE CONTROLS SIT OUTSIDE THE NON-INTERACTIVE BLOCK, deliberately. Everything above is information
-            // and must never eat a tap meant for the picture; these two are the only things here a finger is
+            // and must never eat a tap meant for the picture; these are the only things here a finger is
             // aiming at. Hoisted so this view body does not grow — it is at the SwiftUI type-checker ceiling.
-            renderControlRow(for: frame, isPaused: isPaused)
+            renderControlRow(for: frame, isPaused: isPaused, aperture: aperture)
         }
     }
 
     /// Pause-or-continue and discard, for a clip that is still rendering.
     ///
-    /// Bottom-centre, never the middle: the middle is where faces are, and a control parked on a face is exactly
-    /// the defect device test A-T50 found in the loupe. Suppressed entirely on a plate too small to carry them —
-    /// a far-end filmstrip thumbnail is a few dozen points across and two 44pt buttons on it would be absurd, so
-    /// the ring goes on alone there and the controls appear where there is room.
+    /// PAUSE IS CENTRED ON THE PICTURE (A57, Carl's call) like a player's play control; DISCARD keeps the bottom
+    /// until the swipe-up-through-the-layers shred replaces it (A56), at which point it leaves this surface
+    /// entirely. Both are placed against the PICTURE APERTURE, never the plate (A55) — the plate is the film cell,
+    /// and positioning against it put them in the border and on top of the Lens / Provenance band.
+    ///
+    /// The old comment here argued for bottom-centre on the grounds that the middle is where faces are, citing
+    /// A-T50. That was earned in the LOUPE, where faces are tapped to reveal or re-blur them; a RENDERING tile
+    /// refuses to open and has no face interaction, so a centred control blocks nothing that exists.
+    ///
+    /// Suppressed on a picture too small to carry them — a far-end filmstrip thumbnail is a few dozen points
+    /// across and a 44pt button on it would be absurd, so the ring goes on alone there.
     @ViewBuilder
-    private func renderControlRow(for frame: LightTableFrame, isPaused: Bool) -> some View {
-        if RenderProgressChrome.plateCanCarryControls(plateSize) {
-            RenderControlIcons(
-                isPaused: isPaused,
-                onPauseResume: {
-                    if isPaused { session.resumeRender(id: frame.id) }
-                    else { session.pauseRender(id: frame.id) }
-                },
-                onDiscard: { session.discardRender(id: frame.id) })
-                .position(RenderProgressChrome.controlRowCentre(in: plateSize))
-                .accessibilityIdentifier("lighttable.tile.renderControls")
+    private func renderControlRow(for frame: LightTableFrame, isPaused: Bool, aperture: CGSize) -> some View {
+        if RenderProgressChrome.pictureCanCarryControls(aperture) {
+            ZStack {
+                RenderControlIcon(
+                    system: isPaused ? "play.fill" : "pause.fill",
+                    label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
+                    action: {
+                        if isPaused { session.resumeRender(id: frame.id) }
+                        else { session.pauseRender(id: frame.id) }
+                    })
+                    .position(RenderProgressChrome.pauseCentre(in: aperture))
+                    .accessibilityIdentifier("lighttable.tile.renderPause")
+                RenderControlIcon(
+                    system: "xmark",
+                    label: "Discard this clip",
+                    action: { session.discardRender(id: frame.id) })
+                    .position(RenderProgressChrome.discardCentre(in: aperture))
+                    .accessibilityIdentifier("lighttable.tile.renderDiscard")
+            }
+            .frame(width: aperture.width, height: aperture.height)
+            .accessibilityIdentifier("lighttable.tile.renderControls")
         }
     }
 

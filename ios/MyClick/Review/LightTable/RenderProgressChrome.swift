@@ -41,21 +41,37 @@ enum RenderProgressChrome {
         return CGFloat(min(max(raw, 0), 1))
     }
 
-    /// Where the two controls sit, given the plate. Deliberately NOT the centre: the centre is where faces are,
-    /// and a control parked on a face is the defect this session already found in the loupe. Bottom-centre keeps
-    /// them reachable by thumb on both surfaces while leaving the subject clear.
+    /// Where PAUSE sits — the centre of the picture, like any video player (A57, Carl 2026-08-06).
     ///
-    /// Returns the centre point of the control ROW; the row itself lays its buttons out symmetrically.
-    static func controlRowCentre(in plate: CGSize) -> CGPoint {
-        CGPoint(x: plate.width / 2,
-                y: max(controlDiameter / 2, plate.height - controlBottomInset - controlDiameter / 2))
+    /// THE OLD COMMENT HERE ARGUED THE OPPOSITE and it was wrong for this surface, so it is corrected rather
+    /// than cited: it said the centre is where faces are and a control parked there is the A-T50 defect. That
+    /// was earned in the LOUPE, where the user taps faces to reveal or re-blur them. A RENDERING tile has no
+    /// face interaction at all — `openInspect` refuses to open one and `frameView` forces its `isCurrent`
+    /// false — so a centred control here blocks nothing that exists.
+    ///
+    /// `picture` is the PICTURE APERTURE, never the plate (A55). The plate includes the film border, and
+    /// centring in it puts the control low and off the photo.
+    static func pauseCentre(in picture: CGSize) -> CGPoint {
+        CGPoint(x: picture.width / 2, y: picture.height / 2)
     }
 
-    /// True when the plate is too small to carry the controls without covering most of it. A strip thumbnail at
+    /// Where DISCARD sits until the swipe replaces it (A56). Bottom-centre OF THE PICTURE — inside the photo,
+    /// clear of the film border and of the Lens / Provenance band that the plate-space version collided with
+    /// (A49). This position is interim: Carl's call is that a rendering clip is thrown away by swiping it up
+    /// through the layers like any other capture, at which point this control and its constant both go.
+    static func discardCentre(in picture: CGSize) -> CGPoint {
+        CGPoint(x: picture.width / 2,
+                y: max(controlDiameter / 2, picture.height - controlBottomInset - controlDiameter / 2))
+    }
+
+    /// True when the picture is too small to carry the controls without covering most of it. A strip thumbnail at
     /// the far end of the filmstrip is a few dozen points across; two 44pt buttons on it would be absurd, so the
     /// ring goes on alone and the controls appear only where there is room for them.
-    static func plateCanCarryControls(_ plate: CGSize) -> Bool {
-        plate.width >= controlDiameter * 3 && plate.height >= controlDiameter * 2.5
+    ///
+    /// Takes the PICTURE APERTURE now, not the plate (A55) — the plate is bigger by the border, so measuring it
+    /// admitted controls onto tiles whose actual photo could not carry them.
+    static func pictureCanCarryControls(_ picture: CGSize) -> Bool {
+        picture.width >= controlDiameter * 3 && picture.height >= controlDiameter * 2.5
     }
 }
 
@@ -87,25 +103,17 @@ struct RenderProgressRing: View {
     }
 }
 
-/// Pause-or-resume and discard, side by side.
+/// One control, on its own dark disc so it is legible over whatever frame happens to be underneath.
 ///
-/// Both are destructive-adjacent in different degrees, so neither is a bare glyph on the picture: each sits on
-/// its own dark disc so it is legible over whatever frame happens to be underneath.
-struct RenderControlIcons: View {
-    let isPaused: Bool
-    let onPauseResume: () -> Void
-    let onDiscard: () -> Void
+/// THEY ARE NO LONGER A ROW (A57). Pause is centred on the picture like a player's; discard keeps the bottom
+/// until the swipe replaces it. A shared `HStack` could not express two different homes, and pairing them also
+/// implied they are peers — one sets work aside, the other destroys a capture.
+struct RenderControlIcon: View {
+    let system: String
+    let label: String
+    let action: () -> Void
 
-    var body: some View {
-        HStack(spacing: 18) {
-            button(system: isPaused ? "play.fill" : "pause.fill",
-                   label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
-                   action: onPauseResume)
-            button(system: "xmark",
-                   label: "Discard this clip",
-                   action: onDiscard)
-        }
-    }
+    var body: some View { button(system: system, label: label, action: action) }
 
     private func button(system: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
