@@ -3218,7 +3218,8 @@
             {
               "id": "A-T64",
               "text": "Record a clip and watch its tile while it renders. PASS: the moving preview stops at the EDGE OF THE PHOTO - the film border with the sprocket holes is clean, and nothing paints over it. The progress line traces around the PICTURE, filling clockwise from the top, and does not run off the tile or the screen. FAIL: the picture spills over the film edge, or the line escapes. [A55]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2346"
             }
           ],
           "stack": {
@@ -3991,7 +3992,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "aff05056",
+      "tip": "05d416ed",
       "deviceBuild": null
     }
   ],
