@@ -3884,7 +3884,7 @@
               "branch": "feat/schema-function-apply-path",
               "role": "spawn",
               "mergeTarget": "feat/org-portal",
-              "status": "open",
+              "status": "merged",
               "stackId": "A12"
             }
           ],
@@ -3905,7 +3905,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5533d1ce",
+      "tip": "aaae7a70",
       "deviceBuild": null
     }
   ],
