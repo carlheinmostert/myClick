@@ -2892,7 +2892,7 @@
             },
             {
               "id": "A-T8",
-              "text": "Settings > myClick > Microphone OFF, reopen the camera, tap the mic tile on: the tile goes straight back to muted, one plain sentence explains why, and recording still works silently. [A1]",
+              "text": "Settings > Privacy & Security > Microphone (or Settings > 'myClick dev' - the dev build's display name is myClick dev, NOT myClick, which is why this test looked unrunnable at first). Switch the microphone permission OFF. Reopen the camera and tap the mic tile on. PASS: the tile goes straight back to muted rather than pretending to be on, ONE plain sentence explains why, and recording still works silently. REMEMBER to switch the permission back on afterwards or every later mic test fails for the wrong reason. [A1]",
               "status": "Pending"
             },
             {
@@ -3930,7 +3930,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "634abcc1",
+      "tip": "494bf3d4",
       "deviceBuild": null
     }
   ],
