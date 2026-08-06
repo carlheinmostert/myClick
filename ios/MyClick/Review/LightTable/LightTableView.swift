@@ -943,8 +943,10 @@ struct LightTableView: View {
         // committed cut release, and the live heal only during a vertical drag, so the old `dragAxis` guard is
         // now redundant. During the release leg `dragAxis` is still `.vertical` anyway (we don't zero it until
         // `finishCut`), so this is a strict superset of the old behaviour with the late-beat lurch removed.
+        // A60 — the PAGED count. `index` comes from the mounted window over `pageableFrames`, so measuring the
+        // strip with `negativeFrames.count` was short by however many clips were rendering.
         return StripGeometry.healShift(index: index, currentIndex: session.currentIndex,
-                                       frameCount: session.negativeFrames.count,
+                                       frameCount: session.pageableFrames.count,
                                        pageStep: pageStep, heal: effectiveHeal)
     }
 
@@ -2693,7 +2695,9 @@ var body: some View {
     /// the centred play affordance. nil when the centred negative is a still or nothing is centred.
     private var centredPlayableVideoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        let negs = session.negativeFrames
+        // A53 — the PAGED set: `currentIndex` addresses it. The `!isRendering` test below is what keeps a
+        // still-developing clip out, and it is the honest place for that decision.
+        let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
         return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
@@ -2702,7 +2706,8 @@ var body: some View {
     /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not mid-render).
     private var centredLivePhotoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        let negs = session.negativeFrames
+        // A53 — the PAGED set, same reasoning as the plain-video reader above.
+        let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
         return (frame.isLivePhoto && !frame.isRendering) ? frame : nil
@@ -5154,7 +5159,7 @@ var body: some View {
     /// on-table position so each plate carries its OWN correct number; the frame-based wrapper resolves the
     /// index from the frame's id.
     private func positionTop(at index: Int) -> String {
-        let negs = session.negativeFrames
+        let negs = session.pageableFrames   // A53 — `index` is a paged position
         let onTableIdx: Int
         if index >= 0, index < negs.count, let i = session.onTableIndex1Based(of: negs[index].id) {
             onTableIdx = i

@@ -1518,10 +1518,11 @@ struct LightTableInspectEditor: View {
     private let neighbourGap: CGFloat = 16
 
     private func neighbour(at index: Int) -> LightTableFrame? {
-        // X62 — the PAGEABLE set (undecided + still-rendering), so a loupe-slide can PEEK the newest rendering
-        // tile as a static neighbour. The slide is prevented from COMMITTING onto a rendering tile (see the
-        // `onEnded` guard) and `clampIndex(_:)` bounds the index to editable negatives, so the loupe's ACTIVE
-        // frame is always a reviewable negative — fail-closed, a rendering placeholder is never edited here.
+        // The PAGEABLE set (undecided + still-rendering), in capture order. Since A48 the slide also COMMITS
+        // onto a rendering tile rather than only peeking it, so the loupe's active frame may be one — which is
+        // the point, because it now shows the live rendered picture. Fail-closed is preserved a level up rather
+        // than here: `StillOnlyEditAvailability` answers `.rendering` for every per-photo tool, so a rendering
+        // placeholder can be LOOKED AT and never edited.
         let f = session.pageableFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
@@ -2307,13 +2308,16 @@ struct LightTableInspectEditor: View {
                         return
                     }
                     let commit = region.size.width * slideCommitFraction
-                    // X62 fail-closed — a still-rendering neighbour may PEEK during the slide but the loupe never
-                    // COMMITS onto it (there is no reviewable render to edit): rubber-band back instead.
-                    if value.translation.width <= -commit,
-                       let next = neighbour(at: session.currentIndex + 1), !next.isRendering {
+                    // A48 — THE LOUPE NOW LANDS ON A RENDERING CLIP. It used to peek one and refuse to commit,
+                    // on the grounds that there was no reviewable render to edit. That was true when the tile
+                    // was a grey placeholder; since A50 it carries the live rendered frame, so there is a moving
+                    // picture to look at. Refusing also made a rendering clip a WALL in the loupe — Carl:
+                    // "I can't swipe onto them... I have to go back to the film strip, and that does not make
+                    // any sense." Landing on one is safe because paging is not editing: every per-photo tool
+                    // resolves through `StillOnlyEditAvailability`, which answers `.rendering` and refuses.
+                    if value.translation.width <= -commit, neighbour(at: session.currentIndex + 1) != nil {
                         commitSlide(direction: 1, in: region.size)
-                    } else if value.translation.width >= commit,
-                              let prev = neighbour(at: session.currentIndex - 1), !prev.isRendering {
+                    } else if value.translation.width >= commit, neighbour(at: session.currentIndex - 1) != nil {
                         commitSlide(direction: -1, in: region.size)
                     } else {
                         snapSlideBack()
@@ -2748,8 +2752,11 @@ struct LightTableInspectEditor: View {
         withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) { slide = 0 }
     }
 
+    /// A53/A48 — bound to the PAGED set. It used to clamp to the negatives, which pinned the loupe's reachable
+    /// range to the finished clips: with renders appended last that merely stopped it at the newest negative,
+    /// but in capture order it would strand every clip that happens to sit after a rendering one.
     private func clampIndex(_ i: Int) -> Int {
-        max(0, min(i, session.negativeFrames.count - 1))
+        max(0, min(i, session.pageableFrames.count - 1))
     }
 
     /// Animate the PHOTO zoom back to fit (the `fit` rung of the discrete ladder — reached by a double-tap that

@@ -91,7 +91,14 @@ final class LightTableSessionTests: XCTestCase {
         session.focusNewestNegative()
         XCTAssertEqual(session.currentIndex, session.pageableFrames.count - 1)   // the absolute newest tile
         XCTAssertEqual(session.currentPageableFrame?.id, renderingID)            // the rendering tile, centred + reachable
-        XCTAssertNil(session.currentNegativeFrame)                              // not a reviewable negative yet
+        // A53 — this used to assert NIL. That nil was an accident of the old two-segment order, not a designed
+        // refusal: indexing the negatives with a paged index simply fell out of range. `currentNegativeFrame`
+        // now answers the honest question ("what is the user on") and can name a rendering tile. The refusal
+        // that actually protects a rendering clip is `StillOnlyEditAvailability`, asserted below — a gate that
+        // says no on purpose, rather than an out-of-range accident that happened to say nothing.
+        XCTAssertEqual(session.currentNegativeFrame?.id, renderingID)
+        XCTAssertFalse(StillOnlyEditAvailability.allows(session.currentNegativeFrame),
+                       "centred is not editable — the gate refuses a rendering clip")
     }
 
     /// AN4 A19 — every landed render bumps that frame's RENDER REVISION, and nothing else does.

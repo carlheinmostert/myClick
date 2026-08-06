@@ -124,7 +124,13 @@ final class LightTableEditTargetTests: XCTestCase {
         let renderingID = UUID()
         session.appendRenderingVideo(id: renderingID, placeholder: img())   // newest capture, still developing
         session.focusNewestNegative()
-        XCTAssertNil(session.currentNegativeFrame, "precondition: the centred tile is not a reviewable negative")
+        // A53 — the precondition used to be that `currentNegativeFrame` is NIL here. It no longer is, and that
+        // is the fix rather than a regression: the nil came from indexing the negatives with a paged index and
+        // falling out of range, which only looked like a refusal while renders were appended last. What matters
+        // to this test is unchanged and asserted below — the tools target the CENTRED tile, and the gate refuses
+        // it. Being centred was never the same thing as being editable.
+        XCTAssertEqual(session.currentNegativeFrame?.id, renderingID,
+                       "precondition: the centred tile resolves honestly, whatever its state")
 
         let target = try XCTUnwrap(hostTargetFrame(session, inspecting: nil))
         XCTAssertEqual(target.id, renderingID, "the toolbar must target the tile the strip has centred")

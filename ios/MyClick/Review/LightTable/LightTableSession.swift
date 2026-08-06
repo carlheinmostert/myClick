@@ -472,22 +472,44 @@ final class LightTableSession: ObservableObject {
 
     /// The negative currently addressed by `currentIndex`. Strip and loupe share this public session seam so a
     /// page change rebinds every per-photo presentation (including provenance) to the same frame.
-    var currentNegativeFrame: LightTableFrame? {
-        let current = negativeFrames
-        guard current.indices.contains(currentIndex) else { return nil }
-        return current[currentIndex]
-    }
+    /// RESOLVES THROUGH THE PAGED SET, not `negativeFrames` (A53). While renders were appended last the two
+    /// agreed for every index a negative could occupy; in capture order they do not, and indexing the negatives
+    /// with a paged index would silently return the WRONG PHOTO — the C-series bug this seam was created to end.
+    ///
+    /// It can now return a still-rendering frame, which is correct: it answers "what is the user on", and the
+    /// user can be on one. It is NOT a licence to edit — every per-photo tool resolves through
+    /// `StillOnlyEditAvailability`, which answers `.rendering` and refuses.
+    var currentNegativeFrame: LightTableFrame? { currentPageableFrame }
 
-    /// X62 — the STRIP PAGING set: undecided negatives PLUS still-rendering video / Live tiles, in strip order.
-    /// Negatives come FIRST so the leading `negativeFrames.count` entries are byte-identical to `negativeFrames` —
-    /// every keep / cut / splice / drying-line / cover-flow computation stays on `negativeFrames` unchanged, and
-    /// a centred tile in the undecided range resolves the same frame from either set. The rendering tiles are
-    /// appended at the end (matching the reel's X46 `base + k` placement), so a just-captured video/Live that is
-    /// still developing is REACHABLE by paging and lands centred (`focusNewestNegative`) instead of being
-    /// skipped. A centred rendering tile shows its X46 progress but is fail-closed BLOCKED from
-    /// keep/cut/develop/brush/scrub until it flips to `.undecided` (guards live on the surfaces). `.rendering`
-    /// covers BOTH video and Live Photo renders, so Live is handled the same as plain video for free.
-    var pageableFrames: [LightTableFrame] { negativeFrames + renderingVideoFrames }
+    /// THE STRIP PAGING SET: undecided negatives PLUS still-rendering video / Live tiles, **in capture order**.
+    ///
+    /// A RENDERING CLIP HOLDS ITS PLACE AND FILLS IT WHEN IT DEVELOPS (Carl 2026-08-06). This used to be
+    /// `negativeFrames + renderingVideoFrames` — two segments, renders always last — which meant a clip JUMPED
+    /// BACKWARDS past every still-rendering neighbour the moment it finished. Carl read that as the app deleting
+    /// a clip ("it seems like the short clip got removed from the strip"), and he wrote the app. A parent would
+    /// read it as losing their video.
+    ///
+    /// IT IS ONE FILTER BECAUSE IT ALWAYS COULD HAVE BEEN. Both halves were filters of `frames`, and `frames` is
+    /// kept sorted by `displayOrder` at every mutation (`load` / `appendPersisted` / `unkeepSplice`), so a single
+    /// filter over it IS capture order. Nothing needs sorting here.
+    ///
+    /// WHAT THE OLD SPLIT BOUGHT, AND WHY IT IS NOT NEEDED. Appending renders last kept the leading entries
+    /// byte-identical to `negativeFrames`, so anything indexing `negativeFrames` by `currentIndex` agreed with
+    /// the strip. That is an invariant maintained by luck of ordering rather than by construction, and it was
+    /// already broken in one place (`StripGeometry.healShift` is handed `negativeFrames.count` while shifting
+    /// tiles from THIS set). The positional readers now resolve through this set, and everything that cares
+    /// about MEMBERSHIP rather than position — the shred table, the drying line — still reads `negativeFrames`
+    /// and is untouched. The drying line stays sacred: a rendering clip is not undecided and never enters it.
+    ///
+    /// A rendering tile shows its progress but is fail-closed BLOCKED from keep/cut/develop/brush/scrub until it
+    /// flips to `.undecided` — those guards resolve through `StillOnlyEditAvailability`, which answers
+    /// `.rendering` on both surfaces, so widening what can be PAGED does not widen what can be EDITED.
+    /// `.rendering` covers BOTH video and Live Photo renders, so Live is handled the same way for free.
+    var pageableFrames: [LightTableFrame] {
+        frames.filter {
+            ($0.state == .undecided || $0.state == .rendering) && !pendingShred.contains($0.id)
+        }
+    }
 
     /// The tile `currentIndex` addresses in the widened paging set (X62) — an undecided negative or a
     /// still-rendering placeholder. `nil` when the strip is empty. The strip's centred frame resolves from this
@@ -2648,10 +2670,12 @@ final class LightTableSession: ObservableObject {
     /// inside `currentIndex ± radius` even when the index value itself doesn't move. If the clamp DOES move the
     /// index, the `didSet` reconcile and this one coincide — both idempotent, so the double call is harmless.
     private func clampIndex() {
-        // X62 — clamp against the PAGEABLE set (undecided + rendering) so `currentIndex` can address a
-        // still-rendering tile at the newest end (it would otherwise be pulled back onto the last undecided
-        // negative the instant it was reached). The hydration window below still indexes `negativeFrames` —
-        // rendering tiles are thumbnail-only placeholders with nothing to hydrate.
+        // Clamp against the PAGEABLE set (undecided + rendering) so `currentIndex` can address a still-rendering
+        // tile — it would otherwise be pulled back onto the last undecided negative the instant it was reached.
+        //
+        // The trailing sentence here used to say the hydration window still indexes `negativeFrames`. It does
+        // not any more (A53): the window is centred on `currentIndex`, which addresses THIS set, and in capture
+        // order the two no longer agree. A rendering tile inside the window is free — it has no render to hold.
         if currentIndex >= pageableFrames.count { currentIndex = max(0, pageableFrames.count - 1) }
         reconcileHydrationWindow()
     }
@@ -2680,7 +2704,10 @@ final class LightTableSession: ObservableObject {
     /// on demand. Idempotent: re-running with the same index hydrates/dehydrates nothing new.
     private func reconcileHydrationWindow() {
         guard surfaceActive else { return }
-        let negatives = negativeFrames
+        // A53 — the hydration window is centred on `currentIndex`, which addresses the PAGED set. Measuring it
+        // against the negatives put the window around the wrong frames as soon as a render sat earlier in the
+        // strip. A rendering tile in the window costs nothing: it has no `render` to hold.
+        let negatives = pageableFrames
         let windowPositions = Self.hydrationWindow(count: negatives.count, index: currentIndex,
                                                    radius: Self.hydrationWindowRadius)
         let windowIDs = Set(windowPositions.map { negatives[$0].id })
@@ -2723,7 +2750,7 @@ final class LightTableSession: ObservableObject {
                 // Only adopt the render if the frame is STILL in the window (the index may have moved past it
                 // while the load ran). Re-derive the window rather than trusting a stale set.
                 guard self.surfaceActive else { return }
-                let negatives = self.negativeFrames
+                let negatives = self.pageableFrames   // A53 — paged, same reasoning as the sync path
                 let windowPositions = Self.hydrationWindow(count: negatives.count, index: self.currentIndex,
                                                            radius: Self.hydrationWindowRadius)
                 let stillInWindow = windowPositions.contains { negatives[$0].id == id }
