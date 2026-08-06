@@ -2887,7 +2887,8 @@
             {
               "id": "A-T7",
               "text": "CORRECTED 2026-07-31 - the shipped design is STRONGER than this test assumed. The test expected a mid-recording mic toggle to be accepted but INERT for the clip in flight. In fact the mic tile and the other Format settings are DISABLED while recording, so the toggle cannot be made at all. Carl on device: 'i cant toggle the mic or any of the settings mid-recording as they are correctly disabled.' Prevention beats a control that responds and does nothing. TEST: start recording with the mic ON and try to change the mic tile or any Format setting mid-clip. PASS: the controls are disabled and cannot be operated, so the clip's audio is fixed at the shutter by construction. The original inert-toggle behaviour is no longer the contract. [A1]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2259"
             },
             {
               "id": "A-T8",
@@ -3928,7 +3929,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "44e431d1",
+      "tip": "47f82e13",
       "deviceBuild": null
     }
   ],
