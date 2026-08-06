@@ -55,14 +55,12 @@ enum RenderProgressChrome {
         CGPoint(x: picture.width / 2, y: picture.height / 2)
     }
 
-    /// Where DISCARD sits until the swipe replaces it (A56). Bottom-centre OF THE PICTURE — inside the photo,
-    /// clear of the film border and of the Lens / Provenance band that the plate-space version collided with
-    /// (A49). This position is interim: Carl's call is that a rendering clip is thrown away by swiping it up
-    /// through the layers like any other capture, at which point this control and its constant both go.
-    static func discardCentre(in picture: CGSize) -> CGPoint {
-        CGPoint(x: picture.width / 2,
-                y: max(controlDiameter / 2, picture.height - controlBottomInset - controlDiameter / 2))
-    }
+    /// Where the frame CAPTION sits — low on the picture, never the middle (Carl 2026-08-06).
+    ///
+    /// It cannot be centred any more: pause lives there now. Low is also where it belongs on its own merits,
+    /// clear of a subject who is usually in the middle of frame. `controlBottomInset` is reused so the caption
+    /// and the controls share one edge distance rather than drifting apart on two constants.
+    static var captionBottomInset: CGFloat { controlBottomInset }
 
     /// True when the picture is too small to carry the controls without covering most of it. A strip thumbnail at
     /// the far end of the filmstrip is a few dozen points across; two 44pt buttons on it would be absurd, so the
@@ -79,6 +77,45 @@ enum RenderProgressChrome {
 ///
 /// Starts at top-centre and runs clockwise, which is the direction a clock hand moves and therefore the one
 /// people read as elapsing. `trim` on a rounded rectangle gives the whole path for free.
+/// A rounded rectangle whose path BEGINS at top-centre and runs clockwise.
+///
+/// THIS EXISTS BECAUSE THE OBVIOUS VERSION IS WRONG AND LOOKED IT (Carl, build 2346: "the progress bar around
+/// the video is completely broken"). SwiftUI's `RoundedRectangle` starts its path mid-right edge, which reads as
+/// an arbitrary place for work to begin, and the previous fix was to draw it normally and apply
+/// `.rotationEffect(.degrees(-90))`. That is correct only on a SQUARE. The picture aperture is not square, so
+/// rotating a 320x480 ring by a quarter turn produced a 480x320 ring lying ACROSS the picture — the white line
+/// ran perpendicular to the edges it was meant to trace and hung out past the sides. Before the chrome was
+/// clipped to the photo that escaped as a line running off the screen; after clipping it appeared as fragments.
+/// One bug, both sightings.
+///
+/// Rotating a shape cannot move where its path starts. So the path is built starting where it should start.
+/// `addArc(tangent1End:tangent2End:radius:)` is used for the corners deliberately: it takes the two lines the
+/// arc must be tangent to and needs no winding argument, which sidesteps the flipped-coordinate confusion over
+/// what `clockwise:` means in a y-down space.
+struct RenderProgressRingShape: Shape {
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = max(0, min(cornerRadius, min(rect.width, rect.height) / 2))
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
+                 tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: r)
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
+                 tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: r)
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+                 tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: r)
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+                 tangent2End: CGPoint(x: rect.maxX, y: rect.minY), radius: r)
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
+        return p
+    }
+}
+
 struct RenderProgressRing: View {
     let fraction: Double
 
@@ -86,16 +123,13 @@ struct RenderProgressRing: View {
         let drawn = RenderProgressChrome.drawableFraction(fraction)
         ZStack {
             // The unfilled track, so the line reads as a proportion rather than a stray mark. Faint: it is the
-            // background of a background.
-            RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous)
+            // background of a background. Drawn from the SAME shape as the fill so the two cannot drift.
+            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
                 .stroke(.white.opacity(0.18), lineWidth: RenderProgressChrome.lineWidth)
-            RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous)
+            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
                 .trim(from: 0, to: drawn)
                 .stroke(.white, style: StrokeStyle(lineWidth: RenderProgressChrome.lineWidth,
                                                    lineCap: .round))
-                // Rotate so the line begins at TOP-CENTRE. A rounded rectangle's path starts mid-right edge,
-                // which reads as an arbitrary place for work to begin.
-                .rotationEffect(.degrees(-90))
                 .animation(.linear(duration: 0.25), value: drawn)
         }
         .allowsHitTesting(false)   // the line is information; it must never eat a tap meant for the picture

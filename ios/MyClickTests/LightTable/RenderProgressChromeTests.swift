@@ -43,23 +43,28 @@ final class RenderProgressChromeTests: XCTestCase {
         XCTAssertEqual(centre.y, 240, accuracy: 0.01, "pause is the player control — dead centre of the picture")
     }
 
-    /// Discard keeps the bottom until the swipe-up shred replaces it (A56). Low, so it is nowhere near pause and
-    /// cannot be hit by mistake while reaching for it.
-    func test_discard_staysLowAndClearOfPause() {
-        let picture = CGSize(width: 320, height: 480)
-        let discard = RenderProgressChrome.discardCentre(in: picture)
-        let pause = RenderProgressChrome.pauseCentre(in: picture)
-        XCTAssertEqual(discard.x, 160, accuracy: 0.01)
-        XCTAssertGreaterThan(discard.y, picture.height * 0.75, "discard sits low on the picture")
-        XCTAssertGreaterThan(discard.y - pause.y, RenderProgressChrome.controlDiameter,
-                             "a full button's clearance between setting work aside and destroying a capture")
+    // MARK: - The ring traces the picture, whatever shape it is
+
+    /// THE REGRESSION GUARD FOR THE BROKEN RING (Carl, build 2346). The previous implementation drew a rounded
+    /// rectangle and applied a quarter-turn `.rotationEffect` to make the line start at the top. That is correct
+    /// only on a SQUARE: on a 320x480 picture it produced a 480x320 ring lying across the photo, running
+    /// perpendicular to the edges it was meant to trace and hanging out past the sides. A non-square rect is the
+    /// case that catches it, so a non-square rect is what this asserts.
+    func test_ring_staysInsideThePicture_whenItIsNotSquare() {
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 480)
+        let bounds = RenderProgressRingShape(cornerRadius: 14).path(in: rect).boundingRect
+        XCTAssertEqual(bounds.width, 320, accuracy: 0.5, "the ring must be as wide as the picture, not as tall")
+        XCTAssertEqual(bounds.height, 480, accuracy: 0.5, "and as tall as the picture, not as wide")
     }
 
-    /// It must stay on the picture even when the picture is short, rather than sliding off the bottom edge where
-    /// it cannot be pressed.
-    func test_discard_staysOnAShortPicture() {
-        let centre = RenderProgressChrome.discardCentre(in: CGSize(width: 200, height: 40))
-        XCTAssertGreaterThanOrEqual(centre.y, RenderProgressChrome.controlDiameter / 2)
+    /// The first work drawn must appear along the TOP edge, running rightward from the middle — that is what
+    /// "starts at top-centre and fills clockwise" means, and it is why the shape exists at all.
+    func test_ring_beginsAtTopCentreAndRunsClockwise() {
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 480)
+        let head = RenderProgressRingShape(cornerRadius: 14).path(in: rect)
+            .trimmedPath(from: 0, to: 0.02).boundingRect
+        XCTAssertLessThan(head.maxY, rect.height * 0.1, "the first stroke lies along the top edge")
+        XCTAssertGreaterThanOrEqual(head.minX, rect.midX - 1, "and runs rightward from the centre of it")
     }
 
     // MARK: - When the controls appear at all

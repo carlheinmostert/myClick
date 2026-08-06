@@ -2930,7 +2930,6 @@ var body: some View {
             let aperture = LightTableControlBandLayout.pictureAperture(
                 plateSize: plateSize, gutter: plateGutter, rebate: plateRebate,
                 isCentrePlate: true, bandVisible: centreBandVisible)
-            let barWidth = aperture.width * 0.55
             // Enrich the a11y label with the frame count when the worker could estimate a total.
             let a11yLabel: String = {
                 let base = "Finishing video, \(Int(clamped * 100)) percent"
@@ -2958,26 +2957,21 @@ var body: some View {
                 // the hard way when the loupe's centre play disc turned out to sit on top of faces.
                 RenderProgressRing(fraction: clamped)
                     .padding(RenderProgressChrome.lineWidth / 2)
-                VStack(spacing: 6) {
-                    Capsule()
-                        .fill(.white.opacity(0.22))
-                        .frame(width: barWidth, height: 4)
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(.white)
-                                .frame(width: barWidth * CGFloat(clamped), height: 4)
-                        }
-                    // "Processing N / M frames" — only once the worker has reported an estimated total; the tile
-                    // stays bar-only (no fabricated numbers) until then. Sentence case, shrinks to fit the tile.
-                    if let counts, counts.total > 0 {
-                        Text("Processing \(counts.current) / \(counts.total) frames")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .allowsTightening(true)
-                            .frame(maxWidth: aperture.width * 0.9)
-                    }
+                // THE CENTRE BAR IS GONE (Carl 2026-08-06). Two progress indicators said the same thing twice,
+                // and the bar said it across the middle of the subject — the ring round the picture is the whole
+                // statement of proportion now. The CAPTION stays, on his call: the ring shows how far along the
+                // work is, never where, and a render runs half an hour on a long clip, so the frame numbers are
+                // the only place the actual position appears. Low, because pause now owns the centre.
+                if let counts, counts.total > 0 {
+                    Text("Processing \(counts.current) / \(counts.total) frames")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .allowsTightening(true)
+                        .frame(maxWidth: aperture.width * 0.9)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, RenderProgressChrome.captionBottomInset)
                 }
             }
             // Bound to the PICTURE and clipped to its rounding, so the preview stops at the photo's edge instead
@@ -2996,10 +2990,16 @@ var body: some View {
 
     /// Pause-or-continue and discard, for a clip that is still rendering.
     ///
-    /// PAUSE IS CENTRED ON THE PICTURE (A57, Carl's call) like a player's play control; DISCARD keeps the bottom
-    /// until the swipe-up-through-the-layers shred replaces it (A56), at which point it leaves this surface
-    /// entirely. Both are placed against the PICTURE APERTURE, never the plate (A55) — the plate is the film cell,
-    /// and positioning against it put them in the border and on top of the Lens / Provenance band.
+    /// PAUSE, CENTRED ON THE PICTURE (A57, Carl's call) like a player's play control. It is the ONLY control on a
+    /// rendering tile.
+    ///
+    /// THE DISCARD BUTTON IS GONE (Carl 2026-08-06). It was kept for one build as an interim on the reasoning
+    /// that removing it before the swipe-up shred exists would leave no way to throw a clip away mid-render. That
+    /// reasoning was wrong, because the button never threw anything away: A54 proved it hides the tile and quietly
+    /// keeps the clip in the encrypted pocket, so it returns on the next launch and re-renders. Keeping a control
+    /// that lies is not safer than removing it. Destroying a rendering capture becomes the same swipe-up-through-
+    /// the-layers shred every other capture uses (A56); until then pause still stops the work, so nothing real is
+    /// lost. Placed against the PICTURE APERTURE, never the plate (A55).
     ///
     /// The old comment here argued for bottom-centre on the grounds that the middle is where faces are, citing
     /// A-T50. That was earned in the LOUPE, where faces are tapped to reveal or re-blur them; a RENDERING tile
@@ -3010,25 +3010,16 @@ var body: some View {
     @ViewBuilder
     private func renderControlRow(for frame: LightTableFrame, isPaused: Bool, aperture: CGSize) -> some View {
         if RenderProgressChrome.pictureCanCarryControls(aperture) {
-            ZStack {
-                RenderControlIcon(
-                    system: isPaused ? "play.fill" : "pause.fill",
-                    label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
-                    action: {
-                        if isPaused { session.resumeRender(id: frame.id) }
-                        else { session.pauseRender(id: frame.id) }
-                    })
-                    .position(RenderProgressChrome.pauseCentre(in: aperture))
-                    .accessibilityIdentifier("lighttable.tile.renderPause")
-                RenderControlIcon(
-                    system: "xmark",
-                    label: "Discard this clip",
-                    action: { session.discardRender(id: frame.id) })
-                    .position(RenderProgressChrome.discardCentre(in: aperture))
-                    .accessibilityIdentifier("lighttable.tile.renderDiscard")
-            }
-            .frame(width: aperture.width, height: aperture.height)
-            .accessibilityIdentifier("lighttable.tile.renderControls")
+            RenderControlIcon(
+                system: isPaused ? "play.fill" : "pause.fill",
+                label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
+                action: {
+                    if isPaused { session.resumeRender(id: frame.id) }
+                    else { session.pauseRender(id: frame.id) }
+                })
+                .position(RenderProgressChrome.pauseCentre(in: aperture))
+                .frame(width: aperture.width, height: aperture.height)
+                .accessibilityIdentifier("lighttable.tile.renderControls")
         }
     }
 
