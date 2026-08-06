@@ -3430,8 +3430,8 @@
             {
               "id": "A-T67",
               "text": "Record a clip and watch the frame around the picture from 0 percent to done. PASS: at the start it is a WHITE frame tracing all four edges of the photo. As work happens it fills with the app's BLUE, starting at TOP CENTRE and going clockwise - along the top, down the right, across the bottom, up the left. The blue is visible on every edge including the top, even over a bright part of the picture. The 'Processing N / M frames' caption sits at the TOP of the photo and is readable, not hidden behind the Lens row. [A55+A57]",
-              "status": "Fail",
-              "notes": "build 2348. Blue appears ONLY on the right vertical edge; no white frame anywhere, and nothing on the top edge. MEASURED: the SHAPE is correct - a probe over a 750x975 rect shows the trim at 15.2 percent spanning x:375..750, y:0..151, i.e. the right half of the TOP edge plus 151px down the right side. So the top edge is being generated and is not reaching the glass. My white-on-white contrast explanation was WRONG and is withdrawn: the white track would be visible on the dark left and bottom of this frame and it is absent too. Carl on 2347 said 'only visible on the vertical edges' and 2348 reproduces that with colour, which points at the ring being drawn TALLER than the picture so both horizontal edges fall outside the clip. Needs a rendered measurement of the view, not more reading."
+              "status": "Pending",
+              "notes": "build 2349 - re-test after the real cause was found and reproduced in the simulator (the unframed scaledToFill image inflating the stack, not the ring)"
             }
           ],
           "stack": {
@@ -4204,7 +4204,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f2692a08",
+      "tip": "0a96f174",
       "deviceBuild": null
     }
   ],
