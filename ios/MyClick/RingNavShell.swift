@@ -954,6 +954,9 @@ struct RingNavShell: View {
                 if veilMounted {
                     cameraFreeze
                         .frame(width: glass.width, height: glass.height)
+                        // Same wall tag the two heavy walls carry, mounted at the same layer — after the pin,
+                        // before `RingFace` — so all three faces label themselves identically. DEBUG only.
+                        .overlay(alignment: .topLeading) { veilTag(.camera) }
                         .opacity(wallVeil)
                         .allowsHitTesting(false)
                 }
@@ -1222,6 +1225,34 @@ struct RingNavShell: View {
     }
     #endif
 
+    /// DEBUG ONLY — a wall's own name, baked into that wall's VEIL so it turns with the face it belongs to.
+    ///
+    /// The one thing the geometry cannot settle from a screenshot is WHICH visible panel is which wall. Every
+    /// other instrument in this file reports from outside the channel — `channelTrace` is a flat plate pinned to
+    /// the glass, and it can say a face is at -47 degrees without saying which sliver on screen that face IS. So
+    /// this rides INSIDE the veil, ahead of `RingFace`: it tilts, skews and slides with its own wall, and a tag
+    /// leaning left with the panel under it is unambiguous about what it labels. A tag that did not rotate with
+    /// its wall would be worthless for this — it would just be more chrome floating over the window.
+    ///
+    /// Top-leading so it marks the corner the projection moves MOST, and the same `traceName` labels the plate
+    /// prints, so the two instruments cannot disagree about what to call a face. Empty in RELEASE, and hit-testing
+    /// off in both, so it can never take a turn from the beans it is there to explain.
+    @ViewBuilder
+    private func veilTag(_ s: Surface) -> some View {
+        #if DEBUG
+        Text(traceName(s).trimmingCharacters(in: .whitespaces))
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 4).fill(.white))
+            .padding(6)
+            .allowsHitTesting(false)
+        #else
+        EmptyView()
+        #endif
+    }
+
     /// One wall of the channel: the live surface with its VEIL laid over the top, seated on the rod.
     ///
     /// The veil is what the eye actually sees for the whole turn — a still of that surface. The live view stays
@@ -1250,18 +1281,29 @@ struct RingNavShell: View {
             if veilMounted {
                 veil()
                     .frame(width: glass.width, height: glass.height)
+                    // The wall's own name, laid on the veil AFTER the pin so it marks the corner of the glass-true
+                    // face rather than of an aspect-filled still, and BEFORE `RingFace` so it turns with the wall
+                    // it names. DEBUG only — see `veilTag`.
+                    .overlay(alignment: .topLeading) { veilTag(s) }
                     .opacity(wallVeil)
                     .allowsHitTesting(false)
             }
         }
         .frame(width: glass.width, height: glass.height)
         // THE `wall` LEG OF THE GLASS PROBE — the only thing that has ever measured a heavy wall's OWN
-        // on-glass origin. Arithmetic says these two have always sat 14pt low: they are `.frame`d to 874 and
-        // centred inside a 778@62 primary, and (62 + 778/2) - 874/2 = 14.0 exactly. Nothing has measured it,
-        // so we do not know whether that is real or whether it matters, and this leg settles it. Mounted
-        // INSIDE `wall` so it reads this frame rather than the shared transition `Group`'s; a `.background`
-        // is proposed its primary's size and cannot change it, so the leg is layout-transparent. If both
-        // walls are on stage the last to lay out wins the key — fine, we only need the origin's magnitude.
+        // on-glass origin. It PREDICTED these two sit 14pt low: they are `.frame`d to 874 and centred inside a
+        // 778@62 primary, and (62 + 778/2) - 874/2 = 14.0 exactly. THAT IS NOW MEASURED, NOT ARITHMETIC — the
+        // face centre reads at global y=451 rather than the 437 a full-glass face would give, and `pre`/`post`
+        // both report origin 0,14 with 14/0/0/0 still left to give. Prediction and device agree to the point.
+        //
+        // AND IT IS INERT DURING A TURN, which is why nothing here moves to correct it: a turning wall spans
+        // roughly y -82 to 984 against an 874-tall window, so it over-covers the glass at BOTH ends and the 14pt
+        // is absorbed by that overhang. The number is real; it has nowhere to show.
+        //
+        // Mounted INSIDE `wall` so it reads this frame rather than the shared transition `Group`'s; a
+        // `.background` is proposed its primary's size and cannot change it, so the leg is layout-transparent.
+        // If both walls are on stage the last to lay out wins the key — fine, we only need the origin's
+        // magnitude.
         .background(glassProbeReader("wall"))
         .modifier(RingFace(angle: faceAngle(s), apothem: apothem, perspective: RingRotation.perspective))
     }
