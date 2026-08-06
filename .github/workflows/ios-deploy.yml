@@ -27,10 +27,17 @@ name: iOS Deploy (TestFlight)
 #   ASC_KEY_P8_BASE64         - base64 of the .p8 private key
 # (The secrets live only on the private repo; they never enter git or the public mirror.)
 
+#   - push a `schema-check-*` TAG: runs the schema job in PLAN-ONLY mode and ships nothing.
+#     This exists because there was no way to see what the schema job would do without also
+#     shipping a build: the deploy job is coupled to it, so a throwaway `deploy-staging-*` tag
+#     would archive, sign and upload to TestFlight as a side effect of "just checking". Worse,
+#     it would ship an app enforcing a licence against a database that may not have had the
+#     migration applied. A separate prefix makes "look" and "ship" different actions.
+
 on:
   push:
     branches: [main]
-    tags: ['deploy-staging-*']
+    tags: ['deploy-staging-*', 'schema-check-*']
 
 concurrency:
   # Never cancel an in-flight upload; let it finish.
@@ -38,8 +45,110 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # ---------------------------------------------------------------------------------------
+  # SCHEMA: apply supabase/schema/functions/ before anything ships
+  #
+  # ADR-0050 made SQL functions canonical files edited in place, but left getting them onto a
+  # database a hand-relay. This is the automated half. The MIGRATION half stays a deliberate
+  # human act, and this job REFUSES TO RUN while any migration in git is missing from the
+  # target -- because publish_stream_blob and authorize_stream_upload enforce a trial that
+  # migration 0111 grants, and functions arriving first cut real accounts off at the shutter.
+  #
+  # Coupled to the ship on purpose: a failed apply blocks the TestFlight upload rather than
+  # letting a build go out against a database that does not match it.
+  #
+  # ubuntu-latest, NOT chm-mac-mini: that machine is Carl's working desktop that also hosts
+  # the runner, Linux minutes bill at 1x against macOS's 10x, and psql is already proven
+  # present on the GitHub-hosted image by supabase-sql-tests.yml.
+  #
+  # `environment: staging` holds the connection string, so adding production later means a
+  # production environment with required reviewers -- not a bespoke flag in this file.
+  # ---------------------------------------------------------------------------------------
+  schema:
+    name: Apply schema functions
+    # Tags only. A push to main is the PRODUCTION path and does not touch staging's database.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    permissions:
+      contents: read
+    env:
+      TARGET_DB_URL: ${{ secrets.STAGING_DB_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          # Full history: the apply script asserts supabase/ is clean against HEAD.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Ensure the postgres client
+        run: |
+          set -euo pipefail
+          command -v psql >/dev/null && { psql --version; exit 0; }
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql --version
+
+      - name: Refuse an empty connection string
+        run: |
+          set -euo pipefail
+          # Fail LOUD and early. Without this, psql would read an empty conninfo as "connect to
+          # the local socket as the runner user", which fails with a confusing libpq error that
+          # reads like a network problem rather than a missing secret.
+          if [ -z "${TARGET_DB_URL:-}" ]; then
+            echo "::error::STAGING_DB_URL is empty or missing on the 'staging' environment." >&2
+            exit 1
+          fi
+          echo "Connection string is present (value never printed)."
+
+      - name: Plan (DRY_RUN, applies nothing)
+        run: DRY_RUN=1 scripts/apply-schema-functions.sh
+
+      # THE APPLY. Gated on the TAG PREFIX, not on an input or a variable, so there is no
+      # value anyone can pass that turns a `schema-check-*` run into an apply.
+      - name: Apply
+        if: startsWith(github.ref_name, 'deploy-staging-')
+        run: |
+          set -euo pipefail
+          # Re-assert the invariant where the action happens, not only in the `if:` above.
+          case "${{ github.ref_name }}" in
+            deploy-staging-*) ;;
+            *) echo "::error::refusing to apply from tag '${{ github.ref_name }}'" >&2; exit 1 ;;
+          esac
+          scripts/apply-schema-functions.sh
+
+      - name: Say which mode this was
+        if: always()
+        run: |
+          if [ "${{ startsWith(github.ref_name, 'deploy-staging-') }}" = "true" ]; then
+            echo "### Schema: APPLIED (tag \`${{ github.ref_name }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Schema: PLAN ONLY (tag \`${{ github.ref_name }}\`) — nothing was applied, nothing ships." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   deploy:
     name: Deploy to TestFlight
+    needs: [schema]
+    # FOUR CASES, and three of them behave differently. Written to be read, not to be clever:
+    #
+    #   1. schema-check-* tag      schema SUCCEEDS, but this must NOT ship -> excluded by the
+    #                              startsWith guard. "Looking" never ships.
+    #   2. deploy-staging-* tag,   schema SUCCESS  -> ships. The normal dev TestFlight path.
+    #   3. deploy-staging-* tag,   schema FAILURE  -> blocked. `result` is 'failure', which is
+    #                              neither 'success' nor 'skipped'. This is the coupling: a
+    #                              broken apply stops the ship.
+    #   4. push to main            schema SKIPPED (its `if` is tags-only) -> ships the PROD
+    #                              lane. `always()` is what lets a skipped dependency through;
+    #                              without it GitHub would skip this job too.
+    if: >-
+      ${{ always()
+          && !startsWith(github.ref_name, 'schema-check-')
+          && (needs.schema.result == 'success' || needs.schema.result == 'skipped') }}
     runs-on: [self-hosted, macOS]
     timeout-minutes: 60
     env:
