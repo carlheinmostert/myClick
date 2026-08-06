@@ -101,3 +101,7 @@ ios/.build-sim/
 # Local-only bundled inpainting model (~196MB, uncommitted test build)
 ios/MyClick/Models/LaMa512.mlmodelc/
 ios/MyClick/Models/LaMa512.mlpackage/
+
+# Supabase CLI local scratch state
+supabase/.branches/
+supabase/.temp/

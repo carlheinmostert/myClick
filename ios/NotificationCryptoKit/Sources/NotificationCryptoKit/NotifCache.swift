@@ -8,20 +8,43 @@ public struct NotifCacheEntry: Codable, Equatable, Sendable {
     public let groupKeyVersionID: UUID
     public let wrappedGroupKeyB64: String
     public let clickNameCiphertextB64: String?
+    /// The deployment world this entry's Click belongs to (PROTOCOL §2.1 / §11.2.1, ADR-0051) — the value
+    /// the Notification Service Extension passes as `expectedWorldID` so a publication sealed in another
+    /// world whose group key collided (the restored-dump case) fails closed there exactly as it does in the
+    /// app. Added at `schemaVersion` 2; it is what ADR-0054 §5 records as the open gap.
+    ///
+    /// **Optional ONLY for the pre-2 entry.** The app is the sole writer, so an entry without this field is
+    /// simply one written by an older build and not yet re-warmed. Readers MUST fail closed on `nil` — never
+    /// pass `nil` down to the open, which would skip the cross-world check silently instead of declining to
+    /// perform it. The degradation is bounded and self-healing: the banner stays text-only until the next
+    /// cache warm rewrites the entry (every launch, plus every membership/key change).
+    public let worldID: UUID?
 
-    public init(clickID: UUID, groupKeyVersionID: UUID, wrappedGroupKeyB64: String, clickNameCiphertextB64: String?) {
+    public init(
+        clickID: UUID,
+        groupKeyVersionID: UUID,
+        wrappedGroupKeyB64: String,
+        clickNameCiphertextB64: String?,
+        worldID: UUID?
+    ) {
         self.clickID = clickID
         self.groupKeyVersionID = groupKeyVersionID
         self.wrappedGroupKeyB64 = wrappedGroupKeyB64
         self.clickNameCiphertextB64 = clickNameCiphertextB64
+        self.worldID = worldID
     }
 }
 
 public struct NotifCacheFile: Codable, Equatable, Sendable {
+    /// Bumped to 2 when `NotifCacheEntry.worldID` landed (ADR-0054 §5). Purely additive: the app is the only
+    /// writer and the field is optional, so a version-1 file still decodes — its entries simply carry no
+    /// world and the extension declines the thumbnail for them until the next warm rewrites the file.
+    public static let currentSchemaVersion = 2
+
     public var schemaVersion: Int
     public var entries: [NotifCacheEntry]
 
-    public init(schemaVersion: Int = 1, entries: [NotifCacheEntry] = []) {
+    public init(schemaVersion: Int = currentSchemaVersion, entries: [NotifCacheEntry] = []) {
         self.schemaVersion = schemaVersion
         self.entries = entries
     }
@@ -191,7 +214,7 @@ public enum NotifCache {
             return WriteOutcome(ok: false, stage: "container", errorMessage: msg)
         }
 
-        let file = NotifCacheFile(schemaVersion: 1, entries: entries)
+        let file = NotifCacheFile(schemaVersion: NotifCacheFile.currentSchemaVersion, entries: entries)
         let data: Data
         do {
             data = try JSONEncoder().encode(file)

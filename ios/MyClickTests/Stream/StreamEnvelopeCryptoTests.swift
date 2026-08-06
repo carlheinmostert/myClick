@@ -1,6 +1,7 @@
 import CoreGraphics
 import CryptoKit
 import ImageIO
+import NotificationCryptoKit
 import XCTest
 @testable import MyClick
 
@@ -181,6 +182,152 @@ final class StreamEnvelopeCryptoTests: XCTestCase {
             sidecarEnvelope: sealed.sidecarEnvelope,
             transportWrap: sealed.transportWrap,
             groupKey: groupKey))
+    }
+
+    // MARK: - ADR-0054 — the sidecar-free still open (the notification path)
+
+    /// A still opens to the SAME JPEG with no sidecar supplied at all. This is the notification path: the
+    /// poke payload carries no sidecar, and ADR-0054 §3 refuses to put one in an APNs payload because its
+    /// serialized length is a near-exact readout of the recognised-face count.
+    func test_openStillWithoutSidecar_opensTheSameJPEGAsTheFullOpen() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 32, height: 24)
+        let caps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let component = try StreamStillWire.encodeStillComponent(image: jpeg, caps: caps)
+        let sidecar = try StreamStillWire.encodeObservationSidecar(
+            image: jpeg, caps: caps, faces: [], blurredPersonIDs: [])
+        let sealed = try StreamEnvelopeCrypto.sealStill(
+            context: context, stillComponentCBOR: component, observationSidecarCBOR: sidecar,
+            groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+
+        let withoutSidecar = try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+            payloadEnvelope: sealed.payloadEnvelope,
+            transportWrap: sealed.transportWrap,
+            groupKey: groupKey,
+            expectedWorldID: worldID)
+        XCTAssertEqual(withoutSidecar, jpeg)
+
+        // Byte-identical to what the full in-app open produces — skipping the sidecar cannot change a pixel,
+        // because obscuration is baked into the published bytes at publish time (ADR-0054 §1.2).
+        let full = try StreamEnvelopeCrypto.openPublication(
+            payloadEnvelope: sealed.payloadEnvelope, sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap, groupKey: groupKey, expectedWorldID: worldID)
+        XCTAssertEqual(withoutSidecar, try StreamStillWire.decodeStillComponentJPEG(full.mediaComponentCBOR))
+    }
+
+    /// Video (kind 1) and a Live aggregate (kind 2) both fail CLOSED. PROTOCOL §12.2 forbids the extension
+    /// fetching or decrypting moving media, and there is no unpacker to hand this opener — the caller falls
+    /// back to a text-only banner rather than half-decoding anything.
+    func test_openStillWithoutSidecar_movingMedia_failsClosed() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+
+        let movie = Data("ftyp".utf8) + Data(repeating: 7, count: 32)
+        let movieCaps = StreamVideoWire.MeasuredCaps(
+            width: 640, height: 360, codec: .avc1, timescale: 600,
+            durationTicks: 600, presentedFrames: 30, hasAudio: false)
+        let videoComponent = try StreamVideoWire.encodeVideoComponent(movie: movie, caps: movieCaps)
+        let videoSidecar = try StreamVideoWire.encodeObservationSidecar(
+            movie: movie, caps: movieCaps, faces: [], blurredPersonIDs: [],
+            timeline: VideoTrackTimeline(tracks: []))
+        let video = try StreamEnvelopeCrypto.sealVideo(
+            context: context, videoComponentCBOR: videoComponent, observationSidecarCBOR: videoSidecar,
+            groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+            payloadEnvelope: video.payloadEnvelope, transportWrap: video.transportWrap,
+            groupKey: groupKey, expectedWorldID: worldID)
+        ) { error in
+            XCTAssertEqual(error as? StreamEnvelopeCrypto.Error, .stillOnlyRequired)
+        }
+
+        let fx = try makeLivePairFixtures()
+        let live = try StreamEnvelopeCrypto.sealLive(
+            context: context, stillComponentCBOR: fx.stillComponent, movieComponentCBOR: fx.movieComponent,
+            observationSidecarCBOR: fx.sidecar, contentIdentifier: UUID(),
+            stillImageTimescale: 600, stillImageTimeValue: 60,
+            groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+            payloadEnvelope: live.payloadEnvelope, transportWrap: live.transportWrap,
+            groupKey: groupKey, expectedWorldID: worldID)
+        ) { error in
+            XCTAssertEqual(error as? StreamEnvelopeCrypto.Error, .stillOnlyRequired)
+        }
+    }
+
+    /// Every check EXCEPT the sidecar still runs: the transport wrap under `K_wrap`, the payload envelope
+    /// under `K_payload`, the manifest's context equality, and the cross-world check.
+    func test_openStillWithoutSidecar_keepsEveryOtherCheck() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 32, height: 24)
+        let caps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let component = try StreamStillWire.encodeStillComponent(image: jpeg, caps: caps)
+        let sidecar = try StreamStillWire.encodeObservationSidecar(
+            image: jpeg, caps: caps, faces: [], blurredPersonIDs: [])
+        let sealed = try StreamEnvelopeCrypto.sealStill(
+            context: context, stillComponentCBOR: component, observationSidecarCBOR: sidecar,
+            groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+
+        // Wrong group key — the transport wrap is still AEAD-authenticated under K_wrap.
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+            payloadEnvelope: sealed.payloadEnvelope, transportWrap: sealed.transportWrap,
+            groupKey: SymmetricKey(data: Data((64..<96).map(UInt8.init))), expectedWorldID: worldID)
+        ) { error in
+            XCTAssertEqual(error as? StreamEnvelopeCrypto.Error, .authenticationFailed)
+        }
+
+        // A foreign world with the SAME group key (the restored-dump collision case) fails closed.
+        let foreignWorld = UUID(uuidString: "99999999-9999-4999-8999-999999999999")!
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+            payloadEnvelope: sealed.payloadEnvelope, transportWrap: sealed.transportWrap,
+            groupKey: groupKey, expectedWorldID: foreignWorld)
+        ) { error in
+            XCTAssertEqual(error as? StreamEnvelopeCrypto.Error, .worldMismatch)
+        }
+
+        // A payload envelope that is not this publication's — the payload AEAD is unchanged.
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+            payloadEnvelope: sealed.sidecarEnvelope, transportWrap: sealed.transportWrap,
+            groupKey: groupKey, expectedWorldID: worldID)
+        ) { error in
+            XCTAssertEqual(error as? StreamEnvelopeCrypto.Error, .authenticationFailed)
+        }
+    }
+
+    /// The carve-out, pinned exactly: a publication whose `sidecar_digest` no longer matches any real sidecar
+    /// is REFUSED by the full in-app open and ACCEPTED by the notification open. That is ADR-0054 §2.2's
+    /// residual stated as a test — an inconsistency between the banner and the Stream, never a disclosure,
+    /// and reachable only by a Click member who already holds `K_blob` and therefore already holds the photo.
+    func test_openStillWithoutSidecar_isTheOnlyOpenThatIgnoresTheSidecarDigest() throws {
+        let context = try makeContext()
+        let groupKey = SymmetricKey(data: Data((32..<64).map(UInt8.init)))
+        let blobKey = SymmetricKey(data: Data((0..<32).map(UInt8.init)))
+        let jpeg = try Self.makeTestJPEG(width: 32, height: 24)
+        let caps = try StreamStillWire.measureAndValidate(image: jpeg)
+        let component = try StreamStillWire.encodeStillComponent(image: jpeg, caps: caps)
+        let sidecar = try StreamStillWire.encodeObservationSidecar(
+            image: jpeg, caps: caps, faces: [], blurredPersonIDs: [])
+        let sealed = try StreamEnvelopeCrypto.sealStill(
+            context: context, stillComponentCBOR: component, observationSidecarCBOR: sidecar,
+            groupKey: groupKey, groupKeyVersionID: groupKeyVersionID, blobKey: blobKey)
+
+        // A publisher (the only party holding K_payload) commits to a sidecar that does not exist.
+        let forged = try resealPayload(sealed.payloadEnvelope, blobKey: blobKey, context: context) { manifest in
+            manifest[11] = .bstr(Data(repeating: 0xEE, count: 32))
+        }
+
+        XCTAssertThrowsError(try StreamEnvelopeCrypto.openPublication(
+            payloadEnvelope: forged, sidecarEnvelope: sealed.sidecarEnvelope,
+            transportWrap: sealed.transportWrap, groupKey: groupKey, expectedWorldID: worldID),
+            "the in-app open must still fail closed on the sidecar")
+
+        XCTAssertEqual(
+            try StreamEnvelopeCrypto.openStillJPEGWithoutSidecar(
+                payloadEnvelope: forged, transportWrap: sealed.transportWrap,
+                groupKey: groupKey, expectedWorldID: worldID),
+            jpeg,
+            "the notification open skips exactly one step: the sidecar digest check")
     }
 
     // MARK: - AN6 — receive-side world enforcement (§2.1 / §11.2.1)

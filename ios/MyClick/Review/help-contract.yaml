@@ -70,6 +70,24 @@ implemented:
       tests:
       - ios/MyClickTests/LightTable/LightTableSessionTests.swift
       - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
+  - id: failed-discard-returns-the-photo
+    statement: If the sealed original behind a discarded photo cannot be erased, the photo comes back to the
+      Light Table and a message says so, instead of reappearing later with no explanation. The original stays
+      sealed on this phone under the Light Table and nothing goes to Apple Photos, so a failure to erase is
+      never a leak. Discarding a whole selection raises one message covering however many came back, not one
+      per photo, and the photos that did erase stay erased.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableSessionTests.swift
   - id: apple-photos-destination
     statement: A reviewed photo can be saved to Apple Photos through the explicit save destination.
     load_bearing: true
@@ -133,7 +151,11 @@ implemented:
       - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
   honest_limits:
   - Publishing cannot retract copies already delivered to another person's Photos.
-  failures: []
+  - Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that
+    already received it. The retry offered with the failure re-sends only the destinations that missed out.
+  failures:
+  - A publish that reaches its destinations but cannot erase the local original leaves the photo on the Light
+    Table with a message, rather than reporting a clean success.
 planned:
   status: none
   references: []

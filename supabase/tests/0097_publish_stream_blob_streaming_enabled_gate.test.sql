@@ -31,11 +31,23 @@ begin
 
     insert into auth.users (id, email) values
         (v_publisher, 'sb5-publisher@test.local');
-    insert into public.account (id, auth_ref) values
-        (v_publisher, 'sb5-publisher@test.local');
+
+    -- MINT THE PRINCIPAL THROUGH create_account, NOT A BARE account INSERT.
+    --
+    -- This file used to hand-build the row (`insert into public.account (id, auth_ref)`),
+    -- which produces an account no real signup can produce: one with NO free_personal
+    -- licence at all. That was survivable while publish_stream_blob gated only on
+    -- membership + streaming_enabled. It is not survivable now that the shutter carries the
+    -- ADR-0012 §3 / ADR-0042 billing overlay: with no licence of any kind, CASE 2's
+    -- SUCCESSFUL publish would be refused as licence_lapsed and this file would fail for a
+    -- reason that has nothing to do with the streaming gate it exists to test.
+    -- create_account mints the signup trial licence as a side effect, exactly as signing up
+    -- does, so the publisher below is inside its window and the ONLY gate under test is the
+    -- streaming one. This is the same mint the other five test files already use.
+    perform pg_temp.become(v_publisher);
+    perform public.create_account('sb5-publisher@test.local');
 
     -- Peer (non-family) Click so streaming CAN be enabled; creator is admin.
-    perform pg_temp.become(v_publisher);
     v_click := public.create_click(encode('sb5-click'::bytea, 'base64'), 'peer');
     select id into v_gkv from public.group_key_version where click_id = v_click and version = 1;
 

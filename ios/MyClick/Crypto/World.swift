@@ -1,4 +1,5 @@
 import Foundation
+import NotificationCryptoKit
 import os
 
 /// The deployment's world — the cryptographic security domain this install belongs to.
@@ -285,5 +286,41 @@ final class WorldResolver: @unchecked Sendable {
         store.clearPin()
         cached = nil
         Self.log.error("World pin cleared for destructive rebootstrap (PROTOCOL.md §11.2.1).")
+    }
+}
+
+// MARK: - The world Stream crypto binds
+
+/// The ONE place that decides which world a Stream seal or envelope open binds, so the paths that must agree
+/// cannot drift apart. Three do: the relay client's seal/open (`SupabaseStreamRelayApiClient.streamWorldID`),
+/// the in-app poke prefetch, and the world stamped into the NSE key cache (`NotifCacheEntry.worldID`) that the
+/// Notification Service Extension later enforces. If any of those bound a different value from the seal, every
+/// affected open would fail closed with `worldMismatch` — correct, but silently and for the wrong reason.
+///
+/// **STAGING (Debug / `MYCLICK_STAGING`):** the resolver-pinned deployment world (migration 0091's
+/// `get_world_id`). **PRODUCTION (Release):** the legacy `StreamEnvelopeCrypto.productionFallbackWorldID`,
+/// because production has no `world` row yet and a resolve there could never succeed — the guardrail that
+/// keeps a Release build byte-identical to every prior one until production's own §11.2.1 rebootstrap. The
+/// `#if` is deliberate (not a runtime staging check) so the fallback is compiled OUT of staging builds.
+enum StreamCryptoWorld {
+
+    /// Resolve-on-demand, for async call sites. Fails loud when the world genuinely cannot be obtained —
+    /// never substitutes a value (PROTOCOL §2.1: no world, no cryptography).
+    static func resolved(_ resolver: WorldResolver = Backend.worldResolver) async throws -> UUID {
+        #if DEBUG || MYCLICK_STAGING
+        return try await resolver.ensureResolved()
+        #else
+        return StreamEnvelopeCrypto.productionFallbackWorldID
+        #endif
+    }
+
+    /// The already-pinned world, or `nil` — no network, for synchronous call sites. `nil` means "not pinned
+    /// yet", and the caller must treat that as an absent value rather than defaulting one.
+    static func pinned(_ resolver: WorldResolver = Backend.worldResolver) -> UUID? {
+        #if DEBUG || MYCLICK_STAGING
+        return resolver.current
+        #else
+        return StreamEnvelopeCrypto.productionFallbackWorldID
+        #endif
     }
 }

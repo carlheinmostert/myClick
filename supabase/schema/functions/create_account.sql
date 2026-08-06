@@ -85,6 +85,31 @@ begin
     on conflict (id) do update
         -- ADR-0048 Stage 0: stored key wins. A second device never overwrites.
         set identity_public_key = coalesce(public.account.identity_public_key, excluded.identity_public_key);
+    -- THIS ROW IS THE SIGNUP TRIAL. IT IS A BILLING-CRITICAL WRITE (ADR-0042).
+    --
+    -- It looks like a housekeeping insert and it is not. This one free_personal
+    -- licence is the whole free tier: a time-limited PHOTOGRAPHER licence, so it
+    -- grants capture in ANY Click and — because a photographer licence carries
+    -- the streaming product — receiving too. When it runs out the account has
+    -- nothing and pays. There is no permanent free capture right any more.
+    --
+    -- created_at IS THE CLOCK. There is no expiry column anywhere; the trial ends
+    -- at created_at + public._signup_trial_window(). Both gates read exactly that
+    -- — _licence_applies_to_click for capture and _stream_entitlement_admits for
+    -- receive — so the two halves of the product expire together instead of on
+    -- two clocks that can disagree, which is what they used to do.
+    --
+    -- `on conflict do nothing` IS WHAT STOPS THE CLOCK BEING RESET. The client
+    -- calls create_account on EVERY COLD LAUNCH, not once at signup. Without this
+    -- clause — or with a `do update` that touched created_at — an account would
+    -- renew its free 30 days by force-quitting and reopening the app, and the
+    -- paid tier would be optional. The partial unique index on
+    -- (owner_id) where kind = 'free_personal' is what this conflict fires on;
+    -- deleting that index makes this insert start minting a fresh trial per
+    -- launch, silently.
+    --
+    -- Anything that changes this row's created_at is extending or ending somebody
+    -- funded access. Treat it as a billing change, not a data fix.
     insert into public.licence (kind, owner_id, assignee_id, subscription_id)
     values ('free_personal', v_account_id, v_account_id, null)
     on conflict do nothing;

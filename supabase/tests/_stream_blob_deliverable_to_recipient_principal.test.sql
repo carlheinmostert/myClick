@@ -82,11 +82,21 @@ begin
         (v_parent,       'principal-parent@test.local'),
         (v_other_parent, 'principal-other-parent@test.local');
 
-    insert into public.account (id, auth_ref) values
-        (v_staff,        'principal-staff@test.local'),
-        (v_staff2,       'principal-staff2@test.local'),
-        (v_parent,       'principal-parent@test.local'),
-        (v_other_parent, 'principal-other-parent@test.local');
+    -- MINT THE PRINCIPALS THROUGH create_account, not with a bare INSERT. Every
+    -- other row in this fixture is inserted directly and deliberately (rig choices
+    -- 2 and 3 above: explicit timestamps, pinned uploaded_by) — the ACCOUNTS are
+    -- the exception, because a direct insert produces an account no real signup
+    -- can produce: no free_personal licence. That was survivable while
+    -- _stream_entitlement_admits carried a latent-trial arm admitting anyone with
+    -- no stream_entitlement row. ADR-0042 removed that arm and the signup licence
+    -- replaced it, so a hand-built recipient holds no entitlement of any kind and
+    -- _stream_notification_recipient_eligible denies them — which would make CASE
+    -- C count zero deliveries for everybody and report it as an over/under-delivery
+    -- verdict about the school narrowing, the one thing this file exists to pin.
+    perform pg_temp.become(v_staff);        perform public.create_account('principal-staff@test.local');
+    perform pg_temp.become(v_staff2);       perform public.create_account('principal-staff2@test.local');
+    perform pg_temp.become(v_parent);       perform public.create_account('principal-parent@test.local');
+    perform pg_temp.become(v_other_parent); perform public.create_account('principal-other-parent@test.local');
 
     insert into public.click (id, name, category, created_at)
     values (v_click, 'Principal School Click', 'school', v_t0);

@@ -2,46 +2,24 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import ImageIO
+import NotificationCryptoKit
 
-/// PROTOCOL §11.2.1 / §11.2.2 still wire helpers.
+/// PROTOCOL §11.2.1 / §11.2.2 still wire helpers — the ENCODE/MEASURE half.
 ///
 /// Builds `still-component-v1` + `observation-sidecar-v1`. Outer seal for new still publishes is
 /// `StreamEnvelopeCrypto` (`stream-envelope-v1` + HKDF keys + Stream-epoch wrap) — same plane as video.
-enum StreamStillWire {
-
-    static let maxEncodedBytes = 16_777_216
-    static let maxEdge = 16_384
-
-    enum Codec: UInt64, Equatable {
-        case jpeg = 0
-        case heic = 1
-    }
+///
+/// The type itself, its caps/codec/errors, and `decodeStillComponentJPEG` live in `NotificationCryptoKit`
+/// (`StreamStillWireDecode.swift`) so the Notification Service Extension can decode a still without linking
+/// the app (ADR-0054 §2.3). Everything here needs ImageIO/CoreGraphics or the app's `FaceRecord`, and is
+/// reached only from the publish path, so it stays in the app target.
+extension StreamStillWire {
 
     struct MeasuredCaps: Equatable {
         let width: Int
         let height: Int
         let codec: Codec
         let orientation: UInt64
-    }
-
-    enum WireError: Error, Equatable, CustomStringConvertible {
-        case overByteCap(Int)
-        case overResolution(width: Int, height: Int)
-        case unreadableImage
-        case unsupportedCodec
-        case malformedComponent
-        case malformedSidecar
-
-        var description: String {
-            switch self {
-            case let .overByteCap(n): return "Stream still exceeds 16 MiB (\(n) bytes)"
-            case let .overResolution(w, h): return "Stream still exceeds 16384 edge (\(w)x\(h))"
-            case .unreadableImage: return "Stream still JPEG/HEIC is not readable"
-            case .unsupportedCodec: return "Stream still codec must be jpeg or heic"
-            case .malformedComponent: return "Stream still-component-v1 malformed"
-            case .malformedSidecar: return "Stream observation-sidecar-v1 malformed"
-            }
-        }
     }
 
     // MARK: - Caps
@@ -95,25 +73,6 @@ enum StreamStillWire {
             7: .array(identity.map { .uint($0) }),
         ]
         return try DeterministicCBOR.encode(.map(map))
-    }
-
-    static func decodeStillComponentJPEG(_ data: Data) throws -> Data {
-        guard case let .map(map) = try DeterministicCBOR.decode(data) else {
-            throw WireError.malformedComponent
-        }
-        guard case let .uint(kind)? = map[0], kind == 0,
-              case let .bstr(image)? = map[1],
-              case let .uint(width)? = map[2], width >= 1, width <= UInt64(maxEdge),
-              case let .uint(height)? = map[3], height >= 1, height <= UInt64(maxEdge),
-              case let .uint(codecRaw)? = map[4], Codec(rawValue: codecRaw) != nil,
-              case let .uint(orientation)? = map[5], orientation >= 1, orientation <= 8,
-              case .array = map[6],
-              case .array = map[7]
-        else { throw WireError.malformedComponent }
-        guard image.count >= 1, image.count <= maxEncodedBytes else {
-            throw WireError.overByteCap(image.count)
-        }
-        return image
     }
 
     // MARK: - observation-sidecar-v1

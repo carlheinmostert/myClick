@@ -191,9 +191,14 @@ matching the spec's entity names.
 Some rules in the spec are cross-table or category-aware and cannot be a simple
 column CHECK. They are documented at the relevant table and enforced in the RPCs:
 
-- **`canCapture` only with an applicable licence** (§6.1) — `free_personal` is
-  valid only for the family Click, `paid` for any Click. Cross-table +
-  Click-category-aware → enforced in `propose_capture`/`accept_capture` (§7.4).
+- **`canCapture` only with an applicable licence** (§6.1, ADR-0042 / ADR-0055) —
+  `free_personal` is the SIGNUP TRIAL: it applies to any Click while
+  `_signup_trial_window()` from its `created_at` is still open, and to no Click
+  once that window closes. There is no permanent free capture right. `paid` +
+  `photographer` applies to any Click; `paid` + `streaming` applies to no Click
+  at all — it is a receive seat, and treating it as a capture licence would sell
+  the R99 role for R49. Cross-table + product-aware → enforced in
+  `propose_capture`/`accept_capture` (§7.4) via `_licence_applies_to_click`.
 - **`EventExclusion` may reference only an event-kind premises** (§5.2) —
   requires a cross-row check against `premises.kind` → enforced in
   `event_exclude_person` (§7.5).
