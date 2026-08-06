@@ -960,6 +960,18 @@ struct ViewfinderView: View {
                                 // re-collapses forever (MainActor event-loop hang on bean→LT).
                                 adoptDeviceGlass(size: new, safeArea: nil)
                             }
+                            // GLASS PROBE, `rdr` LEG — DIAGNOSTIC ONLY, and deliberately ADDITIVE. The two
+                            // adopters above are untouched: this reader remains the sole writer of
+                            // `deviceScreenSize` / `deviceSafeArea`, and the probe never feeds them. What it
+                            // adds is the ORIGIN, which the size-only adopters throw away and which is the one
+                            // number that says whether the unexplained 82pt height deficit on the ring path is
+                            // lost off the TOP of this region or off the BOTTOM. `.global` is used at all three
+                            // probe sites (here, and `pre` / `post` around `RingFace` in `RingNavShell`) so the
+                            // three rects share one coordinate space and can be subtracted by eye.
+                            .onAppear { model.glassProbe["rdr"] = proxy.frame(in: .global) }
+                            .onChange(of: proxy.frame(in: .global)) { _, new in
+                                model.glassProbe["rdr"] = new
+                            }
                     }
                     .ignoresSafeArea()
                 )

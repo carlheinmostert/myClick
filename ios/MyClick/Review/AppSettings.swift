@@ -51,6 +51,10 @@ final class AppSettings: ObservableObject {
     /// WHY `RingNavShell`'s body re-evaluates during a drag. Ungated (not behind `#if DEBUG`) so the property
     /// compiles in every build exactly like `memoryWatchdogKey`; only the probe and its Settings row are DEBUG.
     private static let shellRenderProbeKey = "dev.shellRenderProbe"
+    /// Master switch for the DEBUG-only triangular-channel ring animation (`RingNavShell.rotatingBody`). Ungated
+    /// (not behind `#if DEBUG`) for the same reason as `shellRenderProbeKey` — the stored property compiles in
+    /// every build; only its READER (the shell's rotation gate) and its Settings row are DEBUG.
+    private static let ringRotationKey = "dev.ringRotation"
     private static let pillRestsKey = "pillRests"
     private static let beanHandlePositionsKey = "beanHandlePositions"
     /// Collapsed vs expanded floating toolbar, keyed by `PillCollapseGroup.rawValue` (viewfinder / lightTable / stream).
@@ -119,6 +123,11 @@ final class AppSettings: ObservableObject {
     /// The shell render probe (AF99c) defaults OFF — it is an instrument armed for one measurement, not a
     /// resident. Off it subscribes to nothing and counts nothing; see `ShellRenderProbe`.
     static let shellRenderProbeDefault: Bool = false
+
+    /// The triangular-channel ring animation defaults OFF — the SHIPPED transition is the horizontal slide, and
+    /// the channel is an unproven prototype. A FALSE default is what lets the seed below use the plain
+    /// `bool(forKey:)` read (a missing key reads false, which is exactly the wanted answer).
+    static let ringRotationDefault: Bool = false
 
     /// The OPACITY of the dark card surface (the `translucentCardList` rows). 0.65, i.e. 35% see-through
     /// (Carl's chosen default): the content panels read as solid-enough dark-grey boxes for legibility
@@ -332,6 +341,18 @@ final class AppSettings: ObservableObject {
     /// probe lines collapse to a static `Bool` read. Applies live via `diagnosticSwitchDidChange`.
     @Published var shellRenderProbe: Bool {
         didSet { setDiagnosticSwitch(shellRenderProbe, forKey: Self.shellRenderProbeKey) }
+    }
+
+    /// The DEBUG-only triangular-channel ring animation. ON turns the three surfaces as a channel around a rod;
+    /// OFF (the default) is the shipped horizontal slide, byte-unchanged. Second source alongside the
+    /// `-RingRotate` launch argument, and the one that survives a relaunch from the home screen — which the
+    /// argument does not, so this is how the prototype is actually flipped on the phone.
+    ///
+    /// Plain `defaults.set`, NOT `setDiagnosticSwitch`: that channel exists for construction-free singleton
+    /// readers that have no live object to observe. The only reader here is `RingNavShell`, which already holds
+    /// this very `AppSettings` instance, so the `@Published` change re-renders it directly.
+    @Published var ringRotation: Bool {
+        didSet { defaults.set(ringRotation, forKey: Self.ringRotationKey) }
     }
 
     /// Developer-only: the LIVE-PREVIEW orientation diagnosis harness (item 5). When ON, the camera stands up a
@@ -657,6 +678,9 @@ final class AppSettings: ObservableObject {
         self.tickStreamPerfProbe = Self.storedTickStreamPerfProbe(defaults: defaults)
         self.tickStreamAutoScroll = Self.storedTickStreamAutoScroll(defaults: defaults)
         self.shellRenderProbe = Self.storedShellRenderProbe(defaults: defaults)   // absent key -> OFF
+        // Absent key -> false, which IS `ringRotationDefault`, so the plain bool read is the correct seed here
+        // (unlike the TRUE-defaulting tick switches above, which have to probe `object(forKey:)` first).
+        self.ringRotation = defaults.bool(forKey: Self.ringRotationKey)
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
         self.streamAutoplay = Self.storedStreamAutoplay(defaults: defaults) // absent key -> true (default ON)
         // Absent key -> `defaultStreamZoomGain` (UserDefaults.double returns 0.0 for a missing key, which would

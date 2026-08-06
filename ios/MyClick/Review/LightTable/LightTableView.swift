@@ -165,6 +165,12 @@ struct LightTableView: View {
     /// The microphone mute state (`AppSettings.micEnabled`), threaded in by the host so the Light Table's
     /// heads-up status strip can show the mic glyph. Defaults muted for non-host callers (previews / rigs).
     var micEnabled: Bool = false
+    /// Skip the arrival choreography — light the room and seat the film on the first painted frame, with no
+    /// warm-up beat and no reel throwing itself in from off-screen right. Set by the ROTATING ring, where the
+    /// channel's own 120° turn is the movement in the frame and a second entrance underneath it is one motion
+    /// too many. Defaults false, so the shipped slide path keeps the staged warm-up exactly as it is.
+    /// See `playActivation()`.
+    var instantActivation: Bool = false
     /// Flip the mic mute from the Light Table card's Mute toggle (item 5). The host wires this to
     /// `settings.micEnabled.toggle()`; its `onChange(of:)` then applies the audio-session change, exactly as the
     /// viewfinder's mic toggle does. A no-op for non-host callers (previews / rigs).
@@ -3371,6 +3377,21 @@ var body: some View {
         // warm-up un-gated. Done before the guard so it runs on every entry to activation.
         switchingOff = false
         guard !roomLit else { return }   // already lit: don't replay the warm-up
+
+        // INSTANT — the table is simply already set when you arrive (Carl: "the filmstrip animation can be
+        // dropped, the filmstrip should just be there, otherwise it is too much"). Used by the rotating ring,
+        // where the CHANNEL's turn is the motion in the frame: a reel throwing itself in from off-screen right
+        // on top of a 120° rotation is two entrances competing for the same beat.
+        //
+        // This is not a shortened warm-up, it is no warm-up: `roomLit` and `filmIn` are both set OUTSIDE any
+        // animation, so the room is lit and the film seated on the first frame the surface paints. That also
+        // takes beat 2's `asyncAfter` off the open path entirely — work that used to land on the same turns as
+        // the surface change, which is where the open stuttered.
+        if instantActivation {
+            roomLit = true
+            filmIn = true
+            return
+        }
 
         if reduceMotion {
             // RM: no staged beats — light the room and bring the film in together, one quick cross-fade.
