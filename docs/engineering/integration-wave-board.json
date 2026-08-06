@@ -3244,7 +3244,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "LANDED into integ/post-2217-wave as a708bf33 on 2026-07-31. 3787 tests 0 failures at the merge. Carries: audio capture and playback end to end, the deferred rotate+crop that took the recorded rate from 22 to a true 30 fps, the measured mic-attach camera fault fix, the roster-names-on-clips fix, the cross-workline merge of feat/lt-ui-string-optimise, and the render pause/resume/discard with a progress ring and a live rendered frame on the tile. 41 device verdicts passing across builds 2250-2296. FOUR KNOWN FAILURES LANDED WITH IT, all pre-existing and none from this wave: A-T36 and A-T49 (cannot reliably tap a face marker on a video - stacked A36, needs Carl's answer on which cause), A-T50 (the loupe play disc covers the face - fixed by C39, approved and ungated, stacked A42), A-T46 (Better delivers 30fps not 60 - stacked A44, Carl agreed to fix the pin). SIX TESTS NOT YET RUN: A-T55 to A-T60, the render chrome, on build 2296.",
+          "notes": "Build 2349 on Phone B. TODAY (2026-08-06): A50 shipped and verified - the tile is alive from the first frame (raw frame in Pass 1, Carl's call) plus an always-on branded privacy cover, since the app-switcher snapshot is the one place unobscured pixels could reach disk. A55/A57 shipped and verified - the render chrome moved from PLATE space to PICTURE space, which fixed the preview bleeding over the film border, the control collision with the Lens row, and the ring at once; pause moved to the centre of the picture, the centre bar went, the discard button went. THE RING TOOK THREE ROUNDS: diagnosed wrong twice from reading code, then reproduced in a new simulator rig (-RenderChromeRepro) - an unframed scaledToFill live frame was inflating the ZStack and dragging the flexible ring out with it. The ring's own geometry was correct throughout. 52 pass / 5 fail. Remaining fails: A-T36+A-T49 (marker tap on video, needs Carl's cause answer), A-T46 (Better delivers 30fps), A-T50 (loupe play disc - STALE, last tested 2259), A-T59 (discard never shreds - fixed by A56). NEXT: A53 ordering rework is the foundation A56 and A48 both need; A58 flaky test will block a promotion; A52 records recognition running at ~1 frame/sec.",
           "onDeviceBuild": "Not merged",
           "build": "2349",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
@@ -4010,7 +4010,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a64caa15",
+      "tip": "5438b3d9",
       "deviceBuild": null
     }
   ],
