@@ -1143,9 +1143,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// unit-tested without standing up a live client.
     ///
     /// The order, most specific first:
-    ///   1. **stale group key** — the serialization-failure class, or the "not current" / "re-sync" wording:
+    ///   1. **lapsed licence** — FIRST, and it must beat every arm below. The generic insufficient-privilege
+    ///      arm would otherwise classify a lapsed licence as `.notAMember` and tell a paying-ready photographer
+    ///      they are "no longer a photographer for X". They still are; only sending stopped.
+    ///
+    ///      WHY A MESSAGE TOKEN AND NOT THE DETAIL FIELD. The RPC raises `detail = 'licence_lapsed'`, which is
+    ///      the structurally correct place for a machine key — but it is not readable from here. PostgREST
+    ///      serialises Postgres DETAIL under the JSON key "details" (verified against staging), while
+    ///      supabase-swift's `PostgrestError` declares `detail` with no CodingKeys and is decoded by a plain
+    ///      JSONDecoder, so `.detail` silently stays nil for every error this app sees. The RPC therefore also
+    ///      puts the token in the message text and we match that. Deliberately NOT a match on the human
+    ///      sentence: the sentence is copy and will be rewritten, whereas `licence_lapsed` is the contract. If
+    ///      supabase-swift ever fixes the key, prefer the DETAIL field.
+    ///   2. **stale group key** — the serialization-failure class, or the "not current" / "re-sync" wording:
     ///      a retryable key race, and it must win over the authz checks below.
-    ///   2. **`can_capture`** → `.forbidden`, NOT `.notAMember`. The gate raises
+    ///   3. **`can_capture`** → `.forbidden`, NOT `.notAMember`. The gate raises
     ///      `'publish_stream_blob: caller lacks can_capture in click %'` for a caller who IS a current active
     ///      member and has only lost the PHOTOGRAPHER right. Classifying that as `.notAMember` produced copy
     ///      that contradicted itself — "Not a member" over a body about photographer rights — and told the
@@ -1156,15 +1168,16 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     ///      `.forbidden`. Since the upload slot is requested BEFORE this RPC on the real byte path, that is
     ///      the branch a revoked photographer normally hits; this one covers the metadata-only stub path and
     ///      the narrow race where the right is revoked between the slot grant and the publish.
-    ///   3. **`streaming is not enabled`** → `.forbidden`, for the same reason and by the same symmetry: the
+    ///   4. **`streaming is not enabled`** → `.forbidden`, for the same reason and by the same symmetry: the
     ///      sibling upload gate folds streaming-off into its single boolean and already surfaces it as a 403 /
     ///      `.forbidden`, so classifying the publish RPC's explicit streaming-off raise as `.notAMember` would
     ///      have the two gates describe one condition two contradictory ways. `.forbidden`'s copy checks
     ///      `streamingEnabled` BEFORE `canCapture`, so it lands on "Streaming is off".
-    ///   4. **anything else insufficient-privilege**, incl. the explicit "not an active member" wording →
+    ///   5. **anything else insufficient-privilege**, incl. the explicit "not an active member" wording →
     ///      `.notAMember`, which now means only what it says.
     /// An unrecognised error returns nil and is rethrown verbatim by the caller (fail loud, never a wrong map).
     static func classifyPublishError(sqlState: SQLState?, text: String) -> StreamRelayError? {
+        if text.contains("licence_lapsed") { return .licenceLapsed }
         if sqlState == .serializationFailure || text.contains("not current") || text.contains("re-sync") {
             return .staleGroupKeyVersion
         }

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Organisation console - myClick</title>
+  <meta name="robots" content="noindex" />
+  <!-- Absolute paths, deliberately. vercel.json sets trailingSlash:false, so
+       /console/ redirects to /console -- and at that URL a relative "console.css"
+       resolves to /console.css, which does not exist. The page would load with no
+       styling and no script, silently. -->
+  <link rel="stylesheet" href="/console/console.css" />
+</head>
+<body>
+  <div class="construction">
+    <span>Under construction - this console is not finished and is not open to the public.</span>
+    <span id="build-stamp"></span>
+  </div>
+
+  <!-- Visible on every signed-in screen, so who you are and how to leave are
+       never more than a glance away. Hidden until there is a session. -->
+  <div class="sessionbar" id="session-bar" hidden>
+    <span id="session-who"></span>
+    <button class="btn quiet" id="signout-button" type="button">Sign out</button>
+  </div>
+
+  <div class="wrap">
+    <section id="screen-signin">
+      <h1>Organisation console</h1>
+      <p class="lede">Sign in with the passkey on your device.</p>
+      <form id="signin-form" novalidate>
+        <label for="email">Email address</label>
+        <input id="email" name="email" type="email" required autocomplete="username webauthn" placeholder="you@example.org" />
+        <div><button class="btn" id="signin-button" type="submit">Continue</button></div>
+      </form>
+      <p class="hint">Your email tells us which passkey to ask for. Nothing is sent to you.</p>
+      <div id="signin-error"></div>
+    </section>
+
+    <!-- A signed-in person who belongs to no Organisation. This is the ONLY place
+         an invitation code can be redeemed on any surface we ship, which is why
+         the box is here at all: without it the whole invitation feature is
+         decorative. It is deliberately NOT on the sign-in screen, which is also
+         shown to people with no session at all -- accept_organisation_invitation
+         refuses an unauthenticated caller, so a code box there would invite a
+         guaranteed failure. -->
+    <section id="screen-join" hidden>
+      <h1>You are not in an Organisation yet</h1>
+      <p class="lede">If somebody sent you a code, put it in here. Otherwise, ask whoever runs your Organisation to invite you.</p>
+      <form id="join-form" novalidate>
+        <label for="join-code">Invitation code</label>
+        <input id="join-code" name="join-code" type="text" autocomplete="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000" />
+        <div><button class="btn" id="join-button" type="submit">Join</button></div>
+      </form>
+      <p class="hint">
+        A code only works for somebody who already has a myClick account and is signed in
+        here with their passkey. It cannot create an account, and there is no way yet to
+        redeem one from the iPhone app - so parents cannot use a code at all today. Send
+        codes only to people who can sign in on this page.
+      </p>
+      <div id="join-error"></div>
+    </section>
+
+    <section id="screen-picker" hidden>
+      <h1>Your Organisations</h1>
+      <p class="lede">Pick one to continue.</p>
+      <ul class="orglist" id="orglist"></ul>
+    </section>
+
+    <section id="screen-org" hidden>
+      <div class="topbar">
+        <h1 id="org-name"></h1>
+        <span class="role" id="org-role"></span>
+      </div>
+      <p class="lede" id="org-sub"></p>
+
+      <!-- Carries the plain-member and suspended-Organisation explanations. Both
+           are ordinary states of the product, not failures, so nothing here is
+           written as one. -->
+      <div id="org-state"></div>
+
+      <!-- Everything below is admin-only, and it is admin-only in the DATABASE
+           first: every read in here returns an empty result to a non-admin and
+           every write raises. Hiding it is honesty about that, not a second
+           permission system. -->
+      <div id="admin-region" hidden>
+        <h2>Seats</h2>
+        <p class="hint">
+          Seats cannot be bought from this console yet - there is no invoice behind the
+          button and no way to show you what you are about to change, so it is not here.
+          Ask us to add or remove seats and they will appear in this list.
+        </p>
+        <!-- A write that fails reports where the write happened. A read that
+             fails replaces its whole region below, because a table that cannot
+             be read must not be shown at all. -->
+        <div id="seats-notice"></div>
+        <div id="seats-region">
+          <table>
+            <thead><tr><th>Seat</th><th>Type</th><th>Held by</th><th>Change</th></tr></thead>
+            <tbody id="seat-rows"></tbody>
+          </table>
+        </div>
+
+        <h2>People</h2>
+        <p class="hint">
+          Names and email addresses are not available yet. An Organisation membership
+          carries no name, and no email address is reachable from an Organisation, so
+          everybody except you shows as an account id. That is ugly and it is the truth;
+          a made-up label would be worse. Match an id against the seat list above, or ask
+          the person to read theirs out of the app.
+        </p>
+        <div id="people-notice"></div>
+        <div id="people-region">
+          <table>
+            <thead><tr><th>Account</th><th>Role</th><th>Standing</th><th>Joined</th><th>Change</th></tr></thead>
+            <tbody id="member-rows"></tbody>
+          </table>
+        </div>
+
+        <h2>Invitations</h2>
+        <p class="hint">
+          A code is the invitation. Anybody holding it can join, so treat it like a key:
+          send it to one person, and revoke it when it has done its job.
+        </p>
+        <div class="mintbar">
+          <label for="mint-role">Joins as</label>
+          <select id="mint-role">
+            <option value="member" selected>Member</option>
+            <option value="admin">Seat Admin</option>
+          </select>
+          <label for="mint-expiry">Expires in</label>
+          <select id="mint-expiry">
+            <option value="7" selected>7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+          </select>
+          <label for="mint-uses">Used by</label>
+          <select id="mint-uses">
+            <option value="1" selected>One person</option>
+            <option value="">Anyone who has it</option>
+          </select>
+          <button class="btn" id="mint-button" type="button">Mint a code</button>
+        </div>
+        <div id="invitations-notice"></div>
+        <div id="minted-region"></div>
+        <div id="invitations-region">
+          <table>
+            <thead><tr><th>Code</th><th>Joins as</th><th>Used</th><th>Expires</th><th>Standing</th><th>Change</th></tr></thead>
+            <tbody id="invitation-rows"></tbody>
+          </table>
+        </div>
+
+        <h2>Flow</h2>
+        <div class="gauge" id="flow-region"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Native <dialog>, so the modal behaviour, the focus trap and Escape are the
+       browser's rather than ours. Its contents are written by views.js. -->
+  <dialog id="confirm-dialog" class="confirm"></dialog>
+
+  <!-- Classic script, deliberately: the bundle is a top-level `var supabase`, so
+       it must run before the deferred module graph that reads window.supabase. -->
+  <!-- Generated at deploy time and git-ignored. Absent locally, which is why the
+       stamp falls back to "dev" rather than assuming it is there. -->
+  <script src="/console/version.js"></script>
+  <script src="/vendor/supabase-js/supabase.js"></script>
+  <script type="module" src="/console/main.js"></script>
+</body>
+</html>

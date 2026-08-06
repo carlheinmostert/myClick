@@ -45,6 +45,8 @@ declare
     v_cap    boolean;
     v_n      int;
     v_raised boolean;
+    -- Case G parks the staffer's signup-trial licence here while it runs. See there.
+    v_freeat timestamptz;
 begin
     insert into auth.users (id, email) values
         (v_admin, 's-admin@test.local'),
@@ -174,9 +176,27 @@ begin
     assert v_raised, 'F: a plain member synced the organisation subscription';
 
     -- G. A real photographer seat still admits capture. The staffer accepted
-    --    v_lic (an org photographer seat) in case D. Put them in a SCHOOL Click
-    --    so the free_personal arm (family-category only) cannot mask the result:
-    --    if this passes, it passed on the paid+photographer arm and nothing else.
+    --    v_lic (an org photographer seat) in case D. If this passes, it must have
+    --    passed on the paid+photographer arm and nothing else.
+    --
+    --    HOW THIS CASE WENT BLIND. It used to isolate itself with a SCHOOL Click,
+    --    on the reasoning that free_personal applied to family-category Clicks
+    --    only. ADR-0042 voided that: the signup trial applies to ANY Click while
+    --    its window is open, and create_account minted v_staff a free_personal
+    --    photographer licence at the top of this file. The Click category no
+    --    longer isolates anything, so this case would go green even if the
+    --    paid+photographer arm were deleted outright.
+    --
+    --    Age that licence out of its window for the duration of this case and the
+    --    trial arm cannot answer, which is what makes the assertion mean what it
+    --    says. DO NOT DELETE THIS UPDATE as noise. It is restored afterwards so
+    --    the fixture is left as it was found.
+    select l.created_at into v_freeat from public.licence l
+      where l.kind = 'free_personal' and l.owner_id = v_staff;
+    update public.licence l
+       set created_at = now() - (public._signup_trial_window() + interval '1 day')
+     where l.kind = 'free_personal' and l.owner_id = v_staff;
+
     perform pg_temp.become(v_admin);
     v_click := public.create_click(encode('greenfield-3b'::bytea, 'base64'), 'school');
     v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
@@ -186,6 +206,9 @@ begin
     select m.can_capture into v_cap from public.membership m
       where m.click_id = v_click and m.account_id = v_staff;
     assert v_cap, 'G: an org photographer seat no longer admits capture';
+
+    update public.licence l set created_at = v_freeat
+     where l.kind = 'free_personal' and l.owner_id = v_staff;
 
     -- H. STRUCTURAL: the reconcile takes its row locks, in the order the lock
     --    hierarchy names — the ORGANISATION row first, then the seat rows. A single

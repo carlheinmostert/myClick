@@ -94,11 +94,14 @@ public protocol StreamRelayApiClient: AnyObject {
     /// (each Click is its own key domain).
     func listAllStreams(side: StreamSide) async throws -> [StreamEntry]
 
-    /// `fetch_stream_blob_ciphertext` — the gated ciphertext download AND the first-delivery trial
-    /// bootstrap. Returns an opaque ciphertext handle (a CDN URL the protocol-port layer decrypts) iff
-    /// the caller passes all five gate clauses. The first fetch that passes through the latent-trial arm
-    /// stamps the trial open in the same transaction (idempotent). The UI calls this on a Download tap;
-    /// it never decrypts here. `[P]`.
+    /// `fetch_stream_blob_ciphertext` — the gated ciphertext download. Returns an opaque ciphertext
+    /// handle (a CDN URL the protocol-port layer decrypts) iff the caller passes all five gate
+    /// clauses. It is READ-ONLY on entitlement: it asks the gate and never writes it. Its one write is
+    /// the ADR-0042 once-per-recipient Flow delivery meter. It used to also stamp a 30-day streaming
+    /// trial open on the first delivery that reached it; that second clock was removed — the trial is
+    /// the free photographer licence issued at signup, measured from `licence.created_at`, and
+    /// receiving a photo neither starts nor extends it. The UI calls this on a Download tap; it never
+    /// decrypts here. `[P]`.
     ///
     /// `knownClickID` (R2): the blob's Click id if the CALLER already holds it (the view-model always does —
     /// it lists the blob's entry with its `clickID`). The live client needs the Click to pick the group key
@@ -109,8 +112,8 @@ public protocol StreamRelayApiClient: AnyObject {
 
     /// `fetch_for_reblur` — the ENTITLEMENT-EXEMPT re-blur fetch. Returns a denied blob's ciphertext so
     /// a withdrawing guardian's device can tighten it, bypassing the entitlement and standing-withdrawal
-    /// clauses. Gated on member ∧ guardian-of-a-subject ∧ the withdrawal's Click. Does NOT stamp the
-    /// trial (a privacy op never starts a paid clock). `[P]`.
+    /// clauses. Gated on member ∧ guardian-of-a-subject ∧ the withdrawal's Click. Does NOT meter
+    /// (a privacy op debits nobody's Flow). `[P]`.
     func fetchForReblur(blobID: BlobID) async throws -> StreamBlobCiphertextRef
 
     // MARK: Consent / withdrawal
@@ -135,8 +138,11 @@ public protocol StreamRelayApiClient: AnyObject {
 
     /// `sync_stream_subscription` — StoreKit reconcile for the parent receive subscription. Reuses the
     /// `Subscription` table with a streaming tier and writes the account's `StreamEntitlement`
-    /// (`source = own_subscription`). The app-managed 30-day trial window is NOT set here (it is stamped
-    /// by the first authorized delivery).
+    /// (`source = own_subscription`). It writes no trial window and there is no second clock for it to
+    /// write: the trial is the free photographer licence issued at signup, measured from
+    /// `licence.created_at`, and this reconcile leaves the legacy `trial_*` columns untouched.
+    /// NOTE: the RPC's EXECUTE grant to `authenticated` was revoked — it verifies no receipt, so it is
+    /// unreachable from the app until an Apple-verified billing path exists.
     func syncStreamSubscription(provider: String, externalRef: String, tier: String,
                                 renewsAt: Date?, trialEndsAt: Date?) async throws -> EntitlementStatus
 
