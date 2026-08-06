@@ -3200,8 +3200,8 @@
             {
               "id": "A-T61",
               "text": "Record a ~1 minute clip of a person and watch its tile in the Light Table from the very first second. PASS: the picture is alive IMMEDIATELY - you can see the video updating from the start, not a black rectangle for the first half. Faces are NOT blurred during the first half and that is now correct and deliberate: the app has not decided who anyone is yet. They become blurred once the counter passes the halfway mark. FAIL: black at the start like build 2296, or faces still unblurred AFTER halfway. [A50]",
-              "status": "Pending",
-              "notes": "build 2345"
+              "status": "Pass",
+              "notes": "build 2345. The tile is alive from the first second - raw picture during Pass 1, blur arriving at the halfway boundary exactly as designed. A50 confirmed on device."
             },
             {
               "id": "A-T62",
@@ -3986,7 +3986,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "37e031b7",
+      "tip": "8bee7574",
       "deviceBuild": null
     }
   ],
