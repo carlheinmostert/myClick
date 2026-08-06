@@ -759,6 +759,27 @@ final class ViewfinderModel: NSObject, ObservableObject {
         lightTable?.requestReRender = { [weak self] id in
             self?.videoRenderWorker?.enqueue(id)
         }
+        // The photographer asking a render to stop — Pause or Discard. Same late-bound shape as the re-render
+        // above, because the session cannot reach the worker directly.
+        lightTable?.cancelRender = { [weak self] id in
+            self?.videoRenderWorker?.cancel(id)
+        }
+        // A stop is NOT a failure and must not raise the A13 failure tile with a Retry at somebody who just
+        // pressed Discard. This handler exists so the worker has somewhere to say so; the session already knows
+        // what it asked for, so there is nothing to undo here — binding it is what stops the stop going silent.
+        // `setOnRenderFailed` sat unbound for the whole life of the X63 stall guard and every render failure went
+        // quiet; that is the mistake this binding exists not to repeat.
+        // The live frame, about 4/sec while a clip renders. Hop to the main actor to touch @Published state.
+        videoRenderWorker?.setOnLatestRenderedFrame { [weak self] id, image in
+            Task { @MainActor in
+                self?.lightTable?.updateLatestRenderedFrame(id: id, image: image)
+            }
+        }
+        videoRenderWorker?.setOnRenderCancelled { [weak self] id in
+            Task { @MainActor in self?.lightTable?.clearLatestRenderedFrame(id: id) }
+            Logger(subsystem: "camera.myclick", category: "video-render")
+                .info("video render stopped at the user's request: \(id.uuidString, privacy: .public)")
+        }
         // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
         // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
         // the main actor to touch the @Published session state.

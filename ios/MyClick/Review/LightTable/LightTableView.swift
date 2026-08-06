@@ -2926,9 +2926,27 @@ var body: some View {
                 if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
                 return base
             }()
+            let isPaused = session.pausedRenders.contains(frame.id)
             ZStack {
-                // Dim the content-free placeholder so the tile reads "not ready yet", with the bar floating over it.
-                Color.black.opacity(0.38)
+                // THE WORK ITSELF, when there is any to show. Replaces the grey placeholder with the newest
+                // OBSCURED frame — the pixels being written into the sealed render, never the scene frame the
+                // placeholder exists to keep off the strip. On a long clip this is the difference between a blank
+                // rectangle for minutes and being able to see it is alive.
+                if let live = session.latestRenderedFrame[frame.id] {
+                    Image(decorative: live, scale: 1, orientation: .up)
+                        .resizable()
+                        .scaledToFill()
+                        .clipped()
+                        .allowsHitTesting(false)
+                }
+                // Dim it so the tile still reads "not ready yet" — lighter over a real frame than over grey,
+                // because there is now something worth seeing underneath.
+                Color.black.opacity(session.latestRenderedFrame[frame.id] == nil ? 0.38 : 0.22)
+                // THE LINE ROUND THE EDGE (Carl, 2026-07-31). Traces the picture rather than crossing it: a bar
+                // over the middle competes with the subject, and this session already spent a build learning that
+                // the hard way when the loupe's centre play disc turned out to sit on top of faces.
+                RenderProgressRing(fraction: clamped)
+                    .padding(RenderProgressChrome.lineWidth / 2)
                 VStack(spacing: 6) {
                     Capsule()
                         .fill(.white.opacity(0.22))
@@ -2954,6 +2972,31 @@ var body: some View {
             .allowsHitTesting(false)
             .accessibilityIdentifier("lighttable.tile.renderProgress")
             .accessibilityLabel(a11yLabel)
+            // THE CONTROLS SIT OUTSIDE THE NON-INTERACTIVE BLOCK, deliberately. Everything above is information
+            // and must never eat a tap meant for the picture; these two are the only things here a finger is
+            // aiming at. Hoisted so this view body does not grow — it is at the SwiftUI type-checker ceiling.
+            renderControlRow(for: frame, isPaused: isPaused)
+        }
+    }
+
+    /// Pause-or-continue and discard, for a clip that is still rendering.
+    ///
+    /// Bottom-centre, never the middle: the middle is where faces are, and a control parked on a face is exactly
+    /// the defect device test A-T50 found in the loupe. Suppressed entirely on a plate too small to carry them —
+    /// a far-end filmstrip thumbnail is a few dozen points across and two 44pt buttons on it would be absurd, so
+    /// the ring goes on alone there and the controls appear where there is room.
+    @ViewBuilder
+    private func renderControlRow(for frame: LightTableFrame, isPaused: Bool) -> some View {
+        if RenderProgressChrome.plateCanCarryControls(plateSize) {
+            RenderControlIcons(
+                isPaused: isPaused,
+                onPauseResume: {
+                    if isPaused { session.resumeRender(id: frame.id) }
+                    else { session.pauseRender(id: frame.id) }
+                },
+                onDiscard: { session.discardRender(id: frame.id) })
+                .position(RenderProgressChrome.controlRowCentre(in: plateSize))
+                .accessibilityIdentifier("lighttable.tile.renderControls")
         }
     }
 

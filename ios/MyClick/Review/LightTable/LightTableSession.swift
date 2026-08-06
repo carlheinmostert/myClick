@@ -745,6 +745,61 @@ final class LightTableSession: ObservableObject {
     /// clears the failure and does nothing else, which is the honest headless behaviour.
     var requestReRender: ((UUID) -> Void)?
 
+    /// Stop a render the photographer no longer wants to wait for. Late-bound by the owner exactly as
+    /// `requestReRender` is, because the session cannot reach the worker directly.
+    var cancelRender: ((UUID) -> Void)?
+
+    /// Clips the photographer has PAUSED. Distinct from a clip that merely has not started: a paused clip has
+    /// been deliberately set aside and must say so, rather than sitting in the queue looking identical to one
+    /// that is simply waiting its turn. Under this project's no-silent-fallbacks rule a clip parked indefinitely
+    /// has to be distinguishable from a clip that is broken.
+    @Published private(set) var pausedRenders: Set<UUID> = []
+
+    /// The newest OBSCURED frame of each clip still rendering, so the tile can show the work rather than a grey
+    /// placeholder. Obscured, never the scene frame — the placeholder exists to keep unobscured pixels off the
+    /// strip and that rule is untouched; these are the pixels being written into the sealed render.
+    ///
+    /// One image per rendering clip, replaced in place, dropped when the render ends. Renders are single-flight,
+    /// so in practice this holds one image.
+    @Published private(set) var latestRenderedFrame: [UUID: CGImage] = [:]
+
+    /// Called about four times a second by the worker while a clip renders.
+    func updateLatestRenderedFrame(id: UUID, image: CGImage) {
+        guard frames.contains(where: { $0.id == id }) else { return }
+        latestRenderedFrame[id] = image
+    }
+
+    /// Drop a clip's live frame. Called when its render ends, however it ends — finished, failed, discarded or
+    /// paused — so a stale frame cannot outlive the work it was showing.
+    func clearLatestRenderedFrame(id: UUID) {
+        latestRenderedFrame.removeValue(forKey: id)
+    }
+
+    /// Set a render aside. The worker stops at its next frame boundary and moves to the next clip, which is the
+    /// whole point — the photographer wants the worker back, not a quieter progress bar. The clip keeps its
+    /// Pass-1 analysis, so resuming skips straight to writing frames.
+    func pauseRender(id: UUID) {
+        guard frames.contains(where: { $0.id == id }) else { return }
+        pausedRenders.insert(id)
+        cancelRender?(id)
+    }
+
+    /// Put a paused clip back in the queue. It resumes at the halfway mark if its analysis survived, and starts
+    /// over if it was paused before analysis finished — either way `requestReRender` is the honest route,
+    /// because the worker decides what it can skip, not the UI.
+    func resumeRender(id: UUID) {
+        guard pausedRenders.remove(id) != nil else { return }
+        requestReRender?(id)
+    }
+
+    /// Throw the clip away mid-render. Stops the work immediately rather than at the end of the undo window —
+    /// Carl's call, on the grounds that somebody discarding a clip wants the worker back now. Undo re-enqueues.
+    func discardRender(id: UUID) {
+        cancelRender?(id)
+        pausedRenders.remove(id)
+        requestShred(id)
+    }
+
     /// Record that the background render FAILED for a still-rendering frame (A13). Clears the progress bar and
     /// its frame caption — a frozen bar next to an error reads as "still working", which is the lie the tile was
     /// telling. Ignores frames that are gone or already flipped, so a late worker callback cannot resurrect one.

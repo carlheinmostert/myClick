@@ -332,6 +332,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// on purpose: a failure raises the A13 tile with a Retry, and offering "try again" to somebody who just
     /// pressed Discard is nonsense. The owner decides what happens next (shred, or re-queue for a Pause).
     private var _onRenderCancelled: (@Sendable (UUID) -> Void)?
+    /// Fired with the newest OBSCURED frame while a clip renders, about four times a second. Obscured, never the
+    /// scene frame — see the publish site for why that distinction is the whole safety argument.
+    private var _onLatestRenderedFrame: (@Sendable (UUID, CGImage) -> Void)?
     /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) AND the
     /// current / estimated-total frame counts as the two streaming passes consume frames, so the Light Table
     /// tile can show an IN-PLACE progress bar plus a "Processing N / M frames" label driven by ACTUAL work —
@@ -502,6 +505,11 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// of bug this one would repeat if nobody wired it.
     func setOnRenderCancelled(_ handler: @escaping @Sendable (UUID) -> Void) {
         lock.lock(); _onRenderCancelled = handler; lock.unlock()
+    }
+
+    /// Bind the live-frame handler, so a rendering tile can show the work instead of a grey rectangle.
+    func setOnLatestRenderedFrame(_ handler: @escaping @Sendable (UUID, CGImage) -> Void) {
+        lock.lock(); _onLatestRenderedFrame = handler; lock.unlock()
     }
 
     /// Stop a render the user no longer wants to wait for — Discard, or Pause-to-the-back-of-the-queue.
@@ -770,6 +778,11 @@ final class VideoRenderWorker: @unchecked Sendable {
                     Self.log.error("video render: could not persist the Pass 1 timeline — a pause on this clip will re-analyse: \(String(describing: error), privacy: .public)")
                 }
             },
+            onLatestRenderedFrame: { [weak self] image in
+                guard let self else { return }
+                self.lock.lock(); let handler = self._onLatestRenderedFrame; self.lock.unlock()
+                handler?(id, image)
+            },
             // Read from the pocket above, never re-derived from the live camera settings — see
             // `VideoSampleRecorder.capturedGeometry` for why a second read is a read across a rotation.
             captureGeometry: geometry)
@@ -819,6 +832,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                             pauseGate: RenderPauseGate? = nil,
                             cancelledRenderID: (() -> UUID?)? = nil,
                             onPass1Complete: ((VideoTrackTimeline) -> Void)? = nil,
+                            onLatestRenderedFrame: ((CGImage) -> Void)? = nil,
                             captureGeometry: CaptureGeometry = .legacyPreBaked)
                             throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         // MEASURE ON BOTH PATHS. The diagnostic line is written from a `defer`, so a render that THROWS leaves a
@@ -833,6 +847,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                                            shutterStill: shutterStill, onProgress: onProgress,
                                            pauseGate: pauseGate, cancelledRenderID: cancelledRenderID,
                                            onPass1Complete: onPass1Complete,
+                                           onLatestRenderedFrame: onLatestRenderedFrame,
                                            captureGeometry: captureGeometry,
                                            diag: diag)
         } catch {
@@ -853,6 +868,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                                             pauseGate: RenderPauseGate?,
                                             cancelledRenderID: (() -> UUID?)?,
                                             onPass1Complete: ((VideoTrackTimeline) -> Void)?,
+                                            onLatestRenderedFrame: ((CGImage) -> Void)?,
                                             captureGeometry: CaptureGeometry,
                                             diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
@@ -921,6 +937,9 @@ final class VideoRenderWorker: @unchecked Sendable {
         //
         // The number itself is untouched. This changes HOW OFTEN progress is published, never what it says.
         var lastProgressEmit: CFAbsoluteTime = 0
+        /// Its own clock rather than sharing the progress one: the two are published at the same RATE but are
+        /// not the same event, and coupling them would mean a forced pass-boundary tick also shipped an image.
+        var lastRenderedFramePublish: CFAbsoluteTime = 0
         func emitProgress(pass: Int, frameIndex: Int, force: Bool = false) {
             guard let onProgress, estimatedFrames > 0 else { return }
             let now = CFAbsoluteTimeGetCurrent()
@@ -1224,6 +1243,25 @@ final class VideoRenderWorker: @unchecked Sendable {
             let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
                 ?? frame.image
             diag.p2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
+
+            // SHOW THE WORK. The tile has always been a grey placeholder while a clip renders, and on a long clip
+            // that is a blank rectangle for minutes with no way to tell progress from a stall. Carl asked for the
+            // latest render instead.
+            //
+            // THIS IS SAFE BY CONSTRUCTION AND THAT IS THE WHOLE ARGUMENT. `obscured` is the frame AFTER the
+            // obscurer has run — the exact pixels about to be written into the sealed render. It is not the scene
+            // frame, which is what the placeholder exists to keep off the strip. Publishing an UNOBSCURED frame
+            // here would be a serious defect; publishing this one shows the user precisely what they are getting.
+            //
+            // Rate-limited on the SAME clock as the progress tick, so a 3758-frame clip hands out about four
+            // images a second rather than 3758. A human reads that as live.
+            if let onLatestRenderedFrame {
+                let now = CFAbsoluteTimeGetCurrent()
+                if Self.shouldPublishProgress(now: now, lastPublish: lastRenderedFramePublish, force: false) {
+                    lastRenderedFramePublish = now
+                    onLatestRenderedFrame(obscured)
+                }
+            }
 
             let _w0 = CFAbsoluteTimeGetCurrent()
             // X63 fail-loud escape — a stalled/failed AVAssetWriter leaves isReadyForMoreMediaData
