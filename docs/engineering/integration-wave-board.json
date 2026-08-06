@@ -3193,6 +3193,11 @@
               "text": "Check the controls do not cover the subject. Record a clip of a person centred in frame and watch the tile while it renders. PASS: the pause and discard icons sit LOW on the tile, clear of the face. This is the A-T50 mistake repeated on a new surface if they are in the middle. [A47]",
               "status": "Pass",
               "notes": "build 2296. Icons sit LOW, clear of the subject - the stated criterion passes. NEW DEFECT: on the hero pane they OVERLAP the existing bottom chrome (Lens: As Taken / Provenance / the 49-of-49 counter pill) rather than getting their own space."
+            },
+            {
+              "id": "A-T61",
+              "text": "Record a ~1 minute clip of a person and watch its tile in the Light Table from the very first second. PASS: the picture is alive IMMEDIATELY - you can see the video updating from the start, not a black rectangle for the first half. Faces are NOT blurred during the first half and that is now correct and deliberate: the app has not decided who anyone is yet. They become blurred once the counter passes the halfway mark. FAIL: black at the start like build 2296, or faces still unblurred AFTER halfway. [A50]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -3965,7 +3970,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c6d71c54",
+      "tip": "36b769b3",
       "deviceBuild": null
     }
   ],
