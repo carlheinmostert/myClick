@@ -3179,7 +3179,8 @@
             {
               "id": "A-T58",
               "text": "While a clip renders, look at the edge of the tile. PASS: a thin line traces around the picture and fills clockwise from the top as it progresses. It should not cross the middle of the picture. [A47]",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "build 2296. The line does NOT trace the picture - it runs off the right edge of the SCREEN as a straight segment at the top. MEASURED CAUSE: RenderProgressRing (RenderProgressChrome.swift:66) is two RoundedRectangle SHAPES in a bare ZStack with no .frame - shapes are infinitely flexible so the ring inherits whatever width an ancestor offers, and on the hero plate that is far wider than the plate. The centre bar looks right only because it is explicitly framed to plateSize.width * 0.55. Confirmed by the geometry: trim was 197/1562 = 12.6 percent and the visible segment is that fraction of a giant top edge, running clockwise from top-centre exactly as the -90 rotation intends. Fix is to bound the ring to plateSize, not to change the shape."
             },
             {
               "id": "A-T59",
@@ -3963,7 +3964,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e3efd96e",
+      "tip": "d678ea00",
       "deviceBuild": null
     }
   ],
