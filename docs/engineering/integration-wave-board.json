@@ -3266,7 +3266,8 @@
             {
               "id": "A-T72",
               "text": "THROWING AWAY A RENDERING CLIP. There is no x button any more - swipe the rendering tile UP through the layers, like any other capture. PASS: it shreds with the usual laser cut, the undo disc appears, any queued clip starts rendering within a second or two, and after a FORCE-QUIT AND RELAUNCH it does NOT come back. Then check the other direction: flicking a rendering clip DOWN must still refuse to publish it. [A56]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2355"
             }
           ],
           "stack": {
@@ -4039,7 +4040,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a136dbe9",
+      "tip": "194b2e96",
       "deviceBuild": null
     }
   ],
