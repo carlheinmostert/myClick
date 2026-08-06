@@ -1296,14 +1296,16 @@ struct LightTableInspectEditor: View {
     /// entry/exit/dismiss `frameScale`, anchored centre (the frame heads back toward its small in-strip
     /// footprint, which lives centred on this surface).
     ///
-    /// ITEM 16 — OPAQUE BLACK FILM BETWEEN PHOTOS. The frame and its neighbours sit on a single OPAQUE BLACK
-    /// FILM RIBBON spanning the whole reel, wide enough to cover the inter-frame gutters so the band between
-    /// photos is continuous black film, never transparent to the frosted backdrop. The ribbon fills ONLY the
-    /// picture band (between the rebates) — it must NOT sit behind the perforation rows, or the rebate's
-    /// punched sprocket holes would reveal black instead of the backdrop (the `NegativeTrimFrame` warns of
-    /// exactly this). The per-frame rebate rows draw their own punched black and line up across the slide, so
-    /// the perforations stay continuous; the ribbon only joins the gutters between pictures into one solid
-    /// film. It rides the same `slide`/`frameScale` as the frames so it tracks them exactly.
+    /// THE BLACK FILM RIBBON IS GONE (A62, Carl 2026-08-06). The frame and its neighbours used to sit on one
+    /// opaque black ribbon spanning the reel, so the band between photos read as continuous film rather than
+    /// showing the frosted backdrop. On a screen-shaped region an aspect-fit photo does not reach the top and
+    /// bottom edges, so that ribbon also showed as BLACK BANDS above and below the picture — which is what Carl
+    /// photographed. His call: "they are a reminder of the filmstrip at the higher level, but at this zoomed in
+    /// level (the Loupe) that metaphor is stale."
+    ///
+    /// Removing it lets the backdrop through above, below and between the photos, which is the intent: at loupe
+    /// zoom the surface is a picture on glass, not a strip of film. The strip mode is untouched and still draws
+    /// its rebates and perforations — this was always loupe-only chrome.
     @ViewBuilder
     private func frameReel(in size: CGSize) -> some View {
         let step = size.width + neighbourGap
@@ -1312,11 +1314,6 @@ struct LightTableInspectEditor: View {
             // HORIZONTAL loupe-slide (paging prev/next): the side neighbours on black film. Only while a slide can
             // reveal them.
             if slidingAtFit {
-                Rectangle()
-                    .fill(Color(white: 0.04))
-                    .frame(width: size.width * 3 + neighbourGap * 2,
-                           height: max(0, size.height - interFrameBandInset * 2))
-                    .offset(x: slide)
                 if let prev = neighbour(at: session.currentIndex - 1) {
                     staticFrame(prev, in: size).offset(x: -step + slide)
                 }
@@ -1332,8 +1329,8 @@ struct LightTableInspectEditor: View {
                 .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
         }
         .frame(width: size.width, height: size.height)
-        // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
-        // the film under the picture window, and the rebate sprocket holes still reveal the backdrop.
+        // Clip the peeking neighbours to the region. (It used to also clip the over-wide black ribbon; that is
+        // gone with A62, but the clip is still load-bearing for the neighbours during a slide.)
         .clipped()
         // The whole reel grows in on entry and shrinks on dismiss/exit, anchored centre.
         .scaleEffect(frameScale, anchor: .center)
@@ -2897,12 +2894,6 @@ struct LightTableInspectEditor: View {
     /// past the real edge). The film chip rides `NegativeTrimFrame`'s own 6pt trailing margin, a hair further in,
     /// so the chip tucks just inside the disc — the two read as one stacked corner.
     private let chromeCornerInset: CGFloat = 18
-    /// The inset from the frame's top/bottom edge to the perforation row's INNER edge: how deep the inter-frame
-    /// black band reaches INTO each rebate (stopping flush against the holes, never behind them — the holes must
-    /// still reveal the backdrop). 20pt for the production 26/14 geometry. Pure math in `LoupeFrame`.
-    private var interFrameBandInset: CGFloat {
-        LoupeFrame.interFrameBandInset(rebate: frameRebate, holeHeight: frameHoleHeight)
-    }
     /// Seat height for the transport slot — composed floor, or measured when taller (AN-T4 A).
     private var effectiveTransportHeight: CGFloat {
         LoupeChromeStack.effectiveTransportHeight(measured: measuredTransportHeight)

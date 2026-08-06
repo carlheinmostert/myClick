@@ -1175,9 +1175,8 @@ struct MyClickApp: App {
                         .aspectRatio(contentMode: .fit)
                         .frame(width: 96, height: 96)
                         .accessibilityHidden(true)
-                    Text("myClick")
-                        .font(.largeTitle.weight(.semibold))
-                        .foregroundStyle(.white)
+                    // A61 — the shared mark, so the cover and the sign-in gate cannot drift apart.
+                    MyClickWordmark()
                 }
                 .frame(width: screenWidth > 0 ? screenWidth : nil)
             }

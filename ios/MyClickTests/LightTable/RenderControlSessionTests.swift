@@ -101,34 +101,41 @@ final class RenderControlSessionTests: XCTestCase {
         XCTAssertTrue(reRendered.isEmpty)
     }
 
-    // MARK: - Discard
+    // MARK: - Cutting a clip that is still rendering
 
-    /// Discard stops the work IMMEDIATELY, not at the end of the 4-second undo window. Carl's call, on the
-    /// grounds that somebody discarding a clip wants the worker back now.
-    func test_discard_stopsTheWorkAtOnce_notAfterTheUndoWindow() throws {
+    /// A56 — these two used to test `discardRender`, the tile's x button. They are kept and renamed rather than
+    /// deleted, because what they assert is still required: cutting a rendering clip must free the worker at
+    /// once. What CHANGED is that stopping the work is now ALL this function does. `discardRender` also called
+    /// `requestShred` and stopped there, which only ARMED a shred nothing ever committed (A54) — so the original
+    /// was never destroyed, came back on the next launch, and re-rendered. Destruction now runs through the
+    /// ordinary swipe-up cut, which owns the real crypto-shred, the undo window and the background safety net.
+    ///
+    /// Freeing the worker IMMEDIATELY rather than at the end of the 4-second undo window is Carl's call, on the
+    /// grounds that somebody destroying a clip wants the worker back now.
+    func test_cut_stopsTheWorkAtOnce_notAfterTheUndoWindow() throws {
         let (session, store) = try loadedSession()
         let id = try renderingClip(in: store)
         try session.load()
         var cancelled: [UUID] = []
         session.cancelRender = { cancelled.append($0) }
 
-        session.discardRender(id: id)
+        session.stopRenderForCut(id: id)
 
         XCTAssertEqual(cancelled, [id],
                        "waiting for the undo window keeps the worker busy for the four seconds the user is "
                        + "trying to get it back")
     }
 
-    /// Discarding a paused clip must clear the paused mark too, or it lingers as a ghost of an item that no
+    /// Cutting a paused clip must clear the paused mark too, or it lingers as a ghost of an item that no
     /// longer exists.
-    func test_discard_onAPausedClip_clearsThePausedMark() throws {
+    func test_cut_onAPausedClip_clearsThePausedMark() throws {
         let (session, store) = try loadedSession()
         let id = try renderingClip(in: store)
         try session.load()
         session.cancelRender = { _ in }
 
         session.pauseRender(id: id)
-        session.discardRender(id: id)
+        session.stopRenderForCut(id: id)
 
         XCTAssertFalse(session.pausedRenders.contains(id))
     }

@@ -814,12 +814,20 @@ final class LightTableSession: ObservableObject {
         requestReRender?(id)
     }
 
-    /// Throw the clip away mid-render. Stops the work immediately rather than at the end of the undo window —
-    /// Carl's call, on the grounds that somebody discarding a clip wants the worker back now. Undo re-enqueues.
-    func discardRender(id: UUID) {
+    /// Stop an in-flight render because the clip is being CUT. Frees the worker at once rather than at the end
+    /// of the undo window — somebody destroying a clip wants the worker back now — and leaves the destruction
+    /// itself to the cut, which is the only path that actually crypto-shreds.
+    ///
+    /// THIS REPLACES `discardRender`, WHICH WAS A LIE (A54). That function called `requestShred` and nothing
+    /// else. `requestShred` only ARMS: it hides the tile by putting the id in `pendingShred`. The COMMIT lives
+    /// in the view's undo task, which the photo cut starts and `discardRender` never did — so the original was
+    /// never shredded, the undo disc never appeared, the background safety net could not fire, and the clip came
+    /// back on the next launch and re-rendered. Carl found it on build 2345. Rather than re-implement the
+    /// commit beside the existing one, a rendering clip is now destroyed by the SAME swipe-up cut every other
+    /// capture uses (A56, Carl's call), which inherits the real shred, the undo window and the safety net.
+    func stopRenderForCut(id: UUID) {
         cancelRender?(id)
         pausedRenders.remove(id)
-        requestShred(id)
     }
 
     /// Record that the background render FAILED for a still-rendering frame (A13). Clears the progress bar and

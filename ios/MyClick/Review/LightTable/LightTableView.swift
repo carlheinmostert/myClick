@@ -4324,11 +4324,16 @@ var body: some View {
                 // Lock the axis the first time the finger has moved enough to disambiguate.
                 if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
                     dragAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
-                    // X62 fail-closed — a still-rendering centred tile is reachable + shows its X46 progress, but
-                    // the vertical keep/cut/publish verdict is BLOCKED until it flips to a reviewable negative.
-                    // Coerce a vertical lock back to none so ONLY horizontal paging survives (you can still page
-                    // to and away from it). Re-evaluated each tick, so a sustained vertical drag stays inert.
-                    if dragAxis == .vertical, isCurrentRendering { dragAxis = .none }
+                    // A56 — ON A STILL-RENDERING TILE THE VERTICAL AXIS IS NOW DIRECTIONAL, not blocked outright.
+                    // UP (cut/shred) is allowed: Carl's call is that a clip is thrown away by swiping it up
+                    // through the layers whatever state it is in, and that path is the only one that really
+                    // crypto-shreds. DOWN (publish) stays blocked and must — there is no finished render to
+                    // publish, so a downward flick could only send a half-made clip to a Click.
+                    //
+                    // The sign is read at the moment of the lock, where it is unambiguous. A drag that locks UP
+                    // and then reverses is already vertical; the release branch decides, and `dy > commitTravel`
+                    // publishing is separately guarded below.
+                    if dragAxis == .vertical, isCurrentRendering, t.height > 0 { dragAxis = .none }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
@@ -4380,7 +4385,10 @@ var body: some View {
                     // before contact (or pulled back below the beam) springs back. KEEP (down) keeps its
                     // unchanged `commitTravel` threshold.
                     if dy < 0, feedFraction(dragY: dy) > 0 { completeHandTear() }
-                    else if dy > commitTravel { publishCurrentFromStrip() }  // down past threshold → PUBLISH (§13)
+                    // A56 — publish stays fail-closed on a rendering clip even if a vertical lock was won going
+                    // UP and then reversed past the threshold. The axis guard cannot catch that case, and a
+                    // half-made clip must never reach a Click.
+                    else if dy > commitTravel, !isCurrentRendering { publishCurrentFromStrip() }
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
                     drag = .zero; dragAxis = .none
@@ -5001,6 +5009,14 @@ var body: some View {
         tearSnapshot = nil
         tearHapticFired = false
         cutReleasing = false             // the release leg is over — disarm the empty-band cutoff
+        // A56 — CUTTING A CLIP THAT IS STILL RENDERING FREES THE WORKER FIRST. Everything below is the ordinary
+        // cut, which is the point: the shred, the undo window and the background safety net are inherited rather
+        // than re-implemented. The one thing a rendering clip needs on top is that the work stops NOW, not when
+        // the undo window closes — somebody destroying a clip wants the worker back for the next one. An undo
+        // re-enqueues it, the same way `retryRender` does.
+        if session.frames.first(where: { $0.id == id })?.isRendering == true {
+            session.stopRenderForCut(id: id)
+        }
         // ANIMATION-FREE MODEL SWAP (issue #153 item 1, the flying-plate fix). By now `tearHealBoost == 1`, so
         // every MOUNTED frame already sits at its final position: the successor's tail is dead-centre via
         // `healShift` (a full `-pageStep`), and removing the torn frame (`requestShred`) drops the successor's
