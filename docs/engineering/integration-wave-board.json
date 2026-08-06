@@ -3206,8 +3206,8 @@
             {
               "id": "A-T62",
               "text": "While a clip is rendering with the raw picture showing on its tile, swipe up to the app switcher. PASS: myClick's card shows a BLACK screen with the myClick mark and wordmark centred on it - not the faces that were on screen a moment ago, and not a blank black rectangle either. Look carefully for a flash of the real screen as the card is made: there must not be one. [A50]",
-              "status": "Pending",
-              "notes": "build 2345"
+              "status": "Pass",
+              "notes": "build 2345. Branded cover on the app-switcher card, no flash of the real screen. The willResignActive hook beats the snapshot - the timing risk that could not be proven on the simulator is answered on device."
             },
             {
               "id": "A-T63",
@@ -3986,7 +3986,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8bee7574",
+      "tip": "d3828c52",
       "deviceBuild": null
     }
   ],
