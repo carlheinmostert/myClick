@@ -45,6 +45,7 @@ final class RenderPauseGate: @unchecked Sendable {
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
     private let condition = NSCondition()
     private var paused = false
+    private var cancelled = false
 
     /// Close (`true`) or open (`false`) the gate. Called from the main thread by `setRecording`. Broadcasting
     /// on the open is what releases a render parked in `waitWhilePaused()`; broadcasting on the close costs
@@ -53,6 +54,34 @@ final class RenderPauseGate: @unchecked Sendable {
         condition.lock()
         paused = p
         condition.broadcast()
+        condition.unlock()
+    }
+
+    /// Ask a render to stop at its next frame boundary — a user-initiated Discard or Pause, never automatic.
+    ///
+    /// THIS MUST REACH A PARKED RENDER. A render sitting in `waitWhilePaused()` cannot observe a flag set
+    /// anywhere else: it is blocked inside `condition.wait()` and will stay there until something broadcasts.
+    /// So cancellation lives on the gate rather than beside it, and `waitWhilePaused` releases on either
+    /// signal. Without this, discarding a clip whose render happened to be parked for a recording would appear
+    /// to do nothing until the recording ended.
+    func cancel() {
+        condition.lock()
+        cancelled = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// Has a stop been asked for? Read at the frame boundary by the render loop, which then throws.
+    var isCancelled: Bool {
+        condition.lock(); defer { condition.unlock() }; return cancelled
+    }
+
+    /// Disarm, between renders. The gate outlives any single render, so a cancellation left armed would make the
+    /// NEXT clip throw at its first frame — discard one clip and silently lose the one behind it. `kick()` calls
+    /// this on every outcome, not only the cancelled one, so no path can leave it set.
+    func resetCancellation() {
+        condition.lock()
+        cancelled = false
         condition.unlock()
     }
 
@@ -73,10 +102,14 @@ final class RenderPauseGate: @unchecked Sendable {
     /// reads one `Bool`, and returns. No clock is read and nothing is logged unless a pause actually happens.
     func waitWhilePaused() {
         condition.lock()
-        guard paused else { condition.unlock(); return }
+        guard paused, !cancelled else { condition.unlock(); return }
         let start = CFAbsoluteTimeGetCurrent()
         Self.log.info("video render: pausing at a frame boundary — a clip is recording")
-        while paused { condition.wait() }
+        // `!cancelled` in the wait predicate, not only in the guard above: a render already parked here when the
+        // user discards must WAKE, so the loop head can throw. Leaving it to `paused` alone would hold a cancelled
+        // render until the recording that parked it finished — the user asks for the worker back and nothing
+        // happens until an unrelated event releases it.
+        while paused && !cancelled { condition.wait() }
         let held = CFAbsoluteTimeGetCurrent() - start
         condition.unlock()
         Self.log.info("video render: resuming after \(held, format: .fixed(precision: 2))s paused for a recording")
@@ -151,6 +184,15 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// `.legacyPreBaked`, so after the first launch this is unreachable in normal operation: it is an
         /// assertion, and it fires BEFORE any cleartext original is staged to disk.
         case captureGeometryMissing(UUID)
+        /// The user asked for this render to stop — a Discard or a Pause, never automatic. Its own case so the
+        /// catch in `kick()` can tell an ASKED-FOR stop from a failure: a failure raises the A13 failure tile
+        /// with a Retry, and doing that to somebody who just pressed Discard would be nonsense. Carries the id
+        /// so the catch knows which clip to shred or re-enqueue.
+        ///
+        /// The two temps (`videorender-in-` and `videorender-out-`) are removed by `renderMovie`'s `defer` on
+        /// EVERY exit including a throw, so this path needs no cleanup of its own — the decrypted original is
+        /// gone by the time the error surfaces.
+        case cancelled(UUID)
         var description: String {
             switch self {
             case .noVideoTrack:        return "no video track in the sealed movie"
@@ -160,6 +202,8 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .pixelBufferUnavailable(let s): return "no render pixel buffer: \(s)"
             case .captureGeometryMissing(let id):
                 return "video item \(id) carries no capture geometry — refusing to render rather than guess its framing"
+            case .cancelled(let id):
+                return "video item \(id) render stopped at the user's request"
             }
         }
     }
@@ -284,6 +328,10 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Render failures must clear a visible correction transaction; otherwise the
     /// review surface would block indefinitely with no honest recovery state.
     private var _onRenderFailed: (@Sendable (UUID, String) -> Void)?
+    /// Fired when a render stopped because the USER asked — Discard or Pause. Separate from `_onRenderFailed`
+    /// on purpose: a failure raises the A13 tile with a Retry, and offering "try again" to somebody who just
+    /// pressed Discard is nonsense. The owner decides what happens next (shred, or re-queue for a Pause).
+    private var _onRenderCancelled: (@Sendable (UUID) -> Void)?
     /// REAL render progress (X46): fires on the worker queue with the fraction complete (0…0.99) AND the
     /// current / estimated-total frame counts as the two streaming passes consume frames, so the Light Table
     /// tile can show an IN-PLACE progress bar plus a "Processing N / M frames" label driven by ACTUAL work —
@@ -298,6 +346,11 @@ final class VideoRenderWorker: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: [UUID] = []
     private var isRendering = false
+    /// The id currently turning over, so `cancel(_:)` can tell "stop the one running" from "drop a queued one".
+    private var renderingID: UUID?
+    /// Set by `cancel(_:)` when the in-flight render is the one being stopped. The render loop reads it at its
+    /// frame boundary and throws. Cleared once that render has unwound, so the NEXT clip does not inherit it.
+    private var cancelRequestedID: UUID?
     private var recordingInProgress = false
     /// Closes while a clip is recording, so a render ALREADY in flight parks at its next frame boundary instead
     /// of grinding on through the capture (AN4 A21 phase 3a). `recordingInProgress` beside it still governs
@@ -438,6 +491,41 @@ final class VideoRenderWorker: @unchecked Sendable {
         lock.lock(); _onRenderFailed = handler; lock.unlock()
     }
 
+    /// Bind the user-asked-for-stop handler. MUST be bound by the owner: `setOnRenderFailed` sat unbound for the
+    /// whole life of the X63 stall guard and every video render failure went silent, which is exactly the shape
+    /// of bug this one would repeat if nobody wired it.
+    func setOnRenderCancelled(_ handler: @escaping @Sendable (UUID) -> Void) {
+        lock.lock(); _onRenderCancelled = handler; lock.unlock()
+    }
+
+    /// Stop a render the user no longer wants to wait for — Discard, or Pause-to-the-back-of-the-queue.
+    ///
+    /// TWO CASES, and they are different. If `id` is merely QUEUED, dropping it from `pending` is the whole job
+    /// and nothing is interrupted. If it is the one IN FLIGHT, the render thread has to be told: the flag is set
+    /// and the gate is broadcast, so a render parked for a recording wakes and finds it. Either way the caller
+    /// gets its `_onRenderCancelled` and decides what happens to the clip.
+    ///
+    /// Returns true if anything was actually stopped, so a caller can tell a real cancel from a no-op on a clip
+    /// that had already finished — the difference between "we freed the worker" and "you were already done".
+    @discardableResult
+    func cancel(_ id: UUID) -> Bool {
+        lock.lock()
+        if let index = pending.firstIndex(of: id) {
+            pending.remove(at: index)
+            lock.unlock()
+            Self.log.info("video render: dropped a QUEUED clip at the user's request")
+            lock.lock(); let handler = _onRenderCancelled; lock.unlock()
+            handler?(id)
+            return true
+        }
+        guard renderingID == id else { lock.unlock(); return false }
+        cancelRequestedID = id
+        lock.unlock()
+        Self.log.info("video render: stopping the IN-FLIGHT clip at the user's request")
+        pauseGate.cancel()
+        return true
+    }
+
     func setOnProgress(_ handler: @escaping @Sendable (UUID, Double, Int, Int) -> Void) {
         lock.lock(); _onProgress = handler; lock.unlock()
     }
@@ -522,6 +610,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         guard !isRendering, !recordingInProgress, !pending.isEmpty else { lock.unlock(); return }
         let next = pending.removeFirst()
         isRendering = true
+        renderingID = next
         lock.unlock()
 
         queue.async { [weak self] in
@@ -540,12 +629,27 @@ final class VideoRenderWorker: @unchecked Sendable {
                 let rendered = try self.renderOne(id: next, timelineOverride: timelineOverride)
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
+            } catch VideoRenderError.cancelled(let cancelledID) {
+                // AN ASKED-FOR STOP IS NOT A FAILURE. Routing it to `_onRenderFailed` would raise the A13
+                // "Couldn't finish this video" tile with a Retry at somebody who just pressed Discard. The owner
+                // gets its own signal and decides: shred it, or put it back for a Pause.
+                Self.log.info("video render: stopped at the user's request")
+                self.lock.lock(); let cancelHandler = self._onRenderCancelled; self.lock.unlock()
+                cancelHandler?(cancelledID)
             } catch {
                 Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
                 self.lock.lock(); let failureHandler = self._onRenderFailed; self.lock.unlock()
                 failureHandler?(next, String(describing: error))
             }
-            self.lock.lock(); self.isRendering = false; self.lock.unlock()
+            // CLEAR THE STOP BEFORE THE NEXT CLIP. The gate is shared across renders, so a cancellation left
+            // armed would make the very next clip throw at its first frame — the user discards one clip and
+            // silently loses the next. Reset both the gate and the requested id, whatever the outcome was.
+            self.pauseGate.resetCancellation()
+            self.lock.lock()
+            self.isRendering = false
+            self.renderingID = nil
+            self.cancelRequestedID = nil
+            self.lock.unlock()
             self.kick()
         }
     }
@@ -635,6 +739,13 @@ final class VideoRenderWorker: @unchecked Sendable {
             // recipient re-mask path deliberately does not: it is not racing the camera, so parking it for a
             // recording would delay a publish for no gain.
             pauseGate: pauseGate,
+            // The user-asked-for stop, read at each frame boundary. A closure rather than a value because the
+            // answer changes DURING the render — that is the whole point — and the render must see the change.
+            cancelledRenderID: { [weak self] in
+                guard let self else { return nil }
+                self.lock.lock(); defer { self.lock.unlock() }
+                return self.cancelRequestedID
+            },
             // Read from the pocket above, never re-derived from the live camera settings — see
             // `VideoSampleRecorder.capturedGeometry` for why a second read is a read across a rotation.
             captureGeometry: geometry)
@@ -682,6 +793,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                             shutterStill: CGImage? = nil,
                             onProgress: ((Double, Int, Int) -> Void)? = nil,
                             pauseGate: RenderPauseGate? = nil,
+                            cancelledRenderID: (() -> UUID?)? = nil,
                             captureGeometry: CaptureGeometry = .legacyPreBaked)
                             throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         // MEASURE ON BOTH PATHS. The diagnostic line is written from a `defer`, so a render that THROWS leaves a
@@ -694,7 +806,8 @@ final class VideoRenderWorker: @unchecked Sendable {
                                            engine: engine, obscurer: obscurer, roster: roster,
                                            style: style, timelineOverride: timelineOverride,
                                            shutterStill: shutterStill, onProgress: onProgress,
-                                           pauseGate: pauseGate, captureGeometry: captureGeometry,
+                                           pauseGate: pauseGate, cancelledRenderID: cancelledRenderID,
+                                           captureGeometry: captureGeometry,
                                            diag: diag)
         } catch {
             diag.error = String(describing: error)
@@ -712,6 +825,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                                             shutterStill: CGImage?,
                                             onProgress: ((Double, Int, Int) -> Void)?,
                                             pauseGate: RenderPauseGate?,
+                                            cancelledRenderID: (() -> UUID?)?,
                                             captureGeometry: CaptureGeometry,
                                             diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
@@ -803,7 +917,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             var analyser = VideoTrackAnalyser(engine: engine)
             let _p1s = CFAbsoluteTimeGetCurrent()
             try streamFrames(asset: asset, track: track, geometry: captureGeometry,
-                             pauseGate: pauseGate) { frame, _ in
+                             pauseGate: pauseGate, cancelledRenderID: cancelledRenderID) { frame, _ in
                 let _r0 = CFAbsoluteTimeGetCurrent()
                 // `VideoTrackAnalyser` recognises at `orientation: .up`, and that stays correct precisely
                 // BECAUSE the geometry is applied before ingest: the frame handed in here is upright and cropped,
@@ -1059,7 +1173,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         var wroteAny = false
         let _p2s = CFAbsoluteTimeGetCurrent()
         try streamFrames(asset: asset, track: track, geometry: captureGeometry,
-                         pauseGate: pauseGate) { frame, pts in
+                         pauseGate: pauseGate, cancelledRenderID: cancelledRenderID) { frame, pts in
             // Interleave point 1 (A12): place every audio sample due at or before this frame BEFORE asking the
             // writer for the frame, so the writer never sees video get ahead of an unfed sibling input.
             try pumpAudio(upTo: pts)
@@ -1350,6 +1464,7 @@ final class VideoRenderWorker: @unchecked Sendable {
     private static func streamFrames(asset: AVURLAsset, track: AVAssetTrack,
                                      geometry: CaptureGeometry = .legacyPreBaked,
                                      pauseGate: RenderPauseGate? = nil,
+                                     cancelledRenderID: (() -> UUID?)? = nil,
                                      body: (FrameRef, CMTime) throws -> Void) throws {
         let reader = try AVAssetReader(asset: asset)
         let readerOutput = AVAssetReaderTrackOutput(
@@ -1368,6 +1483,12 @@ final class VideoRenderWorker: @unchecked Sendable {
             // reader's status is re-read AFTER the wait rather than before it, because an arbitrary amount of
             // wall-clock time can pass in here and a status read from before the pause would be stale.
             pauseGate?.waitWhilePaused()
+            // AND THE STOP, at the same checkpoint and no other. A user-asked-for Discard or Pause throws here,
+            // where the previous frame is fully handled and the next sample has not been copied — so nothing is
+            // half-written. It sits AFTER the pause wait deliberately: a render parked for a recording wakes on
+            // the gate's broadcast and then finds this, rather than staying parked until the recording ends.
+            // It is also ahead of Pass 2's ready-wait, so the 10-second writer-stall clock can never span a stop.
+            if let cancelledID = cancelledRenderID?() { throw VideoRenderError.cancelled(cancelledID) }
             guard reader.status == .reading, let sample = readerOutput.copyNextSampleBuffer() else { break }
             try autoreleasepoolThrowing {
                 defer { CMSampleBufferInvalidate(sample) }
