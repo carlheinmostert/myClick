@@ -5,12 +5,14 @@
 1. [What this is](#what-this-is)
 2. [The deny-all-RLS + RPC-door model](#the-deny-all-rls--rpc-door-model)
 3. [Project and how migrations are applied](#project-and-how-migrations-are-applied)
-4. [Schema ↔ data-model.md mapping](#schema--data-modelmd-mapping)
-5. [Migration files](#migration-files)
-6. [Naming and type conventions](#naming-and-type-conventions)
-7. [Assumptions where the spec was silent](#assumptions-where-the-spec-was-silent)
-8. [Auth in v1 (email magic link)](#auth-in-v1-email-magic-link)
-9. [What later phases add (2b/2c/2d)](#what-later-phases-add-2b2c2d)
+4. [Applying SQL functions](#applying-sql-functions)
+5. [Never run `supabase db push` or `supabase link`](#never-run-supabase-db-push-or-supabase-link)
+6. [Schema ↔ data-model.md mapping](#schema--data-modelmd-mapping)
+7. [Migration files](#migration-files)
+8. [Naming and type conventions](#naming-and-type-conventions)
+9. [Assumptions where the spec was silent](#assumptions-where-the-spec-was-silent)
+10. [Auth in v1 (email magic link)](#auth-in-v1-email-magic-link)
+11. [What later phases add (2b/2c/2d)](#what-later-phases-add-2b2c2d)
 
 ---
 
@@ -75,6 +77,92 @@ After applying, two advisor checks are run (`get_advisors` for `security` and
 `performance`); the security advisors must confirm RLS is enabled on every table
 with no exposed-table warnings.
 
+## Applying SQL functions
+
+Since [ADR-0050](../docs/adr/) SQL functions do **not** live in migrations. They are canonical
+files under [`schema/functions/`](schema/functions/), one per function, **edited in place** so
+git diffs them like source and a deleted line shows up red in review instead of vanishing
+inside the database at apply time.
+
+Migrations own tables, columns, types, indexes, policies and data backfills. Functions live in
+`schema/functions/`. Getting each of them onto a database is a **different act**, deliberately:
+
+| | Who applies it | How |
+|---|---|---|
+| **Migrations** | A human, on purpose | Relayed by hand via the Supabase MCP |
+| **Functions** | CI, automatically | [`scripts/apply-schema-functions.sh`](../scripts/apply-schema-functions.sh) |
+
+### Why the function half refuses to get ahead
+
+Ordering is load-bearing, not tidiness. `0111_signup_trial_reset_for_existing_accounts` gives
+every existing account a fresh 30-day trial from 2026-09-01, and the functions
+`publish_stream_blob` and `authorize_stream_upload` start **enforcing** that trial. If the
+functions reach a database before that migration does, every account already outside the
+window is cut off from sending a photo — silently, at the shutter.
+
+So the automated half **refuses to run** while any migration in git is missing from the target,
+and proves afterwards that nobody is locked out rather than assuming it. In order, the script:
+
+1. refuses if `supabase/` has uncommitted changes;
+2. **lints** — no `DROP`, no transaction control, no psql meta-command in a canonical file. A
+   `DROP` discards the function's `GRANT`s; that is exactly how `create_account` sat executable
+   by `public` and `anon` for fourteen migrations after `0018` dropped and recreated it, until
+   `0032` caught it. The trap is specific: `CREATE OR REPLACE` **refuses** to change a return
+   type or a parameter name, and the natural reaction to that error is to paste a `DROP` above
+   it. Put the signature change in a migration that restates the grants instead;
+3. **checks ordering** — every migration in git must be in the target's ledger. An empty ledger
+   read also refuses: "no rows" is not "nothing missing";
+4. **plans** — classifies every canonical file as EXACT / COMMENTS-ONLY / COSMETIC / DRIFT /
+   NOT-ON-TARGET;
+5. applies all files in **one transaction**, so a failure part-way rolls the whole set back;
+6. **proves it** — the plan is clean (with a canary that must be caught, so a comparison that
+   has gone blind cannot pass as clean), the function count covers the canonical set, `EXECUTE`
+   grants to `public`/`anon` did not increase, and no `free_personal` licence has fallen outside
+   its trial window.
+
+### The two tags
+
+Both are pushed on request; nobody opens the Actions UI.
+
+| Tag | What happens |
+|---|---|
+| `schema-check-*` | **Plan only.** Shows what would change. Applies nothing, ships nothing. |
+| `deploy-staging-*` | **Applies** the functions, then ships the dev build to TestFlight. |
+
+They are separate prefixes because the deploy is coupled to the schema job: a failed apply
+blocks the ship. Without a plan-only prefix, "just checking what this would do" would archive,
+sign and upload a build as a side effect — and would ship an app enforcing a licence against a
+database that may not have had the migration applied yet.
+
+To run the script by hand against a database you hold a connection string for:
+
+```sh
+TARGET_DB_URL='postgres://…' DRY_RUN=1 scripts/apply-schema-functions.sh   # plan only
+TARGET_DB_URL='postgres://…'           scripts/apply-schema-functions.sh   # apply
+```
+
+## Never run `supabase db push` or `supabase link`
+
+**Do not run `supabase db push`, `supabase link`, or the Supabase MCP `merge_branch` /
+`rebase_branch` / `reset_branch` tools against staging or production.** These are live wires.
+
+`db push` compares `supabase/migrations/` against `supabase_migrations.schema_migrations` and
+applies everything it believes is outstanding. On these projects that ledger does **not** hold
+filename ordinals — the migrations were relayed by hand, so `version` holds a relay timestamp
+like `20260730070529`, and `name` sometimes carries an ordinal that disagrees with git's
+(fourteen do, because [ADR-0043](../docs/adr/) renumbered the out-of-band streaming block into
+a reserved gap when homing it). The CLI would therefore see almost the entire history as
+unapplied and **replay ~99 migrations into a live database**.
+
+`supabase link` is the step that points the CLI at a remote project in the first place, which is
+what makes the above a single keystroke away.
+
+Staging is additionally a **non-persistent preview branch of production**, so `merge_branch`
+would push staging's state *into production*.
+
+`supabase db reset` is also unusable here: it dies on the duplicate `0065` ordinal, and it
+re-seeds cluster globals, wiping the role grant migration `0072` depends on.
+
 ## Schema ↔ data-model.md mapping
 
 The data model uses camelCase entity and field names; Postgres folds unquoted
@@ -103,9 +191,14 @@ matching the spec's entity names.
 Some rules in the spec are cross-table or category-aware and cannot be a simple
 column CHECK. They are documented at the relevant table and enforced in the RPCs:
 
-- **`canCapture` only with an applicable licence** (§6.1) — `free_personal` is
-  valid only for the family Click, `paid` for any Click. Cross-table +
-  Click-category-aware → enforced in `propose_capture`/`accept_capture` (§7.4).
+- **`canCapture` only with an applicable licence** (§6.1, ADR-0042 / ADR-0055) —
+  `free_personal` is the SIGNUP TRIAL: it applies to any Click while
+  `_signup_trial_window()` from its `created_at` is still open, and to no Click
+  once that window closes. There is no permanent free capture right. `paid` +
+  `photographer` applies to any Click; `paid` + `streaming` applies to no Click
+  at all — it is a receive seat, and treating it as a capture licence would sell
+  the R99 role for R49. Cross-table + product-aware → enforced in
+  `propose_capture`/`accept_capture` (§7.4) via `_licence_applies_to_click`.
 - **`EventExclusion` may reference only an event-kind premises** (§5.2) —
   requires a cross-row check against `premises.kind` → enforced in
   `event_exclude_person` (§7.5).

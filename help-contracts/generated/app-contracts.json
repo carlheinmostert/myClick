@@ -239,6 +239,19 @@
           "statement": "The diagnostic files myClick writes on your device are treated like working photos — encrypted at rest and kept out of iCloud and iTunes backups — so switching a diagnostic on never leaves an unprotected copy behind. Append-mode writers re-apply the posture after every write, not only when the file is created."
         },
         {
+          "hash": "cb2dd52dfc83b0bc0d0e8395e5bfe7100f2dce4d1e20085f8249b79cc60a4709",
+          "id": "discard-is-all-or-nothing",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "Removing a pocket item either finishes or leaves the item exactly as it was. There is no in-between state where a photo counts as discarded while its sealed original is still on the phone, so a surface can always trust what it is showing. An item whose key material has already gone counts as removed rather than as a fault, because its content can no longer be opened whatever is left on disk."
+        },
+        {
           "hash": "ba052e5af3da84a590a159cda48ac478158b3b69bb20e64e643276e4768522a8",
           "id": "encrypted-at-rest",
           "load_bearing": true,
@@ -373,6 +386,19 @@
           "statement": "A reviewed photo can be saved to Apple Photos through the explicit save destination."
         },
         {
+          "hash": "e4fc39ee0ae5e4091ebf1b1770d2226b469bb2fe5801d732558a29ad8a08ac41",
+          "id": "failed-discard-returns-the-photo",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "If the sealed original behind a discarded photo cannot be erased, the photo comes back to the Light Table and a message says so, instead of reappearing later with no explanation. The original stays sealed on this phone under the Light Table and nothing goes to Apple Photos, so a failure to erase is never a leak. Discarding a whole selection raises one message covering however many came back, not one per photo, and the photos that did erase stay erased."
+        },
+        {
           "hash": "51210792540c8169243ae809d1b5d4187208de48ef61d5cedfcb9faf28b4413d",
           "id": "filmstrip-live-long-press",
           "load_bearing": false,
@@ -464,7 +490,9 @@
           "statement": "Photo edits can be undone while the item remains on the table; developing or publishing creates a rendered result."
         }
       ],
-      "failures": [],
+      "failures": [
+        "A publish that reaches its destinations but cannot erase the local original leaves the photo on the Light Table with a message, rather than reporting a clean success."
+      ],
       "help": {
         "atoms": [
           "finished-photo-and-originals",
@@ -475,7 +503,8 @@
         "icons": []
       },
       "honest_limits": [
-        "Publishing cannot retract copies already delivered to another person's Photos."
+        "Publishing cannot retract copies already delivered to another person's Photos.",
+        "Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that already received it. The retry offered with the failure re-sends only the destinations that missed out."
       ],
       "id": "light-table-editing",
       "mental_model": "Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.",
@@ -576,6 +605,19 @@
             "import-review"
           ],
           "statement": "At batch start, Mode B automatically resolves and freezes the signed-in photographer's accepted can-capture Click union through the same premises-scoped provider as Mode A, including unrestricted Clicks; there is no manual Click picker."
+        },
+        {
+          "hash": "066b7ae406a6a84555856144b8af9a274f7b670c8f62947a5cac8a18066c31de",
+          "id": "historical-stray-cleanup",
+          "load_bearing": true,
+          "roles": [
+            "photographer",
+            "school-staff"
+          ],
+          "screens": [
+            "import"
+          ],
+          "statement": "The first launch after an update clears away image copies that older versions of myClick could strand in the app's temporary area when a Files import was interrupted. It runs once rather than on every launch, and it reaches only temporary sub-folders, only image files, and only ones old enough to belong to an import that has already finished."
         }
       ],
       "failures": [
@@ -613,6 +655,18 @@
             "click-members"
           ],
           "statement": "Approval notifications can route an administrator to the relevant pending approval surface."
+        },
+        {
+          "hash": "cd28227e1756368d83dca3c95665085a24d5a821348b19153c4488991cde19bf",
+          "id": "notification-preview-deployment-check",
+          "load_bearing": true,
+          "roles": [
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "The key material cached for notifications records which deployment it belongs to, so a preview image on a Stream notification is only ever opened with keys from that same deployment. When the deployment is not recorded yet, the notification arrives without its preview rather than opening the image with the check quietly skipped, and the next app launch fills the record in."
         },
         {
           "hash": "9a5c36400da3b854610b060bf6b22864751c4441c10aec7006dcb7c677afb21a",
@@ -784,6 +838,19 @@
             "settings"
           ],
           "statement": "The sharing and key-exchange diagnostic writes only to this device, under the same at-rest protection as your photos and excluded from iCloud and iTunes backups, so turning it on to chase a sharing problem cannot carry key-exchange detail off the phone."
+        },
+        {
+          "hash": "fa71ce36cfedabe523f76c6e1a1a2cfacd75e79868b337ac1741ea93509e6aed",
+          "id": "stream-deployment-binding",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "A single place decides which deployment a streamed photo is sealed to, so the app, the notification extension and the background fetch that runs when a notification wakes the phone all agree on the answer. A photo sealed under a different deployment refuses to open rather than opening with that check skipped, and a deployment that genuinely cannot be established stops the work instead of standing in a substitute."
         },
         {
           "hash": "2906e0ffd7ff9045963931ee97b3ccb3148e57f327eff24dafc3cc603c61679b",

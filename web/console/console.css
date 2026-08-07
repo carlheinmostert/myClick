@@ -1,0 +1,216 @@
+/* Organisation console.
+   Tokens copied verbatim from the approved mockup at
+   docs/engineering/org-portal-console-mockup.html on main, so the console and
+   the splash are the same product. --accent is the app's AccentColor and always
+   carries white text; --accent-text is the lighter variant for accent marks
+   sitting ON the page, where the button's value is too dim on near-black. */
+
+:root {
+    --bg: #ffffff;
+    --fg: #111111;
+    --muted: #6b6b6b;
+    --line: #e6e6e6;
+    --fill: #111111;
+    --accent: #2f6bff;
+    --on-accent: #ffffff;
+    --accent-text: #2f6bff;
+    --tint: #c6d7ff;
+    --tint-edge: #aec7ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b0b0c;
+      --fg: #f4f4f5;
+      --muted: #9a9a9f;
+      --line: #232326;
+      --fill: #f4f4f5;
+      --accent: #2f6bff;
+      --on-accent: #ffffff;
+      --accent-text: #6f9bff;
+      --tint: #1d2c55;
+      --tint-edge: #2b3f70;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+  }
+
+  .sessionbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 14px;
+    padding: 10px 24px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .sessionbar .btn { margin-top: 0; padding: 6px 13px; font-size: 13px; }
+  td.you { color: var(--fg); }
+  .construction #build-stamp { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .construction {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    background: var(--tint);
+    border-bottom: 1px solid var(--tint-edge);
+    color: var(--fg);
+    padding: 11px 24px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+  }
+
+  .wrap { max-width: 760px; margin: 0 auto; padding: 56px 24px 96px; }
+  [hidden] { display: none !important; }
+
+  h1 { font-size: 28px; font-weight: 500; letter-spacing: -0.02em; margin: 0 0 8px; }
+  h2 {
+    font-size: 11px; font-weight: 500; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--muted);
+    margin: 44px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line);
+  }
+  p.lede { color: var(--muted); margin: 0 0 32px; }
+
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 7px; }
+  /* The invitation-code box is type=text, and an unstyled text input renders as a
+     white browser default that ignores dark mode entirely. */
+  input[type=email], input[type=text] {
+    font: inherit; width: 100%; padding: 11px 13px;
+    background: transparent; color: var(--fg);
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  input[type=email]:focus, input[type=text]:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 26%, transparent); }
+  .btn {
+    font: inherit; font-size: 15px; font-weight: 500; margin-top: 16px;
+    background: var(--accent); color: var(--on-accent);
+    border: 1px solid var(--accent); border-radius: 8px;
+    padding: 11px 20px; cursor: pointer;
+  }
+  .btn:disabled { opacity: 0.55; cursor: default; }
+  .btn.quiet { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 400; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 14px; }
+
+  .notice, .fail {
+    display: flex; gap: 14px; align-items: flex-start;
+    background: var(--tint); border: 1px solid var(--tint-edge);
+    border-radius: 10px; padding: 16px 18px; margin-top: 22px;
+  }
+  .notice .mark, .fail .mark {
+    flex: 0 0 auto; width: 22px; height: 22px; margin-top: 2px;
+    background: var(--accent); color: var(--on-accent);
+    border-radius: 50%; font-size: 13px; font-weight: 500;
+    line-height: 22px; text-align: center;
+  }
+  .notice strong, .fail strong { font-weight: 500; }
+  .notice p, .fail p { margin: 5px 0 0; color: var(--muted); font-size: 14px; }
+
+  .spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid color-mix(in srgb, var(--on-accent) 35%, transparent); border-top-color: var(--on-accent); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .orglist { list-style: none; padding: 0; margin: 0; }
+  .orglist li { border-bottom: 1px solid var(--line); }
+  .orglist button {
+    font: inherit; width: 100%; text-align: left; cursor: pointer;
+    background: transparent; color: var(--fg); border: 0; padding: 18px 4px;
+    display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+  }
+  .orglist button:hover .name { color: var(--accent-text); }
+  .orglist .name::after { content: " \203A"; color: var(--accent-text); font-weight: 500; }
+  .orglist .meta { font-size: 13px; color: var(--muted); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th {
+    text-align: left; font-weight: 400; font-size: 11px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--muted);
+    padding: 0 12px 10px 0; border-bottom: 1px solid var(--line);
+  }
+  td { padding: 13px 12px 13px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  td.spare { color: var(--muted); }
+
+  .gauge { margin-top: 6px; }
+  .gauge .track { height: 8px; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .gauge .fill { height: 100%; background: var(--fill); width: 24%; }
+  .gauge .nums { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .gauge .big { font-size: 26px; color: var(--fg); letter-spacing: -0.02em; }
+
+  .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; }
+  .role { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+
+  /* ---- The write surface -------------------------------------------------
+     Blue is the thing you press and nothing else. The tables stay monochrome:
+     an account id, a role, a seat count and an expiry date are data, and none
+     of them is more urgent than another. Nothing here is red -- red and green
+     are reserved for delete and verified elsewhere in the product, so a refused
+     write is explained in words on a tinted notice, exactly like every other
+     message in this console. */
+
+  select {
+    font: inherit; font-size: 13px; padding: 6px 9px;
+    background: transparent; color: var(--fg);
+    border: 1px solid var(--line); border-radius: 7px; max-width: 170px;
+  }
+  select:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 26%, transparent); }
+
+  .btn.small { margin-top: 0; padding: 6px 12px; font-size: 13px; }
+  .muted { color: var(--muted); font-size: 13px; }
+
+  /* The action column wraps rather than forcing the table wide: an assignee
+     menu and a button beside it are two controls, not a layout emergency. The
+     cell stays a real table-cell -- turning it into a flex container takes it out
+     of the table layout algorithm and the column stops agreeing with its own
+     header -- so the wrapping is done by ordinary inline flow. */
+  /* Dates and counts are short and must not be broken across lines: a joined
+     date reading "2026-07-" on one line and "01" on the next is unreadable at a
+     glance, which is the only way this column is ever read. Account ids and
+     tokens still wrap, because they are long and there is nowhere else for them
+     to go. */
+  td.when { white-space: nowrap; }
+  td.actions { padding-top: 9px; padding-bottom: 9px; text-align: left; }
+  td.actions > * { margin: 0 8px 6px 0; vertical-align: middle; }
+  th:last-child { text-align: left; }
+
+  /* A write failure reports where the write happened, so it needs air beneath it
+     as well as above: the notice sits directly on top of the table it is about. */
+  #seats-notice:not(:empty), #people-notice:not(:empty), #invitations-notice:not(:empty),
+  #org-state:not(:empty) { display: block; margin-bottom: 22px; }
+
+  .mintbar {
+    display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+    margin: 0 0 20px;
+  }
+  .mintbar label { margin-bottom: 0; }
+  .mintbar .btn { margin-top: 0; }
+
+  /* A freshly minted code. Tinted like every other attention block, because it
+     is something to read and copy rather than something to press. */
+  .minted {
+    background: var(--tint); border: 1px solid var(--tint-edge);
+    border-radius: 10px; padding: 16px 18px; margin-bottom: 20px;
+  }
+  .minted strong { font-weight: 500; display: block; }
+  .minted code {
+    display: block; margin: 8px 0 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px;
+    word-break: break-all; user-select: all;
+  }
+  .minted p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+
+  /* Native <dialog>: the modal behaviour, the focus trap and Escape are the
+     browser's rather than ours. */
+  dialog.confirm {
+    border: 1px solid var(--line); border-radius: 12px;
+    background: var(--bg); color: var(--fg);
+    padding: 24px; max-width: 460px; width: calc(100% - 48px);
+  }
+  dialog.confirm::backdrop { background: rgba(0, 0, 0, 0.42); }
+  dialog.confirm strong { font-weight: 500; font-size: 17px; }
+  dialog.confirm p { margin: 10px 0 0; color: var(--muted); font-size: 14px; }
+  .confirm-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }

@@ -200,5 +200,28 @@ $$;
 comment on function public.sync_organisation_subscription(uuid, text, integer, integer, text, timestamptz) is
     'ADR-0055 — organisation seat reconcile. Admin-gated, idempotent on (provider, external_ref); reclaims only unassigned surplus seats, and RAISES rather than under-deleting when the requested count for a product is below the number still assigned. Locks the organisation row and then the subscription''s seat rows, in that order, so a concurrent assignment cannot make the surplus DELETE under-run; the DELETE checks its own row count and raises if it ever does. A seat that funds a receive entitlement must be withdrawn deliberately, not cancelled out from under a parent.';
 
-revoke execute on function public.sync_organisation_subscription(uuid, text, integer, integer, text, timestamptz) from public, anon;
-grant execute on function public.sync_organisation_subscription(uuid, text, integer, integer, text, timestamptz)  to authenticated;
+-- EXECUTE posture. GRANTED TO NOBODY, AND THAT IS THE POINT.
+-- ===========================================================================
+-- This function RECONCILES A SUBSCRIPTION'S STATE AND VERIFIES NO RECEIPT. It
+-- takes an external reference and two seat counts on the caller's word and mints
+-- that many paid organisation seats. Nothing in it checks that a purchase ever
+-- happened, and the admin gate does not help: is_organisation_admin only asks
+-- WHOSE seats these are, never whether anybody paid for them.
+--
+-- While it was granted to `authenticated`, anyone who could create an
+-- organisation -- which is any signed-in person -- could then call this straight
+-- over PostgREST, outside the console, with an invented external_ref, and mint
+-- themselves an unlimited number of photographer and streaming seats to hand out
+-- across the whole product.
+--
+-- So it is revoked until the billing slice adds a verified path: App Store
+-- Server Notifications for the Apple products, or an edge function that checks
+-- the provider's signature on a forwarded transaction for the web and invoice
+-- ones. The intended principal is a `service_role` caller that has ALREADY
+-- VERIFIED a purchase. A signed-in caller is not that, and no client should ever
+-- be able to reach this directly.
+--
+-- Revoking costs nothing today: no billing flow calls this. The console reads
+-- its seat inventory but never reconciles it -- see the note in web/console/api.js.
+-- ===========================================================================
+revoke all on function public.sync_organisation_subscription(uuid, text, integer, integer, text, timestamptz) from public, anon, authenticated;

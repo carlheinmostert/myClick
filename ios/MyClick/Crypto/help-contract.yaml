@@ -54,6 +54,24 @@ implemented:
       - ios/MyClick/Crypto/GroupKeyDurabilityService.swift
       tests:
       - ios/MyClickTests/Crypto/GroupKeyDurabilityServiceTests.swift
+  - id: stream-deployment-binding
+    statement: A single place decides which deployment a streamed photo is sealed to, so the app, the
+      notification extension and the background fetch that runs when a notification wakes the phone all agree on
+      the answer. A photo sealed under a different deployment refuses to open rather than opening with that check
+      skipped, and a deployment that genuinely cannot be established stops the work instead of standing in a
+      substitute.
+    load_bearing: true
+    roles:
+    - member
+    - receiver
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/Crypto/World.swift
+      tests:
+      - ios/MyClickTests/Stream/StreamEnvelopeCryptoTests.swift
+      - ios/MyClickTests/Notifications/NotifCacheWorldIDTests.swift
   - id: share-diagnostic-stays-on-the-device
     statement: The sharing and key-exchange diagnostic writes only to this device, under the same at-rest
       protection as your photos and excluded from iCloud and iTunes backups, so turning it on to chase a sharing

@@ -34,7 +34,9 @@
 --   does not stream).
 --
 --   Returns TRUE iff: the calling account is a current (state='active') member of
---   the Click AND has can_capture=true for it AND click.streaming_enabled=true.
+--   the Click AND has can_capture=true for it AND a licence covers capture in that
+--   Click (ADR-0012 §3 / ADR-0042 — a paid PHOTOGRAPHER seat, or the signup trial
+--   while its window is open) AND click.streaming_enabled=true.
 --   Fail-closed: any ambiguity (no auth, no membership row, NULL/false flag,
 --   missing Click) -> FALSE, never an exception (the edge function maps false to
 --   a 403). SECURITY DEFINER, search_path pinned. EXECUTE -> authenticated only.
@@ -66,6 +68,21 @@ begin
     and m.state = 'active';
 
   if v_can_capture is null or v_can_capture = false then
+    return false;
+  end if;
+
+  -- ADR-0012 §3 / ADR-0042 — the billing overlay, byte-plane arm. The SAME predicate
+  -- publish_stream_blob's shutter gate uses, one step earlier, for a reason that is not
+  -- tidiness: without it a lapsed account is handed a signed R2 PUT slot, uploads the
+  -- ciphertext, and is only refused at publish -- leaving an object in the bucket that no
+  -- stream_blob row references and that no shred path will ever reach, because every shred
+  -- path is driven from stream_blob. Undeleted orphan ciphertext is a hygiene problem this
+  -- product does not get to have.
+  --
+  -- BOOLEAN, like every other refusal here (the edge fn maps false to a 403). The HUMAN
+  -- sentence lives in publish_stream_blob, which is a function that can raise one; this
+  -- function's contract is a single bool and widening it would change the edge fn's shape.
+  if not public._licence_applies_to_click(v_account, p_click_id) then
     return false;
   end if;
 

@@ -75,6 +75,16 @@ verify_jwt = false
 [functions.stream-blob-shred]
 verify_jwt = false
 
+# --- Owed account notices: email drain (ADR-0055) --------------------------------------
+#
+# Invoked only by private.dispatch_account_notices_from_cron via pg_net with
+# APP_NOTIFICATION_DISPATCH_SECRET (x-dispatch-secret). No user JWT — same dispatch-secret
+# convention as send-approval-notifications. Without verify_jwt=false a CLI redeploy defaults
+# to true and the drain 401s, which here means a parent is silently never told that their
+# child's streaming licence stopped being funded.
+[functions.send-account-notices]
+verify_jwt = false
+
 # --- Canonical database function definitions (ADR-0050) --------------------------------
 #
 # One file per function, edited in place, under supabase/schema/functions/. `supabase db reset`
@@ -128,6 +138,7 @@ sql_paths = [
   "./schema/functions/bulk_approve.sql",
   "./schema/functions/bulk_reject.sql",
   "./schema/functions/cancel_capture_request.sql",
+  "./schema/functions/claim_account_notice_deliveries.sql",
   "./schema/functions/claim_approval_notification_deliveries.sql",
   "./schema/functions/claim_identity_key.sql",
   "./schema/functions/claim_stream_notification_deliveries.sql",
@@ -171,11 +182,13 @@ sql_paths = [
   "./schema/functions/list_click_recognised_people.sql",
   "./schema/functions/list_my_published_stream.sql",
   "./schema/functions/list_stream.sql",
+  "./schema/functions/mark_account_notice_delivery.sql",
   "./schema/functions/mark_approval_notification_delivery.sql",
   "./schema/functions/mark_stream_notification_delivery.sql",
   "./schema/functions/opt_in_person.sql",
   "./schema/functions/opt_out_person.sql",
   "./schema/functions/peek_organisation_invitation.sql",
+  "./schema/functions/private.dispatch_account_notices_from_cron.sql",
   "./schema/functions/private.dispatch_approval_notifications_from_cron.sql",
   "./schema/functions/private.dispatch_stream_notifications_from_cron.sql",
   "./schema/functions/private.drain_stream_blob_r2_deletions_from_cron.sql",
@@ -240,6 +253,7 @@ sql_paths = [
   "./schema/functions/_organisation_flow_admits_publish.sql",
   "./schema/functions/_organisation_flow_bundled_gb.sql",
   "./schema/functions/_organisation_flow_pack_available.sql",
+  "./schema/functions/_signup_trial_window.sql",
   "./schema/functions/_stream_entitlement_admits.sql",
   "./schema/functions/current_account_id.sql",
   "./schema/functions/fetch_my_persons.sql",
@@ -259,6 +273,7 @@ sql_paths = [
   "./schema/functions/list_guardianship_requests_for_me.sql",
   "./schema/functions/list_live_activity_tokens_for_recipient.sql",
   "./schema/functions/list_my_clicks.sql",
+  "./schema/functions/list_my_organisations.sql",
   "./schema/functions/list_my_people_click_exposure.sql",
   "./schema/functions/list_my_premises.sql",
   "./schema/functions/list_organisation_invitations.sql",
