@@ -3320,6 +3320,11 @@
               "id": "A-T81",
               "text": "YOUR MUSIC SURVIVES OPENING THE CAMERA. Play music in another app, then open myClick in PHOTO mode. PASS: the music keeps playing. Then open Format > Audio - the microphone control is THERE in Photo mode now, which it never was before. This is the one you asked for by name: Photo mode cannot record audio anyway, so it no longer claims the audio channel at all. Then switch to Video with the mic ON and record immediately - the clip must still have sound. That last step is the regression guard and the half no test on this machine could prove. [A40]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T82",
+              "text": "THE DEVELOPING CLIP SAYS WHAT IT IS DOING. Record a long clip and watch the tile develop. PASS: the caption reads 'Finding faces' first, then 'Obscuring', with the frame count running straight through both without resetting. The copy is BLACK now, not blue. Check it on a DARK clip as well as a bright one - it carries a white halo so it should hold on both, and if it does not, that is the thing to tell me. While it develops, record a second clip: the one waiting its turn should say 'Waiting' rather than showing an empty ring that looks broken. Pause one: it should say 'Paused'. NOTE the first half genuinely shows faces UNBLURRED - no verdicts exist yet - which is exactly why the caption now names the phase. [A47, A46]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4092,7 +4097,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e336564e",
+      "tip": "c00c0d0e",
       "deviceBuild": null
     }
   ],
