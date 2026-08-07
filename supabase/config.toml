@@ -192,6 +192,7 @@ sql_paths = [
   "./schema/functions/private.dispatch_approval_notifications_from_cron.sql",
   "./schema/functions/private.dispatch_stream_notifications_from_cron.sql",
   "./schema/functions/private.drain_stream_blob_r2_deletions_from_cron.sql",
+  "./schema/functions/private.edge_function_url.sql",
   "./schema/functions/propose_capture.sql",
   "./schema/functions/propose_guardian.sql",
   "./schema/functions/publish_identity_key.sql",
