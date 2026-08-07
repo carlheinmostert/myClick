@@ -3454,8 +3454,8 @@
             {
               "id": "A-T71",
               "text": "THE LOUPE REACHES A RENDERING CLIP, AND SHOWS IT. Record a long clip, open any finished photo in the loupe, then swipe sideways onto the clip that is still finishing. PASS: you land on it and see the picture MOVING, in grey, with a progress line round the edge, the frame count above it, and a pause control - not a grey block. Before the very first frame has rendered the line traces the whole picture area; it snaps to the real picture the moment there is one. You can keep swiping past it. Every editing tool stays greyed out, and tapping one gives the usual 'photos only' note. [A48]",
-              "status": "Pending",
-              "notes": "build 2361 - retest. Presentation built: displayedImage now returns the worker's newest obscured frame, chrome mounts as a body-level sibling against the loupe aperture."
+              "status": "Pass",
+              "notes": "build 2361, with one defect logged separately. Reached it, live picture MOVING in grey, frame-count caption, pause control, swipe-past all confirmed. Progress amount verified honest - 124/1013 = 12.2 percent and the stroke covered 12.2 percent of the perimeter from top-centre clockwise. DEFECT: the picture rect is flush with the screen edge on the RIGHT, so the white frame and half the ring stroke are clipped there (left edge is clean). Stacked as A66. NOT a defect: the developing picture appearing rotated - that clip came from the A-T76 rotation test, the capture stayed anchored to its starting portrait, and the strip shows the same. Carl confirmed."
             },
             {
               "id": "A-T72",
@@ -4276,7 +4276,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0346dad5",
+      "tip": "0eabf512",
       "deviceBuild": null
     }
   ],
