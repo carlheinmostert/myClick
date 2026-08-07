@@ -16,6 +16,13 @@ import SwiftUI
 /// The geometry here is pure and unit-tested. A ring drawn against the wrong rectangle is the kind of thing that
 /// looks fine on one device and wrong on every other, and there is no simulator preview of the Light Table to
 /// catch it.
+///
+/// "IN BOTH THE STRIP AND THE LOUPE" IS FINALLY TRUE (A48). It was the spec from the start and only the strip
+/// ever got it: `renderProgressOverlay` is private to `LightTableView` and mounted on the strip plate, so paging
+/// onto a rendering clip in the loupe showed a plain grey block with nothing to press (A-T71). The loupe now
+/// draws its own chrome — `LightTableInspectEditor.loupeRenderChrome` — from THESE values. Nothing here is
+/// surface-specific: every function takes a PICTURE APERTURE and returns picture-relative geometry, which is
+/// exactly what let a second surface adopt it without a second opinion about where anything goes.
 enum RenderProgressChrome {
 
     /// Stroke width of the progress line, in points. Thin enough not to read as a border, thick enough to see
@@ -41,21 +48,59 @@ enum RenderProgressChrome {
         return CGFloat(min(max(raw, 0), 1))
     }
 
-    /// Where the two controls sit, given the plate. Deliberately NOT the centre: the centre is where faces are,
-    /// and a control parked on a face is the defect this session already found in the loupe. Bottom-centre keeps
-    /// them reachable by thumb on both surfaces while leaving the subject clear.
+    /// Where PAUSE sits — the centre of the picture, like any video player (A57, Carl 2026-08-06).
     ///
-    /// Returns the centre point of the control ROW; the row itself lays its buttons out symmetrically.
-    static func controlRowCentre(in plate: CGSize) -> CGPoint {
-        CGPoint(x: plate.width / 2,
-                y: max(controlDiameter / 2, plate.height - controlBottomInset - controlDiameter / 2))
+    /// THE OLD COMMENT HERE ARGUED THE OPPOSITE and it was wrong for this surface, so it is corrected rather
+    /// than cited: it said the centre is where faces are and a control parked there is the A-T50 defect. That
+    /// was earned in the LOUPE, where the user taps faces to reveal or re-blur them. A RENDERING tile has no
+    /// face interaction at all — `openInspect` refuses to open one and `frameView` forces its `isCurrent`
+    /// false — so a centred control here blocks nothing that exists.
+    ///
+    /// AND THE SAME HOLDS ON THE LOUPE ITSELF, WHICH IS WHY IT CAN REUSE THIS (A48). Paging — not `openInspect`
+    /// — is how a rendering clip is reached there, so the guard above does not apply; what does apply is that a
+    /// clip mid-render has no face interaction on EITHER surface. Its still original does not decrypt, so the
+    /// loupe is view-only, and its track timeline is not sealed until the render finishes, so there are no
+    /// markers to tap. The centre is free on both.
+    ///
+    /// `picture` is the PICTURE APERTURE, never the plate (A55). The plate includes the film border, and
+    /// centring in it puts the control low and off the photo.
+    static func pauseCentre(in picture: CGSize) -> CGPoint {
+        CGPoint(x: picture.width / 2, y: picture.height / 2)
     }
 
-    /// True when the plate is too small to carry the controls without covering most of it. A strip thumbnail at
+    /// Where the frame CAPTION sits — the TOP of the picture (Carl 2026-08-06).
+    ///
+    /// It cannot be centred: pause lives there. It cannot sit low either, which is where it went first — the
+    /// Lens / Provenance band and the frame counter are drawn over the bottom of the picture, and the caption
+    /// disappeared behind them on build 2347. The top of the picture is the only edge with nothing on it.
+    static var captionTopInset: CGFloat { controlBottomInset }
+
+    /// WHICH RECT THE CHROME TRACES BEFORE THE FIRST REAL FRAME LANDS (A48, Carl's call).
+    ///
+    /// A `.rendering` item's only image is `ViewfinderModel.neutralVideoPlaceholder()` — a 256x256 SQUARE of flat
+    /// grey, content-free by design. Aspect-fitting that square gives a rect that is neither the clip's shape nor
+    /// the picture's, so a ring traced on it would sit visibly wrong and then jump when the real frame arrived.
+    /// Carl's decision: trace the FULL APERTURE until there is something true to measure, then snap. The aperture
+    /// is honest ("the work is happening in here") and costs exactly one jump, at the moment there is finally
+    /// something to be right about.
+    ///
+    /// Pure and pinned rather than inline in the view, for the reason the rest of this file is: there is no
+    /// simulator preview of the Light Table, and a rect chosen wrong looks fine on one shape and wrong on every
+    /// other. `picture` is ignored — not merely unused — whenever no live frame exists; passing a degenerate
+    /// picture is therefore safe and does not need a second guard at the call site.
+    static func chromeRect(picture: CGRect, aperture: CGRect, hasLiveFrame: Bool) -> CGRect {
+        guard hasLiveFrame, picture.width > 0, picture.height > 0 else { return aperture }
+        return picture
+    }
+
+    /// True when the picture is too small to carry the controls without covering most of it. A strip thumbnail at
     /// the far end of the filmstrip is a few dozen points across; two 44pt buttons on it would be absurd, so the
     /// ring goes on alone and the controls appear only where there is room for them.
-    static func plateCanCarryControls(_ plate: CGSize) -> Bool {
-        plate.width >= controlDiameter * 3 && plate.height >= controlDiameter * 2.5
+    ///
+    /// Takes the PICTURE APERTURE now, not the plate (A55) — the plate is bigger by the border, so measuring it
+    /// admitted controls onto tiles whose actual photo could not carry them.
+    static func pictureCanCarryControls(_ picture: CGSize) -> Bool {
+        picture.width >= controlDiameter * 3 && picture.height >= controlDiameter * 2.5
     }
 }
 
@@ -63,23 +108,68 @@ enum RenderProgressChrome {
 ///
 /// Starts at top-centre and runs clockwise, which is the direction a clock hand moves and therefore the one
 /// people read as elapsing. `trim` on a rounded rectangle gives the whole path for free.
+/// A rounded rectangle whose path BEGINS at top-centre and runs clockwise.
+///
+/// THIS EXISTS BECAUSE THE OBVIOUS VERSION IS WRONG AND LOOKED IT (Carl, build 2346: "the progress bar around
+/// the video is completely broken"). SwiftUI's `RoundedRectangle` starts its path mid-right edge, which reads as
+/// an arbitrary place for work to begin, and the previous fix was to draw it normally and apply
+/// `.rotationEffect(.degrees(-90))`. That is correct only on a SQUARE. The picture aperture is not square, so
+/// rotating a 320x480 ring by a quarter turn produced a 480x320 ring lying ACROSS the picture — the white line
+/// ran perpendicular to the edges it was meant to trace and hung out past the sides. Before the chrome was
+/// clipped to the photo that escaped as a line running off the screen; after clipping it appeared as fragments.
+/// One bug, both sightings.
+///
+/// Rotating a shape cannot move where its path starts. So the path is built starting where it should start.
+/// `addArc(tangent1End:tangent2End:radius:)` is used for the corners deliberately: it takes the two lines the
+/// arc must be tangent to and needs no winding argument, which sidesteps the flipped-coordinate confusion over
+/// what `clockwise:` means in a y-down space.
+struct RenderProgressRingShape: Shape {
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = max(0, min(cornerRadius, min(rect.width, rect.height) / 2))
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
+                 tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: r)
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
+                 tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: r)
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+                 tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: r)
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+                 tangent2End: CGPoint(x: rect.maxX, y: rect.minY), radius: r)
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
+        return p
+    }
+}
+
 struct RenderProgressRing: View {
     let fraction: Double
 
     var body: some View {
         let drawn = RenderProgressChrome.drawableFraction(fraction)
         ZStack {
-            // The unfilled track, so the line reads as a proportion rather than a stray mark. Faint: it is the
-            // background of a background.
-            RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous)
-                .stroke(.white.opacity(0.18), lineWidth: RenderProgressChrome.lineWidth)
-            RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous)
+            // THE UNFILLED FRAME IS WHITE, and the work fills it with the app's key blue (Carl 2026-08-06). It
+            // reads as a frame around the picture that fills up, rather than a faint hint plus a bright mark.
+            // Drawn from the SAME shape as the fill so the two cannot drift.
+            //
+            // WHY THE COLOUR CHANGE IS ALSO A LEGIBILITY FIX: at 25% on build 2347 the line appeared to exist
+            // only on the vertical edges. The top edge WAS being drawn — it was white against a white ceiling.
+            // Blue survives a bright frame where white cannot, so the part that carries the information is the
+            // part that is now legible. The empty white frame will still fade into a bright picture; that is the
+            // state with nothing to say.
+            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
+                .stroke(.white, lineWidth: RenderProgressChrome.lineWidth)
+            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
                 .trim(from: 0, to: drawn)
-                .stroke(.white, style: StrokeStyle(lineWidth: RenderProgressChrome.lineWidth,
-                                                   lineCap: .round))
-                // Rotate so the line begins at TOP-CENTRE. A rounded rectangle's path starts mid-right edge,
-                // which reads as an arbitrary place for work to begin.
-                .rotationEffect(.degrees(-90))
+                // `Color.accentColor` rather than a fresh literal: this is the same blue every action fill in the
+                // app already resolves, so the progress cannot drift away from the key colour when it is chosen.
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: RenderProgressChrome.lineWidth,
+                                                              lineCap: .round))
                 .animation(.linear(duration: 0.25), value: drawn)
         }
         .allowsHitTesting(false)   // the line is information; it must never eat a tap meant for the picture
@@ -87,25 +177,17 @@ struct RenderProgressRing: View {
     }
 }
 
-/// Pause-or-resume and discard, side by side.
+/// One control, on its own dark disc so it is legible over whatever frame happens to be underneath.
 ///
-/// Both are destructive-adjacent in different degrees, so neither is a bare glyph on the picture: each sits on
-/// its own dark disc so it is legible over whatever frame happens to be underneath.
-struct RenderControlIcons: View {
-    let isPaused: Bool
-    let onPauseResume: () -> Void
-    let onDiscard: () -> Void
+/// THEY ARE NO LONGER A ROW (A57). Pause is centred on the picture like a player's; discard keeps the bottom
+/// until the swipe replaces it. A shared `HStack` could not express two different homes, and pairing them also
+/// implied they are peers — one sets work aside, the other destroys a capture.
+struct RenderControlIcon: View {
+    let system: String
+    let label: String
+    let action: () -> Void
 
-    var body: some View {
-        HStack(spacing: 18) {
-            button(system: isPaused ? "play.fill" : "pause.fill",
-                   label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
-                   action: onPauseResume)
-            button(system: "xmark",
-                   label: "Discard this clip",
-                   action: onDiscard)
-        }
-    }
+    var body: some View { button(system: system, label: label, action: action) }
 
     private func button(system: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

@@ -22,7 +22,13 @@ import CoreGraphics
 /// move/resize/delete handle row renders — the real touch path for the delete-crash repro (no direct
 /// `deleteSelected()` call; the wave-5 rig's blind spot).
 ///
-/// Launch arg: `-LoupeChromeRepro`.
+/// Launch arg: `-LoupeChromeRepro`, plus one optional shape/state sub-flag:
+///   - `-LoupeChromeTall` / `-LoupeChromeLandscape` — seed the 9:16 / 16:9 picture instead of the portrait one.
+///   - `-LoupeChromeLive`      — seed a settled LIVE PHOTO, so the play/scrub transport row mounts.
+///   - `-LoupeChromeRendering` — seed a clip that is STILL RENDERING and drive its progress on a timer (A48).
+///     The only rig that can reach that loupe state at all: `openInspect` refuses to open a rendering clip, so
+///     on device it is reachable only by PAGING onto one while a real render happens to be in flight.
+///   - `-ZeroInsets`           — force `safeArea == .zero`, reproducing the device's collapsed insets.
 struct LoupeChromeReproHarness: View {
     @StateObject private var model = ChromeReproModel()
 
@@ -113,6 +119,8 @@ private final class ChromeReproModel: ObservableObject {
     @Published var session: LightTableSession?
     @Published var frame: LightTableFrame?
     private var store: EncryptedPocketStore?
+    /// Held so the `-LoupeChromeRendering` ticker is not deallocated mid-run.
+    private var ticker: Timer?
 
     func seed() {
         guard session == nil else { return }
@@ -149,17 +157,32 @@ private final class ChromeReproModel: ObservableObject {
             let manual = FaceRecord(rect: CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side),
                                     isMatch: false, isHidden: true, source: "manual", shape: "ellipse")
 
-            // `-LoupeChromeLive` seeds the item as a LIVE PHOTO so the loupe mounts its play/scrub TRANSPORT row
-            // — the OTHER half of the bottom chrome stack, and the row that used to hang off the screen bottom
-            // while the band hung off the picture.
-            //
-            // WHY THIS WORKS WITHOUT A REAL MOVIE: the store seals `renderMovie` OPAQUELY (it never transcodes
-            // or inspects those bytes), so dummy bytes are enough for `setVideoRender` to flip the item out of
-            // `.rendering`. The Live scrub row's mount gate is `isLivePhoto && !isRendering` with NO readiness
-            // gate, so the bar lays out; its play button simply stays disabled because the controller never
-            // becomes ready on garbage bytes. Layout is exactly what this rig exists to photograph.
+            // WHY THE VIDEO SEEDS WORK WITHOUT A REAL MOVIE, which both branches below rely on: the store seals
+            // `renderMovie` OPAQUELY (it never transcodes or inspects those bytes), so dummy bytes are enough.
+            // For `-LoupeChromeLive` that means `setVideoRender` will flip the item out of `.rendering`; for
+            // `-LoupeChromeRendering` it means the item can exist at all without one.
             let id: UUID
-            if args.contains("-LoupeChromeLive") {
+            if args.contains("-LoupeChromeRendering") {
+                // A48 — LEAVE THE ITEM `.rendering`, which is the whole point of this seed: SKIP `setVideoRender`
+                // so nothing flips it out of that state. It is the one loupe surface that had no on-device
+                // repro at all — `openInspect` refuses to open a rendering clip, so it is reachable only by
+                // PAGING onto one, and only while a real render is genuinely in flight. Here the state is simply
+                // held, and the model below drives progress + live frames at it on a timer.
+                //
+                // The placeholder thumbnail is deliberately the NEUTRAL GREY SQUARE the real pocket writes
+                // (`ViewfinderModel.neutralVideoPlaceholder` — 256x256, grey 0.16), not the device-shaped
+                // original: that square IS the A-T71 grey block, and seeding a correctly-shaped thumbnail here
+                // would hide the very defect the rig exists to show.
+                let dummyMovie = Data(repeating: 0, count: 1024)
+                id = try store.putRenderingVideo(originalMovie: dummyMovie,
+                                                 placeholderThumbnail: Self.neutralPlaceholder(),
+                                                 isLivePhoto: false)
+            } else if args.contains("-LoupeChromeLive") {
+                // Seed the item as a LIVE PHOTO so the loupe mounts its play/scrub TRANSPORT row — the OTHER
+                // half of the bottom chrome stack, and the row that used to hang off the screen bottom while
+                // the band hung off the picture. The Live scrub row's mount gate is `isLivePhoto && !isRendering`
+                // with NO readiness gate, so the bar lays out; its play button simply stays disabled because the
+                // controller never becomes ready on garbage bytes. Layout is what this seed exists to photograph.
                 let dummyMovie = Data(repeating: 0, count: 1024)
                 id = try store.putRenderingVideo(originalMovie: dummyMovie,
                                                  placeholderThumbnail: original,
@@ -174,10 +197,74 @@ private final class ChromeReproModel: ObservableObject {
             try s.load()
             s.currentIndex = 0
             self.session = s
-            self.frame = s.negativeFrames.first(where: { $0.id == id }) ?? s.negativeFrames.first
+            // RESOLVE THROUGH THE PAGING SET, not the negatives. `negativeFrames` filters `state == .undecided`,
+            // and a still-RENDERING clip is not undecided — so the `-LoupeChromeRendering` seed was invisible
+            // there and the rig sat on "seeding…". `pageableFrames` is the set the strip actually pages, which
+            // is also exactly how a rendering clip is reached in the loupe on device (`openInspect` refuses it).
+            self.frame = s.pageableFrames.first(where: { $0.id == id }) ?? s.pageableFrames.first
+            if args.contains("-LoupeChromeRendering") { startRenderTicker(id: id, shape: original) }
         } catch {
             print("[LoupeChromeRepro] seed failed: \(error)")
         }
+    }
+
+    /// The same content-free grey tile the capture pipeline writes for a `.rendering` item. Reproduced here
+    /// rather than reached for, because `ViewfinderModel`'s is private — and the SHAPE is what matters: a
+    /// square, so the loupe's aspect-fit measures something that is not the clip.
+    private static func neutralPlaceholder() -> CGImage {
+        let side = 256
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(gray: 0.16, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        return ctx.makeImage()!
+    }
+
+    /// Drive the render the way the worker does: progress + frame counts every tick, and — after a deliberate
+    /// DELAY — the first live frame. The delay is the rig's most useful property: it holds the loupe in the
+    /// state Carl's decision is about (no real frame yet, so the ring must trace the whole APERTURE rather than
+    /// the 256x256 placeholder square) long enough to photograph, then lets it snap to the true picture.
+    ///
+    /// A FRESH `CGImage` EVERY TICK, WHICH IS THE OTHER HALF OF THE POINT. The loupe keys its drawn photo on
+    /// `loupeRenderKey`, which folds `ObjectIdentifier(displayedImage)` — an OBJECT identity. Handing the same
+    /// image back four times a second would keep that key constant and quietly prove nothing about the case that
+    /// matters: the real worker produces a NEW image per frame, so the key changes on every tick and the photo
+    /// view is at risk of REMOUNTING four times a second. A rig that cannot reproduce that cannot rule it out.
+    private func startRenderTicker(id: UUID, shape: CGImage) {
+        let total = 240
+        var current = 0
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] t in
+            Task { @MainActor in
+                guard let self, let session = self.session else { t.invalidate(); return }
+                current += 4
+                guard current <= total else { t.invalidate(); return }
+                session.updateRenderProgress(id: id, fraction: Double(current) / Double(total),
+                                             currentFrame: current, totalFrames: total)
+                // First live frame at ~10 ticks in, so the aperture-traced state is photographable first.
+                if current >= 40 {
+                    session.updateLatestRenderedFrame(id: id,
+                                                      image: Self.tickFrame(like: shape, tick: current))
+                }
+            }
+        }
+    }
+
+    /// A DISTINCT `CGImage` per tick, same extent as the seeded shape, carrying a bar that MOVES down the frame.
+    /// Two jobs: a new object identity each tick (so the remount question is actually asked), and visible motion
+    /// (so a screen recording distinguishes "the picture is updating smoothly" from "the picture is flickering").
+    private static func tickFrame(like shape: CGImage, tick: Int) -> CGImage {
+        let w = shape.width, h = shape.height
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let band = CGFloat(h) / 8
+        let y = (CGFloat(tick % 60) / 60) * (CGFloat(h) - band)
+        ctx.setFillColor(red: 0.95, green: 0.35, blue: 0.20, alpha: 1)   // colour, so `.grayscale(1)` is visible
+        ctx.fill(CGRect(x: 0, y: y, width: CGFloat(w), height: band))
+        return ctx.makeImage()!
     }
 }
 #endif

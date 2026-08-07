@@ -2,7 +2,13 @@ import XCTest
 import CoreGraphics
 @testable import MyClick
 
-/// THE STRIP'S "Who is this?" MENU ON A CLIP (A35) — what it offers, and what the session allows.
+/// THE "Who is this?" MENU ON A CLIP (A35, widened by A64) — what it offers, and what the session allows.
+///
+/// IT IS NO LONGER ONLY THE STRIP'S. Since A64 the LOUPE draws its menu from the same `StripFaceMenuOffer`, and
+/// its track-marker router asks the same value whether a face tap opens anything at all. The two presenters stay
+/// separate — each closes over its own private state — so this suite is where the shared rule is pinned, and the
+/// A64 section below covers what the loupe added: the derived `offersAnyAction`, the Live Photo withdrawal, and
+/// the stale toggle label.
 ///
 /// THE DEFECT. Tapping a roster name on a clip ran `identifyDetectedFace`, which decrypts a STILL original a
 /// video does not have (`originalBlob` is a phantom name for a video item — `putRenderingVideo` never writes it),
@@ -179,6 +185,87 @@ final class StripFaceMenuOnClipsTests: XCTestCase {
                 XCTAssertFalse(text.contains("photo"), "a clip must never be described as a photo: \(text)")
             }
         }
+    }
+
+    // MARK: - A64: the LOUPE reads this same offer now
+
+    /// THE PREDICATE A FACE TAP ASKS. `offersAnyAction` is what the loupe's track-marker router is handed, and
+    /// the whole A64 defect was handing it the wrong question: it used to receive `editable` — "did the still
+    /// original decrypt?" — which on a clip is always NO. Every tap on a clip's face therefore routed to
+    /// select-only, and `MarkerShape` draws a DETECTED face identically selected or not, so nothing happened at
+    /// all (A-T73).
+    ///
+    /// Pinned for all three cases rather than just the clip, because the value is DERIVED and a future case that
+    /// answered this one way and the buttons another would put the router and the dialog back out of step.
+    func test_offersAnyAction_isTrueExactlyWhenTheMenuHasSomethingInIt() throws {
+        let s = try store()
+        // Seed all three BEFORE loading: the session snapshots the pocket at `load()`, so a fixture written
+        // afterwards is simply not in `visibleFrames`.
+        let photoID = try makePhoto(in: s)
+        let clipID = try makeClip(in: s)
+        let legacyID = try makeLegacyClip(in: s)
+        let session = try self.session(s)
+        let photo = StripFaceMenuOffer.of(try frame(session, photoID))
+        let clip = StripFaceMenuOffer.of(try frame(session, clipID))
+        let legacy = StripFaceMenuOffer.of(try frame(session, legacyID))
+
+        // Guard against a vacuous pass: the fixtures must genuinely be three different offers.
+        XCTAssertEqual([photo, clip, legacy], [.photo, .clip, .clipWithoutTracks])
+
+        XCTAssertTrue(photo.offersAnyAction)
+        XCTAssertTrue(clip.offersAnyAction, "a clip's whole-track reveal is a real action and needs no still")
+        XCTAssertFalse(legacy.offersAnyAction, "nothing to name, nothing to reveal — opening a menu would lie")
+
+        // And it must stay DERIVED from the two things the dialog actually draws, never re-decided.
+        for offer in [photo, clip, legacy] {
+            XCTAssertEqual(offer.offersAnyAction, offer.offersRosterNames || offer.offersBlurToggle)
+        }
+    }
+
+    /// THE WITHDRAWAL CARL APPROVED (A64). The LOUPE used to list roster names on a Live Photo and teach through
+    /// `session.identify(faceRect:in:asPersonID:)` — which, unlike the strip's `identifyDetectedFace`, has NO
+    /// media guard, so the teach SUCCEEDED and stamped an identity onto the poster that the movie's timeline
+    /// ignores and overwrites on the next re-render. Adopting the shared offer withdraws that affordance.
+    ///
+    /// This is the user-visible half of the change and the reason the help contract moved with it.
+    func test_livePhotoInTheLoupe_nolongerOffersRosterNames_butKeepsTheReveal() throws {
+        let s = try store()
+        let id = try makeClip(in: s, isLivePhoto: true)
+        let offer = StripFaceMenuOffer.of(try frame(try session(s), id))
+
+        XCTAssertFalse(offer.offersRosterNames,
+                       "the loupe's poster-teach on a Live Photo is withdrawn: it appeared to work and did not")
+        XCTAssertTrue(offer.offersBlurToggle, "the reveal still works and must not be withdrawn with it")
+        XCTAssertTrue(offer.offersAnyAction, "so the tap must still open the menu, not resolve to a dead select")
+    }
+
+    /// THE STALE TOGGLE LABEL. A clip's reveal is a SESSION edit: `showAnywayTrack` rewrites `frames[i].faces`.
+    /// The loupe's `editFaces` is seeded ONCE and only re-seeds on a page or an undo pop, so a label read off it
+    /// went stale WITHIN one loupe session — reveal a person, tap the same face, and the button still said "Show
+    /// them in this clip" about someone already showing.
+    ///
+    /// Pinned at the seam the label is computed from: the session's own post-reveal face state, fed to
+    /// `toggleLabel`. That is exactly what the view now reads (`whoIsThisFace` consults the live sources before
+    /// the working copy), so this catches the class without needing the SwiftUI body.
+    func test_afterAReveal_theLiveFaceWordsTheToggleAsBlurAgain() throws {
+        let s = try store()
+        let id = try makeClip(in: s)
+        let session = try self.session(s)
+        let before = try XCTUnwrap(try frame(session, id).faces.first)
+        XCTAssertTrue(before.isHidden, "the fixture must start blurred or the flip below proves nothing")
+
+        let offer = StripFaceMenuOffer.of(try frame(session, id))
+        XCTAssertEqual(offer.toggleLabel(isHidden: before.isHidden), "Show them in this clip")
+
+        XCTAssertTrue(session.setDetectedFaceHidden(false, faceRect: before.rect, faceID: before.id, on: id),
+                      "the whole-track reveal must actually land, or the staleness below is untested")
+
+        let after = try XCTUnwrap(try frame(session, id).faces.first)
+        XCTAssertFalse(after.isHidden, "the SESSION's copy moved — this is the state the loupe must now read")
+        XCTAssertEqual(offer.toggleLabel(isHidden: after.isHidden), "Blur them again")
+        // The defect, stated: reading the SEEDED value instead still says the old thing.
+        XCTAssertEqual(offer.toggleLabel(isHidden: before.isHidden), "Show them in this clip",
+                       "which is what a label read off the once-seeded editFaces would keep saying")
     }
 
     // MARK: - the session refuses independently (defence in depth)

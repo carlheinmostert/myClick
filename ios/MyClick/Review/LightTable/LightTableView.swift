@@ -943,8 +943,10 @@ struct LightTableView: View {
         // committed cut release, and the live heal only during a vertical drag, so the old `dragAxis` guard is
         // now redundant. During the release leg `dragAxis` is still `.vertical` anyway (we don't zero it until
         // `finishCut`), so this is a strict superset of the old behaviour with the late-beat lurch removed.
+        // A60 — the PAGED count. `index` comes from the mounted window over `pageableFrames`, so measuring the
+        // strip with `negativeFrames.count` was short by however many clips were rendering.
         return StripGeometry.healShift(index: index, currentIndex: session.currentIndex,
-                                       frameCount: session.negativeFrames.count,
+                                       frameCount: session.pageableFrames.count,
                                        pageStep: pageStep, heal: effectiveHeal)
     }
 
@@ -2693,7 +2695,9 @@ var body: some View {
     /// the centred play affordance. nil when the centred negative is a still or nothing is centred.
     private var centredPlayableVideoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        let negs = session.negativeFrames
+        // A53 — the PAGED set: `currentIndex` addresses it. The `!isRendering` test below is what keeps a
+        // still-developing clip out, and it is the honest place for that decision.
+        let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
         return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
@@ -2702,7 +2706,8 @@ var body: some View {
     /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not mid-render).
     private var centredLivePhotoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        let negs = session.negativeFrames
+        // A53 — the PAGED set, same reasoning as the plain-video reader above.
+        let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
         return (frame.isLivePhoto && !frame.isRendering) ? frame : nil
@@ -2919,7 +2924,17 @@ var body: some View {
             let progress = session.renderProgress[frame.id] ?? 0
             let clamped = min(max(progress, 0), 1)
             let counts = session.renderFrameCounts[frame.id]
-            let barWidth = plateSize.width * 0.55
+            // A55 — THE CHROME BELONGS TO THE PICTURE, NOT THE PLATE. This overlay is mounted on a view framed
+            // to `plateSize`, which is the whole film CELL: the photo plus the border carrying the sprocket
+            // holes. Laying the chrome out in that space put every piece of it in the wrong place at once — the
+            // live preview painted over the film edges (Carl's screenshot, build 2345), the ring traced the
+            // cell's outer rectangle instead of going round the photo, and the controls sat 12pt above the
+            // CELL's bottom, which is inside the border and on top of the Lens / Provenance band. One rect, three
+            // symptoms. `pictureAperture` is the same rect the teleport geometry and the projection maths already
+            // resolve, so this is the existing answer rather than a second opinion about where the photo is.
+            let aperture = LightTableControlBandLayout.pictureAperture(
+                plateSize: plateSize, gutter: plateGutter, rebate: plateRebate,
+                isCentrePlate: true, bandVisible: centreBandVisible)
             // Enrich the a11y label with the frame count when the worker could estimate a total.
             let a11yLabel: String = {
                 let base = "Finishing video, \(Int(clamped * 100)) percent"
@@ -2936,7 +2951,32 @@ var body: some View {
                     Image(decorative: live, scale: 1, orientation: .up)
                         .resizable()
                         .scaledToFill()
+                        // THE FRAME IS LOAD-BEARING AND ITS ABSENCE WAS THE RING BUG. `scaledToFill` reports an
+                        // ideal size larger than what it was offered — that is what filling means — and a ZStack
+                        // sizes itself to its largest child. Without this frame the stack inflated to the image's
+                        // overflowed size, and RenderProgressRing, being a flexible Shape, inflated with it. The
+                        // outer `.frame(aperture)` + clip then cropped an oversized ring back to the picture, so
+                        // only the parts that happened to cross the photo were ever drawn. That is exactly what
+                        // Carl saw twice: "the line is only visible on the vertical edges", surviving a complete
+                        // rewrite of the ring's own geometry — because the ring was never wrong.
+                        //
+                        // Reproduced in `-RenderChromeRepro`: identical chrome renders perfectly with no image
+                        // under it and breaks the moment an unframed scaledToFill image is added. Pinning the
+                        // image to the aperture takes it out of the stack's sizing, and `.clipped()` then means
+                        // what it was always meant to mean.
+                        .frame(width: aperture.width, height: aperture.height)
                         .clipped()
+                        // STILL DEVELOPING, SO IT IS NOT IN COLOUR YET (Carl 2026-08-07). A live frame that looks
+                        // exactly like the finished photo invites you to treat it as one. Draining the colour
+                        // says "this is not done" without a word, and it is the darkroom's own language: the
+                        // picture arrives, then it arrives in colour. The instant the render lands the tile flips
+                        // to the real thing, and that flip IS the developed moment.
+                        //
+                        // IT ALSO EARNS ITS KEEP DURING PASS 1, which is the half worth stating. Those frames are
+                        // RAW — the app has not decided who anyone is yet, so faces are not blurred (A50). A
+                        // colour frame of unblurred people reads as a publishable photo; a grey one reads as work
+                        // in progress, which is exactly what it is.
+                        .grayscale(1)
                         .allowsHitTesting(false)
                 }
                 // Dim it so the tile still reads "not ready yet" — lighter over a real frame than over grey,
@@ -2947,55 +2987,77 @@ var body: some View {
                 // the hard way when the loupe's centre play disc turned out to sit on top of faces.
                 RenderProgressRing(fraction: clamped)
                     .padding(RenderProgressChrome.lineWidth / 2)
-                VStack(spacing: 6) {
-                    Capsule()
-                        .fill(.white.opacity(0.22))
-                        .frame(width: barWidth, height: 4)
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(.white)
-                                .frame(width: barWidth * CGFloat(clamped), height: 4)
-                        }
-                    // "Processing N / M frames" — only once the worker has reported an estimated total; the tile
-                    // stays bar-only (no fabricated numbers) until then. Sentence case, shrinks to fit the tile.
-                    if let counts, counts.total > 0 {
-                        Text("Processing \(counts.current) / \(counts.total) frames")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .allowsTightening(true)
-                            .frame(maxWidth: plateSize.width * 0.9)
-                    }
+                // THE CENTRE BAR IS GONE (Carl 2026-08-06). Two progress indicators said the same thing twice,
+                // and the bar said it across the middle of the subject — the ring round the picture is the whole
+                // statement of proportion now. The CAPTION stays, on his call: the ring shows how far along the
+                // work is, never where, and a render runs half an hour on a long clip, so the frame numbers are
+                // the only place the actual position appears.
+                //
+                // AT THE TOP, not the bottom. It went low first, and on build 2347 it vanished behind the
+                // Lens / Provenance band and the frame counter, which are drawn over the bottom of the picture.
+                // Pause owns the centre and the bottom is spoken for, so the top edge is the one place left.
+                if let counts, counts.total > 0 {
+                    Text("Processing \(counts.current) / \(counts.total) frames")
+                        .font(.caption2)
+                        // THE KEY BLUE, like the ring (Carl 2026-08-07). It completes a rule the desaturated
+                        // preview started: while a clip develops, everything the APP says is in colour and the
+                        // CONTENT is grey. The two can then never be confused for each other, which is the whole
+                        // point of draining the picture in the first place.
+                        .foregroundStyle(Color.accentColor)
+                        .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .allowsTightening(true)
+                        .frame(maxWidth: aperture.width * 0.9)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, RenderProgressChrome.captionTopInset)
                 }
             }
+            // Bound to the PICTURE and clipped to its rounding, so the preview stops at the photo's edge instead
+            // of running out over the film border.
+            .frame(width: aperture.width, height: aperture.height)
+            .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous))
             .allowsHitTesting(false)
             .accessibilityIdentifier("lighttable.tile.renderProgress")
             .accessibilityLabel(a11yLabel)
             // THE CONTROLS SIT OUTSIDE THE NON-INTERACTIVE BLOCK, deliberately. Everything above is information
-            // and must never eat a tap meant for the picture; these two are the only things here a finger is
+            // and must never eat a tap meant for the picture; these are the only things here a finger is
             // aiming at. Hoisted so this view body does not grow — it is at the SwiftUI type-checker ceiling.
-            renderControlRow(for: frame, isPaused: isPaused)
+            renderControlRow(for: frame, isPaused: isPaused, aperture: aperture)
         }
     }
 
     /// Pause-or-continue and discard, for a clip that is still rendering.
     ///
-    /// Bottom-centre, never the middle: the middle is where faces are, and a control parked on a face is exactly
-    /// the defect device test A-T50 found in the loupe. Suppressed entirely on a plate too small to carry them —
-    /// a far-end filmstrip thumbnail is a few dozen points across and two 44pt buttons on it would be absurd, so
-    /// the ring goes on alone there and the controls appear where there is room.
+    /// PAUSE, CENTRED ON THE PICTURE (A57, Carl's call) like a player's play control. It is the ONLY control on a
+    /// rendering tile.
+    ///
+    /// THE DISCARD BUTTON IS GONE (Carl 2026-08-06). It was kept for one build as an interim on the reasoning
+    /// that removing it before the swipe-up shred exists would leave no way to throw a clip away mid-render. That
+    /// reasoning was wrong, because the button never threw anything away: A54 proved it hides the tile and quietly
+    /// keeps the clip in the encrypted pocket, so it returns on the next launch and re-renders. Keeping a control
+    /// that lies is not safer than removing it. Destroying a rendering capture becomes the same swipe-up-through-
+    /// the-layers shred every other capture uses (A56); until then pause still stops the work, so nothing real is
+    /// lost. Placed against the PICTURE APERTURE, never the plate (A55).
+    ///
+    /// The old comment here argued for bottom-centre on the grounds that the middle is where faces are, citing
+    /// A-T50. That was earned in the LOUPE, where faces are tapped to reveal or re-blur them; a RENDERING tile
+    /// refuses to open and has no face interaction, so a centred control blocks nothing that exists.
+    ///
+    /// Suppressed on a picture too small to carry them — a far-end filmstrip thumbnail is a few dozen points
+    /// across and a 44pt button on it would be absurd, so the ring goes on alone there.
     @ViewBuilder
-    private func renderControlRow(for frame: LightTableFrame, isPaused: Bool) -> some View {
-        if RenderProgressChrome.plateCanCarryControls(plateSize) {
-            RenderControlIcons(
-                isPaused: isPaused,
-                onPauseResume: {
+    private func renderControlRow(for frame: LightTableFrame, isPaused: Bool, aperture: CGSize) -> some View {
+        if RenderProgressChrome.pictureCanCarryControls(aperture) {
+            RenderControlIcon(
+                system: isPaused ? "play.fill" : "pause.fill",
+                label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
+                action: {
                     if isPaused { session.resumeRender(id: frame.id) }
                     else { session.pauseRender(id: frame.id) }
-                },
-                onDiscard: { session.discardRender(id: frame.id) })
-                .position(RenderProgressChrome.controlRowCentre(in: plateSize))
+                })
+                .position(RenderProgressChrome.pauseCentre(in: aperture))
+                .frame(width: aperture.width, height: aperture.height)
                 .accessibilityIdentifier("lighttable.tile.renderControls")
         }
     }
@@ -4277,11 +4339,16 @@ var body: some View {
                 // Lock the axis the first time the finger has moved enough to disambiguate.
                 if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
                     dragAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
-                    // X62 fail-closed — a still-rendering centred tile is reachable + shows its X46 progress, but
-                    // the vertical keep/cut/publish verdict is BLOCKED until it flips to a reviewable negative.
-                    // Coerce a vertical lock back to none so ONLY horizontal paging survives (you can still page
-                    // to and away from it). Re-evaluated each tick, so a sustained vertical drag stays inert.
-                    if dragAxis == .vertical, isCurrentRendering { dragAxis = .none }
+                    // A56 — ON A STILL-RENDERING TILE THE VERTICAL AXIS IS NOW DIRECTIONAL, not blocked outright.
+                    // UP (cut/shred) is allowed: Carl's call is that a clip is thrown away by swiping it up
+                    // through the layers whatever state it is in, and that path is the only one that really
+                    // crypto-shreds. DOWN (publish) stays blocked and must — there is no finished render to
+                    // publish, so a downward flick could only send a half-made clip to a Click.
+                    //
+                    // The sign is read at the moment of the lock, where it is unambiguous. A drag that locks UP
+                    // and then reverses is already vertical; the release branch decides, and `dy > commitTravel`
+                    // publishing is separately guarded below.
+                    if dragAxis == .vertical, isCurrentRendering, t.height > 0 { dragAxis = .none }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
@@ -4333,7 +4400,10 @@ var body: some View {
                     // before contact (or pulled back below the beam) springs back. KEEP (down) keeps its
                     // unchanged `commitTravel` threshold.
                     if dy < 0, feedFraction(dragY: dy) > 0 { completeHandTear() }
-                    else if dy > commitTravel { publishCurrentFromStrip() }  // down past threshold → PUBLISH (§13)
+                    // A56 — publish stays fail-closed on a rendering clip even if a vertical lock was won going
+                    // UP and then reversed past the threshold. The axis guard cannot catch that case, and a
+                    // half-made clip must never reach a Click.
+                    else if dy > commitTravel, !isCurrentRendering { publishCurrentFromStrip() }
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
                     drag = .zero; dragAxis = .none
@@ -4954,6 +5024,14 @@ var body: some View {
         tearSnapshot = nil
         tearHapticFired = false
         cutReleasing = false             // the release leg is over — disarm the empty-band cutoff
+        // A56 — CUTTING A CLIP THAT IS STILL RENDERING FREES THE WORKER FIRST. Everything below is the ordinary
+        // cut, which is the point: the shred, the undo window and the background safety net are inherited rather
+        // than re-implemented. The one thing a rendering clip needs on top is that the work stops NOW, not when
+        // the undo window closes — somebody destroying a clip wants the worker back for the next one. An undo
+        // re-enqueues it, the same way `retryRender` does.
+        if session.frames.first(where: { $0.id == id })?.isRendering == true {
+            session.stopRenderForCut(id: id)
+        }
         // ANIMATION-FREE MODEL SWAP (issue #153 item 1, the flying-plate fix). By now `tearHealBoost == 1`, so
         // every MOUNTED frame already sits at its final position: the successor's tail is dead-centre via
         // `healShift` (a full `-pageStep`), and removing the torn frame (`requestShred`) drops the successor's
@@ -5112,7 +5190,7 @@ var body: some View {
     /// on-table position so each plate carries its OWN correct number; the frame-based wrapper resolves the
     /// index from the frame's id.
     private func positionTop(at index: Int) -> String {
-        let negs = session.negativeFrames
+        let negs = session.pageableFrames   // A53 — `index` is a paged position
         let onTableIdx: Int
         if index >= 0, index < negs.count, let i = session.onTableIndex1Based(of: negs[index].id) {
             onTableIdx = i

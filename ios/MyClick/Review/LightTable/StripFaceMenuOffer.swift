@@ -1,6 +1,6 @@
 import Foundation
 
-/// WHAT THE STRIP'S "Who is this?" MENU CAN HONESTLY OFFER for one frame (A35).
+/// WHAT THE "Who is this?" MENU CAN HONESTLY OFFER for one frame (A35) — on BOTH surfaces that draw it.
 ///
 /// This is the SINGLE predicate the whole dialog reads. Every part of that menu — whether the roster name list
 /// appears, whether the blur toggle appears, what the toggle is labelled, and what the message says — is derived
@@ -8,6 +8,19 @@ import Foundation
 /// user tapped. That mattered because they already did: the toggle's wording branched on "does this frame carry
 /// a track timeline" while the menu still offered roster names to every frame, which produced a clip menu whose
 /// message described an action the menu no longer offered, over a button that could not work.
+///
+/// IT USED TO SAY "THE STRIP'S MENU", AND SINCE A64 THAT IS NO LONGER TRUE. The LOUPE draws the same menu from
+/// the same offer. It reached that menu by a different road and answered a different question on the way — its
+/// dialog branched on `editable` ("did the still original decrypt?"), which is a question about whether a CROP
+/// can be taken, not about what the menu can DO — so a Live Photo in the loupe still listed roster names and
+/// taught through a code path with no media guard, stamping an identity onto a poster the next re-render
+/// overwrites. Two surfaces, two predicates, two different answers to one rule. The presenters stay separate
+/// (each closes over its own private state); THIS is the seam they share, so they cannot word the rule
+/// differently again.
+///
+/// A LIVE PHOTO IS A CLIP HERE, and that is the whole point of `of` reading `isVideo`. Withdrawing the loupe's
+/// roster names on a Live Photo is a deliberate, founder-approved removal of a control that appeared to work
+/// and did not.
 ///
 /// THE THREE CASES ARE NOT COSMETIC — they are three different sets of things that actually function:
 ///   - `.photo`             — identify by name AND blur/unblur, both fully working (`identifyDetectedFace`,
@@ -71,6 +84,20 @@ enum StripFaceMenuOffer: Equatable {
         case .clipWithoutTracks: return false
         }
     }
+
+    /// Is there ANY action behind this menu — i.e. is opening it worth a tap at all?
+    ///
+    /// DERIVED, never re-decided. It is exactly "one of the two things above is offered", so a future case can
+    /// not answer this one way and the buttons another.
+    ///
+    /// A64 — THIS IS WHAT A TAP ON A FACE MARKER ASKS, and asking the wrong question is the defect it closes.
+    /// The loupe's track-marker router was handed `editable` — "did the still original decrypt, so we could crop
+    /// a face and teach the recogniser?". On a plain video that is always false (`seed()` leaves `original` nil
+    /// for an embedded video), so every tap on a clip's face fell to select-only... and a DETECTED face draws
+    /// identically selected or not, so the tap resolved to a selection that changed no pixels. Carl's report was
+    /// literal: "nothing happens when I tap the face". The menu on a clip needs no crop — it needs a TRACK to
+    /// reveal — so the predicate is this, about the media, not that one, about the still.
+    var offersAnyAction: Bool { offersRosterNames || offersBlurToggle }
 
     /// The toggle's label. A STILL says "Unblur" / "Blur", and that is the whole truth there: the face is
     /// revealed in the photo, and if it was recognised the reveal carries an identity with it.

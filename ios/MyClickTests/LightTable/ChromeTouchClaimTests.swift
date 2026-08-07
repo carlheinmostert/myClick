@@ -516,17 +516,20 @@ final class ChromeTouchClaimTests: XCTestCase {
         // Both rows carry AN4 Part 2's three-state sound glyph, so both need a resolved state and a toggle. Which
         // state is irrelevant to the claim — the glyph is a fixed 34pt frame in every one of them, so the capsule
         // is the same size — and `.unknown` (the honest "we have not probed the asset yet") stands in.
-        let live = hosted(LivePhotoKeyPhotoScrub(controller: EmbeddedRenderMovieController(),
-                                                 currentTimeSeconds: nil,
-                                                 isFullResShutter: true,
-                                                 onScrubEnded: { _ in },
+        // A59 — one control now, in two modes. Both modes are still hosted separately here because they claim
+        // under DIFFERENT ids ("loupe.transport.live" / "loupe.transport.video"), and a claim that silently
+        // stopped being registered for one of them is exactly what this test exists to catch.
+        let live = hosted(LoupeTransportControls(controller: EmbeddedRenderMovieController(),
                                                  soundState: .unknown,
-                                                 onToggleSound: {}))
+                                                 onToggleSound: {},
+                                                 keyPhoto: .init(currentTimeSeconds: nil,
+                                                                 isFullResShutter: true,
+                                                                 onScrubEnded: { _ in })))
         defer { _ = live.window }
         XCTAssertTrue(covers(live.claims, live.contentCentre),
                       "the Live key-photo scrub capsule must own its taps")
 
-        let video = hosted(EmbeddedVideoPlaybackControls(controller: EmbeddedRenderMovieController(),
+        let video = hosted(LoupeTransportControls(controller: EmbeddedRenderMovieController(),
                                                          soundState: .unknown,
                                                          onToggleSound: {}))
         defer { _ = video.window }

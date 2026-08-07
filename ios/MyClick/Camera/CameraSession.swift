@@ -310,6 +310,22 @@ final class CameraSession: NSObject {
     /// save, not a lost capture). The message is already user-ready copy; the owner shows it verbatim.
     var onMicrophoneGraphFailed: ((String) -> Void)?
 
+    /// A28 — the camera died and we brought it back. Delivered on the main thread with a ready-to-show sentence.
+    /// Carl held this net back deliberately until the A23 graph fix was device-proven, so a clean build could
+    /// prove the FIX rather than the net catching for it. A-T39 passed on build 2250, so it no longer hides
+    /// anything.
+    var onCameraRestartedAfterFault: ((String) -> Void)?
+
+    /// A28 — the restart is ONCE per session life. A fault that recurs is a real fault and must reach the user
+    /// as one; a net that retries forever is how a broken camera becomes an invisible loop.
+    private var didRestartAfterRuntimeFault = false
+
+    /// The sentence the user sees when the net catches. Plain, and it says what happened rather than reassuring:
+    /// something went wrong and the app dealt with it, so a clip they were about to take is worth re-checking.
+    static let cameraRestartedAfterFaultMessage =
+        "The camera stopped and myClick restarted it. If you were recording, that clip ended where it stopped."
+
+
     /// Variant G zoom: notified on the MAIN thread whenever the attached video device (and thus optical
     /// stops / zoom range) changes — cold start, flip, recovery. `deviceFactor` is the hardware's live
     /// `videoZoomFactor` (1 when unknown / camera-less). SimRig / XCTest publish
@@ -563,6 +579,17 @@ final class CameraSession: NSObject {
     /// When non-nil, the LIVE PREVIEW is forced to this orientation instead of the resolved device value — the
     /// dev probe that cycles the 4 candidates. nil (default) = no override, proven path stands.
     private var previewOrientationOverride: CGImagePropertyOrientation?
+    /// A37 — when non-nil, the LIVE PREVIEW is pinned to this INTERFACE orientation for the duration of a Video
+    /// recording. DISPLAY-ONLY, and deliberately the interface value rather than a finished
+    /// `CGImagePropertyOrientation` so a camera flip mid-clip still picks up the right front/rear mirror.
+    ///
+    /// The chrome is held by `OrientationGate`'s mask, but `liveInterfaceOrientation()` reads
+    /// `UIDevice.current.orientation` DIRECTLY (that is the whole point of it — see its own doc), so without
+    /// this the picture would keep turning inside chrome that could not. Carl's call: a frozen frame is honest;
+    /// chrome that will not turn over a picture that does is the same broken promise the held-rotation notice
+    /// exists to prevent. THE CAPTURE LANE IS NOT AFFECTED — `captureUprightOrientation()` resolves live, and
+    /// the recorder reads it once at start exactly as before. Guarded by `orientationLock`.
+    private var heldPreviewInterfaceOrientation: UIInterfaceOrientation?
     /// A DIAGNOSTIC-ONLY `RotationCoordinator`, stood up only while diagnostics are on, to READ the preview
     /// angle for the log. It never feeds the preview orientation (that is the device-orientation path). Bound to
     /// the attached `AVCaptureDevice`, so it is rebuilt on a flip; torn down with `diagPreviewAngleObservation`.
@@ -629,8 +656,12 @@ final class CameraSession: NSObject {
         // freezes on its last frame, no delegate fires, and the only escape is a force-quit. The item-55 REVERT
         // (see the top-of-file note) removed the OLD observer because the SELF-HEAL loop inside it (re-pinning a
         // rejected 48MP format) wedged mediaserverd — the observer itself was never the problem. This one is
-        // MINIMAL: it only SURFACES the error (log + delegate). No self-heal, no format re-pin, no session
-        // restart — so it cannot reintroduce the wedge. Registered alongside the orientation observer (both
+        // NARROW rather than minimal, and the distinction now matters because A28 gave it ONE action. It still
+        // does no format re-pin — the re-pin is what wedged mediaserverd — and it never touches a session that is
+        // still RUNNING. What it will do is restart a session that has stopped, exactly once per session life,
+        // and tell the user it did. A dead session is not something surfacing alone can fix: the preview is
+        // frozen and the shutter does nothing until something restarts it. See `sessionRuntimeError`.
+        // Registered alongside the orientation observer (both
         // re-registered on every configure() and removed in stop()); scoped to `session` so only this session's
         // faults fire it. Harmless when the session never runs (SimRig / XCTest host): no runtime error is ever
         // posted for a session that isn't started.
@@ -798,6 +829,44 @@ final class CameraSession: NSObject {
             audioInputAttached: audioInputAttached)
         log.error("\(line, privacy: .public)")
         appendDiagFileLine(line)
+
+        // A28 — THE VISIBLE RESTART NET. A session that is NOT RUNNING after a fault is dead until something
+        // restarts it: the preview is frozen, the shutter does nothing, and today the only remedy is for the user
+        // to work out that backgrounding and returning fixes it. Bring it back once, and SAY SO.
+        //
+        // NEVER SILENTLY. A quiet restart would mask exactly the defect this observer exists to surface, and it
+        // breaks the house rule outright — the user would see a camera that "just glitched" and we would see
+        // nothing. The sentence is the point as much as the restart is.
+        //
+        // ONCE, and only when `running == false`. The item-55 self-heal that wedged mediaserverd retried against
+        // a live session; this does not touch a session that is still running, and a fault that recurs after one
+        // restart falls through to the honest `.noInput` below. Note the two faults A24 actually captured read
+        // `running=1` — so on today's known signature this net does NOT fire, which is correct: those were not
+        // dead sessions and the graph fix is what addressed them.
+        let isDeadSession = ns?.domain == AVFoundationErrorDomain
+            && ns?.code == AVError.Code.unknown.rawValue
+            && !session.isRunning
+        if isDeadSession, !didRestartAfterRuntimeFault {
+            didRestartAfterRuntimeFault = true
+            log.error("camera: session is not running after a runtime fault — restarting ONCE and telling the user")
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.session.startRunning()
+                let recovered = self.session.isRunning
+                if recovered {
+                    self.appendDiagFileLine("camera-restart: recovered=1\n")
+                    DispatchQueue.main.async {
+                        self.onCameraRestartedAfterFault?(Self.cameraRestartedAfterFaultMessage)
+                    }
+                } else {
+                    // The restart did not take. Fall through to the honest failure rather than leaving a frozen
+                    // preview with a reassuring sentence over it.
+                    self.appendDiagFileLine("camera-restart: recovered=0\n")
+                    self.delegate?.cameraSession(self, didFailInputWith: .noInput)
+                }
+            }
+            return
+        }
         delegate?.cameraSession(self, didFailInputWith: .noInput)
     }
 
@@ -910,10 +979,20 @@ final class CameraSession: NSObject {
         //         here as `false` and popped "myClick couldn't update the microphone setting" on every single mute,
         //         while the mute itself worked perfectly. Detach the input first and the downgrade is accepted.
         //
-        // The graph mutation CANNOT run inline on main either way. Every other session-graph mutation in this file —
-        // `configure()`'s input retry, `swap(to:)`, `recoverInputIfNeeded()`, `applyCaptureFormat` — runs on the
-        // camera sample-buffer `queue`, and that single-queue serialisation is what keeps a reconfigure from racing
-        // a recording start. So the OFF direction's category change has to hop BACK to main after the detach:
+        // The graph mutation CANNOT run inline on main either way. Every mutation of a LIVE session in this file —
+        // `swap(to:)`, `recoverInputIfNeeded()`, `applyCaptureFormat`, `syncAudioCaptureGraph` — runs on the camera
+        // sample-buffer `queue`, and that single-queue serialisation is what keeps a reconfigure from racing a
+        // recording start.
+        //
+        // A25 — THIS USED TO SAY "EVERY OTHER SESSION-GRAPH MUTATION" AND NAME `configure()`'s INPUT RETRY AMONG
+        // THEM, AND THAT WAS FALSE. `configure()` is called straight from `ViewfinderModel` on the main actor and
+        // never hops; both of its `beginConfiguration`/`commitConfiguration` pairs run on MAIN. That is not the
+        // same defect it looks like, which is why the claim is corrected rather than the code moved: `configure()`
+        // builds the graph BEFORE the session runs, where there is no sample-buffer delivery and no recording to
+        // race, and configuring a not-yet-running session from the main thread is ordinary AVFoundation usage. The
+        // rule the queue exists to enforce is about mutating a session that is ALREADY LIVE. A sweeping "every"
+        // hid that distinction, and a comment that overstates a rule is how the wrong half of a bracket gets
+        // blamed — which is exactly what happened to A23 for a day. So the OFF direction's category change has to hop BACK to main after the detach:
         // `applyAudioSession` is `MainActor.assumeIsolated` over a `@MainActor` type, and running it on the camera
         // queue would TRAP at runtime, not warn.
         guard enabled else {
@@ -1030,8 +1109,10 @@ final class CameraSession: NSObject {
     /// is what goes away when the toggle is muted. Nothing else makes the polite default true at the hardware level.
     ///
     /// MUST run on the camera sample-buffer `queue`. It owns its own `beginConfiguration`/`commitConfiguration`
-    /// pair, and that queue is where every other graph mutation in this file runs — serialising here is the whole
-    /// reason a reconfigure cannot land mid-clip.
+    /// pair, and that queue is where every mutation of a LIVE session in this file runs — serialising there is the
+    /// whole reason a reconfigure cannot land mid-clip. (A25: this said "every other graph mutation", which was
+    /// not true — `configure()` builds the graph on MAIN before the session runs. The queue rule is about a
+    /// session that is already live, and that is the version worth stating.)
     ///
     /// MID-RECORDING IS INERT, deliberately (workline AN4 decision 6): a toggle flipped while a clip is rolling
     /// changes nothing until the NEXT clip. `beginConfiguration` on a running session mid-write is precisely the
@@ -1364,8 +1445,26 @@ final class CameraSession: NSObject {
         return true
     }
 
-    /// Pin the active device's frame rate to the Format video quality. Fail loud (log) when the
-    /// active format cannot deliver — never silently set a different fps under the same label.
+    /// Pin the active device's frame rate to the Format video quality. Fail loud when the active format cannot
+    /// deliver — never silently set a different fps under the same label.
+    ///
+    /// A44 — THE FAIL-LOUD WAS A LIE IN PRACTICE, and that is what this change fixes. The refusal below went to
+    /// `os_log` alone, which is invisible on a device: from the user's side, selecting Better (1080p60) and
+    /// getting 30 fps was completely silent. Carl measured exactly that on build 2259 (A-T46): 324 frames over
+    /// 10.77s = 30.1 fps with zero late drops — the camera never delivered 60, we did not lose them.
+    ///
+    /// THE CAUSE IS THAT TWO PLACES ASK DIFFERENT QUESTIONS. `CaptureFormatPipeline.isVideoQualityDeliverable`
+    /// offers Better when ANY of `device.formats` can do 1920x1080@60. This function then pins against
+    /// `device.activeFormat` — the format the `.hd1920x1080` PRESET chose — and if that one caps at 30 it
+    /// returns without pinning. So the tier is offered and then quietly declines.
+    ///
+    /// WHAT THIS CHANGE DOES AND DELIBERATELY DOES NOT DO. It makes the refusal MEASURABLE: the verdict now
+    /// reaches `capture-audio-diag.txt`, the file this workline actually gets evidence off a phone with, along
+    /// with the active format's dimensions and its supported ranges — so one clip settles it. It does NOT yet
+    /// select a format that can deliver 60. That is the real fix, and it means taking the session off its preset
+    /// (`.inputPriority`) and setting `activeFormat` by hand — the exact manoeuvre that wedged `mediaserverd` on
+    /// this project once before, reproduces only on device, and cannot be verified on a simulator. Built blind
+    /// overnight it could leave Carl with no camera at all. The measurement comes first.
     private func applyVideoFrameRate(_ quality: VideoCaptureQuality) {
         guard let device = videoInput?.device else { return }
         let fps = Int32(quality.targetFrameRate)
@@ -1375,8 +1474,12 @@ final class CameraSession: NSObject {
         }
         guard supports else {
             log.error("camera: active format cannot deliver \(fps) fps for \(quality.rawValue, privacy: .public)")
+            appendDiagFileLine(Self.frameRatePinDiagLine(quality: quality, requestedFps: fps,
+                                                         format: device.activeFormat, pinned: false))
             return
         }
+        appendDiagFileLine(Self.frameRatePinDiagLine(quality: quality, requestedFps: fps,
+                                                     format: device.activeFormat, pinned: true))
         do {
             try device.lockForConfiguration()
             device.activeVideoMinFrameDuration = duration
@@ -1475,6 +1578,21 @@ final class CameraSession: NSObject {
         let cached = cachedInterfaceOrientation
         orientationLock.unlock()
         return cached
+    }
+
+    /// A37 — pin (or release) the LIVE PREVIEW's orientation. Called from the owner whenever a VIDEO clip
+    /// starts or ends; a no-op for Live Photos, which are never held. Pinning SNAPSHOTS the orientation now,
+    /// through the same `liveInterfaceOrientation()` the capture lane resolves from at `recorder.start` a beat
+    /// later, so the frozen picture is the clip's own orientation. Releasing simply lets the live resolve
+    /// resume — there is nothing to restore.
+    ///
+    /// The snapshot is taken BEFORE the lock: `liveInterfaceOrientation()` takes `orientationLock` itself and
+    /// `NSLock` is not recursive.
+    func setPreviewOrientationHeld(_ held: Bool) {
+        let pinned: UIInterfaceOrientation? = held ? liveInterfaceOrientation() : nil
+        orientationLock.lock()
+        heldPreviewInterfaceOrientation = pinned
+        orientationLock.unlock()
     }
 
     /// Map the PHYSICAL device orientation to the `UIInterfaceOrientation` that makes a capture upright
@@ -2997,6 +3115,24 @@ final class CameraSession: NSObject {
         }
     }
 
+    /// A44 — the frame-rate pin's verdict, as a pure function so the FORMAT is testable without a camera.
+    ///
+    /// It carries the two numbers that settle the argument: what the tier ASKED for, and what the format the
+    /// preset actually chose can DELIVER. A device reading either shows `pinned=1` with the requested rate in
+    /// range — the tier is honest — or `pinned=0` with a range that stops short of it, which is the tier being
+    /// offered and then declining. Dimensions ride along because a 1080-labelled tier landing on a
+    /// different-sized format is the other way this can be wrong.
+    static func frameRatePinDiagLine(quality: VideoCaptureQuality, requestedFps: Int32,
+                                     format: AVCaptureDevice.Format, pinned: Bool) -> String {
+        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let ranges = format.videoSupportedFrameRateRanges
+            .map { "\(Int($0.minFrameRate.rounded()))-\(Int($0.maxFrameRate.rounded()))" }
+            .joined(separator: ",")
+        return "framerate-pin: tier=\(quality.rawValue) requestedFps=\(requestedFps) "
+            + "activeFormat=\(dims.width)x\(dims.height) supportedRanges=[\(ranges.isEmpty ? "none" : ranges)] "
+            + "pinned=\(pinned ? 1 : 0)\n"
+    }
+
     /// The line itself, as a pure function — separated from the file write so the FORMAT can be pinned by a test.
     /// A diagnostic whose fields come and go cannot be diffed between two device runs, and diffing runs is the
     /// entire use of the file. Trailing newline included: the caller appends it verbatim.
@@ -3074,7 +3210,13 @@ final class CameraSession: NSObject {
     /// Safe to call on the camera `queue` (the sample-buffer delegate / photo callback both run there):
     /// the device read is a cheap cached property and the cache fallback is taken under the lock.
     private func uprightOrientation() -> CGImagePropertyOrientation {
-        let io = liveInterfaceOrientation()
+        // A37: a rolling Video recording pins this lane, so the picture cannot turn inside chrome the mask is
+        // holding still. Read under the lock, then resolve — `liveInterfaceOrientation()` takes the same
+        // non-recursive lock. Nil (the overwhelmingly common case) is the proven live path, byte-for-byte.
+        orientationLock.lock()
+        let heldInterface = heldPreviewInterfaceOrientation
+        orientationLock.unlock()
+        let io = heldInterface ?? liveInterfaceOrientation()
         // Derive the front/back determination from the ACTUAL attached input device, not the cached
         // `self.position`. `videoInput?.device.position` is the camera actually producing the pixels, so
         // the mirror can never disagree with the live image even if the cached `self.position` drifts out

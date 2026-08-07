@@ -110,7 +110,27 @@ implemented:
       - ios/MyClick/RingNavShell.swift
       tests:
       - ios/MyClickTests/CameraOrientationTests.swift
+  - id: rotation-held-while-recording
+    statement: While a video is recording, the app holds the orientation the clip started in — turning the phone
+      does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so.
+      Rotation works normally again as soon as the recording stops.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/OrientationGate.swift
+      - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      tests:
+      - ios/MyClickTests/OrientationHoldDuringRecordingTests.swift
   honest_limits:
+  - A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone
+    mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than
+    letting controls turn on a promise the recording cannot keep. Live Photos are not held — they finish in
+    about a second and a half and have no recording HUD to explain a hold.
   - Some development-only diagnostics are intentionally outside the user contract.
   - The shell's steadiness depends on which camera state each view observes. A view that observes the whole
     viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather

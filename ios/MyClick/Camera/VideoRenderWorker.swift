@@ -972,6 +972,30 @@ final class VideoRenderWorker: @unchecked Sendable {
                 diag.p1Recognize += CFAbsoluteTimeGetCurrent() - _r0
                 diag.p1Frames += 1
                 emitProgress(pass: 1, frameIndex: frame.frameIndex)
+
+                // SHOW THE WORK DURING PASS 1 TOO (A50). Pass 2 has always been able to hand the tile an
+                // obscured frame; Pass 1 cannot, because the verdicts do not exist yet — the whole reason
+                // there are two passes is that a track recognised at frame 900 reaches BACKWARDS and clears
+                // the blur off frame 1 (PROTOCOL §8.15). So for the first half of every render the tile had
+                // nothing to show and sat black, which on a 1562-frame clip is minutes of blank rectangle:
+                // exactly the "is it stuck?" state the live frame was built to end.
+                //
+                // This publishes the RAW frame, and that is Carl's explicit call (2026-08-06). The argument
+                // is not that these pixels are harmless — it is WHO is looking. This image never leaves the
+                // device, never reaches a Click, and never touches the render: it is one CGImage held in
+                // memory for the photographer who was standing there when it was taken. The Mode A promise
+                // is that no recoverable cleartext ORIGINAL persists, and nothing here is written.
+                //
+                // The exposure this DOES open is the app-switcher snapshot — iOS photographs the screen on
+                // resign-active and writes that to disk — and it is closed by the privacy cover in
+                // `MyClickApp`, which was landed with this change rather than after it.
+                if let onLatestRenderedFrame {
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if Self.shouldPublishProgress(now: now, lastPublish: lastRenderedFramePublish, force: false) {
+                        lastRenderedFramePublish = now
+                        onLatestRenderedFrame(frame.image)
+                    }
+                }
             }
             diag.p1Wall = CFAbsoluteTimeGetCurrent() - _p1s
             // PASS BOUNDARY — forced. Analyse is done and the bar must read half, whatever the coalescer's
@@ -1248,10 +1272,10 @@ final class VideoRenderWorker: @unchecked Sendable {
             // that is a blank rectangle for minutes with no way to tell progress from a stall. Carl asked for the
             // latest render instead.
             //
-            // THIS IS SAFE BY CONSTRUCTION AND THAT IS THE WHOLE ARGUMENT. `obscured` is the frame AFTER the
-            // obscurer has run — the exact pixels about to be written into the sealed render. It is not the scene
-            // frame, which is what the placeholder exists to keep off the strip. Publishing an UNOBSCURED frame
-            // here would be a serious defect; publishing this one shows the user precisely what they are getting.
+            // `obscured` is the frame AFTER the obscurer has run — the exact pixels about to be written into the
+            // sealed render, so from the pass boundary onward the tile shows the user precisely what they are
+            // getting. Pass 1 publishes the RAW frame instead (see there): it has no verdicts yet, and the tile
+            // is a local surface for the photographer who was present. Neither image is ever written or sent.
             //
             // Rate-limited on the SAME clock as the progress tick, so a 3758-frame clip hands out about four
             // images a second rather than 3758. A human reads that as live.
