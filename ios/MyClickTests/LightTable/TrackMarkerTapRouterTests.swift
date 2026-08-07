@@ -26,7 +26,7 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: id,
                                                 identifiableStillFaceIDs: [id],
                                                 selectedID: nil,
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, .identify(id))
     }
 
@@ -37,7 +37,7 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: id,
                                                 identifiableStillFaceIDs: [id],
                                                 selectedID: id,
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, .identify(id))
     }
 
@@ -50,7 +50,7 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: walkedIn,
                                                 identifiableStillFaceIDs: [onPoster],
                                                 selectedID: nil,
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, .select(walkedIn))
     }
 
@@ -60,18 +60,46 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: walkedIn,
                                                 identifiableStillFaceIDs: [],
                                                 selectedID: walkedIn,
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, .deselect)
     }
 
-    func test_embeddedVideo_neverIdentifies_evenWithMatchingStillEntry() {
-        // An embedded video's original is a movie: `seed()` leaves it nil, so there is no in-memory still to
-        // crop a teach against. Select-only, deliberately — unchanged by this fix.
+    func test_clipWithAMenuBehindIt_opensIt_eventhoughNoStillEverDecrypts() {
+        // A64 — THIS TEST USED TO PIN THE OPPOSITE ANSWER, and inverting it is the fix.
+        //
+        // It was `test_embeddedVideo_neverIdentifies_evenWithMatchingStillEntry`, and its rationale was entirely
+        // about TEACHING: "an embedded video's original is a movie, `seed()` leaves it nil, so there is no
+        // in-memory still to crop a teach against — select-only, deliberately." That was RIGHT WHEN WRITTEN. At
+        // the time the only thing behind this menu was naming someone, naming needed a crop, and a clip has no
+        // crop to give. Since A31 a clip's menu carries a real, working action that needs no still at all: the
+        // whole-track editorial reveal. So the premise expired, and the pin outlived it.
+        //
+        // What it cost while it stood: the caller passed `editable` for this parameter, every tap on a clip's
+        // face marker resolved to `.select`, and `MarkerShape` draws a DETECTED face identically selected or
+        // not — so the tap did nothing observable. "Nothing happens when I tap the face" (A-T73, build 2358).
+        //
+        // The parameter now asks about the MEDIA's menu (`StripFaceMenuOffer.offersAnyAction`), not about the
+        // decrypt, so a clip with tracks answers true here even though its original never decrypts.
         let id = UUID()
         let action = TrackMarkerTapRouter.route(hitTrackID: id,
                                                 identifiableStillFaceIDs: [id],
                                                 selectedID: nil,
-                                                canIdentify: false)
+                                                canOpenFaceMenu: true)
+        XCTAssertEqual(action, .identify(id))
+    }
+
+    func test_mediaWithNoMenuBehindIt_staysSelectOnly() {
+        // The case that legitimately survives: a frame whose menu has nothing in it at all — a legacy clip with
+        // no track timeline (`.clipWithoutTracks`), which can neither name nor reveal. Opening a menu there
+        // would show a title, a message and Cancel over a face the user just tapped expecting an action.
+        //
+        // This is what stops the fix from being "always identify". The distinction it guards is the one the old
+        // test got wrong: NOT "can we crop a still?" but "is there anything behind the menu?".
+        let id = UUID()
+        let action = TrackMarkerTapRouter.route(hitTrackID: id,
+                                                identifiableStillFaceIDs: [id],
+                                                selectedID: nil,
+                                                canOpenFaceMenu: false)
         XCTAssertEqual(action, .select(id))
     }
 
@@ -82,7 +110,7 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: erased,
                                                 identifiableStillFaceIDs: [],   // erased id filtered out
                                                 selectedID: nil,
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, .select(erased))
     }
 
@@ -90,7 +118,7 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: nil,
                                                 identifiableStillFaceIDs: [UUID()],
                                                 selectedID: UUID(),
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, .deselect)
     }
 
@@ -98,7 +126,7 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: nil,
                                                 identifiableStillFaceIDs: [UUID()],
                                                 selectedID: nil,
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, TrackMarkerTapRouter.Action.none)
     }
 
@@ -109,15 +137,15 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         for hit in [Optional(onPoster), Optional(walkedIn), nil] {
             for still in [Set<UUID>(), Set([onPoster])] {
                 for selected in [Optional(onPoster), Optional(walkedIn), nil] {
-                    for canIdentify in [true, false] {
+                    for canOpenFaceMenu in [true, false] {
                         let action = TrackMarkerTapRouter.route(hitTrackID: hit,
                                                                 identifiableStillFaceIDs: still,
                                                                 selectedID: selected,
-                                                                canIdentify: canIdentify)
+                                                                canOpenFaceMenu: canOpenFaceMenu)
                         switch action {
                         case .identify(let id):
                             // Only ever for a face that is BOTH under the finger and in the still set.
-                            XCTAssertTrue(canIdentify)
+                            XCTAssertTrue(canOpenFaceMenu)
                             XCTAssertEqual(id, hit)
                             XCTAssertTrue(still.contains(id))
                         case .select(let id):
@@ -133,6 +161,68 @@ final class TrackMarkerTapRouterTests: XCTestCase {
                 }
             }
         }
+    }
+
+    // MARK: - A64: which copy of the tapped face the menu's wording is read from
+
+    private func face(_ id: UUID, hidden: Bool) -> ReviewFace {
+        ReviewFace(rect: CGRect(x: 0, y: 0, width: 10, height: 10), isMatch: false, isHidden: hidden,
+                   source: .detected, id: id)
+    }
+
+    /// THE DEFECT, PINNED. The loupe seeds `editFaces` once; a clip's reveal rewrites the SESSION's faces. Read
+    /// the seeded copy and the toggle keeps offering "Show them in this clip" about someone already showing.
+    /// The live set must win.
+    func test_liveFaceBeatsTheSeededWorkingCopy() {
+        let id = UUID()
+        let resolved = LoupeFaceMenuTarget.resolve(id: id,
+                                                   drawn: nil,
+                                                   live: [face(id, hidden: false)],   // revealed by the session
+                                                   working: [face(id, hidden: true)]) // stale seed
+        XCTAssertEqual(resolved?.isHidden, false)
+        XCTAssertEqual(StripFaceMenuOffer.clip.toggleLabel(isHidden: resolved?.isHidden ?? true),
+                       "Blur them again", "the wording the user must see on the second tap")
+    }
+
+    /// The DRAWN track boxes outrank even the session's poster set while a render movie is driving the picture —
+    /// what you see is what you act on, which is the same rule the identity branch pauses the surface for.
+    func test_drawnTrackBoxesOutrankEverything_whileAMovieDrivesThePicture() {
+        let id = UUID()
+        let resolved = LoupeFaceMenuTarget.resolve(id: id,
+                                                   drawn: [face(id, hidden: false)],
+                                                   live: [face(id, hidden: true)],
+                                                   working: [face(id, hidden: true)])
+        XCTAssertEqual(resolved?.isHidden, false)
+    }
+
+    /// A STILL passes nil for both live sources — nothing edits its faces behind the loupe's back — so the
+    /// working copy is the answer, exactly as before. This half must not regress: the loupe OWNS a still's edits
+    /// and `toggleDetected` mutates that copy in memory, so preferring anything else would show a stale label in
+    /// the other direction.
+    func test_aStillStillReadsItsWorkingCopy() {
+        let id = UUID()
+        let resolved = LoupeFaceMenuTarget.resolve(id: id, drawn: nil, live: nil,
+                                                   working: [face(id, hidden: false)])
+        XCTAssertEqual(resolved?.isHidden, false)
+        XCTAssertEqual(StripFaceMenuOffer.photo.toggleLabel(isHidden: resolved?.isHidden ?? true), "Blur")
+    }
+
+    /// A live source that does not carry the tapped id falls THROUGH rather than resolving to nil. That is the
+    /// legacy-sidecar shape: `FaceRecord.id` is optional and `FaceBridge.face` mints a fresh one, so a mapped
+    /// live set can genuinely miss. Dropping to nil there would blank the menu's wording on a frame whose
+    /// working copy has the answer.
+    func test_aLiveSetThatMissesTheID_fallsThroughToTheWorkingCopy() {
+        let id = UUID()
+        let resolved = LoupeFaceMenuTarget.resolve(id: id,
+                                                   drawn: [face(UUID(), hidden: false)],
+                                                   live: [face(UUID(), hidden: false)],
+                                                   working: [face(id, hidden: true)])
+        XCTAssertEqual(resolved?.isHidden, true)
+    }
+
+    func test_noOpenMenu_resolvesToNothing() {
+        XCTAssertNil(LoupeFaceMenuTarget.resolve(id: nil, drawn: nil, live: nil,
+                                                 working: [face(UUID(), hidden: true)]))
     }
 
     // MARK: - the premise: a track box and its poster entry share ONE id
@@ -193,13 +283,13 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         XCTAssertEqual(TrackMarkerTapRouter.route(hitTrackID: late,
                                                   identifiableStillFaceIDs: posterIDs,
                                                   selectedID: nil,
-                                                  canIdentify: true),
+                                                  canOpenFaceMenu: true),
                        .select(late))
         // While the track that WAS on the poster resolves to the identity menu from the very same frame.
         XCTAssertEqual(TrackMarkerTapRouter.route(hitTrackID: early,
                                                   identifiableStillFaceIDs: posterIDs,
                                                   selectedID: nil,
-                                                  canIdentify: true),
+                                                  canOpenFaceMenu: true),
                        .identify(early))
     }
 
@@ -214,7 +304,7 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         let action = TrackMarkerTapRouter.route(hitTrackID: trackID,
                                                 identifiableStillFaceIDs: [freshlyMintedLegacyID],
                                                 selectedID: nil,
-                                                canIdentify: true)
+                                                canOpenFaceMenu: true)
         XCTAssertEqual(action, .select(trackID))
     }
 }

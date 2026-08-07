@@ -1176,6 +1176,21 @@ enum PhotoTapRouter {
 /// would mean teaching an identity against a movie frame — a different concept with its own machinery — so
 /// `.select` highlights them and opens nothing. The highlight is load-bearing: without it the tap is
 /// indistinguishable from a broken one.
+///
+/// WHAT THE PREDICATE ASKS CHANGED IN A64, AND THE OLD ANSWER WAS THE DEFECT. This router used to take
+/// `canIdentify` — "is a still editing source in hand, so a face can be cropped and taught?" — and the caller
+/// passed the loupe's `editable`. On an embedded video that is always false, so every tap on a clip's face
+/// marker fell past `.identify` to select-only. That would have been a defensible half-measure if selecting
+/// showed something; it does not. `MarkerShape` ignores `selected` entirely for a DETECTED face — the stroke is
+/// 2pt either way and its colour keys only off `isHidden` — so the tap resolved to an invisible selection.
+/// Carl's device report (A-T73) was exact: "nothing happens when I tap the face". Nothing was refused, nothing
+/// was logged as refused, and nothing was drawn.
+///
+/// The question is now `canOpenFaceMenu` — "is there anything behind the menu for this media?" — answered by
+/// `StripFaceMenuOffer.offersAnyAction` off the frame's real kind. A clip's menu never needed a crop: since A31
+/// it offers a whole-track editorial reveal (`showAnywayTrack`), which is a session edit against the timeline
+/// and wants no still original at all. Teaching still cannot happen on a clip, and the OFFER is what withholds
+/// the roster names — not this router, and not a decrypt that happened to fail.
 enum TrackMarkerTapRouter {
     /// The action a track-marker tap resolves to. Note what is ABSENT: there is no "add a mask" case, and no
     /// fall-through — every tap on this surface ends inside this enum.
@@ -1184,9 +1199,16 @@ enum TrackMarkerTapRouter {
         /// "Who is this?" on that entry — what you see must be what you act on, so the picture cannot move on
         /// underneath you between the tap and the choice.
         case identify(UUID)
-        /// Highlight the tapped face; open nothing. Either it has no still-set entry (the mid-clip arrival
-        /// above) or this surface cannot identify at all (an embedded video, whose original is a movie and
-        /// never decrypts to a still editing source — select-only, deliberately).
+        /// Highlight the tapped face; open nothing. Reached when the tapped track has NO still-set entry (the
+        /// mid-clip arrival above, or a legacy sidecar whose ids cannot match), or when the media has no menu
+        /// worth opening at all.
+        ///
+        /// "AN EMBEDDED VIDEO IS ALWAYS SELECT-ONLY, BECAUSE ITS ORIGINAL NEVER DECRYPTS TO A STILL" USED TO BE
+        /// WRITTEN HERE, AND IT WAS THE BUG (A64). A clip's menu does not want a still: it offers a whole-track
+        /// reveal against the timeline. A plain video with tracks now routes to `.identify` and gets the menu.
+        /// What is left here is the genuinely empty case — and it is worth remembering that this highlight is
+        /// nearly invisible on a DETECTED face (`MarkerShape` draws it the same either way), so landing here
+        /// when a menu was possible reads to the user as a dead tap, not as a narrower offer.
         case select(UUID)
         /// Clear the selection: a tap on empty picture, or a second tap on the already-selected face.
         case deselect
@@ -1200,15 +1222,50 @@ enum TrackMarkerTapRouter {
     ///     the caller — their rect still marks an inpainted hole, so a tap must not open an identity menu that
     ///     `tapDetected` would then silently drop on its own `isRemoved` guard.
     ///   - selectedID: what is selected right now (a track id, stable across frames).
-    ///   - canIdentify: whether this surface can teach an identity at all — the still original is in hand.
+    ///   - canOpenFaceMenu: whether this frame's media has a face menu with anything in it
+    ///     (`StripFaceMenuOffer.offersAnyAction`). NOT "can we teach an identity" — see the type comment.
     static func route(hitTrackID: UUID?,
                       identifiableStillFaceIDs: Set<UUID>,
                       selectedID: UUID?,
-                      canIdentify: Bool) -> Action {
+                      canOpenFaceMenu: Bool) -> Action {
         guard let hit = hitTrackID else { return selectedID != nil ? .deselect : .none }
-        if canIdentify, identifiableStillFaceIDs.contains(hit) { return .identify(hit) }
+        if canOpenFaceMenu, identifiableStillFaceIDs.contains(hit) { return .identify(hit) }
         // Select-only. Tapping the selected face again clears it, matching the still router's manual-select.
         return hit == selectedID ? .deselect : .select(hit)
+    }
+}
+
+/// WHICH COPY OF THE TAPPED FACE THE LOUPE'S "Who is this?" MENU READS (A64).
+///
+/// THE MENU'S WORDING IS A READ, AND IT WAS READING A SNAPSHOT. The loupe seeds `editFaces` ONCE, in `seed()`,
+/// and re-seeds only on a page or an undo pop. That is right for a STILL, whose edits the loupe itself owns and
+/// persists on close. It is wrong for a CLIP, whose reveal is a SESSION edit: `showAnywayTrack` rewrites
+/// `frames[i].faces` and re-enqueues the render, and `.onChange(of: frameRenderRevision)` reloads the movie
+/// surfaces but deliberately does not touch the working copy. So within ONE loupe session — reveal a person, tap
+/// the same face again — the toggle still read `isHidden == true` off the seeded copy and offered "Show them in
+/// this clip" about someone already showing.
+///
+/// The law is simply LIVE BEFORE SEEDED, and it is pure here because the alternative is unpinnable: the ladder
+/// lived inline in a SwiftUI computed property, where a revert to `editFaces.first` compiles, runs, and only
+/// shows up as a wrong word on a device.
+///
+/// THE ORDER MIRRORS THE PICTURE-SOURCE LADDER the rest of the loupe reads, which is why `drawn` is OPTIONAL
+/// rather than just empty when unused. `displayFaces` falls back to `editFaces` on its own, so a caller that
+/// passed it unconditionally would hand back the STALE copy and never reach the live set below it — the exact
+/// trap this signature is shaped to prevent. Pass `drawn` only while a render movie genuinely drives the
+/// picture, and `live` only for media whose faces the session edits behind the loupe's back.
+enum LoupeFaceMenuTarget {
+    /// - Parameters:
+    ///   - id: the face the menu is open over, or nil when it is closed.
+    ///   - drawn: the DRAWN track boxes, or nil when no render movie is driving the picture.
+    ///   - live: the session's own current face set for this frame, or nil when nothing edits it externally.
+    ///   - working: the loupe's seeded working copy — the right answer for a still, the last resort otherwise.
+    static func resolve(id: UUID?, drawn: [ReviewFace]?, live: [ReviewFace]?,
+                        working: [ReviewFace]) -> ReviewFace? {
+        guard let id else { return nil }
+        if let drawn, let hit = drawn.first(where: { $0.id == id }) { return hit }
+        if let live, let hit = live.first(where: { $0.id == id }) { return hit }
+        return working.first(where: { $0.id == id })
     }
 }
 

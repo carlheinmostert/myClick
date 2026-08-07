@@ -16,6 +16,13 @@ import SwiftUI
 /// The geometry here is pure and unit-tested. A ring drawn against the wrong rectangle is the kind of thing that
 /// looks fine on one device and wrong on every other, and there is no simulator preview of the Light Table to
 /// catch it.
+///
+/// "IN BOTH THE STRIP AND THE LOUPE" IS FINALLY TRUE (A48). It was the spec from the start and only the strip
+/// ever got it: `renderProgressOverlay` is private to `LightTableView` and mounted on the strip plate, so paging
+/// onto a rendering clip in the loupe showed a plain grey block with nothing to press (A-T71). The loupe now
+/// draws its own chrome — `LightTableInspectEditor.loupeRenderChrome` — from THESE values. Nothing here is
+/// surface-specific: every function takes a PICTURE APERTURE and returns picture-relative geometry, which is
+/// exactly what let a second surface adopt it without a second opinion about where anything goes.
 enum RenderProgressChrome {
 
     /// Stroke width of the progress line, in points. Thin enough not to read as a border, thick enough to see
@@ -49,6 +56,12 @@ enum RenderProgressChrome {
     /// face interaction at all — `openInspect` refuses to open one and `frameView` forces its `isCurrent`
     /// false — so a centred control here blocks nothing that exists.
     ///
+    /// AND THE SAME HOLDS ON THE LOUPE ITSELF, WHICH IS WHY IT CAN REUSE THIS (A48). Paging — not `openInspect`
+    /// — is how a rendering clip is reached there, so the guard above does not apply; what does apply is that a
+    /// clip mid-render has no face interaction on EITHER surface. Its still original does not decrypt, so the
+    /// loupe is view-only, and its track timeline is not sealed until the render finishes, so there are no
+    /// markers to tap. The centre is free on both.
+    ///
     /// `picture` is the PICTURE APERTURE, never the plate (A55). The plate includes the film border, and
     /// centring in it puts the control low and off the photo.
     static func pauseCentre(in picture: CGSize) -> CGPoint {
@@ -61,6 +74,24 @@ enum RenderProgressChrome {
     /// Lens / Provenance band and the frame counter are drawn over the bottom of the picture, and the caption
     /// disappeared behind them on build 2347. The top of the picture is the only edge with nothing on it.
     static var captionTopInset: CGFloat { controlBottomInset }
+
+    /// WHICH RECT THE CHROME TRACES BEFORE THE FIRST REAL FRAME LANDS (A48, Carl's call).
+    ///
+    /// A `.rendering` item's only image is `ViewfinderModel.neutralVideoPlaceholder()` — a 256x256 SQUARE of flat
+    /// grey, content-free by design. Aspect-fitting that square gives a rect that is neither the clip's shape nor
+    /// the picture's, so a ring traced on it would sit visibly wrong and then jump when the real frame arrived.
+    /// Carl's decision: trace the FULL APERTURE until there is something true to measure, then snap. The aperture
+    /// is honest ("the work is happening in here") and costs exactly one jump, at the moment there is finally
+    /// something to be right about.
+    ///
+    /// Pure and pinned rather than inline in the view, for the reason the rest of this file is: there is no
+    /// simulator preview of the Light Table, and a rect chosen wrong looks fine on one shape and wrong on every
+    /// other. `picture` is ignored — not merely unused — whenever no live frame exists; passing a degenerate
+    /// picture is therefore safe and does not need a second guard at the call site.
+    static func chromeRect(picture: CGRect, aperture: CGRect, hasLiveFrame: Bool) -> CGRect {
+        guard hasLiveFrame, picture.width > 0, picture.height > 0 else { return aperture }
+        return picture
+    }
 
     /// True when the picture is too small to carry the controls without covering most of it. A strip thumbnail at
     /// the far end of the filmstrip is a few dozen points across; two 44pt buttons on it would be absurd, so the

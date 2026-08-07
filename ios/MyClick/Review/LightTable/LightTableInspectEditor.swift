@@ -533,7 +533,19 @@ struct LightTableInspectEditor: View {
     private var loupeRenderKey: CentrePlateRenderKey {
         CentrePlateRenderKey(
             frameID: frame.id,
-            source: ObjectIdentifier(displayedImage),
+            // A48 — A RENDERING CLIP IS EXEMPT FROM THE SOURCE IDENTITY, and it has to be. This key is the drawn
+            // photo's `.id`, so a change REMOUNTS the image view. While a clip renders, `displayedImage` is the
+            // worker's newest frame, which is a BRAND NEW `CGImage` about four times a second — so the key would
+            // churn at 4Hz and tear down / rebuild the picture on every tick, for nothing. Pinning it to the
+            // placeholder's identity holds the key still and lets SwiftUI update the image BY VALUE, which is
+            // what it does well.
+            //
+            // Nothing is lost by exempting it: the key exists so a DoF toggle / restyle / erase while ZOOMED
+            // repaints immediately, and a rendering clip is view-only (`seed()`'s decrypt throws, so `editable`
+            // is false) — none of those edits can happen on it. The moment the render lands the frame stops
+            // being `.rendering`, the key returns to the real source, and that transition remounts once, which
+            // is exactly the "developed" flip.
+            source: ObjectIdentifier(frame.isRendering ? frame.thumbnail : displayedImage),
             dofApplied: session.isDepthOfField(frame.id),
             styleToken: session.effectiveStyle(for: frame.id).token,
             dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id),
@@ -562,7 +574,19 @@ struct LightTableInspectEditor: View {
     /// coordinate edit can happen — the thumbnail as a last-resort placeholder. So whenever the loupe is editable,
     /// `displayedImageSize` is the genuine full-res extent and the marker projection / tap un-projection hold; the
     /// thumbnail is reachable only when editing is already impossible (privacy: never the raw original).
+    ///
+    /// A48 — AND ON A CLIP THAT IS STILL RENDERING, THE THUMBNAIL FALLBACK IS A LIE ABOUT THE PICTURE'S SHAPE.
+    /// A `.rendering` item's `thumbnail` is `ViewfinderModel.neutralVideoPlaceholder()`: a 256x256 SQUARE of flat
+    /// grey 0.16, deliberately content-free. Every ladder rung above it is empty at that point (no `display` —
+    /// `seed()`'s decrypt throws for a rendering clip; no `render`; nothing in the pocket), so the loupe fell all
+    /// the way through to it and `aspectFitRect` measured a SQUARE that has nothing to do with the clip. That
+    /// square IS the grey block Carl saw paging onto a rendering clip (A-T71), and any chrome drawn against that
+    /// `fit` would have traced the wrong rectangle. Returning the newest OBSCURED frame the worker has written
+    /// gives `fit`, `loupePictureRect`, the band scrim and the chrome ONE true picture to measure, with no second
+    /// geometry anywhere. It is never the scene frame — that is the whole reason the placeholder exists — and the
+    /// loupe is view-only here (`editable` is false), so no coordinate edit rests on it.
     private var displayedImage: CGImage {
+        if frame.isRendering, let live = session.latestRenderedFrame[frame.id] { return live }
         // Committed movie-res key: resting pixels ARE `frame.render`. Never prefer a re-obscured shutter
         // `display`, and never fall back to `session.render(of:)` (pocket shutter poster) while a key is set.
         if LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds) {
@@ -919,6 +943,14 @@ struct LightTableInspectEditor: View {
                         .frame(width: screen.width, height: screen.height)
                 }
 
+                // A48 — THE RENDER CHROME (ring + frame caption + pause) for a clip that is still finishing.
+                // A BODY-LEVEL SIBLING, exactly like the refusal banner below and the transport rows above,
+                // never inside `centreFrame`: it seats itself against `loupeRenderChromeRect`, which resolves
+                // through this view's own private aperture/picture methods, so it needs nothing from the
+                // aperture's local geometry. Self-gating on `frame.isRendering` — `EmptyView` otherwise, so a
+                // settled frame's view chain never churns.
+                loupeRenderChrome(screen: screen, region: region)
+
                 // THE REFUSAL BANNER — LOUPE-LEVEL, ALWAYS MOUNTED (C49). It used to be nested
                 // inside `removalOverlay`, so it could not draw on a Live Photo, a plain video, a
                 // still mid-decrypt, or in any mode but remove — every refusal in those cases
@@ -1082,37 +1114,17 @@ struct LightTableInspectEditor: View {
         // Picking a member un-blurs the face here and teaches their profile (quality-gated, against the in-memory
         // original); "Show anyway" reveals it without identifying (the old toggle). A plain list of names matches
         // the review screen's minimal style — the SAME dialog `ReviewView` shows, now on the live surface.
+        // A64 — BOTH BUILDERS ARE HOISTED, and that is not tidiness. This body is at the Swift type-checker's
+        // complexity ceiling (see the notes at :1051 and :485), and growing the inline dialog by the media
+        // branches below tipped it into "unable to type-check this expression in reasonable time" — a failure
+        // that names an unrelated line. The strip solved the same problem the same way
+        // (`LightTableView.stripFaceMenuActions`). Keep new work in methods.
         .confirmationDialog("Who is this?",
                             isPresented: whoIsThisPresented,
                             titleVisibility: .visible) {
-            ForEach(session.rosterMembers(), id: \.id) { member in
-                // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
-                // shows you its current identity, not just the bare list. Stable per-member id for the rig.
-                let isCurrent = (whoIsThisCurrentName == member.name)
-                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
-                    identify(faceId: whoIsThisFaceId, asPersonID: member.id)
-                }
-                .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
-            }
-            // AH21 — "Show anyway" becomes a deliberate Blur / Unblur, so blurring/revealing happens THROUGH the
-            // menu (a stray tap never flips it): Unblur reveals a hidden face, Blur re-hides a revealed one.
-            // STILLS ONLY (2026-07-27): `toggleDetected` refuses on motion media and floats the reason in the
-            // loupe's error banner. The action stays in the menu rather than disappearing from it — same
-            // "disabled, not hidden" principle the toolbar follows — so the user learns the limit. Identifying a
-            // person is NOT gated: it only ever reveals on the still, leaving the movie MORE covered, never less.
-            Button((whoIsThisFace?.isHidden ?? true) ? "Unblur" : "Blur") {
-                if let id = whoIsThisFaceId { toggleDetected(id: id) }
-                whoIsThisFaceId = nil
-            }
-            .accessibilityIdentifier("who-is-this-blur-toggle")
-            Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
-                .accessibilityIdentifier("who-is-this-cancel")
+            loupeFaceMenuActions()
         } message: {
-            if let name = whoIsThisCurrentName {
-                Text("Identified as \(name). Pick a different name, or blur / unblur.")
-            } else {
-                Text("Identify this person, or unblur to reveal them.")
-            }
+            loupeFaceMenuMessage()
         }
         // Quiet, honest note when a correction did not fully land (§4.7 / spec §14 — never silently swallowed):
         // too poor to teach, face not confirmed (then it also stayed blurred), or a storage failure (named as
@@ -1381,6 +1393,16 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
+                        // A48 — STILL DEVELOPING, SO IT IS NOT IN COLOUR YET (Carl 2026-08-07). The rule the
+                        // strip already follows at `LightTableView.renderProgressOverlay`, applied to the same
+                        // pixels on this surface: while a clip develops the CONTENT is grey and everything the
+                        // APP says is in colour, so the two can never be mistaken for each other. It earns its
+                        // keep hardest during pass 1, whose frames are RAW — the app has not decided who anyone
+                        // is yet, so faces are not blurred (A50). A colour frame of unblurred people reads as a
+                        // publishable photo; a grey one reads as work in progress, which is what it is. The
+                        // instant the render lands the picture flips to the real thing, and that flip IS the
+                        // developed moment.
+                        .grayscale(frame.isRendering ? 1 : 0)
                         .opacity((isEmbeddedVideo && videoSurface.isReady)
                                  || liveAperture.isPlaying || liveScrubActive ? 0 : 1)
                     if isEmbeddedVideo, let player = videoSurface.player {
@@ -1751,6 +1773,198 @@ struct LightTableInspectEditor: View {
     /// Kept as a `@ViewBuilder` func, never inline in `body` — that body is at the Swift
     /// type-checker's complexity ceiling and the error it emits names an unrelated line (see the
     /// notes at :993 and :1849).
+    // MARK: A48 — the render chrome, on the LOUPE (the strip has worn it since A55; this surface never did)
+
+    /// The rect the render chrome traces — the true PICTURE once there is one, the whole APERTURE before that.
+    ///
+    /// CARL'S CALL, AND THE PLACEHOLDER IS EXACTLY WHY. Until the worker writes its first frame there is nothing
+    /// on this surface whose shape we know: `displayedImage` still falls through to the 256x256 grey placeholder,
+    /// so `loupePictureRect` would hand back a SQUARE that is not the clip's shape and not the picture's — a ring
+    /// traced on it would sit wrong and then jump. Tracing the aperture says something true instead ("the work is
+    /// happening in here"), and the moment a real frame lands the rect snaps to the picture it belongs to. One
+    /// jump, at the moment there is finally something to be right about.
+    ///
+    /// The picture branch reads the SAME `loupePictureRect` the band scrim and the chrome stack read, so the ring
+    /// cannot disagree with the rest of the loupe about where the photo is (A55's lesson, on this surface).
+    private func loupeRenderChromeRect(region: CGRect) -> CGRect {
+        RenderProgressChrome.chromeRect(
+            picture: loupePictureRect(region: region),
+            aperture: CGRect(origin: apertureOrigin(region: region), size: apertureSize(in: region.size)),
+            hasLiveFrame: session.latestRenderedFrame[frame.id] != nil)
+    }
+
+    /// THE CLIP THAT IS STILL FINISHING, SEEN IN THE LOUPE — the ring, the frame caption, and pause.
+    ///
+    /// WHY IT EXISTS. `renderProgressOverlay` is private to `LightTableView` and mounted on the STRIP PLATE, and
+    /// it was the only place this chrome had ever been drawn. Paging onto a rendering clip in the loupe therefore
+    /// gave a plain grey block: no picture, no ring, no caption, nothing to press (A-T71, build 2358). Carl's
+    /// original spec asked for the ring and the pause on BOTH surfaces; the strip got them and this did not.
+    ///
+    /// A BODY-LEVEL SIBLING, LIKE `loupeRefusalBanner` AND `removalOverlay`, not something inside `centreFrame`.
+    /// It positions against `loupeRenderChromeRect`, which resolves through `apertureSize` / `apertureOrigin` /
+    /// `loupePictureRect` — all private methods on this view, no body-local lets to thread — so the hoist costs
+    /// nothing and keeps the main body under the type-checker's ceiling.
+    ///
+    /// THE PICTURE IS NOT REDRAWN HERE, and that is the difference from the strip's version. There the tile shows
+    /// the grey placeholder and the overlay paints the live frame on top of it; here `displayedImage` already
+    /// RETURNS the live frame, so the loupe's own photo view draws it (in grey, at the aperture body) and this
+    /// chrome is only the things the app is saying about it. Drawing it twice would put a `scaledToFill` copy
+    /// over an aspect-fit one.
+    ///
+    /// The information block is `allowsHitTesting(false)`; pause sits OUTSIDE it, because it is the only thing
+    /// here a finger is aiming at. Same split as the strip, same reason.
+    @ViewBuilder
+    private func loupeRenderChrome(screen: CGSize, region: CGRect) -> some View {
+        if frame.isRendering {
+            let picture = loupeRenderChromeRect(region: region)
+            let clamped = RenderProgressChrome.drawableFraction(session.renderProgress[frame.id] ?? 0)
+            let counts = session.renderFrameCounts[frame.id]
+            let isPaused = session.pausedRenders.contains(frame.id)
+            let hasLiveFrame = session.latestRenderedFrame[frame.id] != nil
+            ZStack {
+                ZStack {
+                    // Dimmed so the picture still reads "not ready yet" — lighter once a real frame is under it,
+                    // because there is now something worth seeing. Same two values the strip uses.
+                    Color.black.opacity(hasLiveFrame ? 0.22 : 0.38)
+                    // The line round the edge rather than a bar across the middle: a bar competes with the
+                    // subject, and this surface in particular has already learned that lesson (A-T50).
+                    RenderProgressRing(fraction: clamped)
+                        .padding(RenderProgressChrome.lineWidth / 2)
+                    // The ring shows how FAR ALONG the work is, never WHERE — and a long clip renders for half an
+                    // hour, so the frame numbers are the only place the actual position appears. In the key blue,
+                    // like the ring: while a clip develops, everything the APP says is in colour.
+                    if let counts, counts.total > 0 {
+                        Text("Processing \(counts.current) / \(counts.total) frames")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                            .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .allowsTightening(true)
+                            .frame(maxWidth: picture.width * 0.9)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.top, RenderProgressChrome.captionTopInset)
+                    }
+                }
+                .frame(width: picture.width, height: picture.height)
+                .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous))
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("loupe.renderProgress")
+                .accessibilityLabel(renderChromeAccessibilityLabel(fraction: clamped, counts: counts))
+                .position(x: picture.midX, y: picture.midY)
+
+                // PAUSE, CENTRED ON THE PICTURE like any player's play control (A57). Seated by framing a
+                // container to the picture and using the shared `pauseCentre` inside it — the same two steps the
+                // strip takes — so the two surfaces cannot drift on where this control belongs. Suppressed on a
+                // picture too small to carry it, which in the loupe is only the degenerate case.
+                if RenderProgressChrome.pictureCanCarryControls(picture.size) {
+                    RenderControlIcon(
+                        system: isPaused ? "play.fill" : "pause.fill",
+                        label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
+                        action: {
+                            if isPaused { session.resumeRender(id: frame.id) }
+                            else { session.pauseRender(id: frame.id) }
+                        })
+                        .position(RenderProgressChrome.pauseCentre(in: picture.size))
+                        .frame(width: picture.width, height: picture.height)
+                        .position(x: picture.midX, y: picture.midY)
+                        .accessibilityIdentifier("loupe.renderControls")
+                }
+            }
+            .frame(width: screen.width, height: screen.height)
+            // Above the picture and the transport rows (19), below the key-photo prompt (21) and the refusal
+            // banner (22) — a refusal must always be readable over this.
+            .zIndex(20)
+        }
+    }
+
+    /// The render chrome's spoken label, factored out so the builder above stays inside the type-checker budget.
+    private func renderChromeAccessibilityLabel(fraction: CGFloat, counts: (current: Int, total: Int)?) -> String {
+        let base = "Finishing video, \(Int(fraction * 100)) percent"
+        if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
+        return base
+    }
+
+    // MARK: A64 — the loupe's "Who is this?" menu (the same offer the strip's menu reads)
+
+    /// The menu's action set, hoisted out of the view body. Every conditional reads ONE `StripFaceMenuOffer`
+    /// derived from the frame, so the names, the toggle and the message cannot describe different kinds of
+    /// thing — the same discipline `LightTableView.stripFaceMenuActions` follows, against the same seam.
+    ///
+    /// THE PRESENTER IS DELIBERATELY NOT SHARED WITH THE STRIP'S. That one is private to `LightTableView` and
+    /// closes over `stripFaceMenu` / `identifyStripFace` / `stripCorrectionNote`, all of which are its own
+    /// state; this one closes over `whoIsThisFaceId`, `editFaces` and `identify`, all of which are the loupe's.
+    /// Two presenters, ONE offer — the seam is where the rule lives, so they cannot word it differently.
+    ///
+    /// A LIVE PHOTO LOSES ITS ROSTER NAMES HERE, and that withdrawal is the point rather than a side effect
+    /// (Carl, A64, explicitly). `StripFaceMenuOffer.of` classes a Live Photo as `.clip`, so `offersRosterNames`
+    /// is false. The loupe used to list them and teach through `session.identify(faceRect:in:asPersonID:)`,
+    /// which — unlike the strip's `identifyDetectedFace` — carries NO media guard, so the teach succeeded and
+    /// stamped an identity onto the POSTER while the movie's `videoTracks` timeline, the only thing deciding who
+    /// is blurred in the clip, ignored it and overwrote the poster on the next re-render. A control that appears
+    /// to work and does not is worse than one that is not offered.
+    @ViewBuilder
+    private func loupeFaceMenuActions() -> some View {
+        let offer = StripFaceMenuOffer.of(frame)
+        let isHidden = whoIsThisFace?.isHidden ?? true
+        if offer.offersRosterNames {
+            ForEach(session.rosterMembers(), id: \.id) { member in
+                // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
+                // shows you its current identity, not just the bare list. Stable per-member id for the rig.
+                let isCurrent = (whoIsThisCurrentName == member.name)
+                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
+                    identify(faceId: whoIsThisFaceId, asPersonID: member.id)
+                }
+                .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
+            }
+        }
+        // AH21 — blurring / revealing happens THROUGH the menu, so a stray tap never flips it. The WORDING is the
+        // offer's, not this view's: a still says "Unblur" / "Blur"; a clip says "Show them in this clip", because
+        // a video reveal is EDITORIAL and asserts no identity, so it must not promise the stronger thing.
+        if offer.offersBlurToggle {
+            Button(offer.toggleLabel(isHidden: isHidden)) {
+                applyFaceMenuToggle(offer: offer, isHidden: isHidden)
+            }
+            .accessibilityIdentifier("who-is-this-blur-toggle")
+        }
+        Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
+            .accessibilityIdentifier("who-is-this-cancel")
+    }
+
+    /// The menu's message line — the SHARED copy, so the loupe and the strip say the same sentence about the
+    /// same media. For a still this is verbatim what the inline dialog said before the hoist.
+    @ViewBuilder
+    private func loupeFaceMenuMessage() -> some View {
+        Text(StripFaceMenuOffer.of(frame).message(currentName: whoIsThisCurrentName))
+    }
+
+    /// Apply the menu's blur toggle — through the RIGHT machinery for the media, which is the whole reason this
+    /// is not one call.
+    ///
+    /// A STILL is the loupe's own working copy: `toggleDetected` flips `editFaces` and re-obscures in memory, and
+    /// the change persists when the loupe closes. That path is correctly stills-only and stays exactly as it was.
+    ///
+    /// A CLIP is a SESSION edit and cannot go through `editFaces` at all. A video's blur is a whole-TRACK
+    /// decision living on the sealed timeline, not a per-rect flip on a poster: `setDetectedFaceHidden` routes to
+    /// `showAnywayTrack` / `obscureTrack`, which rewrite the timeline and re-enqueue the render. The poster face
+    /// id IS the track id (`posterFaces` and `faces(onFrame:)` both mint `FaceRecord(id: track.id)`), which is
+    /// what lets the tapped marker address a track at all — and why `faceID` is the key the session resolves by,
+    /// with no rect fallback. `.onChange(of: frameRenderRevision)` reloads the loupe when the re-render lands.
+    ///
+    /// The rect is carried for the STILL path's benefit only; the session's video branch never reads it. It is
+    /// taken from `editFaces` — poster space, the space a "faceRect" means — never from a mid-clip track box.
+    private func applyFaceMenuToggle(offer: StripFaceMenuOffer, isHidden: Bool) {
+        defer { whoIsThisFaceId = nil }
+        guard let id = whoIsThisFaceId else { return }
+        switch offer {
+        case .photo:
+            toggleDetected(id: id)
+        case .clip, .clipWithoutTracks:
+            let posterRect = editFaces.first(where: { $0.id == id })?.rect ?? .zero
+            session.setDetectedFaceHidden(!isHidden, faceRect: posterRect, faceID: id, on: frame.id)
+        }
+    }
+
     @ViewBuilder
     private func loupeRefusalBanner(screen: CGSize, region: CGRect) -> some View {
         // The ZStack is ALWAYS mounted and the `if` is INSIDE it, so `.animation(value:)` has a
@@ -2112,8 +2326,31 @@ struct LightTableInspectEditor: View {
     #endif
 
     /// The detected face the "Who is this?" menu is open over (AH21), and the name it is CURRENTLY identified as
-    /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message.
-    private var whoIsThisFace: ReviewFace? { editFaces.first { $0.id == whoIsThisFaceId } }
+    /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message,
+    /// and — since A64 — the blur toggle's WORDING.
+    ///
+    /// IT READS THE LIVE SOURCES BEFORE THE WORKING COPY, and that ordering is the fix for a stale label. A
+    /// clip's reveal is a SESSION edit: `showAnywayTrack` rewrites `frames[i].faces` and re-renders. `editFaces`
+    /// is seeded ONCE in `seed()` and only re-seeds on a page or an undo pop — `.onChange(of: frameRenderRevision)`
+    /// reloads the movie surfaces but deliberately does not touch it. So within one loupe session: reveal a
+    /// person, tap the same face again, and a label read off `editFaces` still said "Show them in this clip"
+    /// about someone already showing.
+    ///
+    /// The order is the same picture-source ladder the rest of the loupe reads. The DRAWN track boxes first, but
+    /// only while a render movie is actually driving the picture — `displayFaces` falls back to `editFaces` on
+    /// its own, so consulting it blind would return the stale copy and never reach the live poster set below it.
+    /// Then the session's own `frame.faces`, which the reveal rewrote. Then the working copy, which is the right
+    /// answer for a still (where nothing edits behind the loupe's back).
+    private var whoIsThisFace: ReviewFace? {
+        LoupeFaceMenuTarget.resolve(
+            id: whoIsThisFaceId,
+            // Only while a render movie genuinely drives the picture: `displayFaces` falls back to `editFaces`
+            // on its own, so passing it unconditionally would hand back the stale copy and shadow `live` below.
+            drawn: trackingSurface != nil ? displayFaces : nil,
+            // A clip's faces are rewritten by the SESSION (`showAnywayTrack`); a still's are not.
+            live: frame.isVideo ? frame.faces.map(FaceBridge.face) : nil,
+            working: editFaces)
+    }
     private var whoIsThisCurrentName: String? {
         guard let f = whoIsThisFace, f.isMatch, !f.name.isEmpty else { return nil }
         return f.name
@@ -3255,8 +3492,21 @@ struct LightTableInspectEditor: View {
         // defers to the same mode gate the still path uses.
         if !session.removeMode, !brushArmed, frame.videoTracks != nil, let surface = trackingSurface {
             let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
-            let hitID = onScreenHit(at: location, among: displayFaces,
-                                    imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
+            // A64 / X44 PARITY — A HIDDEN MARKER IS ALSO A NON-INTERACTIVE ONE. `session.showMarkers` is a
+            // visibility toggle, and the strip has treated it as an interactivity toggle since X44
+            // (`LightTableView.swift`): with markers off, a tap where a face happens to sit must not hit an
+            // invisible box and pop a menu. The loupe's track branch never had that gate.
+            //
+            // EXPRESSED AS "EMPTY PICTURE", NOT AS AN EARLY RETURN, and the difference is load-bearing. The
+            // strip lets a markers-off tap fall through to its browse/placement handling; this branch MUST NOT,
+            // because falling through here reaches the STILL router — and on a Live Photo mid-scrub (which IS
+            // editable) that is precisely the stray-mask path this whole branch exists to close. Feeding the
+            // router a nil hit keeps the tap inside the enum and still deselects, which is exactly what a tap
+            // on blank picture does.
+            let hitID = session.showMarkers
+                ? onScreenHit(at: location, among: displayFaces,
+                              imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
+                : nil
             // Erased faces are excluded: their rect marks an inpainted hole, and `tapDetected` would drop the
             // menu on its own `isRemoved` guard — a silent dead end. They route to `.select` instead.
             //
@@ -3266,10 +3516,18 @@ struct LightTableInspectEditor: View {
             // the menu is lost on a clip that old, but the tap still never reaches the still router. Losing the
             // menu is acceptable; painting a stray mask on the photo is not.
             let stillIDs = Set(editFaces.filter { !$0.isRemoved }.map(\.id))
+            // A64 — THE PREDICATE IS ABOUT THE MEDIA, NOT ABOUT THE DECRYPT. This used to pass `editable`, which
+            // asks "did the still original decrypt, so a face could be cropped and taught?". On an embedded video
+            // that is false by construction (`seed()` returns early and leaves `original` nil), so EVERY tap on a
+            // clip's face marker fell to select-only — and a detected face's marker looks identical selected or
+            // not, so the tap changed nothing on screen. The clip menu needs no crop; it needs a TRACK to reveal.
+            // `StripFaceMenuOffer` is the seam that answers that, and it is the same value the strip's menu reads,
+            // so the two surfaces cannot word the same rule differently.
+            let menuOffer = StripFaceMenuOffer.of(frame)
             let action = TrackMarkerTapRouter.route(hitTrackID: hitID,
                                                     identifiableStillFaceIDs: stillIDs,
                                                     selectedID: selectedFaceId,
-                                                    canIdentify: editable)
+                                                    canOpenFaceMenu: menuOffer.offersAnyAction)
             switch action {
             case .identify(let id):
                 // PAUSE BEFORE THE MENU, always. What you see must be what you act on: with the surface still
@@ -3290,7 +3548,7 @@ struct LightTableInspectEditor: View {
             case .none:
                 break
             }
-            LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) canIdentify=\(editable) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+            LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) offer=\(menuOffer) canOpenFaceMenu=\(menuOffer.offersAnyAction) markers=\(session.showMarkers) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
             return
         }
         // AN14 FAIL-SAFE (privacy). The track branch above requires a `videoTracks` timeline; if a render-movie
@@ -3615,17 +3873,35 @@ struct LightTableInspectEditor: View {
         return face.id
     }
 
-    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). While editable, a tap on a detected
-    /// face ALWAYS opens the "Who is this?" menu (roster picker + current identity + Blur/Unblur — AH21, so a
-    /// stray tap never flips the blur), the §4.7 correction contract reachable on the live surface; only the
-    /// view-only path (the original couldn't decrypt) falls back to the plain toggle. Acts only while editable
-    /// (the original decrypted), so a teach always has the in-memory frame to crop against.
+    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). A tap on a detected face opens the
+    /// "Who is this?" menu (AH21: roster picker + current identity + the blur toggle in one place, so a stray tap
+    /// can never silently flip the blur); only the genuine view-only-STILL path falls back to the plain toggle.
+    ///
+    /// A64 — `editable` WAS THE SECOND WRONG PREDICATE ON THIS PATH, for the same reason as the router's. It asks
+    /// whether the still original decrypted, which on a CLIP is always no — so a clip's tap, having finally been
+    /// routed here, would have fallen straight back out to `toggleDetected`, whose own stills-only gate refuses
+    /// it. Two gates, one dead end. The menu's contents are decided by the media (`StripFaceMenuOffer`), and a
+    /// clip's menu is a real offer — the whole-track editorial reveal — so a clip OPENS it.
+    ///
+    /// What is left for `toggleDetected` is the case the fallback was written for, and ONLY that case: a STILL
+    /// whose original could not be decrypted. There the menu's actions genuinely have nothing to work against —
+    /// both identify and the still blur toggle act on the in-memory original — so the plain toggle stays.
+    ///
+    /// THE BRANCH IS PER-OFFER, NOT `editable || offersAnyAction`, and the difference is a real regression that
+    /// shape would have caused: `.photo.offersAnyAction` is true, so an `||` would open the full menu on a
+    /// view-only still — the one surface that has always, correctly, fallen back.
+    ///
+    /// A LEGACY CLIP OPENS THE MENU TOO, with only Cancel under a message explaining why nothing can be done.
+    /// That is the STRIP's behaviour for the same frame, and matching it is the point of sharing the offer: the
+    /// alternative here would be `toggleDetected`'s refusal banner, which words the same situation differently.
     private func tapDetected(id: UUID) {
         guard let face = editFaces.first(where: { $0.id == id }), !face.isRemoved else { return }
-        // AH21 — a tap on a detected face ALWAYS opens the menu (it carries the roster picker, the current
-        // identity, AND the Blur/Unblur action), so a tap can never silently flip the blur. Only VIEW-ONLY (the
-        // original couldn't decrypt) falls back to the plain toggle, since the menu's actions need the original.
-        if editable {
+        let opensMenu: Bool
+        switch StripFaceMenuOffer.of(frame) {
+        case .photo:                     opensMenu = editable
+        case .clip, .clipWithoutTracks:  opensMenu = true
+        }
+        if opensMenu {
             whoIsThisFaceId = id
         } else {
             toggleDetected(id: id)

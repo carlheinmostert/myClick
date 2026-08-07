@@ -169,7 +169,50 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       tests:
       - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+  - id: clip-still-finishing-can-be-looked-at
+    statement: A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame
+      the app is working on right now, the same progress line round the picture the film strip shows, how many
+      frames are done, and a pause control. The picture stays grey until the clip is finished — while it is
+      developing the content is grey and everything the app says about it is in colour — and it turns into the
+      real thing the moment the work lands. You cannot edit a clip while it is finishing.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
+      tests:
+      - ios/MyClickTests/LightTable/RenderProgressChromeTests.swift
+  - id: tapping-a-face-in-a-clip
+    statement: Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip
+      that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says
+      plainly that showing someone on video does not say who they are, so they stay blurred in anything you
+      publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in
+      a clip is not something myClick can do yet; naming still works normally on a photo. With face markers
+      switched off, tapping where a face sits does nothing, on both surfaces.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/StripFaceMenuOffer.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/LightTableLayout.swift
+      tests:
+      - ios/MyClickTests/LightTable/StripFaceMenuOnClipsTests.swift
+      - ios/MyClickTests/LightTable/TrackMarkerTapRouterTests.swift
   honest_limits:
+  - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
+    included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame
+    and ignored by the clip, so it was withdrawn rather than left looking like it worked.
+  - Showing someone in a clip is editorial only. They become visible in this phone's copy and in a copy developed
+    to Photos, and stay blurred in anything published, because a reveal on video asserts no identity.
   - Publishing cannot retract copies already delivered to another person's Photos.
   - Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that
     already received it. The retry offered with the failure re-sends only the destinations that missed out.

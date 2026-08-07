@@ -97,4 +97,45 @@ final class RenderProgressChromeTests: XCTestCase {
     func test_controlDiameter_meetsTheMinimumTapTarget() {
         XCTAssertGreaterThanOrEqual(RenderProgressChrome.controlDiameter, 44)
     }
+
+    // MARK: - A48: which rect the chrome traces on the LOUPE, before and after the first live frame
+
+    /// CARL'S CALL, AND THE REASON IT IS NOT "just use the picture". Before the worker writes a frame, the only
+    /// image a `.rendering` item has is the 256x256 grey SQUARE placeholder, so the loupe's aspect-fit measures a
+    /// square that is neither the clip's shape nor the picture's. Tracing the aperture says something true until
+    /// there is something true to measure.
+    ///
+    /// The square is built here the way the pocket's placeholder really is, so the test fails for the right
+    /// reason if someone "fixes" this by trusting the fit rect.
+    func test_beforeTheFirstLiveFrame_theRingTracesTheApertureNotThePlaceholderSquare() {
+        let aperture = CGRect(x: 12, y: 60, width: 390, height: 700)
+        // What `aspectFitRect` yields for a 256x256 placeholder in that aperture: a 390x390 square, way off the
+        // real picture's shape and sitting high in the well.
+        let placeholderFit = CGRect(x: 12, y: 215, width: 390, height: 390)
+
+        let traced = RenderProgressChrome.chromeRect(picture: placeholderFit, aperture: aperture,
+                                                     hasLiveFrame: false)
+        XCTAssertEqual(traced, aperture)
+        XCTAssertNotEqual(traced, placeholderFit,
+                          "tracing the placeholder square is the A-T71 grey block wearing a ring")
+    }
+
+    /// And the instant a real frame exists, the ring belongs to the picture — the same rect the band scrim and
+    /// the chrome stack read, so nothing in the loupe disagrees about where the photo is (A55's lesson).
+    func test_onceALiveFrameLands_theRingSnapsToThePicture() {
+        let aperture = CGRect(x: 12, y: 60, width: 390, height: 700)
+        let picture = CGRect(x: 12, y: 191, width: 390, height: 219)   // a 16:9 clip letterboxed in that well
+
+        XCTAssertEqual(RenderProgressChrome.chromeRect(picture: picture, aperture: aperture, hasLiveFrame: true),
+                       picture)
+    }
+
+    /// A degenerate picture (mid-render, zero-extent image) falls back to the aperture even when a live frame is
+    /// claimed. `loupePictureRect` returns `.zero` in exactly that case, and a ring drawn at `.zero` is invisible
+    /// — which would read as "the chrome is broken again" rather than "the geometry is not ready".
+    func test_aDegeneratePicture_fallsBackToTheAperture_evenWithALiveFrame() {
+        let aperture = CGRect(x: 12, y: 60, width: 390, height: 700)
+        XCTAssertEqual(RenderProgressChrome.chromeRect(picture: .zero, aperture: aperture, hasLiveFrame: true),
+                       aperture)
+    }
 }
