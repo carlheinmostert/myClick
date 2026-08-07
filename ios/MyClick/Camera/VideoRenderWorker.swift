@@ -244,6 +244,15 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// the hold itself lives in `VideoTrack.obscuringBox` and does not read these.
         var p1MissedTrackFrames = 0, p1LongestGap = 0, p1HeldTrackFrames = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
+        /// A69 sizing: how many Pass-2 frames the obscurer FAILED on — returned nil — and were therefore written
+        /// into the render in the CLEAR. A privacy fail-open, and the point of the number is that the fix gets
+        /// chosen against a measurement rather than an argument: read it against `p2Frames` to see whether this is
+        /// a once-in-a-clip artefact or a whole-render collapse. See the coalesce site in `renderMovieMeasured`
+        /// for what happens on a nil and why it is unchanged.
+        ///
+        /// Instrumentation only, exactly like the A67 fields above: nothing reads this back, and a non-zero value
+        /// alters no code path in this file.
+        var p2ObscureFailures = 0
         var audioSamples = 0
         var finishWall = 0.0
         /// Non-nil when the render threw. Written to the diag line so a failure is self-evidencing.
@@ -906,19 +915,24 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     /// The render itself. Split out from `renderMovie` only so the diagnostic `defer` above can wrap it and see
     /// the thrown error; everything about the two passes lives here.
-    private static func renderMovieMeasured(at inURL: URL, to outURL: URL,
-                                            engine: RecognitionEngine, obscurer: ImageObscuring,
-                                            roster: [EnrolledPerson],
-                                            style: ObscureStyle,
-                                            timelineOverride: VideoTrackTimeline?,
-                                            shutterStill: CGImage?,
-                                            onProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)?,
-                                            pauseGate: RenderPauseGate?,
-                                            cancelledRenderID: (() -> UUID?)?,
-                                            onPass1Complete: ((VideoTrackTimeline) -> Void)?,
-                                            onLatestRenderedFrame: ((CGImage) -> Void)?,
-                                            captureGeometry: CaptureGeometry,
-                                            diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+    ///
+    /// Internal rather than private because it is the only entry point that takes a `RenderDiag` the caller owns,
+    /// and therefore the only one a test can read a counter back out of — `renderMovie` builds its diag, writes it
+    /// to a file, and drops it. Same precedent as `audioPumpDecision` / `posterFramingMatches` / `diagSeconds`:
+    /// production still calls `renderMovie`, and nothing about the render changes by widening this.
+    static func renderMovieMeasured(at inURL: URL, to outURL: URL,
+                                    engine: RecognitionEngine, obscurer: ImageObscuring,
+                                    roster: [EnrolledPerson],
+                                    style: ObscureStyle,
+                                    timelineOverride: VideoTrackTimeline?,
+                                    shutterStill: CGImage?,
+                                    onProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)?,
+                                    pauseGate: RenderPauseGate?,
+                                    cancelledRenderID: (() -> UUID?)?,
+                                    onPass1Complete: ((VideoTrackTimeline) -> Void)?,
+                                    onLatestRenderedFrame: ((CGImage) -> Void)?,
+                                    captureGeometry: CaptureGeometry,
+                                    diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (sourceNaturalSize, sourceTransform) = try loadTrackGeometry(track)
@@ -1335,8 +1349,27 @@ final class VideoRenderWorker: @unchecked Sendable {
 
             let _o0 = CFAbsoluteTimeGetCurrent()
             let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
-            let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
-                ?? frame.image
+            // A69 — A KNOWN PRIVACY FAIL-OPEN. THIS IS NOT INTENTIONAL, AND IT IS NOT FIXED HERE.
+            //
+            // A nil back from the obscurer means the mask could not be built for this frame. The `??` below then
+            // writes the CLEAR frame into the render: every face this frame was supposed to hide ships unobscured,
+            // silently, with nothing thrown and nothing logged. Worse, `VideoStreamSharedCopy` builds the Stream
+            // RECIPIENT copy through this same function with a stricter recipient timeline, so the same nil can
+            // publish a sharing-off child in the clear onto other people's devices. Fail-OPEN, in the one place
+            // the product's whole posture is fail-CLOSED.
+            //
+            // IT IS COUNTED RATHER THAN FIXED, DELIBERATELY. The two candidate fixes — throw on the first nil, or
+            // cover the frame completely for up to N frames and then throw — trade a lost render against a black
+            // patch in somebody's clip, and that trade is Carl's call, not this file's. `p2ObscureFailures` exists
+            // so the call is made against a number: the diag line reports it on EVERY render, including one that
+            // throws, so the next device wave says how often this actually happens instead of arguing about it.
+            //
+            // The three lines below are the same coalesce they replaced — same call, same arguments, same `??
+            // frame.image` result. Adding the counter changed no output byte; see
+            // `test_a69_obscureFailure_writesTheClearFrameThrough_exactlyAsBefore`.
+            let masked = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
+            if masked == nil { diag.p2ObscureFailures += 1 }
+            let obscured = masked ?? frame.image
             diag.p2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
             // SHOW THE WORK. The tile has always been a grey placeholder while a clip renders, and on a long clip
@@ -1901,6 +1934,7 @@ final class VideoRenderWorker: @unchecked Sendable {
     //   estFrames=<n> hasPass1=<bool> total=<ms>ms load=<ms>ms
     //   P1[wall=<ms> recog=<ms> frames=<n> recogPerFrame=<ms>ms]
     //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
+    //   A69[obscureFailures=<n>]
     //   audioSamples=<n> finish=<ms>ms
     //   VTR[start=<s|none|invalid> dur=<s> scale=<n>] ATR[<same, or none>]
     //   AUD[cfg=<settings|passthrough|none> canAdd=<bool|none> firstPTS=<s> lastPTS=<s> pendingPTS=<s|none|invalid>
@@ -1909,6 +1943,25 @@ final class VideoRenderWorker: @unchecked Sendable {
     //                      appended=<n> releasedByFinish=<bool|none>]
     //   OUTCOME=ok | OUTCOME=FAILED error=<description>
     private static func appendVideoRenderDiag(_ diag: RenderDiag) {
+        let line = diagLine(diag)
+        log.error("videorender-diag: \(line, privacy: .public)")
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("videorender-diag.txt")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
+        } else {
+            try? line.data(using: .utf8)?.write(to: url)
+        }
+    }
+
+    /// The line itself, split out of the append so a test can read what a render WOULD write without going near
+    /// Application Support. Pure — it formats `diag` and touches nothing else — which is the only reason a field
+    /// like `A69` can be asserted on at all: the append it used to live inside writes to a real file and returns
+    /// nothing, so the one thing worth checking (that the number reaches the line) had no seam to check it from.
+    static func diagLine(_ diag: RenderDiag) -> String {
         func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
         func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
         // A track's range, or the single word `none` when there was no such track (or its properties would not
@@ -1945,20 +1998,14 @@ final class VideoRenderWorker: @unchecked Sendable {
             + "P1[wall=\(ms(diag.p1Wall)) recog=\(ms(diag.p1Recognize)) frames=\(diag.p1Frames) recogPerFrame=\(per(diag.p1Recognize, diag.p1Frames))ms] "
             + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames)] "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
+            // A69 — the fail-open count, in the SAME bracketed shape as A67 above so the two read alike. It sits
+            // next to P2 because that is the pass it happened in: `obscureFailures` against `P2[frames=…]` is the
+            // whole reading, and separating them would make the number mean nothing at a glance.
+            + "A69[obscureFailures=\(diag.p2ObscureFailures)] "
             + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms "
             + "VTR[\(range(diag.videoTimeRange, diag.videoTimeScale))] ATR[\(range(diag.audioTimeRange, diag.audioTimeScale))] "
             + "\(audioSection) \(stallSection)\(outcome)\n"
-        log.error("videorender-diag: \(line, privacy: .public)")
-        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("videorender-diag.txt")
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
-        } else {
-            try? line.data(using: .utf8)?.write(to: url)
-        }
+        return line
     }
 }
 

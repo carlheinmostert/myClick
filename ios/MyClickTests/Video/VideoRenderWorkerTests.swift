@@ -1065,6 +1065,204 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertEqual(VideoRenderWorker.diagSeconds(.zero), "0.000")
     }
 
+    // MARK: - A69: the Pass-2 obscure fail-open, counted (instrumentation only)
+    //
+    // WHAT A69 IS. In Pass 2 the render asks the obscurer for a masked frame and, on nil, coalesces to
+    // `frame.image` — the CLEAR frame — and writes it. No throw, no log. Every face that frame was meant to hide
+    // ships unobscured, and because `VideoStreamSharedCopy` builds the Stream RECIPIENT copy through the same
+    // function with a stricter recipient timeline, the same nil can publish a sharing-off child in the clear.
+    //
+    // WHY THESE TESTS DO NOT FIX IT. The fix is a product decision that has not been made — throw on the first
+    // nil, or cover the frame completely for up to N frames and then throw. Making it here would pre-empt it. So
+    // the behaviour is left exactly as found and MEASURED instead, and the second test below is the one that
+    // matters: it is the guard that the measurement changed nothing.
+
+    /// One A69 render, with a caller-owned diag so the counter can be read back and every published Pass-2 frame
+    /// collected. `renderMovieMeasured` rather than `renderMovie` because only it takes a diag the test can see —
+    /// `renderMovie` builds one, writes it to Application Support, and drops it.
+    ///
+    /// A `timelineOverride` skips Pass 1 outright and `shutterStill: nil` skips the poster call, so EVERY obscure
+    /// call in the run is a Pass-2 frame call and `p2ObscureFailures` can be read straight against `p2Frames`.
+    private func a69Render(source: Data, obscurer: ImageObscuring,
+                           diag: VideoRenderWorker.RenderDiag) throws -> (movie: Data, published: [CGImage]) {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("a69-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("a69-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        try source.write(to: inURL)
+        var published: [CGImage] = []
+        _ = try VideoRenderWorker.renderMovieMeasured(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: obscurer,
+            roster: [],
+            style: .mosaic(.square),
+            timelineOverride: VideoTrackTimeline(tracks: []),
+            shutterStill: nil,
+            onProgress: nil,
+            pauseGate: nil,
+            cancelledRenderID: nil,
+            onPass1Complete: nil,
+            onLatestRenderedFrame: { published.append($0) },
+            captureGeometry: .legacyPreBaked,
+            diag: diag)
+        return (try Data(contentsOf: outURL), published)
+    }
+
+    /// Raw RGBA bytes of a whole image, alpha included — an EXACT comparison, unlike `changedFraction`, which
+    /// reads RGB only and reports a ratio. "Unchanged" here has to mean unchanged.
+    private func pixelBytes(_ img: CGImage) -> [UInt8] {
+        let w = img.width, h = img.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return px
+    }
+
+    /// THE FAIL-OPEN, SIZED. The counter has to count the thing it names — every Pass-2 frame the obscurer failed
+    /// on. `p2Frames` is the denominator that makes it readable: 1-of-400 is an artefact, 400-of-400 is a whole
+    /// clip published in the clear, and a bare failure count cannot tell those apart.
+    func test_a69_counter_countsEveryPass2FrameTheObscurerFailedOn() throws {
+        let source = try Self.makeSyntheticClip(frames: 6)
+        let diag = VideoRenderWorker.RenderDiag()
+        let obscurer = FailingObscurer()
+        _ = try a69Render(source: source, obscurer: obscurer, diag: diag)
+
+        XCTAssertGreaterThan(diag.p2Frames, 0,
+                             "the fixture has to have actually run Pass 2 — a zero-frame render would pass the "
+                             + "equality below while proving nothing")
+        XCTAssertEqual(obscurer.callCount, diag.p2Frames,
+                       "every Pass-2 frame must reach the obscurer; a shortfall means some frames skipped the "
+                       + "coalesce entirely and the counter is measuring a subset of the exposure")
+        XCTAssertEqual(diag.p2ObscureFailures, diag.p2Frames,
+                       "every Pass-2 frame failed to obscure, so every one of them went into the render in the "
+                       + "clear — the counter must say so")
+    }
+
+    /// THE OTHER HALF, WITHOUT WHICH THE FIRST IS UNREADABLE. A counter that also ticks on healthy renders would
+    /// make every device diag line look like a fail-open and the real ones impossible to pick out.
+    func test_a69_counter_staysZero_whenTheObscurerSucceeds() throws {
+        let source = try Self.makeSyntheticClip(frames: 6)
+        let diag = VideoRenderWorker.RenderDiag()
+        _ = try a69Render(source: source, obscurer: RecordingObscurer(), diag: diag)
+
+        XCTAssertGreaterThan(diag.p2Frames, 0, "the fixture has to have actually run Pass 2")
+        XCTAssertEqual(diag.p2ObscureFailures, 0,
+                       "the obscurer returned an image for every frame — a non-zero count here means the counter "
+                       + "is tracking something other than the nil")
+    }
+
+    /// **THE ASSERTION THAT MATTERS.** The counter was added to a LIVE privacy defect on the explicit condition
+    /// that it change nothing, because the fix is Carl's call and has not been made. So the nil path must still
+    /// produce exactly what it produced before the counter existed: `frame.image`, untouched, written through.
+    ///
+    /// Proved twice, on both sides of the encoder:
+    ///
+    ///  1. PIXEL-EXACT, NO ENCODER IN THE LOOP. `onLatestRenderedFrame` publishes `obscured` — the image AFTER
+    ///     the coalesce — and on a `.legacyPreBaked` clip with an identity transform `displayOriented` hands it
+    ///     back untouched. So a render whose obscurer always FAILS must publish the same pixels as one whose
+    ///     obscurer passes the frame straight through. Two independent renders, so this is not the coalesce
+    ///     agreeing with itself.
+    ///  2. WHOLE-RENDER, THROUGH THE WRITER. The two renders must decode frame-for-frame identically, because
+    ///     `?? frame.image` means the writer was handed the same pixels either way.
+    ///
+    /// Any behaviour change at the coalesce breaks this: a black cover changes the pixels, an immediate throw
+    /// removes the movie, a skip shortens it. That is the point — this test is what will go red the day the real
+    /// fix lands, and going red then is correct. Whoever lands it should DELETE this test, not weaken it.
+    func test_a69_obscureFailure_writesTheClearFrameThrough_exactlyAsBefore() throws {
+        // One source, rendered twice. `makeSyntheticClip` is regenerated per call with fresh timestamps, so the
+        // same bytes have to be reused or the two runs are not comparable in the first place.
+        let source = try Self.makeSyntheticClip(frames: 6)
+
+        let failingDiag = VideoRenderWorker.RenderDiag()
+        let failing = try a69Render(source: source, obscurer: FailingObscurer(), diag: failingDiag)
+
+        let passthroughDiag = VideoRenderWorker.RenderDiag()
+        let passthrough = try a69Render(source: source, obscurer: RecordingObscurer(), diag: passthroughDiag)
+
+        // The two runs must have differed in exactly one way — whether the obscurer failed.
+        XCTAssertEqual(failingDiag.p2ObscureFailures, failingDiag.p2Frames)
+        XCTAssertEqual(passthroughDiag.p2ObscureFailures, 0)
+        XCTAssertEqual(failingDiag.p2Frames, passthroughDiag.p2Frames,
+                       "the fail-open must not drop or add a frame — a different Pass-2 count is a behaviour "
+                       + "change before any pixel is compared")
+
+        // (1) THE COALESCE ITSELF.
+        //
+        // ONLY THE FIRST PUBLISHED FRAME IS COMPARED, AND DELIBERATELY SO. `onLatestRenderedFrame` is rate-limited
+        // on the WALL CLOCK (`shouldPublishProgress`), so how many frames a render publishes depends on how long
+        // it took — the two runs here legitimately published 2 and 1 on the first attempt, purely because the cold
+        // run was slower. The FIRST publish is the deterministic one: `lastRenderedFramePublish` starts at 0, so
+        // frame 0 always clears the interval. Asserting on the count would be asserting on machine load.
+        let failingFirst = try XCTUnwrap(failing.published.first,
+                                         "the render must publish at least one live frame, or there is nothing "
+                                         + "to compare")
+        let passthroughFirst = try XCTUnwrap(passthrough.published.first,
+                                             "the pass-through render must publish at least one live frame")
+        // `XCTAssertTrue` on the comparison rather than `XCTAssertEqual` on the arrays: a failing
+        // `XCTAssertEqual([UInt8], [UInt8])` prints BOTH buffers, which for one 128x96 frame is megabytes of
+        // decimal noise that buries the message. The count of differing bytes is the number worth reading.
+        XCTAssertTrue(pixelBytes(failingFirst) == pixelBytes(passthroughFirst),
+                      "the first published frame differs between a FAILING obscurer and a PASS-THROUGH one in "
+                      + "\(differingBytes(pixelBytes(failingFirst), pixelBytes(passthroughFirst))) bytes — the nil "
+                      + "no longer coalesces to the clear frame, which is a behaviour change this instrumentation "
+                      + "was not allowed to make")
+
+        // (2) THE SEALED RENDER.
+        let failingFrames = try Self.movieVideoFrameBytes(failing.movie)
+        let passthroughFrames = try Self.movieVideoFrameBytes(passthrough.movie)
+        XCTAssertFalse(failingFrames.isEmpty, "the failing render must still seal a real movie, not an empty one")
+        XCTAssertEqual(failingFrames.count, passthroughFrames.count,
+                       "the two renders must seal the same number of frames")
+        for (index, (lhs, rhs)) in zip(failingFrames, passthroughFrames).enumerated() {
+            XCTAssertTrue(lhs == rhs,
+                          "sealed frame \(index) differs in \(differingBytes(lhs, rhs)) bytes — the fail-open no "
+                          + "longer writes the clear frame verbatim, so adding the counter changed the render's "
+                          + "output")
+        }
+    }
+
+    /// How many bytes two decoded buffers disagree on. Exists so a failure above reads as a number instead of two
+    /// megabyte-scale array literals; a length mismatch reports the whole longer buffer as differing.
+    private func differingBytes(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {
+        guard lhs.count == rhs.count else { return max(lhs.count, rhs.count) }
+        return zip(lhs, rhs).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
+    }
+
+    /// THE NUMBER HAS TO REACH THE LINE, INCLUDING ON A RENDER THAT FAILED. `appendVideoRenderDiag` runs from a
+    /// `defer`, so a throw still writes a line — and a failed render is exactly when somebody will be reading it.
+    /// A69 is asserted in the same bracketed shape as A67 so the two read alike in a device file.
+    func test_a69_reachesTheDiagLine_onASuccessfulRender_andOnAFailedOne() {
+        let ok = VideoRenderWorker.RenderDiag()
+        ok.p2Frames = 400
+        ok.p2ObscureFailures = 7
+        let okLine = VideoRenderWorker.diagLine(ok)
+        XCTAssertTrue(okLine.contains("A69[obscureFailures=7]"),
+                      "the fail-open count must appear in the diag line; got: \(okLine)")
+        XCTAssertTrue(okLine.contains("A67[missedTrackFrames="),
+                      "A69 must not have displaced A67 — both are read off the same line")
+
+        let failed = VideoRenderWorker.RenderDiag()
+        failed.p2ObscureFailures = 3
+        failed.error = "writerFailed(\"synthetic\")"
+        let failedLine = VideoRenderWorker.diagLine(failed)
+        XCTAssertTrue(failedLine.contains("A69[obscureFailures=3]"),
+                      "a render that THREW must still report how many frames it published in the clear before it "
+                      + "died; got: \(failedLine)")
+        XCTAssertTrue(failedLine.contains("OUTCOME=FAILED"),
+                      "the failure outcome must survive alongside it")
+
+        let clean = VideoRenderWorker.diagLine(VideoRenderWorker.RenderDiag())
+        XCTAssertTrue(clean.contains("A69[obscureFailures=0]"),
+                      "the field is emitted ALWAYS, present-or-zero — a field that comes and goes cannot be "
+                      + "diffed between two device runs, which is the entire use of this file")
+    }
+
     // MARK: - Pixel fixtures + comparison (EllipseObscurerTests / ImageCodecTests idiom)
 
     /// A flat `width`x`height` grey image. Non-square on purpose where the callers use it.
@@ -1280,6 +1478,58 @@ final class VideoRenderWorkerTests: XCTestCase {
         return count
     }
 
+    /// Every video frame of `movie`, decoded to raw 32BGRA bytes with the row padding stripped.
+    ///
+    /// DECODED, not the file bytes: two renders of the same content are NOT identical as files — the container
+    /// carries creation dates — so a `Data ==` would fail for reasons that have nothing to do with the pixels.
+    /// Comparing decoded frames asks the only question worth asking, which is whether the same pixels came out.
+    static func movieVideoFrameBytes(_ movie: Data) throws -> [[UInt8]] {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("frames-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try movie.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let sem = DispatchSemaphore(value: 0)
+        var tracks: [AVAssetTrack] = []
+        Task.detached {
+            tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+            sem.signal()
+        }
+        sem.wait()
+        guard let track = tracks.first else { return [] }
+        let reader = try AVAssetReader(asset: asset)
+        let out = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        out.alwaysCopiesSampleData = true
+        guard reader.canAdd(out) else { return [] }
+        reader.add(out)
+        guard reader.startReading() else { return [] }
+        var frames: [[UInt8]] = []
+        while let sample = out.copyNextSampleBuffer() {
+            if let buffer = CMSampleBufferGetImageBuffer(sample) {
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                let width = CVPixelBufferGetWidth(buffer)
+                let height = CVPixelBufferGetHeight(buffer)
+                let stride = CVPixelBufferGetBytesPerRow(buffer)
+                var bytes = [UInt8]()
+                bytes.reserveCapacity(width * height * 4)
+                if let base = CVPixelBufferGetBaseAddress(buffer) {
+                    let start = base.assumingMemoryBound(to: UInt8.self)
+                    // Row by row: `stride` is padded to the decoder's alignment, so copying the whole block would
+                    // compare padding bytes that carry no picture and need not agree.
+                    for row in 0..<height {
+                        bytes.append(contentsOf: UnsafeBufferPointer(start: start + row * stride,
+                                                                     count: width * 4))
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+                frames.append(bytes)
+            }
+            CMSampleBufferInvalidate(sample)
+        }
+        return frames
+    }
+
     /// The DURATION of a movie's audio track, in seconds; 0 when it has none. The AN4 passthrough test turns on
     /// this as well as track presence — a track that survives the remux but stops a second in is still a clip
     /// whose sound went missing.
@@ -1419,6 +1669,19 @@ private final class RecordingObscurer: ImageObscuring {
                  style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
         calls.append(Call(size: CGSize(width: image.width, height: image.height), boxes: boxes))
         return image
+    }
+}
+
+/// Fails EVERY call — the A69 fail-open, forced. A real obscurer returns nil when the mask context cannot be
+/// built; this one stands in for that without needing to provoke a CoreImage failure, which is not reachable on
+/// demand. `callCount` is the check that every Pass-2 frame really did reach the coalesce, so a counter that
+/// matched `p2Frames` by accident (because some frames never asked) cannot pass for a correct one.
+private final class FailingObscurer: ImageObscuring {
+    private(set) var callCount = 0
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
+        callCount += 1
+        return nil
     }
 }
 
