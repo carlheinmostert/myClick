@@ -15,7 +15,11 @@
 --   The deferred capture-licence rule (§6.1): does the account hold a licence
 --   APPLICABLE to this Click?
 --     * paid PHOTOGRAPHER (assigned to, or owned by, the account) → any Click.
---     * free_personal (owned by the account) → family-category Click only.
+--     * free_personal (owned by the account) → any Click, but ONLY while the
+--       signup trial window is open (ADR-0042). It used to be "family-category
+--       Click, forever"; it is now wider while it runs and it ends. There is no
+--       permanent free capture right.
+--     * paid STREAMING → no Click at all. It is a receive seat.
 --
 --   ADR-0055: the product predicate on the paid arm is load-bearing, not tidying.
 --   Before migration 0106 every paid seat was a capture seat, so `kind = 'paid'`
@@ -61,11 +65,24 @@ begin
         return true;
     end if;
 
-    -- A free_personal licence applies only to a family-category Click.
-    if v_category = 'family' and exists (
+    -- THE SIGNUP TRIAL. ADR-0042: the free licence auto-issued at signup is a
+    -- time-limited PHOTOGRAPHER licence, so during its window it applies to ANY
+    -- Click -- the point is that a new account experiences the whole product.
+    -- When the window closes it applies to none and the account pays.
+    --
+    -- This REPLACES the old rule, which was "family-category Click, forever".
+    -- Two things changed and both are deliberate: the trial is wider while it
+    -- runs (any Click, not just the family one), and it ends. There is no
+    -- permanent free capture right any more.
+    --
+    -- created_at is the trial's start because create_account issues this licence
+    -- exactly once per account, at signup. No expiry column exists and none is
+    -- wanted -- see _signup_trial_window.
+    if exists (
         select 1 from public.licence l
         where l.kind = 'free_personal'
           and l.owner_id = p_account_id
+          and l.created_at + public._signup_trial_window() > now()
     ) then
         return true;
     end if;
@@ -75,7 +92,7 @@ end;
 $$;
 
 comment on function public._licence_applies_to_click(uuid, uuid) is
-    'data-model.md §6.1 / ADR-0055 — the deferred capture-licence rule: paid PHOTOGRAPHER (any Click), free_personal (family-category Click only). A paid STREAMING seat confers no capture right anywhere; without that predicate a sponsored parent could self-grant can_capture through accept_capture.';
+    'data-model.md §6.1 / ADR-0055 / ADR-0042 — the deferred capture-licence rule: paid PHOTOGRAPHER (any Click), free_personal (any Click, but only while the signup trial window is open — see _signup_trial_window). A paid STREAMING seat confers no capture right anywhere; without that predicate a sponsored parent could self-grant can_capture through accept_capture.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ===========================================================================

@@ -632,6 +632,19 @@ final class LightTablePublishModel: ObservableObject {
     /// Returns false (and fires the fail-loud path) when nothing is armed-and-valid, so the view can spring
     /// the photo back. Click bands publish through the relay (real upload, real progress); the My Photos band
     /// routes through the leak-boundary save. A multi-band flick shares ONE idempotency batch (PROTOCOL §11.14).
+    ///
+    /// SETTLED — A MANUAL RE-FLICK AFTER A PARTIAL FAILURE MAY DUPLICATE. DO NOT "FIX" THIS. Flick to Clicks
+    /// A + B where A delivers and B fails: the delivery tally resolves as an aggregate FAILURE, so the photo
+    /// returns to the strip even though A already has it. The `batch` minted below is a fresh `UUID()` per
+    /// flick — exactly what makes the §11.14 server-side idempotency key dedupe retries WITHIN one dispatch,
+    /// and exactly what defeats it ACROSS a new one. So a user who re-flicks by hand sends A a second copy.
+    ///
+    /// Carl's decision, 2026-07-26: the RETRY SHEET is the sanctioned path (it reuses the original batch, so
+    /// the server dedupes and only B is re-sent), and a duplicate arriving at A from a manual re-flick is
+    /// ACCEPTED. The alternative — persisting per-destination delivery state across flicks so a re-flick could
+    /// skip A — trades a cosmetic duplicate for durable per-Click publish bookkeeping, where a stale
+    /// "already delivered" record would SKIP a destination that never actually received the photo. A duplicate
+    /// is visible and removable; a silent non-delivery is neither. Deliberate: do not add cross-flick dedup.
     @discardableResult
     func flickPublish(_ frame: LightTableFrame, photoRect: CGRect? = nil) -> Bool {
         // `photoRect` (build 902): the flicked photo's on-screen rect, snapshotted by the host at flick time —
@@ -1332,6 +1345,17 @@ final class LightTablePublishModel: ObservableObject {
                         message: "You're no longer a photographer for \(destination), so this photo can't be published there.",
                         technicalDetail: nil,
                         shortSummary: "not a member")
+            case .licenceLapsed:
+                // The honest sentence for the ONE screen where this person would otherwise pay us. It says
+                // three things on purpose: what ran out, what still works (the camera and its blurring —
+                // money stops sending, never seeing), and what the two seats actually buy, because a
+                // streaming seat is the thing a sponsored parent already holds and it does NOT restore
+                // sending. Before this arm existed a lapsed trial fell through to `.notAMember` and told
+                // them they were "no longer a photographer", which was simply untrue.
+                return (title: "Your free trial has ended",
+                        message: "The 30 days you got at signup are up, so myClick can't send this photo to \(destination). Your camera still works and still blurs strangers — this only stops photos leaving the phone. A photographer seat turns sending back on; a streaming seat only lets you receive.",
+                        technicalDetail: nil,
+                        shortSummary: "free trial has ended")
             case .streamingDisabled:
                 return (title: "Streaming is off",
                         message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",

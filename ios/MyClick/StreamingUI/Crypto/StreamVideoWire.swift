@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import CryptoKit
 import Foundation
+import NotificationCryptoKit
 
 /// PROTOCOL §11.2.1 whole-file Stream video wire helpers.
 ///

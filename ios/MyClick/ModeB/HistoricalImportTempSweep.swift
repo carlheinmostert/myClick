@@ -23,18 +23,26 @@ import os
 /// and matches only our own prefixes — so it can reach NEITHER the subdirectory NOR the system-named file
 /// a pre-fix install stranded. This type is the dedicated backstop for exactly those historical strays.
 ///
-/// **Why a device-probe is still owed to PIN the exact directory (read this before removing the caveat).**
-/// The landing subdirectory's name is undocumented, OS-created, and iOS-version-dependent, and this code
-/// cannot be run on a device from the build environment that produced it. Rather than GUESS one directory
-/// name, this sweep takes the safe SUPERSET the AN3 brief authorises: it descends into the app tmp's
-/// immediate SUBDIRECTORIES (never the root — that is the existing reaper's domain and holds live system
-/// files) and, within each, reaps only regular IMAGE files (the picker was `forOpeningContentTypes:
-/// [.image]`, so a stranded copy is always an image) that are older than `historicalMinimumAge`. That
-/// triple gate — subdirs only, image files only, age-gated — plus the one-shot stamp bounds the blast
-/// radius to the volatile tmp tree while still healing whatever OS-named dir the copies actually landed
-/// in. A device log-probe (enumerate `tmp/` after a real Files import, capture the delivered URL's parent)
-/// would let a follow-up narrow this to the one confirmed directory; until then this superset is correct
-/// by construction but wider than strictly necessary.
+/// **The landing directory IS now known — and this sweep stays a SUPERSET anyway. SETTLED; do not narrow.**
+/// The landing subdirectory's name is undocumented, OS-created and iOS-version-dependent, so it could only
+/// ever be observed, never derived. It was observed: a temporary DEBUG probe (AN8, the #942 follow-up)
+/// recorded the parent directory of the delivered `asCopy: true` URLs on a real device on 2026-07-26 —
+/// iPhone 12 mini, iOS 26.5, build 2208 — and answered `underTmp=true dir=<tmp>/camera.myclick.ios.dev-Inbox
+/// count=3 exts=jpg`. So on CURRENT iOS the OS stages Files-picker copies in a bundle-id-named Inbox folder
+/// under the app's `tmp`. The probe was deleted once it answered; this paragraph is its surviving result.
+///
+/// Knowing that, this sweep DELIBERATELY keeps the safe SUPERSET the AN3 brief authorises rather than
+/// matching only `<bundle-id>-Inbox`: it descends into the app tmp's immediate SUBDIRECTORIES (never the
+/// root — that is the existing reaper's domain and holds live system files) and, within each, reaps only
+/// regular IMAGE files (the picker was `forOpeningContentTypes: [.image]`, so a stranded copy is always an
+/// image) older than `historicalMinimumAge`. The reason is a mismatch of eras: the probe pins what TODAY's
+/// iOS does on ONE device, whereas the strays this type exists to heal were written MONTHS ago by pre-AN3
+/// installs running OLDER iOS, where the OS also used `<tmp>/<UUID>/<original-name>` (see the paragraph
+/// above). Narrowing the match to the Inbox name would sail straight past a stray sitting in a UUID-named
+/// dir — forfeiting real coverage of precisely the files this sweep is for — to buy a marginal blast-radius
+/// reduction in a tree that is ALREADY triple-gated (subdirs only, image files only, age-gated) and
+/// one-shot. That trade is not worth taking. This is a closed decision, not outstanding work: do not re-run
+/// the analysis, and do not "helpfully" narrow the match to the Inbox directory.
 ///
 /// **Why one-shot, not per-launch.** After AN3 no NEW file ever lands unclaimed in a tmp subdirectory, so
 /// this cleanup is meaningful exactly once — the first launch after the update. Repeating it every launch
@@ -197,8 +205,8 @@ enum HistoricalImportTempSweep {
     ///
     /// Logging is filenames-only by house decision (never file contents — these are stranded cleartext of
     /// children's photos), but the historical filenames are the ORIGINAL user names and may themselves be
-    /// identifying. So individual names are logged REDACTABLY (`.private` — visible under a debugger / the
-    /// device log-probe, redacted in release) and only aggregate COUNTS go out in the clear.
+    /// identifying. So individual names are logged REDACTABLY (`.private` — visible under a debugger or a
+    /// direct device log read, redacted in release) and only aggregate COUNTS go out in the clear.
     static func sweepAtLaunch(defaults: UserDefaults = .standard,
                               tmpRoot: URL = FileManager.default.temporaryDirectory) {
         guard !defaults.bool(forKey: hasRunDefaultsKey) else { return }

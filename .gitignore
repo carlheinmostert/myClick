@@ -106,3 +106,7 @@ ios/MyClick/Models/LaMa512.mlpackage/
 # persisted to disk -- mint-session.mjs prints the bare token hash to stdout
 # only (all human-facing context goes to stderr).
 scripts/ab-rig/.sims.env
+
+# Supabase CLI local scratch state
+supabase/.branches/
+supabase/.temp/

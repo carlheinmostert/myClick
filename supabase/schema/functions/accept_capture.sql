@@ -38,8 +38,17 @@ begin
     end if;
 
     -- THE DEFERRED RULE: capture requires an applicable licence.
+    --
+    -- THIS TEXT IS COPY A PERSON READS, so it has to describe what the product
+    -- actually does. It used to say "free_personal is family-only; paid is any",
+    -- which was true until ADR-0042 and is now wrong twice over: the free licence
+    -- is not family-only (it covers any Click) and it is not permanent (it runs
+    -- for the signup trial window and then grants nothing). The two honest reasons
+    -- a person lands here are that their trial is over, or that the only seat they
+    -- hold is a streaming seat — so say both, and do not name a number that lives
+    -- in _signup_trial_window.
     if not public._licence_applies_to_click(v_account_id, p_click_id) then
-        raise exception 'accept_capture: no applicable licence for capture in click % (free_personal is family-only; paid is any)', p_click_id;
+        raise exception 'accept_capture: no licence grants capture in click % — the free trial you got at signup has ended, and taking photos needs a paid photographer seat. A streaming seat only lets you receive.', p_click_id;
     end if;
 
     update public.membership

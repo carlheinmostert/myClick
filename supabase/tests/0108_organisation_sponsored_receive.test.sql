@@ -10,10 +10,12 @@
 --   D. Precedence: sponsorship does NOT overwrite an existing own_subscription.
 --   E. Withdrawal RESTORES the pre-sponsorship state, frees the seat, and leaves
 --      exactly ONE owed notice naming the organisation and the actor. The parent
---      here never started a trial, so they go back to the LATENT arm — 'none'
---      with a null trial_started_at — and the delivery gate still admits them.
---      Hard-coding 'lapsed' here would burn a free trial the school never gave
---      them (founder decision D2).
+--      here never started a streaming trial, so they go back to ('none', null) —
+--      and because their signup trial has closed, the delivery gate correctly
+--      REFUSES them: nobody is paying and the free window is over. Hard-coding
+--      'lapsed' here would still be wrong — it would leave the parent worse off
+--      than if the school had never touched them — which is founder decision D2,
+--      and D2 is pinned by the five state assertions, not by the gate.
 --   E3. The other two restore paths: a trial still in window comes back as
 --      'trial', and a trial that has genuinely expired comes back as 'lapsed'.
 --   F. Withdrawal does NOT lapse a parent who has their own subscription, and
@@ -113,6 +115,8 @@ declare
     v_source public.stream_entitlement_source;
     v_prestat public.stream_entitlement_status;
     v_started timestamptz;
+    -- Case G parks the parent's signup-trial licence here while it runs. See there.
+    v_freeat timestamptz;
     v_sporg  uuid;
     v_assg   uuid;
     v_actor  uuid;
@@ -155,6 +159,27 @@ begin
     perform pg_temp.become(v_sib);   perform public.accept_organisation_invitation(v_tok);
     perform pg_temp.become(v_other); perform public.accept_organisation_invitation(v_tok);
     perform pg_temp.become(v_admin);
+
+    -- AGE THE ENTITLEMENT SUBJECTS OUT OF THEIR SIGNUP TRIAL, ONCE, UP FRONT.
+    -- DO NOT DELETE THIS AS NOISE.
+    --
+    -- ADR-0042 made the free_personal licence create_account mints at signup a
+    -- time-limited PHOTOGRAPHER licence, and a photographer licence carries
+    -- streaming -- so _stream_entitlement_admits returns TRUE for any account
+    -- minted less than _signup_trial_window() ago, whatever its entitlement says.
+    -- Every account in this file was minted seconds ago at the top of it. Without
+    -- this update every positive gate assertion below passes on the signup arm and
+    -- CANNOT FAIL: cases A, E and E3 stay green with sponsor_stream_seat writing
+    -- no entitlement at all, and case E3's negative assertion fails outright while
+    -- the rule it names works perfectly.
+    --
+    -- These three are the accounts whose ENTITLEMENT is under test. Aging them out
+    -- leaves the entitlement as the only thing the gate can answer from, which is
+    -- the whole point of the file. The other accounts are untouched: their signup
+    -- trials are not in anyone's way.
+    update public.licence l
+       set created_at = now() - (public._signup_trial_window() + interval '1 day')
+     where l.kind = 'free_personal' and l.owner_id in (v_par, v_trial, v_stale);
 
     -- BIND EVERY SEAT VARIABLE TO A DISTINCT LICENCE ROW, ONCE, UP FRONT.
     --
@@ -241,10 +266,39 @@ begin
     select e.source into v_source from public.stream_entitlement e where e.account_id = v_payer;
     assert v_source = 'own_subscription', 'D: sponsorship overwrote an own subscription';
 
-    -- G. ESCALATION. The parent holds a paid STREAMING seat (case A). Put them in
-    --    a SCHOOL Click so the free_personal arm cannot mask the result, and
-    --    assert accept_capture REFUSES. Before the product predicate landed in
-    --    _licence_applies_to_click this succeeded: kind='paid' was the whole test.
+    -- G. ESCALATION. The parent holds a paid STREAMING seat (case A). Admitted to a
+    --    Click, they must still be REFUSED capture. Before the product predicate
+    --    landed in _licence_applies_to_click this succeeded: kind='paid' was the
+    --    whole test.
+    --
+    --    HOW THIS CASE WENT BLIND, AND WHY THE BACKDATE BELOW IS LOAD-BEARING.
+    --    It used to isolate itself with a SCHOOL Click, on the reasoning that
+    --    free_personal only ever applied to a family-category Click. ADR-0042
+    --    voided that reasoning: the signup trial applies to ANY Click while its
+    --    window is open, and create_account minted v_par a free_personal
+    --    photographer licence seconds ago at the top of this file. So
+    --    accept_capture would now succeed on the TRIAL arm, and the assertion
+    --    below would fail while the protection it names is perfectly intact.
+    --
+    --    Age that licence out of its window and the trial arm cannot answer, which
+    --    leaves the sponsored STREAMING seat as the only licence in play — exactly
+    --    the thing under test. DO NOT DELETE THIS UPDATE as noise: without it this
+    --    case passes whether or not the product predicate exists.
+    --
+    --    v_par is ALREADY outside their signup window: the block at the top of
+    --    this file ages all three entitlement subjects out once, up front, for the
+    --    same reason. So this park-and-restore is belt and braces rather than the
+    --    thing doing the work — it is kept because a future edit narrowing that
+    --    account list would otherwise re-blind this case silently, and because
+    --    restoring the row leaves the licence exactly as this case found it.
+    --    Nothing downstream now depends on v_par being back INSIDE the window;
+    --    case E asserts the gate REFUSES them precisely because it is closed.
+    select l.created_at into v_freeat from public.licence l
+      where l.kind = 'free_personal' and l.owner_id = v_par;
+    update public.licence l
+       set created_at = now() - (public._signup_trial_window() + interval '1 day')
+     where l.kind = 'free_personal' and l.owner_id = v_par;
+
     perform pg_temp.become(v_admin);
     v_click := public.create_click(encode('greenfield-3b'::bytea, 'base64'), 'school');
     v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
@@ -260,14 +314,28 @@ begin
                         where m.click_id = v_click and m.account_id = v_par and m.can_capture),
         'G: can_capture was set despite the raise';
 
+    update public.licence l set created_at = v_freeat
+     where l.kind = 'free_personal' and l.owner_id = v_par;
+
     -- E. Withdrawal RESTORES the pre-sponsorship state, frees the seat, owes ONE
-    --    notice. v_par had NO entitlement row before case A sponsored them, so
-    --    the state being restored is the LATENT-TRIAL arm: status 'none' with
-    --    trial_started_at still null. _stream_entitlement_admits admits exactly
-    --    that, and denies 'lapsed' — which is why hard-coding 'lapsed' here would
-    --    have left the parent WORSE OFF than if the school had never touched
-    --    them, with no way back except paying. That is founder decision D2, and
-    --    this pair of assertions is what pins it.
+    --    notice. v_par had NO entitlement row before case A sponsored them, so the
+    --    state being restored is ('none', trial_started_at null) — what used to be
+    --    called the latent-trial arm. Withdrawal must put that back and must not
+    --    hard-code 'lapsed', which would leave the parent WORSE OFF than if the
+    --    school had never touched them, with no way back except paying. That is
+    --    founder decision D2 and these assertions pin it.
+    --
+    --    WHAT THE LAST ASSERTION NOW MEANS. ADR-0042 removed the latent arms from
+    --    _stream_entitlement_admits, so ('none', null) no longer admits by itself.
+    --    v_par's signup trial was aged out at the top of this file, so nothing is
+    --    funding them and the gate REFUSES — which is the correct answer, not a
+    --    regression: their free window is over and neither they nor a school is
+    --    paying. D2 is not weakened by that. D2 says withdrawal must return the
+    --    parent to exactly where they stood and never to somewhere worse, and the
+    --    five state assertions above are what pin it: status back to 'none',
+    --    source, trial start, sponsoring organisation and snapshot all cleared.
+    --    Had the gate been asserted positive here it would have been asserting the
+    --    signup arm, which has nothing to do with withdrawal.
     perform pg_temp.become(v_admin);
     perform public.withdraw_stream_sponsorship(v_seat);
     select e.status, e.source, e.trial_started_at, e.sponsoring_organisation_id,
@@ -280,8 +348,8 @@ begin
     assert v_started is null, 'E: withdrawal invented a trial start';
     assert v_sporg is null, 'E: withdrawal left the sponsoring organisation set';
     assert v_prestat is null, 'E: withdrawal did not clear the pre-sponsorship snapshot';
-    assert public._stream_entitlement_admits(v_par),
-        'E: the delivery gate no longer admits a parent restored to the latent arm';
+    assert not public._stream_entitlement_admits(v_par),
+        'E: withdrawal left a parent admitted whose signup trial has closed';
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat;
     assert v_assg is null, 'E: seat not returned to the pool';
 

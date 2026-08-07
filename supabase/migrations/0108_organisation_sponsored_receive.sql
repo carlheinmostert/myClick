@@ -62,6 +62,14 @@ comment on column public.stream_entitlement.pre_sponsorship_source is
 -- and slice 2's delivery drains it. No SMTP is invented here, and the
 -- requirement is not dropped.
 --
+-- NARROWED BY ADR-0056. "Who did it" is the ORGANISATION, never a person. Staff
+-- names are E2EE and organisation_membership carries no name column at all, so
+-- the acting administrator's EMAIL ADDRESS would have been the only identifier
+-- the server could resolve — and that is not something to hand to a parent. The
+-- shipped notice names the organisation and no one else. actor_account_id stays:
+-- it is still worth holding for audit and for any future surface that can
+-- legitimately resolve a name. See 0110 and ADR-0056.
+--
 -- Faithful copy of the existing outbox idiom (approval_notification_delivery,
 -- 0063; stream_notification_delivery, 0065): the same seven lifecycle columns,
 -- the same four states, the same three indexes, the same on-conflict re-arm.
@@ -86,7 +94,8 @@ create table if not exists public.account_notice_delivery (
     kind              text not null,
     organisation_id   uuid references public.organisation (id) on delete cascade,
     licence_id        uuid references public.licence (id) on delete set null,
-    -- Who did it. The founder decision requires the notice to say so.
+    -- Who did it, for AUDIT. Narrowed by ADR-0056: the notice itself names the
+    -- organisation and never this person. Kept, not dropped — see 0110.
     actor_account_id  uuid references public.account (id) on delete set null,
     occurred_at       timestamptz not null default now(),
     state             text not null default 'pending',

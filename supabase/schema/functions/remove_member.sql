@@ -34,8 +34,14 @@ begin
        and m.account_id = p_account_id
        and m.state in ('pending', 'active');
 
+    -- capture_request_state is reset ALONGSIDE can_capture — see leave_click above. The two exit
+    -- RPCs shared the identical omission, so they take the identical fix; a removal that cleared the
+    -- grant but left the stamp is what armed the wedge on re-admission.
     update public.membership
-       set state = 'removed', can_capture = false, is_admin = false
+       set state                 = 'removed',
+           can_capture           = false,
+           is_admin              = false,
+           capture_request_state = 'none'
      where click_id = p_click_id
        and account_id = p_account_id
        and state in ('pending', 'active');

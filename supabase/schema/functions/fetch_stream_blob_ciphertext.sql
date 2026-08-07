@@ -78,7 +78,6 @@ declare
   v_uploaded_by uuid;
   v_is_own      boolean;
   v_admits      boolean;
-  v_has_row     boolean;
   v_size        bigint;
 begin
   if v_account is null then
@@ -116,31 +115,33 @@ begin
         using errcode = '42501';
     end if;
 
-    -- Clause 2: entitlement (incl. latent-trial arm).
+    -- Clause 2: entitlement. Read-only — this path writes NO entitlement row.
     v_admits := public._stream_entitlement_admits(v_account);
     if not v_admits then
       raise exception 'fetch_stream_blob_ciphertext: no active entitlement'
         using errcode = '42501';
     end if;
 
-    -- LATENT-TRIAL BOOTSTRAP (receive path only — never for viewing your own).
-    select exists(select 1 from public.stream_entitlement e where e.account_id = v_account)
-      into v_has_row;
-    if not v_has_row then
-      insert into public.stream_entitlement (account_id, status, source, trial_started_at, trial_expires_at, updated_at)
-      values (v_account, 'trial', 'trial', now(), now() + interval '30 days', now())
-      on conflict (account_id) do nothing;
-    else
-      update public.stream_entitlement e
-      set status = 'trial',
-          source = coalesce(e.source, 'trial'),
-          trial_started_at = now(),
-          trial_expires_at = now() + interval '30 days',
-          updated_at = now()
-      where e.account_id = v_account
-        and e.status = 'none'
-        and e.trial_started_at is null;
-    end if;
+    -- THE LATENT-TRIAL BOOTSTRAP IS GONE (ADR-0042). It used to sit right here: on a
+    -- recipient's FIRST receive it inserted status='trial' with trial_expires_at
+    -- now() + 30 days, or promoted an existing ('none', null) row to the same thing.
+    -- That started a SECOND trial clock, at first use rather than at signup, and it is
+    -- the write half of the loophole whose read half _stream_entitlement_admits closed:
+    -- an account on day 29 of its signup window that received one photo walked away
+    -- with a fresh 30 days of free receive, so free receive ran to roughly day 59.
+    -- Closing only the read arms narrowed that; it did not close it.
+    --
+    -- WHAT REPLACES IT: nothing, deliberately. The signup licence IS the trial now, so
+    -- an account inside its window is admitted above by the licence arm and needs no
+    -- stream_entitlement row to exist at all. An account outside its window must be
+    -- denied — and must not have a row minted for it as a side effect of trying, which
+    -- is exactly what this block did. There is one clock and licence.created_at holds
+    -- it.
+    --
+    -- The row is still written where somebody genuinely acquires the product:
+    -- sync_stream_subscription (they paid) and sponsor_stream_seat (an organisation
+    -- paid for them), with _release_sponsored_receive restoring the snapshot on
+    -- withdrawal. Those are deliberate grants; this was a side effect of reading.
   end if;
 
   -- ADR-0042 FLOW DELIVERY METER: after the five gates, immediately before the return. Count ONE delivery

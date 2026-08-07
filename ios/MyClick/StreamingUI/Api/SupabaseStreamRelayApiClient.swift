@@ -1,4 +1,5 @@
 import Foundation
+import NotificationCryptoKit
 import Supabase
 import CryptoKit
 import os
@@ -176,12 +177,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// runtime `SupabaseConfig.isStagingBranch` check — is deliberate: the fallback must be compiled OUT of
     /// staging so a staging build can never silently bind the dead constant, and NO resolve is ever attempted
     /// on Release.
+    ///
+    /// The rule itself lives in `StreamCryptoWorld` (Crypto/World.swift) rather than here, because the poke
+    /// prefetch and the NSE key-cache write must bind the SAME value this seal does or their opens fail
+    /// `worldMismatch`; one home is what stops them drifting.
     private func streamWorldID() async throws -> UUID {
-        #if DEBUG || MYCLICK_STAGING
-        return try await worldResolver.ensureResolved()
-        #else
-        return StreamEnvelopeCrypto.productionFallbackWorldID
-        #endif
+        try await StreamCryptoWorld.resolved(worldResolver)
     }
 
     /// True when the client has everything it needs to run the REAL byte plane for a given capture: a
@@ -1129,6 +1130,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     private var publishErrorMap: (Error) -> StreamRelayError? {
         { e in
             let t = self.text(e)
+            // THE BILLING OVERLAY (ADR-0012 §3 / ADR-0042), FIRST — it must beat the generic 42501 arm
+            // below, which would otherwise classify a lapsed licence as `.notAMember` and tell a paying-
+            // ready photographer they are "no longer a photographer for X". They still are; only sending
+            // stopped.
+            //
+            // WHY A MESSAGE TOKEN AND NOT THE DETAIL FIELD. The RPC raises `detail = 'licence_lapsed'`,
+            // which is the structurally-correct place for a machine key — but it is NOT readable from
+            // here. PostgREST serialises the Postgres DETAIL field under the JSON key "details"
+            // (verified against staging), while supabase-swift's `PostgrestError` declares `detail` with
+            // no CodingKeys and is decoded by a plain JSONDecoder, so `.detail` silently stays nil for
+            // every error this app sees. So the RPC ALSO puts the same token in the message text, and we
+            // match that. This is deliberately NOT a match on the human sentence: the sentence is copy
+            // and will be rewritten as the product's wording changes, whereas `licence_lapsed` is the
+            // stable contract. If supabase-swift ever fixes the key, prefer the DETAIL field here.
+            if t.contains("licence_lapsed") { return .licenceLapsed }
             if self.sqlState(e) == .serializationFailure || t.contains("not current") || t.contains("re-sync") { return .staleGroupKeyVersion }
             if t.contains("can_capture") { return .notAMember }
             if self.sqlState(e) == .insufficientPrivilege || t.contains("not an active member") { return .notAMember }
