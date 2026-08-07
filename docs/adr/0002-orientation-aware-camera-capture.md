@@ -1,6 +1,6 @@
 # ADR 0002 — Orientation-aware camera capture (portrait + landscape)
 
-*Status: Accepted (2026-05-30), amended same day. Orientation is sourced from the window-scene **interface orientation** anchored to the proven portrait constants (see [the build-50 amendment](#5-amendment-build-50--reverted-from-rotationcoordinator-to-interface-orientation)). Portrait is pinned by a unit test; the two landscape rows remain DEVICE-TUNABLE pending on-device confirmation.*
+*Status: Accepted (2026-05-30), amended build 50 and again build 2361. Orientation is sourced from the **interface orientation** anchored to the proven portrait constants (see [the build-50 amendment](#5-amendment-build-50--reverted-from-rotationcoordinator-to-interface-orientation)) — though since issue #167 the capture lane resolves that interface orientation from the physical device orientation rather than reading it off the window scene, so section 5's "window scene" wording is historical. Portrait is pinned by a unit test; the two landscape rows remain DEVICE-TUNABLE pending on-device confirmation. Since build 2361, rotation is **held for the duration of a video recording** (see [section 6](#6-amendment-build-2361--rotation-is-held-while-a-video-is-recording)).*
 
 > **Amendment note (build 50):** the original decision below sourced orientation from `AVCaptureDevice.RotationCoordinator` and **regressed portrait on device** (it came out rotated 90 degrees). Section 5 records the fix. Sections 1-4 are kept as the historical record of the approach that failed and why.
 
@@ -11,6 +11,7 @@
 3. [Alternatives considered](#3-alternatives-considered)
 4. [Consequences](#4-consequences)
 5. [Amendment (build 50) — reverted from RotationCoordinator to interface orientation](#5-amendment-build-50--reverted-from-rotationcoordinator-to-interface-orientation)
+6. [Amendment (build 2361) — rotation is held while a video is recording](#6-amendment-build-2361--rotation-is-held-while-a-video-is-recording)
 
 ## 1. Context
 
@@ -60,3 +61,87 @@ Goal: the camera image upright in portrait and **both** landscapes (skip upside-
 **The guard that was missing.** `MyClickTests/CameraOrientationTests.swift` now pins the contract: `orientation(for: .portrait, .back) == .right` and `(.portrait, .front) == .leftMirrored`, plus the landscape table values. These run in the simulator (no camera needed) — the regression class is now caught at test time, not on Carl's phone.
 
 **Lesson for future camera work:** never source a load-bearing behaviour from something that can only be validated on a physical device without a unit test pinning the known-good case. Anchor to a proven constant; let the device only *tune* the unverifiable rows, never *define* the verified one.
+
+## 6. Amendment (build 2361) — rotation is held while a video is recording
+
+**The user-visible change.** Start recording a video, then turn the phone: nothing rotates. The camera
+chrome and the live preview both hold the orientation the clip started in, and a short line appears on the
+recording HUD reading "Rotation is held while recording", which fades after a few seconds. Stop recording
+and rotation works normally again. This applies to **Video only** — Live Photos finish in about a second
+and a half and have no recording HUD, so pinning the interface for them would be a hold with nothing on
+screen to explain it.
+
+**Why hold at all.** A movie track carries exactly **one** preferred transform. Since the A26 change,
+rotation travels as a single file-level transform written once at `recorder.start` from
+`captureUprightOrientation()` — so a clip whose orientation changed partway through literally cannot be
+expressed. Supporting mid-clip rotation would mean baking orientation into every frame again (giving back
+the frame-rate win that change bought) or splitting the recording into segments. Rotating mid-clip never
+actually worked; what the chrome did was *promise* it worked. Letting the glyphs turn while the recording
+could not follow was a promise the clip never kept, so the honest move is to hold the chrome and say why.
+A control that quietly stops responding is a silent fallback, which this project forbids.
+
+**What actually holds it — and what does not.** The hold is `OrientationGate.mask`, narrowed to the single
+interface orientation the clip started in. iOS pulls that mask per frame through
+`AppDelegate.application(_:supportedInterfaceOrientationsFor:)`, so a narrowed mask means the scene is
+never offered another orientation to rotate into.
+
+This is worth stating explicitly because build 2358 got it wrong in a way that was **worse than a no-op**.
+That build froze `ViewfinderModel.physicalOrientation` — which is the landscape *shutter-anchor* signal,
+not the rotation gate — and never touched the mask. The chrome kept rotating exactly as before, and the
+shutter cluster stayed pinned to the portrait edge inside a landscape layout. The two signals do different
+jobs and the separation is now stated in `OrientationGate.swift`'s own header:
+
+- **the mask** gates which interface orientations the app will rotate its chrome *into* at all;
+- **`physicalOrientation`** reacts to the device *within* what the mask allows, and feeds only the shutter
+  cluster's physical-bottom anchor.
+
+**One writer, and no stored mask to restore.** The narrowing lives inside the gate's existing single writer,
+`RingNavShell.applyOrientationGate(for:)`, composed with the surface narrowing (camera = landscape allowed,
+Stream and Light Table = portrait-locked; that surface lock is how [section 4](#4-consequences)'s open
+follow-up — "lock the non-camera screens to portrait later" — was eventually settled). This matters for how
+a recording *ends*: there is no saved previous mask. The surface's mask is **derived** from the shell's own
+`surface` state, so releasing the hold is not "restore `.allButUpsideDown`" — it is "re-run the composition
+against the live surface". End a recording after walking to the Light Table and the interface correctly
+stays portrait. That is also why the write cannot move into the view model: the shell is the only thing that
+knows the surface. Leaving the camera mid-recording therefore hands orientation straight back to the
+surface, by construction.
+
+**The preview freezes with the chrome.** `CameraSession.uprightOrientation()` resolves through
+`liveInterfaceOrientation()`, which reads `UIDevice.current.orientation` **directly** — and the live preview
+is a plain SwiftUI `Image` off a published frame, not an `AVCaptureVideoPreviewLayer`. So a mask-only fix
+would leave chrome that will not turn sitting over a picture that does, which is the same broken promise the
+notice exists to prevent. The preview lane is therefore pinned too, for the duration of the clip.
+
+This is **display-only and confined to the preview lane**. `captureUprightOrientation()` is untouched and
+still resolves live; the recorder reads it once at `recorder.start` exactly as before, and playback is
+unchanged — a clip begun in portrait still plays back portrait, from a single file-level transform.
+
+**The notice's trigger has to be the raw device.** Under a pinned interface, any interface-derived reading
+equals the held value by construction, so a notice keyed off one can never fire — build 2358's could not.
+The comparison is now `UIDevice.current.orientation`, mapped through the existing interface-true device map,
+against the orientation the clip started in. Laying the phone flat or inverting it (faceUp / faceDown /
+upside-down / unknown) resolves to nil and deliberately raises nothing: that is not "the user turned it and
+we refused".
+
+**Known device-only checks.** Two things the simulator cannot settle:
+
+1. **Whether the interface un-pins and snaps when the recording stops while the phone is still held
+   sideways.** `setNeedsUpdateOfSupportedInterfaceOrientations()` alone only takes effect on the next
+   rotation, and today the widening path issues only that — `requestGeometryUpdate` is fired on the
+   narrowing path only. If the widening misses on device, the fix is to also issue
+   `scene.requestGeometryUpdate(.iOS(interfaceOrientations: .allButUpsideDown))` on the widening path in
+   `RingNavShell.applyOrientationGate(for:)`.
+2. **Whether the notice fires in the real camera posture.** The raw accelerometer reports
+   faceUp/faceDown/unknown when the phone is held at a downward or upward tilt, which is the normal camera
+   posture, and those resolve to nil. The counter-evidence is that `liveInterfaceOrientation()` reads the
+   same property per frame and landscape capture demonstrably works on device. If the notice misses, promote
+   `AVCaptureDevice.RotationCoordinator.videoRotationAngleForHorizonLevelPreview` — already stood up and
+   KVO-observed in `CameraSession`'s dev-gated orientation-diagnostic harness — out of that harness and feed
+   it to the comparison. It is horizon-level, which is exactly the posture problem.
+
+**The guards.** `MyClickTests/OrientationHoldDuringRecordingTests.swift` pins both halves as pure functions:
+`OrientationGate.mask(for:)` (a single-bit, interface-true map with no inversion), the full composition
+`OrientationGate.mask(isCameraSurface:heldRecordingOrientation:)`, and
+`ViewfinderModel.rotationHeldNoticeShouldFire(rawDevice:held:)`. The headline assertion is that a rolling
+clip on the camera surface produces a mask **strictly narrower** than `.allButUpsideDown` — the assertion
+build 2358 would have failed.
