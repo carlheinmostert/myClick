@@ -633,8 +633,16 @@ enum LoupeTransportRow {
     /// seated against — chasing the rounding would buy nothing visible.
     /// `LoupeKeyPhotoPromptTests` measures the real row and records both numbers.
     static let captionRowHeight: CGFloat = 13
-    /// The capsule's `.padding(.vertical, _)`, applied top and bottom.
+    /// The row's `.padding(.vertical, _)`, applied top and bottom.
     static let verticalPadding: CGFloat = 6
+    /// The row's own `.padding(.horizontal, _)` — the gap between the row's seat and its first/last glyph.
+    ///
+    /// NAMED SINCE A63 because something now has to reason about it. The row is seated at the PICTURE's edges
+    /// (it used to be seated screen-wide and padded in by 22), and the band below it insets its text by
+    /// `LoupeChromeStack.contentInset` from those same edges. For the sound glyph to sit over the Lens label
+    /// rather than 12pt inboard of it, the row's OUTER pad has to be the difference — see
+    /// `LoupeChromeStack.transportOuterInset`. A literal here made that arithmetic unstatable.
+    static let horizontalPadding: CGFloat = 12
 
     /// The row's total height. Must equal `LoupeChromeStack.transportHeight` — that is the invariant.
     static var height: CGFloat {
@@ -679,6 +687,35 @@ enum LoupeChromeStack {
     /// height, which is what keeps the two review surfaces reading as one band even though they now hang off
     /// different anchors.
     static let bandHeight: CGFloat = LightTableControlBandLayout.baseRowHeight
+
+    /// How far the loupe's bottom chrome holds its CONTENT off the picture's edges. The band takes this as its
+    /// `contentInset` (its own width is the picture's — C3), and since A63 the transport row lines its glyphs up
+    /// on the same line. The strip is narrower (10, the band's own default) because a plate is narrower than the
+    /// glass; this is the loupe's, and it is one number so the two rows cannot drift apart.
+    static let contentInset: CGFloat = 22
+
+    /// What the transport row is padded by OUTSIDE its seat, so its first glyph lands at `contentInset` from the
+    /// picture edge. The row already pads itself by `LoupeTransportRow.horizontalPadding`; this is the remainder.
+    /// Floored at zero so a future inner pad wider than the inset cannot produce a negative padding.
+    static var transportOuterInset: CGFloat {
+        max(0, contentInset - LoupeTransportRow.horizontalPadding)
+    }
+
+    /// THE LOUPE'S SCRIM RAMP (A63) — taller than the strip's, and only the loupe's.
+    ///
+    /// The shared `LightTableControlBandLayout.scrimHeight` is 72: the band's own 34pt row plus 38pt of fade
+    /// above it. That is the whole story on the FILMSTRIP, where nothing is stacked above the band. In the loupe
+    /// the transport row now sits directly on the band's top edge, so a 72pt ramp died 38pt above the band and
+    /// left the transport on undarkened picture — which is what made a capsule feel necessary there. Extending
+    /// the ramp by exactly the transport's height keeps the SAME 38pt of fade above the topmost thing the chrome
+    /// draws, which is the legibility judgement the stops were tuned to. (There is no gap term: the placement
+    /// seats `transportBottomY == bandTop`, so the two rows touch.)
+    ///
+    /// NEVER RAISE THE SHARED CONSTANT TO GET THIS. The filmstrip reads it too, and a 137pt ramp there would wash
+    /// 65 more points of every centred photo to protect a row that surface does not have.
+    static var scrimRampHeight: CGFloat {
+        LightTableControlBandLayout.scrimHeight + LoupeTransportRow.height
+    }
 
     /// Seat height for the transport slot: the composed floor, or the mounted row's measured height when it is
     /// taller. Never shrinks below the floor (a missing/zero measure must not collapse the seat).

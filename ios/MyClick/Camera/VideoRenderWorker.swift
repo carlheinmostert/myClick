@@ -138,6 +138,26 @@ final class RenderPauseGate: @unchecked Sendable {
 ///
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
+/// WHICH OF THE TWO SWEEPS A PROGRESS TICK CAME FROM (A47, Carl 2026-08-07).
+///
+/// A render is two full passes over the clip and they look completely different on screen. During Pass 1 the live
+/// preview shows the frames RAW — no verdict exists yet, so nobody is blurred (A50). During Pass 2 it shows the
+/// obscured result. Both were captioned "Processing N / M frames", so a photographer watching Pass 1 could not
+/// tell "the app has not decided yet" from "the obscurer is failing" — the one distinction that matters on this
+/// surface.
+///
+/// IT IS REPORTED, NOT DERIVED, AND THAT IS THE WHOLE POINT OF THE TYPE. The obvious shortcut is to read the pass
+/// off the progress fraction (Pass 1 owns 0…0.5), and it is wrong exactly where it would hurt: a RESUME after a
+/// pause and a RE-RENDER after a correction both skip Pass 1 and hand Pass 2 the whole bar, so a resumed clip at
+/// 20% would announce "Finding faces" while it was writing obscured frames. `emitProgress` already knows which
+/// sweep it is in; carrying that one fact is cheaper than a guess that is right most of the time.
+enum VideoRenderPhase: Equatable, Sendable {
+    /// Pass 1 — detect, track, decide. The live preview is UNOBSCURED here.
+    case findingFaces
+    /// Pass 2 — write the obscured movie. The live preview is the finished treatment.
+    case obscuring
+}
+
 final class VideoRenderWorker: @unchecked Sendable {
     /// How often render progress may be PUBLISHED, in seconds. Four times a second.
     ///
@@ -347,7 +367,16 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// analyse and render sweeps); `total == 0` when the clip's frame count can't be estimated. Late-bound via
     /// `setOnProgress`. When the clip's frame count can't be estimated the worker FAILS LOUD (an error log) and
     /// emits nothing rather than fabricate a fraction (X46: do not silently fake it).
-    private var _onProgress: (@Sendable (UUID, Double, Int, Int) -> Void)?
+    private var _onProgress: (@Sendable (UUID, VideoRenderPhase, Double, Int, Int) -> Void)?
+    /// A46 — fires whenever the id TURNING OVER changes: the clip that just started, or nil when the worker went
+    /// idle. Late-bound like the rest.
+    ///
+    /// WHY THE UI CANNOT INFER THIS. A queued clip and a just-started one are both `.rendering` with no progress
+    /// tick yet, so the Light Table drew both as an empty ring with no caption — a clip waiting its turn behind a
+    /// half-hour render was indistinguishable from a broken one stuck at 0%. `renderingID` is the only honest
+    /// answer and it already exists; this publishes it rather than making the view guess from progress that has
+    /// not arrived.
+    private var _onRenderingIDChanged: (@Sendable (UUID?) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -544,8 +573,14 @@ final class VideoRenderWorker: @unchecked Sendable {
         return true
     }
 
-    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double, Int, Int) -> Void) {
+    func setOnProgress(_ handler: @escaping @Sendable (UUID, VideoRenderPhase, Double, Int, Int) -> Void) {
         lock.lock(); _onProgress = handler; lock.unlock()
+    }
+
+    /// A46 — late-bind the in-flight-id hook. Fires with the id when a render starts and with nil when the worker
+    /// goes idle, both off the worker queue; the owner hops to the main actor.
+    func setOnRenderingIDChanged(_ handler: @escaping @Sendable (UUID?) -> Void) {
+        lock.lock(); _onRenderingIDChanged = handler; lock.unlock()
     }
 
     /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
@@ -629,7 +664,11 @@ final class VideoRenderWorker: @unchecked Sendable {
         let next = pending.removeFirst()
         isRendering = true
         renderingID = next
+        let started = _onRenderingIDChanged
         lock.unlock()
+        // OUTSIDE THE LOCK, like every other handler call in this file: the owner hops to the main actor, and a
+        // handler that ever ran anything back into the worker under `lock` would deadlock it.
+        started?(next)
 
         queue.async { [weak self] in
             guard let self else { return }
@@ -672,7 +711,12 @@ final class VideoRenderWorker: @unchecked Sendable {
             self.isRendering = false
             self.renderingID = nil
             self.cancelRequestedID = nil
+            let idle = self._onRenderingIDChanged
             self.lock.unlock()
+            // IDLE FIRST, THEN `kick()`. The pump may start the next clip immediately and fire the handler again
+            // with that id; publishing nil after it would leave the UI believing nothing is running while a render
+            // turns over, and every queued tile would caption itself "Waiting" including the one being worked on.
+            idle?(nil)
             self.kick()
         }
     }
@@ -718,8 +762,8 @@ final class VideoRenderWorker: @unchecked Sendable {
         let engine = RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: threshold))
         // Bind the per-frame progress (fraction + current/total frame counts) to THIS id so the Light Table
         // tile's in-place bar and "Processing N / M frames" label track real work.
-        let onFrameProgress: ((Double, Int, Int) -> Void)? = progress.map { handler in
-            { fraction, current, total in handler(id, fraction, current, total) }
+        let onFrameProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)? = progress.map { handler in
+            { phase, fraction, current, total in handler(id, phase, fraction, current, total) }
         }
 
         // The DECRYPTED UNOBSCURED ORIGINAL is staged on disk (protected + backup-excluded) so AVFoundation
@@ -832,7 +876,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                             style: ObscureStyle = AppSettings.storedObscureStyle(),
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
-                            onProgress: ((Double, Int, Int) -> Void)? = nil,
+                            onProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)? = nil,
                             pauseGate: RenderPauseGate? = nil,
                             cancelledRenderID: (() -> UUID?)? = nil,
                             onPass1Complete: ((VideoTrackTimeline) -> Void)? = nil,
@@ -868,7 +912,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                                             style: ObscureStyle,
                                             timelineOverride: VideoTrackTimeline?,
                                             shutterStill: CGImage?,
-                                            onProgress: ((Double, Int, Int) -> Void)?,
+                                            onProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)?,
                                             pauseGate: RenderPauseGate?,
                                             cancelledRenderID: (() -> UUID?)?,
                                             onPass1Complete: ((VideoTrackTimeline) -> Void)?,
@@ -944,18 +988,22 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// Its own clock rather than sharing the progress one: the two are published at the same RATE but are
         /// not the same event, and coupling them would mean a forced pass-boundary tick also shipped an image.
         var lastRenderedFramePublish: CFAbsoluteTime = 0
-        func emitProgress(pass: Int, frameIndex: Int, force: Bool = false) {
+        func emitProgress(pass: VideoRenderPhase, frameIndex: Int, force: Bool = false) {
             guard let onProgress, estimatedFrames > 0 else { return }
             let now = CFAbsoluteTimeGetCurrent()
             guard Self.shouldPublishProgress(now: now, lastPublish: lastProgressEmit, force: force) else { return }
             lastProgressEmit = now
             let within = min(1.0, Double(frameIndex + 1) / Double(estimatedFrames))
-            let overall = hasPass1 ? (pass == 1 ? within * 0.5 : 0.5 + within * 0.5) : within
-            // Frame counts for the tile's "Processing N / M frames" label. Total is the estimated clip length;
-            // current maps the OVERALL (both-pass) progress onto it, so the number tracks the bar exactly and
-            // counts monotonically once from 1 to M across analyse+render — it never resets between the passes.
+            let overall = hasPass1 ? (pass == .findingFaces ? within * 0.5 : 0.5 + within * 0.5) : within
+            // Frame counts for the tile's caption. Total is the estimated clip length; current maps the OVERALL
+            // (both-pass) progress onto it, so the number tracks the bar exactly and counts monotonically once
+            // from 1 to M across analyse+render — it never resets between the passes. A47 names the PASS beside
+            // that count; the count itself is unchanged and has to stay monotonic.
             let currentFrame = min(estimatedFrames, max(0, Int((overall * Double(estimatedFrames)).rounded())))
-            onProgress(min(0.99, max(0, overall)), currentFrame, estimatedFrames)   // reserve 1.0 for the .rendering → .undecided flip
+            // THE PASS IS CARRIED, NOT LEFT TO BE INFERRED FROM `overall`. With `hasPass1` false — a resume after
+            // a pause, or a re-render after a correction — Pass 2 owns the WHOLE bar, so "under 0.5 means Pass 1"
+            // is wrong for exactly the clips a photographer is most likely to be watching. See `VideoRenderPhase`.
+            onProgress(pass, min(0.99, max(0, overall)), currentFrame, estimatedFrames)   // reserve 1.0 for the .rendering → .undecided flip
         }
 
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
@@ -975,7 +1023,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                 analyser.ingest(frame: frame.image, roster: roster)
                 diag.p1Recognize += CFAbsoluteTimeGetCurrent() - _r0
                 diag.p1Frames += 1
-                emitProgress(pass: 1, frameIndex: frame.frameIndex)
+                emitProgress(pass: .findingFaces, frameIndex: frame.frameIndex)
 
                 // SHOW THE WORK DURING PASS 1 TOO (A50). Pass 2 has always been able to hand the tile an
                 // obscured frame; Pass 1 cannot, because the verdicts do not exist yet — the whole reason
@@ -1009,7 +1057,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             // PASS BOUNDARY — forced. Analyse is done and the bar must read half, whatever the coalescer's
             // clock says. Without this a clip whose Pass 1 ends mid-interval shows a stale sub-50% figure for
             // however long Pass 2's first frames take, which reads as a stall at exactly the moment it is not.
-            emitProgress(pass: 1, frameIndex: estimatedFrames - 1, force: true)
+            emitProgress(pass: .findingFaces, frameIndex: estimatedFrames - 1, force: true)
             timeline = analyser.finalize()
             // A67 sizing. Counted once, off the sealed timeline, so the next real render says on the record
             // how often the detector dropped a track it was mid-way through following. `missed` is the size
@@ -1439,7 +1487,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             sharedObscurerContext.clearCaches()
             diag.p2Write += CFAbsoluteTimeGetCurrent() - _w0   // TEMP diagnostic (X63): CI render + writer append + clearCaches
             diag.p2Frames += 1
-            emitProgress(pass: 2, frameIndex: frame.frameIndex)
+            emitProgress(pass: .obscuring, frameIndex: frame.frameIndex)
         }
         diag.p2Wall = CFAbsoluteTimeGetCurrent() - _p2s
         writerInput.markAsFinished()

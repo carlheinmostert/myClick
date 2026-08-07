@@ -1748,7 +1748,7 @@ var body: some View {
                 if centreBandVisible, !dragActive, let frame = current {
                     let bandH = LightTableControlBandLayout.bandHeight
                     let bandW = LightTableControlBandLayout.bandWidth(plateSize: plateSize, gutter: plateGutter)
-                    controlBand(for: frame)
+                    controlBand(for: frame, sound: stripBandSound)
                         .frame(width: bandW, height: bandH)
                         .offset(y: LightTableControlBandLayout.bandCentreOffsetY(
                             plateCentreOffsetY: centreOffset, plateSize: plateSize,
@@ -2752,11 +2752,14 @@ var body: some View {
     /// overlay (mounted below), never a plate descendant, so the filmstrip's `.highPriorityGesture(drag)` cannot
     /// starve the labels' taps — the same discipline as the in-aperture play/pause (build 1594).
     ///
-    /// The loupe mounts this SAME view as its `bottomBandRack` (below), which is why it takes no surface
-    /// controller: there is exactly one band, and neither surface can duplicate the other's transport. The two
-    /// surfaces differ only by `contentInset` — the band's WIDTH must be the picture's width on both (C3: the
-    /// scrim's vertical edges have to land on the photo's edges, or they draw as visible seams over it), so the
-    /// loupe insets its TEXT by 22 rather than padding the whole band in by 22.
+    /// The loupe mounts this SAME view as its `bottomBandRack` (below), which is why neither surface can duplicate
+    /// the other's transport: there is exactly one band. The two surfaces differ by `contentInset` — the band's
+    /// WIDTH must be the picture's width on both (C3: the scrim's vertical edges have to land on the photo's
+    /// edges, or they draw as visible seams over it), so the loupe insets its TEXT by
+    /// `LoupeChromeStack.contentInset` rather than padding the whole band in by it — by `scrimRampHeight` (A63:
+    /// the loupe's ramp reaches past the transport stacked above the band, the strip's has nothing above it), and
+    /// by `sound` (A45: the STRIP passes the glyph, the loupe passes nil because its transport row already has
+    /// one — feeding both would draw two).
     ///
     /// EACH SURFACE HAS TO EARN THAT WIDTH SEPARATELY — the C3 build claimed it for both and only delivered it
     /// here. On the STRIP the photo fills its plate aperture, so the band takes `bandWidth(plateSize:gutter:)`
@@ -2771,7 +2774,9 @@ var body: some View {
     /// own mount leaves it at `.full`, because there the band seats on the picture's own bottom edge.
     @ViewBuilder
     private func controlBand(for frame: LightTableFrame, contentInset: CGFloat = 10,
-                             scrim: LightTableBandScrimExtent = .full) -> some View {
+                             scrim: LightTableBandScrimExtent = .full,
+                             scrimRampHeight: CGFloat = LightTableControlBandLayout.scrimHeight,
+                             sound: (state: PlaybackSoundState, onToggle: () -> Void)? = nil) -> some View {
         let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
             (label: LensCornerLabel(activeLensName: model.activeLensName),
              context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
@@ -2784,7 +2789,42 @@ var body: some View {
             statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
             statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
             contentInset: contentInset,
-            scrim: scrim)
+            scrim: scrim,
+            scrimRampHeight: scrimRampHeight,
+            sound: sound)
+    }
+
+    /// A45 — THE STRIP'S SOUND GLYPH, resolved here so the band stays free of the session and the surface.
+    ///
+    /// `nil` — no glyph at all — unless a PLAYABLE PLAIN VIDEO is centred. A still has nothing to sound, and a
+    /// dead control on a photo is worse than no control: `PlaybackSoundState` already has a dimmed `.noAudio`
+    /// shape, and using it for "this is a photograph" would be saying something false about the medium.
+    ///
+    /// THE LIVE-PHOTO LONG-PRESS PEEK IS DELIBERATELY OUT (AN4, Carl's own decision): it plays unconditionally
+    /// muted, so it has nothing for this to control and `centredPlayableVideoFrame` already excludes Live.
+    ///
+    /// Hoisted out of the overlay rather than built inline, for the reason the rest of this file's chrome is:
+    /// `body` is at the SwiftUI type-checker's ceiling and a tuple literal in a `ViewBuilder` closure is exactly
+    /// the kind of expression that pushes it over.
+    private var stripBandSound: (state: PlaybackSoundState, onToggle: () -> Void)? {
+        guard let frame = centredPlayableVideoFrame else { return nil }
+        // AN4 A19 — the SAME currency test the plate's play tap uses. A surface still holding the previous
+        // clip's asset knows that clip's audio, not this one's; `probeBelongsToThisClip` turns that into
+        // `.unknown` (dimmed, inert) rather than a confident answer about the wrong movie.
+        let state = PlaybackSoundState.resolve(
+            hasAudio: stripVideoSurface.hasAudioTrack,
+            userWantsSound: session.playbackSoundOn,
+            probeBelongsToThisClip: stripVideoSurface.isCurrent(
+                frameID: frame.id, revision: session.renderRevision(of: frame.id)))
+        return (state: state, onToggle: { toggleStripPlaybackSound() })
+    }
+
+    /// The strip glyph's tap. Mirrors the loupe's `togglePlaybackSound(on:)` exactly — flip the Light Table-wide
+    /// preference FIRST, then hand it to the player, which raises the audio-session demand before it unmutes.
+    /// One flag, every surface: the loupe's players re-read it on load, and so does this one.
+    private func toggleStripPlaybackSound() {
+        session.playbackSoundOn.toggle()
+        stripVideoSurface.setSoundOn(session.playbackSoundOn)
     }
 
     /// The ONE key the strip's playback surfaces re-sync on, folding the two things that can invalidate what
@@ -2855,11 +2895,11 @@ var body: some View {
         }
     }
 
-    /// NO SOUND TOGGLE LIVES ON THE STRIP ANY MORE. AN4 Part 2 put the three-state glyph in the band's plain-video
-    /// transport row, and C5 took that whole row off the band (the founder's set-vs-photo rule: the filmstrip owns
-    /// the SET, the loupe owns the PHOTO, including every transport). The preference itself is unchanged and still
-    /// Light Table-wide — it is set in the loupe (`togglePlaybackSound`) and re-applied to each fresh strip player
-    /// above, so a strip autoplay honours whatever the user last chose.
+    /// THE SOUND TOGGLE IS BACK ON THE STRIP (A45) — in the control band's base row (`stripBandSound`), not in a
+    /// transport row. AN4 Part 2 had put the three-state glyph inside the band's plain-video transport row and C5
+    /// deleted that row hours later on another workline, so the merge left the strip autoplaying sound-bearing
+    /// clips with nothing to mute them. The preference itself never changed: it is Light Table-wide, set from
+    /// either surface, and re-applied to each fresh strip player above so an autoplay honours the last choice.
     private func applyStripVideoFocusAction(_ action: StripVideoFocusPlayback.FocusAction) {
         switch action {
         case .autoplay:
@@ -2953,6 +2993,19 @@ var body: some View {
                                   renderRevision: session.renderRevision(of: frame.id))
     }
 
+    /// A46 / A47 — what this tile SAYS it is doing, or nil for "say nothing". The decision is
+    /// `RenderProgressChrome.caption`'s; this only reads the three session facts it needs. Hoisted because it is
+    /// wanted twice in the same builder (the drawn caption and the accessibility label) and this body is at the
+    /// SwiftUI type-checker's ceiling — a second inline expression here has broken the build before.
+    private func renderCaption(for frame: LightTableFrame,
+                               counts: (current: Int, total: Int)?,
+                               isPaused: Bool) -> String? {
+        RenderProgressChrome.caption(isPaused: isPaused,
+                                     isInFlight: session.renderInFlightID == frame.id,
+                                     phase: session.renderPhases[frame.id],
+                                     counts: counts)
+    }
+
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
     /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the affordance while a
     /// video / Live Photo finishes obscuring: no spinner, no refresh, no separate badge. It is driven by REAL
@@ -2984,13 +3037,12 @@ var body: some View {
             let aperture = LightTableControlBandLayout.pictureAperture(
                 plateSize: plateSize, gutter: plateGutter, rebate: plateRebate,
                 isCentrePlate: true, bandVisible: centreBandVisible)
-            // Enrich the a11y label with the frame count when the worker could estimate a total.
-            let a11yLabel: String = {
-                let base = "Finishing video, \(Int(clamped * 100)) percent"
-                if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
-                return base
-            }()
             let isPaused = session.pausedRenders.contains(frame.id)
+            // The frame count when the worker could estimate a total, and — since A46/A47 — the same phrase the
+            // caption prints, so VoiceOver hears "waiting" / "paused" / the sweep rather than only a percentage.
+            let a11yLabel = RenderProgressChrome.accessibilityLabel(
+                fraction: clamped, counts: counts,
+                caption: renderCaption(for: frame, counts: counts, isPaused: isPaused))
             ZStack {
                 // THE WORK ITSELF, when there is any to show. Replaces the grey placeholder with the newest
                 // OBSCURED frame — the pixels being written into the sealed render, never the scene frame the
@@ -3045,21 +3097,12 @@ var body: some View {
                 // AT THE TOP, not the bottom. It went low first, and on build 2347 it vanished behind the
                 // Lens / Provenance band and the frame counter, which are drawn over the bottom of the picture.
                 // Pause owns the centre and the bottom is spoken for, so the top edge is the one place left.
-                if let counts, counts.total > 0 {
-                    Text("Processing \(counts.current) / \(counts.total) frames")
-                        .font(.caption2)
-                        // THE KEY BLUE, like the ring (Carl 2026-08-07). It completes a rule the desaturated
-                        // preview started: while a clip develops, everything the APP says is in colour and the
-                        // CONTENT is grey. The two can then never be confused for each other, which is the whole
-                        // point of draining the picture in the first place.
-                        .foregroundStyle(Color.accentColor)
-                        .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .allowsTightening(true)
-                        .frame(maxWidth: aperture.width * 0.9)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, RenderProgressChrome.captionTopInset)
+                //
+                // A46 / A47 — IT SAYS WHAT THE TILE IS DOING, not just how far along it is. Waiting its turn,
+                // paused, finding faces, or obscuring: the string is resolved by `RenderProgressChrome.caption`
+                // so this surface and the loupe cannot word the same state differently.
+                if let caption = renderCaption(for: frame, counts: counts, isPaused: isPaused) {
+                    RenderPhaseCaptionLabel(text: caption, pictureWidth: aperture.width)
                 }
             }
             // Bound to the PICTURE and clipped to its rounding, so the preview stops at the photo's edge instead
@@ -3719,7 +3762,14 @@ var body: some View {
                                 // on most aspects it sits below the fitted picture entirely and the gradient has
                                 // to draw nothing rather than wash the frosted backdrop. Only the loupe knows
                                 // where its picture ends, so only the loupe can compute it.
-                                bottomBandRack: { AnyView(controlBand(for: $0, contentInset: 22, scrim: $1)) })
+                                // The LOUPE's band: a wider text inset, the taller A63 ramp, and NO sound glyph
+                                // (its transport row carries one — feeding this too would draw two).
+                                bottomBandRack: {
+                                    AnyView(controlBand(for: $0,
+                                                        contentInset: LoupeChromeStack.contentInset,
+                                                        scrim: $1,
+                                                        scrimRampHeight: LoupeChromeStack.scrimRampHeight))
+                                })
     }
 
     /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).

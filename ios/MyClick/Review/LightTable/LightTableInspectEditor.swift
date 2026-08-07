@@ -818,9 +818,11 @@ struct LightTableInspectEditor: View {
                                         hasAudio: videoSurface.hasAudioTrack,
                                         userWantsSound: session.playbackSoundOn),
                                     onToggleSound: { togglePlaybackSound(on: videoSurface) })
-                                    .padding(.horizontal, 22)
+                                    .padding(.horizontal, LoupeChromeStack.transportOuterInset)
                                     .modifier(LoupeTransportFrameReporter()),
-                                  bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                                  bottomY: stack.transportBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo)
                         .zIndex(19)
                 }
 
@@ -851,9 +853,11 @@ struct LightTableInspectEditor: View {
                                         currentTimeSeconds: frame.keyPhotoTimeSeconds,
                                         isFullResShutter: frame.keyPhotoIsFullResShutter,
                                         onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) }))
-                                    .padding(.horizontal, 22)
+                                    .padding(.horizontal, LoupeChromeStack.transportOuterInset)
                                     .modifier(LoupeTransportFrameReporter()),
-                                  bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                                  bottomY: stack.transportBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo)
                         .zIndex(19)
 
                     // THE TRANSIENT KEY-PHOTO PROMPT — a POSITIONED SIBLING of the row above, not a child of it.
@@ -1846,19 +1850,12 @@ struct LightTableInspectEditor: View {
                                        cornerRadius: RenderProgressChrome.loupeCornerRadius)
                         .padding(RenderProgressChrome.lineWidth / 2)
                     // The ring shows how FAR ALONG the work is, never WHERE — and a long clip renders for half an
-                    // hour, so the frame numbers are the only place the actual position appears. In the key blue,
-                    // like the ring: while a clip develops, everything the APP says is in colour.
-                    if let counts, counts.total > 0 {
-                        Text("Processing \(counts.current) / \(counts.total) frames")
-                            .font(.caption2)
-                            .foregroundStyle(Color.accentColor)
-                            .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .allowsTightening(true)
-                            .frame(maxWidth: picture.width * 0.9)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .padding(.top, RenderProgressChrome.captionTopInset)
+                    // hour, so the frame numbers are the only place the actual position appears. Since A46/A47
+                    // the same line also says WHAT is happening (waiting / paused / finding faces / obscuring),
+                    // resolved by `RenderProgressChrome.caption` so this surface and the strip cannot word the
+                    // same state differently.
+                    if let caption = renderCaption(counts: counts, isPaused: isPaused) {
+                        RenderPhaseCaptionLabel(text: caption, pictureWidth: picture.width)
                     }
                 }
                 .frame(width: picture.width, height: picture.height)
@@ -1866,7 +1863,9 @@ struct LightTableInspectEditor: View {
                                             style: .continuous))
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("loupe.renderProgress")
-                .accessibilityLabel(renderChromeAccessibilityLabel(fraction: clamped, counts: counts))
+                .accessibilityLabel(RenderProgressChrome.accessibilityLabel(
+                    fraction: clamped, counts: counts,
+                    caption: renderCaption(counts: counts, isPaused: isPaused)))
                 .position(x: picture.midX, y: picture.midY)
 
                 // PAUSE, CENTRED ON THE PICTURE like any player's play control (A57). Seated by framing a
@@ -1894,11 +1893,17 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// The render chrome's spoken label, factored out so the builder above stays inside the type-checker budget.
-    private func renderChromeAccessibilityLabel(fraction: CGFloat, counts: (current: Int, total: Int)?) -> String {
-        let base = "Finishing video, \(Int(fraction * 100)) percent"
-        if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
-        return base
+    /// A46 / A47 — what the loupe's render chrome SAYS this clip is doing, or nil for "say nothing". The strip's
+    /// twin is `LightTableView.renderCaption`; both defer to `RenderProgressChrome.caption`, which is where the
+    /// decision lives, so the two surfaces cannot word the same state differently. Hoisted because it is wanted
+    /// twice in the same builder (the drawn caption and the spoken label) and this body is at the type-checker's
+    /// ceiling. (It replaces `renderChromeAccessibilityLabel`, whose whole body moved to
+    /// `RenderProgressChrome.accessibilityLabel` so the strip could stop keeping its own copy.)
+    private func renderCaption(counts: (current: Int, total: Int)?, isPaused: Bool) -> String? {
+        RenderProgressChrome.caption(isPaused: isPaused,
+                                     isInFlight: session.renderInFlightID == frame.id,
+                                     phase: session.renderPhases[frame.id],
+                                     counts: counts)
     }
 
     // MARK: A64 — the loupe's "Who is this?" menu (the same offer the strip's menu reads)
@@ -3214,9 +3219,15 @@ struct LightTableInspectEditor: View {
     /// falls back to the region, so the band spans the region rather than collapsing to a sliver. The rows' own
     /// Ys are already inside the safe inset by construction — the region's floor IS the safe floor — so the
     /// chrome is never placed over the home indicator.
+    ///
+    /// A63 — IT PASSES THE LOUPE'S OWN RAMP HEIGHT. `scrimHeight` here and `scrimRampHeight` on the mounted band
+    /// are the SAME number by construction (`LoupeChromeStack.scrimRampHeight`): this one decides how much of the
+    /// ramp may paint, that one decides how tall the ramp is drawn. Two different values would trim the gradient
+    /// against a ramp it is not made of, and the fade would stop in the wrong place.
     private func chromeStackPlacement(region: CGRect) -> LoupeChromeStack.Placement {
         LoupeChromeStack.placement(pictureRect: loupePictureRect(region: region), region: region,
-                                   transportHeight: effectiveTransportHeight)
+                                   transportHeight: effectiveTransportHeight,
+                                   scrimHeight: LoupeChromeStack.scrimRampHeight)
     }
 
     // MARK: - the Live key-photo prompt
@@ -3341,19 +3352,15 @@ struct LightTableInspectEditor: View {
         withAnimation(.easeOut(duration: 0.18)) { keyPhotoOffer = nil }
     }
 
-    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space, SCREEN-WIDE. Correct for
-    /// the play/scrub transport: it is padded chrome inside its OWN capsule plate (`.background(.black.opacity
-    /// (0.5), in: Capsule())`), so its darkening is bounded by the capsule and can never wash the frosted
-    /// backdrop the way an unbounded gradient would. Nothing about it needs to line up with a photo edge.
+    /// THERE IS NO SCREEN-WIDE OVERLOAD ANY MORE (A63). There used to be one, taken by the play/scrub transport,
+    /// and its whole justification was the capsule: "it is padded chrome inside its OWN capsule plate, so its
+    /// darkening is bounded and can never wash the frosted backdrop the way an unbounded gradient would; nothing
+    /// about it needs to line up with a photo edge." Dropping the capsule inverted every clause of that. The
+    /// transport is now chrome over an unbounded soft shade, and over the band's gradient when one paints — so on
+    /// a narrow picture a screen-wide seat would put its controls outside the scrim, on the frosted backdrop,
+    /// which is the defect `7a888a36` already fixed once for the band (~163pt each side of a 16:9 photo in
+    /// landscape). BOTH rows are seated at the fitted picture now, and there is exactly one way to seat a row.
     ///
-    /// NOT correct for the Lens/Provenance band — its scrim is an UNBOUNDED gradient, so it takes the
-    /// picture-width overload below. Seating the band here (which is what C3 shipped) is what painted its scrim
-    /// across the frosted backdrop either side of an aspect-fit picture.
-    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
-                                        screen: CGSize, geo: GeometryProxy) -> some View {
-        seatChromeRow(row, bottomY: bottomY, minX: 0, width: screen.width, screen: screen, geo: geo)
-    }
-
     /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` and its LEFT edge at `minX`, `width` wide, in
     /// true-glass screen space: a `[0, bottomY]`-tall wrapper pins the row to its own bottom, a leading pad
     /// carries it out to `minX`, then a full screen-sized wrapper pinned TOP-LEADING places that corner exactly.

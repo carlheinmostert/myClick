@@ -381,6 +381,66 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
     }
 
+    // MARK: - A46: which clip is actually turning over
+
+    /// THE SIGNAL THE LIGHT TABLE COULD NOT INFER. Renders are single-flight, so every clip recorded during a
+    /// long one sits `.rendering` with no progress and no frame count — which drew as an empty ring with no
+    /// caption, identical to a render broken at 0%. `renderingID` already existed inside the pump; this pins
+    /// that it is now PUBLISHED, and in the right order.
+    ///
+    /// TWO CLIPS, DELIBERATELY. One would prove the handler fires; two prove the ORDER, which is the part that
+    /// can be got wrong invisibly: the pump clears the id, fires idle, then starts the next clip. Publish idle
+    /// AFTER `kick()` and there is a window where the UI believes nothing is running while a render turns over,
+    /// and every queued tile — including the one being worked on — captions itself "Waiting".
+    func test_renderWorker_publishesTheIdItIsTurningOver_andGoesIdleBetweenClips() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 3)
+        let first = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                                captureGeometry: .legacyPreBaked)
+        let second = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                                 captureGeometry: .legacyPreBaked)
+
+        let lock = NSLock()
+        var seen: [UUID?] = []
+        let bothDone = DispatchSemaphore(value: 0)
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRenderingIDChanged { id in
+            lock.lock(); seen.append(id); lock.unlock()
+        }
+        worker.setOnRendered { _ in bothDone.signal() }
+        worker.enqueue([first, second])
+
+        XCTAssertEqual(bothDone.wait(timeout: .now() + 90), .success, "first render did not finish")
+        XCTAssertEqual(bothDone.wait(timeout: .now() + 90), .success, "second render did not finish")
+        // The final idle is published from the completion block, which runs after `setOnRendered`.
+        let settled = XCTestExpectation(description: "worker settles idle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
+        wait(for: [settled], timeout: 5)
+
+        lock.lock(); let published = seen; lock.unlock()
+        let spelled = published.map { $0.map(\.uuidString) ?? "idle" }
+        XCTAssertEqual(published.count, 4, "one start and one idle per clip, in order — got \(spelled)")
+        guard published.count == 4 else { return }
+        XCTAssertEqual(published[0], first, "the first clip's id must be published when it STARTS")
+        XCTAssertNil(published[1], "idle must be published BEFORE the next clip starts, never after")
+        XCTAssertEqual(published[2], second)
+        XCTAssertNil(published[3], "the worker must publish nil when it finally goes idle")
+    }
+
+    /// A worker nobody asked anything of publishes nothing. Cheap, and it is the guard against firing the
+    /// handler from `kick()`'s early return — which would report a start for a clip that never began.
+    func test_renderWorker_publishesNothingWhenThereIsNothingToRender() throws {
+        let store = try makeStore()
+        let lock = NSLock()
+        var seen: [UUID?] = []
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRenderingIDChanged { id in lock.lock(); seen.append(id); lock.unlock() }
+        worker.enqueue([])
+        Thread.sleep(forTimeInterval: 0.2)
+        lock.lock(); let published = seen; lock.unlock()
+        XCTAssertTrue(published.isEmpty, "an empty enqueue must not announce a render")
+    }
+
     // MARK: - Wire-cap guarantee: the published re-render pins its average bitrate
 
     /// The Pass-2 render's video output settings MUST pin `AVVideoAverageBitRateKey` (mirroring the capture pin),

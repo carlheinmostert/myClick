@@ -132,6 +132,28 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableView.swift
       tests:
       - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
+  - id: sound-control-on-the-film-strip
+    statement: A clip with sound plays with the sound off until you ask for it, and you can ask from the film
+      strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the
+      photo to reach it. The choice is remembered for as long as the app is open and applies everywhere, so
+      unmuting on the strip and then opening the photo does not mute it again. A clip that carries no sound at all
+      shows a different, dimmed mark rather than an unmute that would do nothing, and while myClick is still
+      checking whether a clip has sound it says so instead of guessing. Photos show no speaker at all, and the
+      quick look you get by holding a Live Photo on the strip stays silent whatever you have chosen.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/PlaybackSoundControl.swift
+      - ios/MyClick/Review/LightTable/LightTableControlBand.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/PlaybackSoundControlTests.swift
+      - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
   - id: lens-decision-ledger-off-by-default
     statement: The lens decision ledger — the on-disk record naming each recognised person and whether they were
       kept or obscured for a destination — is off unless you switch it on in Settings. With it off nothing is
@@ -174,9 +196,17 @@ implemented:
       the app is working on right now, the same progress line round the picture the film strip shows, how many
       frames are done, and a pause control. The developing picture is the right way up — the same way up as the
       finished clip will be — on the film strip and in the loupe alike, so a clip never lies on its side while it
-      works and then straightens itself at the end. The picture stays grey until the clip is finished — while it
-      is developing the content is grey and everything the app says about it is in colour — and it turns into the
-      real thing the moment the work lands. You cannot edit a clip while it is finishing.
+      works and then straightens itself at the end. The picture stays grey until the clip is finished — the
+      content goes grey while it develops, and whatever the app says about it stays readable over it — and it
+      turns into the real thing the moment the work lands. Both surfaces also say in words what the clip is
+      doing, so a tile that looks stuck can be told from one that is not. myClick finishes one clip at a time,
+      so anything recorded behind a long one says it is Waiting rather than sitting at nought with nothing to
+      read; a clip you have set aside says Paused. A clip being worked on names the stage it is in: Finding
+      faces first, then Obscuring, with the frame count beside it running once from start to finish. Those two
+      stages look different on screen and that is expected — during Finding faces the app has not decided who
+      anyone is yet, so nobody is blurred in the picture you can see; once it moves to Obscuring the picture
+      shows the finished treatment. Nothing is written anywhere until the whole clip is done. You cannot edit a
+      clip while it is finishing.
     load_bearing: false
     roles:
     - photographer
@@ -185,6 +215,7 @@ implemented:
     evidence:
       code:
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
       - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
       - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:

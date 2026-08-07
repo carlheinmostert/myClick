@@ -28,6 +28,11 @@ import CoreGraphics
 ///   - `-LoupeChromeRendering` — seed a clip that is STILL RENDERING and drive its progress on a timer (A48).
 ///     The only rig that can reach that loupe state at all: `openInspect` refuses to open a rendering clip, so
 ///     on device it is reachable only by PAGING onto one while a real render happens to be in flight.
+///     Three further sub-flags shape that seed, all `-LoupeChromeRendering`-only (A46 / A47):
+///       - `-LoupeChromeBrightFrame` — a near-WHITE live frame instead of a near-black one, for the other half
+///         of the caption's legibility case.
+///       - `-LoupeChromePaused`      — the clip is set aside, so the tile says so.
+///       - `-LoupeChromeWaiting`     — no ticks and no in-flight claim: a clip queued behind another.
 ///   - `-ZeroInsets`           — force `safeArea == .zero`, reproducing the device's collapsed insets.
 struct LoupeChromeReproHarness: View {
     @StateObject private var model = ChromeReproModel()
@@ -86,8 +91,13 @@ struct LoupeChromeReproHarness: View {
                                     statusMode: CaptureMode.forLightTableMedia(isVideo: f.isVideo,
                                                                                isLivePhoto: f.isLivePhoto),
                                     statusDot: LightTableStatusDot.resolve(isKept: f.isKept),
-                                    contentInset: 22,
-                                    scrim: scrim))
+                                    contentInset: LoupeChromeStack.contentInset,
+                                    scrim: scrim,
+                                    // A63 — the LOUPE's taller ramp, the same number the editor hands
+                                    // `LoupeChromeStack.placement`. Hard-coding the strip's here would draw a
+                                    // ramp the painted extent was not measured against, which is precisely the
+                                    // disagreement this rig exists to photograph.
+                                    scrimRampHeight: LoupeChromeStack.scrimRampHeight))
                             }
                         )
                         // MEASUREMENT HUD — the threaded inset the loupe actually receives, stated in points so a
@@ -231,7 +241,21 @@ private final class ChromeReproModel: ObservableObject {
     /// image back four times a second would keep that key constant and quietly prove nothing about the case that
     /// matters: the real worker produces a NEW image per frame, so the key changes on every tick and the photo
     /// view is at risk of REMOUNTING four times a second. A rig that cannot reproduce that cannot rule it out.
+    /// A47 — SUB-FLAGS THIS TICKER HONOURS, so a screenshot can pin the caption's legibility rather than a
+    /// reviewer reasoning about it:
+    ///   - `-LoupeChromeBrightFrame` fills the live frame near-WHITE instead of near-black. The caption is black
+    ///     with a white halo, so the two failure directions are "black on black" (the default seed) and "halo on
+    ///     white" (this one); a single seed can only ever prove one of them.
+    ///   - `-LoupeChromePaused` marks the clip paused, and `-LoupeChromeWaiting` leaves it out of flight with no
+    ///     ticks at all — the two states A46 gave words to, neither of which is otherwise reachable in a rig.
     private func startRenderTicker(id: UUID, shape: CGImage) {
+        let args = ProcessInfo.processInfo.arguments
+        let bright = args.contains("-LoupeChromeBrightFrame")
+        // WAITING is the absence of work, so it is seeded by NOT starting the ticker and NOT claiming the id —
+        // exactly the state a clip queued behind a long render is in. Anything else would be a mock of it.
+        guard !args.contains("-LoupeChromeWaiting") else { return }
+        session?.renderInFlightID = id
+        if args.contains("-LoupeChromePaused") { session?.pauseRender(id: id) }
         let total = 240
         var current = 0
         ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] t in
@@ -239,12 +263,17 @@ private final class ChromeReproModel: ObservableObject {
                 guard let self, let session = self.session else { t.invalidate(); return }
                 current += 4
                 guard current <= total else { t.invalidate(); return }
-                session.updateRenderProgress(id: id, fraction: Double(current) / Double(total),
+                // The real worker's split: Pass 1 owns the first half of the bar, Pass 2 the second, and the
+                // frame count runs monotonically across both. Crossing the boundary mid-run is the point — it is
+                // where the caption has to change word without the number resetting.
+                session.updateRenderProgress(id: id,
+                                             phase: current * 2 <= total ? .findingFaces : .obscuring,
+                                             fraction: Double(current) / Double(total),
                                              currentFrame: current, totalFrames: total)
                 // First live frame at ~10 ticks in, so the aperture-traced state is photographable first.
                 if current >= 40 {
-                    session.updateLatestRenderedFrame(id: id,
-                                                      image: Self.tickFrame(like: shape, tick: current))
+                    session.updateLatestRenderedFrame(
+                        id: id, image: Self.tickFrame(like: shape, tick: current, bright: bright))
                 }
             }
         }
@@ -253,12 +282,15 @@ private final class ChromeReproModel: ObservableObject {
     /// A DISTINCT `CGImage` per tick, same extent as the seeded shape, carrying a bar that MOVES down the frame.
     /// Two jobs: a new object identity each tick (so the remount question is actually asked), and visible motion
     /// (so a screen recording distinguishes "the picture is updating smoothly" from "the picture is flickering").
-    private static func tickFrame(like shape: CGImage, tick: Int) -> CGImage {
+    /// `bright` seeds the blown-out case (A47): a near-white frame, which after `.grayscale(1)` and the tile's
+    /// 22% dim is still the brightest thing the caption ever has to sit on.
+    private static func tickFrame(like shape: CGImage, tick: Int, bright: Bool = false) -> CGImage {
         let w = shape.width, h = shape.height
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        ctx.setFillColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1)
+        let base: CGFloat = bright ? 0.97 : 0.10
+        ctx.setFillColor(red: base, green: base, blue: base + (bright ? 0 : 0.02), alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         let band = CGFloat(h) / 8
         let y = (CGFloat(tick % 60) / 60) * (CGFloat(h) - band)

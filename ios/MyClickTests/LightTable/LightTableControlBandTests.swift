@@ -118,6 +118,23 @@ final class LightTableControlBandTests: XCTestCase {
         XCTAssertNotEqual(LightTableBandScrimExtent.unpainted, .full)
     }
 
+    // MARK: - A45 / A63: what each surface asks the shared band for
+
+    /// The band's DEFAULTS are the FILMSTRIP's, so the strip mount stays a one-argument call and every change
+    /// the loupe needs has to be asked for explicitly. `LightTableControlBand` is `internal` and has no other
+    /// public surface, so its defaults are checked by constructing one.
+    func test_bandDefaults_areTheFilmstrips_soTheStripIsUntouchedByTheLoupesOverrides() {
+        let band = LightTableControlBand(lens: nil, provenance: nil, statusCounter: "1 / 1",
+                                         statusMode: .photo, statusDot: .pending)
+        XCTAssertEqual(band.scrimRampHeight, LightTableControlBandLayout.scrimHeight, accuracy: 0.0001,
+                       "A63: the taller ramp is the LOUPE's, passed per-mount; the strip keeps the constant")
+        XCTAssertEqual(band.scrim, .full, "the strip seats on the picture's own bottom edge — nothing trimmed")
+        XCTAssertEqual(band.contentInset, 10, accuracy: 0.0001)
+        XCTAssertNil(band.sound,
+                     "A45: the sound glyph is opt-in. The LOUPE mounts this same struct and its transport row " +
+                     "already carries one — a default-on glyph would draw two there.")
+    }
+
     // MARK: - Band width (the FILMSTRIP's; the loupe seats its own — see `LoupeChromeStack.Placement.bandWidth`)
 
     func test_bandWidth_isApertureWidth() {

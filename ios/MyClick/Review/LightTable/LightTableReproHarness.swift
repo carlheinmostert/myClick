@@ -343,9 +343,32 @@ private final class LightTableReproModel: ObservableObject {
                 _ = try store.putUndecided(original: original, render: cleanRender, faces: [], clickRefs: clickRefs)
             }
 
+            // A45 — `-LightTableVideoSeed` adds a PLAIN VIDEO to the strip, which is the only frame kind that
+            // mounts the control band's sound glyph (`LightTableView.stripBandSound` gates on
+            // `centredPlayableVideoFrame`). It is the strip's counterpart to `-LoupeChromeLive`, and it exists
+            // for the same reason: without it this rig can seed every state of that band except the one carrying
+            // the control this wave restored.
+            //
+            // The movie bytes are DUMMY, exactly as `LoupeChromeReproHarness` does it: the store seals
+            // `renderMovie` opaquely — it never transcodes or inspects those bytes — so a placeholder is enough
+            // to reach `.undecided` and draw. The consequence is honest and worth stating: the player never
+            // becomes ready and its audio probe never resolves, so the glyph photographs in its `.unknown`
+            // state — dimmed and inert, which is exactly what myClick shows before it knows whether a clip has
+            // sound.
+            let videoSeed = ProcessInfo.processInfo.arguments.contains("-LightTableVideoSeed")
+            if videoSeed {
+                let dummyMovie = Data(repeating: 0, count: 1024)
+                let videoID = try store.putRenderingVideo(originalMovie: dummyMovie,
+                                                          placeholderThumbnail: original,
+                                                          isLivePhoto: false)
+                try store.setVideoRender(id: videoID, renderMovie: dummyMovie,
+                                         posterRender: cleanRender, faces: [])
+            }
+
             let s = LightTableSession(store: store)
             try s.load()
-            s.currentIndex = 0
+            // The video is appended LAST, so the video seed opens on it rather than on the stills before it.
+            s.currentIndex = videoSeed ? max(0, s.pageableFrames.count - 1) : 0
             s.manualObscureMode = true     // a tap in the loupe places a manual mask (AH5 reproduction)
             self.session = s
             self.frame = s.negativeFrames.first

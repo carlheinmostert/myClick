@@ -13,6 +13,13 @@
 // it away from plain video too, so the whole two-row mechanism — the playback-kind resolver, the row height and
 // the seam — is gone rather than left as one-case scaffolding.
 //
+// A45 (Carl 2026-08-07, "restore in band row"): IT DOES CARRY THE SOUND GLYPH, and that is not a C5 reversal.
+// Sound is not transport — it does not seek, scrub, play or pause. It answers "may this thing make noise at
+// me", which belongs to whichever surface is playing, and the STRIP autoplays the centred clip. AN4 Part 2 had
+// mounted the glyph inside the row C5 deleted, so the merge of the two worklines silently left a strip that
+// autoplays sound-bearing clips with no way to mute them. It is back in the EXISTING base row (`sound`), so no
+// height constant, seat or scrim moved; the row that grew the band is still gone.
+//
 // WHAT PLAYS A STRIP MOVIE NOW, none of it chrome:
 //   - plain video: AUTOPLAYS when its plate is centred, and TAPPING THE CENTRED PLATE toggles play/pause
 //     (AN35 / AN-T9 — `StripVideoFocusPlayback`, wired in `LightTableView`). The plate tap is the only way to
@@ -589,6 +596,26 @@ struct LightTableControlBand: View {
     /// the SCREEN's bottom now: on a letterboxed photo the row sits below the picture entirely, and darkening
     /// the frosted backdrop there would be the black bar C3 removed, relocated. See `LightTableBandScrimExtent`.
     var scrim: LightTableBandScrimExtent = .full
+    /// The scrim's DESIGNED ramp height for THIS mount. The strip keeps the shared constant; the LOUPE passes a
+    /// taller ramp (A63) so the gradient reaches past the transport row stacked above the band instead of dying
+    /// 38pt above the band's own top edge, leaving the transport on undarkened picture.
+    ///
+    /// IT IS A PER-MOUNT PARAMETER AND NOT A BUMP TO `LightTableControlBandLayout.scrimHeight`, which the
+    /// FILMSTRIP also reads. Nothing is stacked above the strip's band, so a taller ramp there would simply wash
+    /// 65 more points of every centred photo for no reason. Whatever is passed here must ALSO be handed to
+    /// `LoupeChromeStack.placement(scrimHeight:)`, or the painted extent and the drawn ramp are computed against
+    /// two different ramps and the gradient trims in the wrong place.
+    var scrimRampHeight: CGFloat = LightTableControlBandLayout.scrimHeight
+    /// A45 — THE SOUND GLYPH, and the one control this band carries. `nil` draws nothing.
+    ///
+    /// FED BY THE FILMSTRIP ONLY. Both surfaces mount this same struct, so feeding it from the loupe too would
+    /// put a SECOND sound glyph in the loupe — its transport row already carries one. The loupe passes nil.
+    ///
+    /// WHY A CONTROL IS ALLOWED IN A BAND THAT CARRIES NO TRANSPORT (C5 stands). Sound does not seek, scrub, play
+    /// or pause; it answers "may this thing make noise at me", which belongs to whichever surface is doing the
+    /// playing — and the strip AUTOPLAYS the centred clip. C5 removed the band's playback ROW (a 44pt play +
+    /// scrubber that grew the band's height); this glyph sits in the existing base row and moves no constant.
+    var sound: (state: PlaybackSoundState, onToggle: () -> Void)?
 
     var body: some View {
         // SPACING PAYS FOR SLOP. Each label carries `labelHitSlop` either side so its hit rect is not glyph-
@@ -602,6 +629,23 @@ struct LightTableControlBand: View {
                 ProvenanceBandLabel(summary: provenance)
             }
             Spacer(minLength: 8)
+            // A45 — THE SOUND GLYPH, immediately left of the Status chip. It is 34pt square, which is exactly
+            // `baseRowHeight`, so it seats in the existing row and the band's height is untouched. It sits on the
+            // RIGHT because that is the control end of the band: the two labels on the left open popovers about
+            // the photo, the chip on the right is a read, and this is the one thing here that changes state.
+            //
+            // IT ALSO REPORTS ITS RECT, like the three drawn elements around it. Only the loupe reads those
+            // reports (`LightTableBandTargetsKey` → `handleCatcherTap`) and the loupe never mounts this glyph, so
+            // on the strip the report goes nowhere — it is here because the band's row-height law is "every drawn
+            // element claims its rect", and an element that silently opted out is how the near-miss that placed a
+            // manual mask on the photo got in the first time. A `Button` already wins a SwiftUI hit test; the
+            // report is what would ALSO make it win against a window-level observer, if this glyph ever moved.
+            if let sound {
+                PlaybackSoundButton(state: sound.state,
+                                    accessibilityIdentifier: PlaybackSoundControlIdentifier.strip,
+                                    onToggle: sound.onToggle)
+                    .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
+            }
             // X66 — give the Status chip layout priority so it holds its one-line `index / total` and the
             // Lens / Provenance labels give way (truncate) when the aperture is narrow.
             LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
@@ -627,7 +671,9 @@ struct LightTableControlBand: View {
             // picture entirely — see `LightTableBandScrimExtent`.
             if scrim.height > 0 {
                 LightTableBandScrim()
-                    .frame(height: LightTableControlBandLayout.scrimHeight)
+                    // `scrimRampHeight`, NOT the shared constant: the loupe draws a taller ramp than the strip
+                    // (A63), and the same number is what `LoupeChromeStack.placement` measured `scrim` against.
+                    .frame(height: scrimRampHeight)
                     .frame(height: scrim.height, alignment: .top)
                     .clipped()
                     .padding(.bottom, max(0, scrim.bottomInset))

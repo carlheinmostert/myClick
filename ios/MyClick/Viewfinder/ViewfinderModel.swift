@@ -830,11 +830,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
         // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
         // the main actor to touch the @Published session state.
-        videoRenderWorker?.setOnProgress { [weak self] id, fraction, currentFrame, totalFrames in
+        videoRenderWorker?.setOnProgress { [weak self] id, phase, fraction, currentFrame, totalFrames in
             Task { @MainActor in
-                self?.lightTable?.updateRenderProgress(id: id, fraction: fraction,
+                self?.lightTable?.updateRenderProgress(id: id, phase: phase, fraction: fraction,
                                                        currentFrame: currentFrame, totalFrames: totalFrames)
             }
+        }
+        // A46 — WHICH CLIP IS ACTUALLY TURNING OVER. Renders are single-flight, so everything recorded behind a
+        // long one sits `.rendering` with no progress and no frame count — which the Light Table drew as an empty
+        // ring with no caption, indistinguishable from a render broken at 0%. This is the only honest source for
+        // "waiting its turn" versus "being worked on"; without it the tile would have to guess from progress that
+        // has not arrived. Fires off the worker queue; hop to the main actor for the @Published write.
+        videoRenderWorker?.setOnRenderingIDChanged { [weak self] id in
+            Task { @MainActor in self?.lightTable?.renderInFlightID = id }
         }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the

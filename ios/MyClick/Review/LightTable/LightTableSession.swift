@@ -724,6 +724,23 @@ final class LightTableSession: ObservableObject {
     /// no caption). Cleared when the frame flips to `.undecided`.
     @Published private(set) var renderFrameCounts: [UUID: (current: Int, total: Int)] = [:]
 
+    /// A47 — WHICH SWEEP each still-rendering clip is in, from the same worker tick that drives the two above.
+    /// Absent until the first tick lands, and cleared with the counts when the render ends or fails. The tile
+    /// names the phase beside the frame count ("Finding faces" / "Obscuring") so the raw, unblurred Pass-1
+    /// preview cannot be mistaken for the obscurer failing. See `VideoRenderPhase` for why it is reported by the
+    /// worker rather than derived from `renderProgress`.
+    @Published private(set) var renderPhases: [UUID: VideoRenderPhase] = [:]
+
+    /// A46 — the clip the worker is actually TURNING OVER right now, or nil when it is idle. Late-bound by the
+    /// owner (`ViewfinderModel`) from `VideoRenderWorker.setOnRenderingIDChanged`, exactly as the progress hooks
+    /// are, because the session cannot reach the worker directly.
+    ///
+    /// WHAT IT IS FOR, AND WHY NOTHING ELSE ANSWERS IT. Renders are single-flight, so a clip recorded while
+    /// another is developing sits `.rendering` with no progress and no frame count — which drew as an empty ring
+    /// with no caption at all, identical to a render broken at 0%. This is what lets the tile say "Waiting"
+    /// instead. Nil in headless tests, which is honest: with no worker bound, nothing is in flight.
+    @Published var renderInFlightID: UUID?
+
     /// A13 — the RENDER FAILED, keyed by frame id, holding the worker's raw reason.
     ///
     /// A frame in here is still `.rendering` in the pocket, and that is correct rather than a shortcut: its
@@ -837,6 +854,7 @@ final class LightTableSession: ObservableObject {
         guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
         renderProgress[id] = nil
         renderFrameCounts[id] = nil
+        renderPhases[id] = nil   // A47 — and the phase it was in; a failed tile names the failure, not a sweep
         renderFailures[id] = reason
     }
 
@@ -853,12 +871,16 @@ final class LightTableSession: ObservableObject {
     /// no longer rendering (flipped or shredded) so a late worker callback can't resurrect a stale bar. The
     /// frame counts are stored only when the worker could estimate a total (`totalFrames > 0`); otherwise the
     /// tile keeps the bar with no frame caption.
-    func updateRenderProgress(id: UUID, fraction: Double, currentFrame: Int = 0, totalFrames: Int = 0) {
+    func updateRenderProgress(id: UUID, phase: VideoRenderPhase, fraction: Double,
+                              currentFrame: Int = 0, totalFrames: Int = 0) {
         guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
         // A real tick means a retry is under way — drop any previous failure so the tile stops offering Retry
         // while work is actually happening.
         if renderFailures[id] != nil { renderFailures[id] = nil }
         renderProgress[id] = min(1, max(0, fraction))
+        // A47 — the phase is stored on EVERY tick, including one with no frame estimate. It is what the caption
+        // names, and it is the only thing here that distinguishes the raw Pass-1 preview from the obscured one.
+        renderPhases[id] = phase
         if totalFrames > 0 {
             renderFrameCounts[id] = (current: min(max(currentFrame, 0), totalFrames), total: totalFrames)
         }
@@ -904,6 +926,7 @@ final class LightTableSession: ObservableObject {
         if let timeline { frames[i].videoTracks = timeline }
         renderProgress[id] = nil   // X46 — the in-place render bar is done; drop its progress entry
         renderFrameCounts[id] = nil   // X46 — and its frame-count caption
+        renderPhases[id] = nil   // A47 — and the sweep it was in; there is no sweep once it is developed
         renderFailures[id] = nil   // A13 — a retry that succeeded clears the error state with it
         // AN4 A19 — a NEW render movie now exists for this frame id. Bump the revision so every playback surface
         // holding the previous one reloads instead of early-returning on a matching frame id (see
