@@ -3298,6 +3298,11 @@
               "text": "A LIVE PHOTO IS A CLIP, IN THE LOUPE TOO. Open a LIVE PHOTO in the loupe and tap a face. PASS: you get the clip card - reveal / re-blur - and NO roster names, exactly as the filmstrip already does. THIS IS A DELIBERATE WITHDRAWAL: the loupe used to offer names on a Live Photo and teach the recogniser from the frozen frame, which the filmstrip has never done. Confirm the names are gone and you are not sorry to see them go. [A64]",
               "status": "Pass",
               "notes": "build 2358. The developing preview reads as unfinished and flips to colour when the render lands. Carl then asked for the Processing caption in the key blue too - built on top, awaiting install (deliberately held so a new build does not replace the app mid-run and kill the renders under test)."
+            },
+            {
+              "id": "A-T78",
+              "text": "A LIVE PHOTO DOES NOT PIN ROTATION. Switch to Live and take a Live Photo while turning the phone. PASS: the screen rotates normally throughout - the hold is for VIDEO only. A Live capture is sub-second, so pinning it would freeze the screen with nothing on screen saying why, which this project does not do. REGRESSION CHECK for the rotation hold. [A37]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4070,7 +4075,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "883f9e3f",
+      "tip": "3b22064e",
       "deviceBuild": null
     }
   ],
