@@ -68,7 +68,8 @@ Deno.serve(async (req) => {
       expectedRPID: RP_ID,
       requireUserVerification: true,
     });
-  } catch (_e) {
+  } catch (e) {
+    console.error("[passkey-register-finish] attestation verification error:", e);
     return json({ error: "attestation verification failed" }, 400);
   }
 

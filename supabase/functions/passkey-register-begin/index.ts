@@ -160,20 +160,26 @@ Deno.serve(async (req) => {
 
 // Arm a fresh recovery cooldown for an account (spec §5.4). Clears any prior rows (one active
 // record per account) and inserts a new one with a fresh unguessable cancel_token, expiring
-// after RECOVERY_COOLDOWN_SECONDS. The notify-all-devices email/push is DEFERRED.
+// after RECOVERY_COOLDOWN_SECONDS. Throws on any DB error — a silent arm failure would let
+// the caller bypass the cooldown on the next request.
 // deno-lint-ignore no-explicit-any
 async function armRecovery(svc: any, accountId: string, nowMs: number): Promise<void> {
   // One active record per account: drop any earlier recovery rows before arming a new one.
-  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  const { error: delErr } = await svc
+    .from("webauthn_recovery")
+    .delete()
+    .eq("account_id", accountId);
+  if (delErr) throw new Error(`armRecovery: could not clear prior rows: ${delErr.message}`);
 
   const cancelToken = randomCancelToken();
   const expiresAt = new Date(nowMs + recoveryCooldownSeconds() * 1000).toISOString();
-  await svc.from("webauthn_recovery").insert({
+  const { error: insErr } = await svc.from("webauthn_recovery").insert({
     account_id: accountId,
     armed_at: new Date(nowMs).toISOString(),
     expires_at: expiresAt,
     cancel_token: cancelToken,
   });
+  if (insErr) throw new Error(`armRecovery: could not insert recovery row: ${insErr.message}`);
 
   // TODO(notify): deliver recovery alert (email/APNs) with cancel link
   // <FUNCTIONS_URL>/passkey-recovery-cancel?token=<cancel_token> once a provider is wired
