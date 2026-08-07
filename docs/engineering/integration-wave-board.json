@@ -3290,8 +3290,8 @@
             {
               "id": "A-T76",
               "text": "ROTATION IS HELD WHILE RECORDING, AND SO IS THE PICTURE. Start recording a VIDEO in portrait, then turn the phone to landscape. PASS: nothing turns - not the buttons, not the timer, and not the picture in the viewfinder either. A line appears near the top reading 'Rotation is held while recording', and fades after a few seconds. Stop recording: turn the phone again and the screen follows you as normal. Play the clip back - it is upright the way you started it. [A37]",
-              "status": "Pending",
-              "notes": "build 2361 - retest. Build 2358 froze the shutter anchor, which was the wrong signal. Now narrows OrientationGate.mask inside its single writer, and the preview freezes with the chrome."
+              "status": "Pass",
+              "notes": "build 2361. All four: chrome held, PICTURE held, the notice line appeared and faded, and the screen snapped back on stop. BOTH device-only unknowns resolved GOOD - the notice fires at a real camera tilt, and the un-pin snaps without needing the requestGeometryUpdate fallback. Neither sited fallback is needed."
             },
             {
               "id": "A-T77",
@@ -4082,7 +4082,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0612a76a",
+      "tip": "4e0d7de5",
       "deviceBuild": null
     }
   ],
