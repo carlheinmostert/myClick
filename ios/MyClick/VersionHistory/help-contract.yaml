@@ -23,6 +23,20 @@ implemented:
       - ios/MyClick/VersionHistory/VersionHistoryView.swift
       tests:
       - ios/MyClickTests/VersionHistory/WhatsNewPresenterTests.swift
+  - id: whats-new-is-headed-by-the-mark
+    statement: What's New is headed by the app's own mark set small and in capitals — MY in grey, CLICK in the
+      app's accent colour. It is the same shared mark the sign-in screen uses, so the two cannot drift apart.
+      Read aloud by VoiceOver it is still one word, myClick.
+    load_bearing: false
+    roles:
+    - member
+    screens:
+    - whats-new
+    evidence:
+      code:
+      - ios/MyClick/VersionHistory/WhatsNewModal.swift
+      - ios/MyClick/Brand/MyClickWordmark.swift
+      tests: []
   honest_limits:
   - What's New is release guidance, not the canonical Help corpus.
   failures: []

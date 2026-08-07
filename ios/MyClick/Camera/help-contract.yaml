@@ -69,11 +69,35 @@ implemented:
       - ios/MyClick/Camera/VideoTrackTimeline.swift
       tests:
       - ios/MyClickTests/Video/VideoTrackTimelineHoldTests.swift
+  - id: camera-comes-back-once-and-says-so
+    statement: If the camera stops working part-way through, myClick starts it again for you and tells you it
+      did. The message is headed Camera restarted rather than Capture failed, because nothing you had already
+      taken was lost, and it says plainly that a clip you were recording ended where the camera stopped — that
+      is the part that costs you something. It never does this quietly. A camera that fixed itself in silence
+      would leave you thinking it had merely glitched, and would hide the fault from us as well. It also only
+      does it once. If the camera stops again after that, myClick stops trying and tells you the camera is
+      unavailable, rather than looping behind a reassuring sentence.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Camera/CameraSession.swift
+      - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      tests:
+      - ios/MyClickTests/CameraSessionTests.swift
   honest_limits:
   - Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only
     path.
   - The blur holds through a brief detection drop, not a long one. If face detection loses someone for a sustained
     stretch in the middle of a clip, the frames past the hold can still show them uncovered.
+  - The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a
+    different fault and this does not fire for it, so not every camera problem ends in a Camera restarted
+    message.
+  - Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera
+    stopped; there is no way to pick it up again from there.
   failures: []
 planned:
   status: none

@@ -201,8 +201,8 @@ implemented:
       turns into the real thing the moment the work lands. Both surfaces also say in words what the clip is
       doing, so a tile that looks stuck can be told from one that is not. myClick finishes one clip at a time,
       so anything recorded behind a long one says it is Waiting rather than sitting at nought with nothing to
-      read; a clip you have set aside says Paused. A clip being worked on names the stage it is in: Finding
-      faces first, then Obscuring, with the frame count beside it running once from start to finish. Those two
+      read; a clip you have set aside says Paused. A clip being worked on names the stage it is in — Finding
+      faces first, then Obscuring — with the frame count beside it running once from start to finish. Those two
       stages look different on screen and that is expected — during Finding faces the app has not decided who
       anyone is yet, so nobody is blurred in the picture you can see; once it moves to Obscuring the picture
       shows the finished treatment. Nothing is written anywhere until the whole clip is done. You cannot edit a
@@ -230,7 +230,7 @@ implemented:
       where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the
       menu opens so the person you named is still the person under your finger. With face markers switched off
       there is no marker to tap, so no menu opens on either surface — the rest of the tap carries on as it
-      normally would: on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A
+      normally would, so on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A
       blur you have just placed stays outlined and stays tappable even with markers off, so the one you are
       working on is never something you can see but cannot touch.
     load_bearing: true

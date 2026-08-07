@@ -2,6 +2,7 @@ schema_version: 1
 include:
 - ios/MyClick/*.swift
 - ios/MyClick/Backend/**/*.swift
+- ios/MyClick/Brand/**/*.swift
 - ios/MyClick/Camera/**/*.swift
 - ios/MyClick/Clicks/**/*.swift
 - ios/MyClick/Crypto/**/*.swift

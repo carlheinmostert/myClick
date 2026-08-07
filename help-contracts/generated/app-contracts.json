@@ -34,6 +34,19 @@
           "statement": "Bean edge handles and the floating tool pill expose the same depth-based routes from the camera-centred shell."
         },
         {
+          "hash": "2a950f376c858745cf8ed876ad252bd0072aa577087cf6f408585c52b42670a2",
+          "id": "one-mark-across-the-branded-surfaces",
+          "load_bearing": false,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings",
+            "whats-new"
+          ],
+          "statement": "The three places the app shows its own name as a mark — the sign-in screen, the What's New header, and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than as branding."
+        },
+        {
           "hash": "ef2973931851deac27e534dbe6db73e23c04c1cb5524349b3f80940c36d9f066",
           "id": "orientation-aware-shell",
           "load_bearing": true,
@@ -399,7 +412,7 @@
           "statement": "A reviewed photo can be saved to Apple Photos through the explicit save destination."
         },
         {
-          "hash": "99e44dbd7b404f4ee6e3b65dc67ec20779d526eaed9d3eb220b805aca22244de",
+          "hash": "0e85c5802505e8b36f5a3657e5837fe7b07939bc67e4bac0e12f0ee647eb5a14",
           "id": "clip-still-finishing-can-be-looked-at",
           "load_bearing": false,
           "roles": [
@@ -408,7 +421,7 @@
           "screens": [
             "capture-review"
           ],
-          "statement": "A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame the app is working on right now, the same progress line round the picture the film strip shows, how many frames are done, and a pause control. The picture stays grey until the clip is finished — while it is developing the content is grey and everything the app says about it is in colour — and it turns into the real thing the moment the work lands. You cannot edit a clip while it is finishing."
+          "statement": "A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame the app is working on right now, the same progress line round the picture the film strip shows, how many frames are done, and a pause control. The developing picture is the right way up — the same way up as the finished clip will be — on the film strip and in the loupe alike, so a clip never lies on its side while it works and then straightens itself at the end. The picture stays grey until the clip is finished — the content goes grey while it develops, and whatever the app says about it stays readable over it — and it turns into the real thing the moment the work lands. Both surfaces also say in words what the clip is doing, so a tile that looks stuck can be told from one that is not. myClick finishes one clip at a time, so anything recorded behind a long one says it is Waiting rather than sitting at nought with nothing to read; a clip you have set aside says Paused. A clip being worked on names the stage it is in — Finding faces first, then Obscuring — with the frame count beside it running once from start to finish. Those two stages look different on screen and that is expected — during Finding faces the app has not decided who anyone is yet, so nobody is blurred in the picture you can see; once it moves to Obscuring the picture shows the finished treatment. Nothing is written anywhere until the whole clip is done. You cannot edit a clip while it is finishing."
         },
         {
           "hash": "e4fc39ee0ae5e4091ebf1b1770d2226b469bb2fe5801d732558a29ad8a08ac41",
@@ -515,7 +528,20 @@
           "statement": "A refused edit says so on the surface you are actually on. On the film strip the message appears over the table; with a photo open in the loupe it appears over that photo, for every kind of item and whatever tool is armed, rather than only while the erase brush happens to be up. It stays long enough to read, fades in and out rather than snapping, and clears on a tap or on its own. A Publish notice arriving alongside it no longer covers it or takes it away early, and the same message raised twice in a row gets its own full turn instead of inheriting the first one's remaining time."
         },
         {
-          "hash": "28c50170080bd03b6a1f862240126274c831a8d80230667bc1c2dd827074c2eb",
+          "hash": "de2f01aea0b8432f0c449b9c480fd0e845a8acfc8f02e99d79597b71ae49e5ed",
+          "id": "sound-control-on-the-film-strip",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A clip with sound plays with the sound off until you ask for it, and you can ask from the film strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the photo to reach it. The choice is remembered for as long as the app is open and applies everywhere, so unmuting on the strip and then opening the photo does not mute it again. A clip that carries no sound at all shows a different, dimmed mark rather than an unmute that would do nothing, and while myClick is still checking whether a clip has sound it says so instead of guessing. Photos show no speaker at all, and the quick look you get by holding a Live Photo on the strip stays silent whatever you have chosen."
+        },
+        {
+          "hash": "91f2d089190f9612fb063a612644fb3f512cd37c3fa3116956014652d52226e8",
           "id": "tapping-a-face-in-a-clip",
           "load_bearing": true,
           "roles": [
@@ -525,7 +551,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. With face markers switched off, tapping where a face sits does nothing, on both surfaces."
+          "statement": "Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the menu opens so the person you named is still the person under your finger. With face markers switched off there is no marker to tap, so no menu opens on either surface — the rest of the tap carries on as it normally would, so on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so the one you are working on is never something you can see but cannot touch."
         },
         {
           "hash": "25cc0897e3bb43354fa70a9b8b7b6c7f2673973b9b1784bdba1119857354636f",
@@ -571,6 +597,18 @@
       "build": "current",
       "facts": [
         {
+          "hash": "491b7f6803915feb61082c87bb1c5f997413a3fcf73e98b00eb4664467f48222",
+          "id": "camera-comes-back-once-and-says-so",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "If the camera stops working part-way through, myClick starts it again for you and tells you it did. The message is headed Camera restarted rather than Capture failed, because nothing you had already taken was lost, and it says plainly that a clip you were recording ended where the camera stopped — that is the part that costs you something. It never does this quietly. A camera that fixed itself in silence would leave you thinking it had merely glitched, and would hide the fault from us as well. It also only does it once. If the camera stops again after that, myClick stops trying and tells you the camera is unavailable, rather than looping behind a reassuring sentence."
+        },
+        {
           "hash": "340b42d998a9a9183808018f98f649f843b4af64b67b261bcdee18d377ac65ab",
           "id": "capture-orientation",
           "load_bearing": true,
@@ -607,6 +645,19 @@
             "capture-review"
           ],
           "statement": "Video is matched at the same recognition cut-off as stills. A face that would be obscured in a photo is obscured in a clip taken at the same moment, because the video render reads the live operating point when it renders rather than a fixed value compiled into the app."
+        },
+        {
+          "hash": "7dcd39b76e25216d27b7970264f7bf1e7fb328935a96b70c6f5ca0c194c4d665",
+          "id": "video-blur-holds-through-a-missed-frame",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "Someone the clip blurs stays blurred on the frames where face detection loses them for a moment. The blur holds their last known position across a brief drop instead of blinking off for a frame, because a frame the app could not read is a frame it covers rather than guesses at."
         }
       ],
       "failures": [],
@@ -620,7 +671,10 @@
         "icons": []
       },
       "honest_limits": [
-        "Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only path."
+        "Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only path.",
+        "The blur holds through a brief detection drop, not a long one. If face detection loses someone for a sustained stretch in the middle of a clip, the frames past the hold can still show them uncovered.",
+        "The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a different fault and this does not fire for it, so not every camera problem ends in a Camera restarted message.",
+        "Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera stopped; there is no way to pick it up again from there."
       ],
       "id": "mode-a-capture",
       "mental_model": "The shutter creates a reviewable item; recognition and obscuring happen before a shareable result leaves the private working area.",
@@ -1154,6 +1208,18 @@
           "statement": "Settings has a Viewfinder section with one switch, \"Show zoom pill\". It is on by default so the zoom factor stays on the camera. Turn it off to hide the pill when you are not zooming — it can still appear while you drag."
         },
         {
+          "hash": "a21a050748bd4c40da83c7138e8547c112479c7f0cda3f319edef87b22b32fc3",
+          "id": "sign-in-screen-shows-the-mark",
+          "load_bearing": false,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "The sign-in screen presents the app's name as a mark rather than as plain text — my in white and Click in the app's accent colour. It is drawn from one shared mark, so the sign-in screen, the What's New header and the cover the app shows in the app switcher cannot drift apart. Read aloud by VoiceOver it is still one word, myClick."
+        },
+        {
           "hash": "528089b092c6c3b8f47572d650541c2c67ce7929ff39982668c14b5a9b845aa1",
           "id": "stream-autoplay-preference",
           "load_bearing": false,
@@ -1179,6 +1245,7 @@
       },
       "honest_limits": [
         "Some support information is technical and does not change product behavior.",
+        "myClick's signature colour has not been chosen yet. The mark follows whatever accent colour the app is currently using, so the Click half will change colour when the real one is picked.",
         "Your own account name is one free-text field. It is not split into a first name and a surname, because we will not guess where someone's surname starts in their own name."
       ],
       "id": "settings-auth-help",
@@ -1528,6 +1595,18 @@
             "whats-new"
           ],
           "statement": "The app presents What's New entries that have not yet been acknowledged for the installed release."
+        },
+        {
+          "hash": "ba9329a95609d3b8c858a8f1f0af6ddcad07e1e81fd89070586dbac653130e0f",
+          "id": "whats-new-is-headed-by-the-mark",
+          "load_bearing": false,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "whats-new"
+          ],
+          "statement": "What's New is headed by the app's own mark set small and in capitals — MY in grey, CLICK in the app's accent colour. It is the same shared mark the sign-in screen uses, so the two cannot drift apart. Read aloud by VoiceOver it is still one word, myClick."
         }
       ],
       "failures": [],

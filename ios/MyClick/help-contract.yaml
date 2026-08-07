@@ -4,6 +4,7 @@ title: Navigation and app shell
 wave: 1
 owns:
 - ios/MyClick/*.swift
+- ios/MyClick/Brand/**/*.swift
 - ios/MyClick/Shared/**/*.swift
 - ios/MyClick/Support/**/*.swift
 implemented:
@@ -133,6 +134,24 @@ implemented:
       tests:
       - ios/MyClickTests/OrientationHoldDuringRecordingTests.swift
       - ios/MyClickTests/Viewfinder/RecordingHUDBandTests.swift
+  - id: one-mark-across-the-branded-surfaces
+    statement: The three places the app shows its own name as a mark — the sign-in screen, the What's New header,
+      and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot
+      drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver
+      still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an
+      ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than
+      as branding.
+    load_bearing: false
+    roles:
+    - member
+    screens:
+    - settings
+    - whats-new
+    evidence:
+      code:
+      - ios/MyClick/Brand/MyClickWordmark.swift
+      - ios/MyClick/MyClickApp.swift
+      tests: []
   honest_limits:
   - A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone
     mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than
