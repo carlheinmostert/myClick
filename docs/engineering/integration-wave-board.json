@@ -3266,8 +3266,8 @@
             {
               "id": "A-T72",
               "text": "THROWING AWAY A RENDERING CLIP. There is no x button any more - swipe the rendering tile UP through the layers, like any other capture. PASS: it shreds with the usual laser cut, the undo disc appears, any queued clip starts rendering within a second or two, and after a FORCE-QUIT AND RELAUNCH it does NOT come back. Then check the other direction: flicking a rendering clip DOWN must still refuse to publish it. [A56]",
-              "status": "Pending",
-              "notes": "build 2357"
+              "status": "Pass",
+              "notes": "build 2358. Swipe-up shreds a rendering clip with the laser cut, the undo disc appears, the queued clip starts within a second or two, and it does NOT come back after a force-quit and relaunch. Flicking down still refuses to publish. A54's dead discard is genuinely dead - the destruction now runs through the same cut every capture uses, which is the only path that ever crypto-shredded."
             },
             {
               "id": "A-T73",
@@ -4070,7 +4070,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "92fd6a4b",
+      "tip": "e0958812",
       "deviceBuild": null
     }
   ],
