@@ -54,9 +54,26 @@ implemented:
       - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:
       - ios/MyClickTests/Video/VideoRenderWorkerThresholdParityTests.swift
+  - id: video-blur-holds-through-a-missed-frame
+    statement: Someone the clip blurs stays blurred on the frames where face detection loses them for a moment.
+      The blur holds their last known position across a brief drop instead of blinking off for a frame, because
+      a frame the app could not read is a frame it covers rather than guesses at.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      tests:
+      - ios/MyClickTests/Video/VideoTrackTimelineHoldTests.swift
   honest_limits:
   - Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only
     path.
+  - The blur holds through a brief detection drop, not a long one. If face detection loses someone for a sustained
+    stretch in the middle of a clip, the frames past the hold can still show them uncovered.
   failures: []
 planned:
   status: none

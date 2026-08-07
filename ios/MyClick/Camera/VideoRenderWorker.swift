@@ -219,6 +219,10 @@ final class VideoRenderWorker: @unchecked Sendable {
         var hasPass1 = false
         var loadWall = 0.0
         var p1Wall = 0.0, p1Recognize = 0.0, p1Frames = 0
+        /// A67 sizing: how often the detector dropped a track mid-span on THIS clip, and how many
+        /// (track, frame) pairs the fail-closed hold puts a box on as a result. Instrumentation only —
+        /// the hold itself lives in `VideoTrack.obscuringBox` and does not read these.
+        var p1MissedTrackFrames = 0, p1LongestGap = 0, p1HeldTrackFrames = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
         var audioSamples = 0
         var finishWall = 0.0
@@ -1003,6 +1007,21 @@ final class VideoRenderWorker: @unchecked Sendable {
             // however long Pass 2's first frames take, which reads as a stall at exactly the moment it is not.
             emitProgress(pass: 1, frameIndex: estimatedFrames - 1, force: true)
             timeline = analyser.finalize()
+            // A67 sizing. Counted once, off the sealed timeline, so the next real render says on the record
+            // how often the detector dropped a track it was mid-way through following. `missed` is the size
+            // of the defect (frames that used to ship a face in the clear); `held` is the blast radius of
+            // the fix. `longestGap` above maxHeldMisses means some of the defect is still open.
+            let missStats = timeline.missedFrameStats()
+            diag.p1MissedTrackFrames = missStats.missedTrackFrames
+            diag.p1LongestGap = missStats.longestGap
+            diag.p1HeldTrackFrames = missStats.heldTrackFrames
+            Self.log.info("""
+                video render A67: tracks=\(missStats.trackCount, privacy: .public) \
+                frames=\(missStats.frameCount, privacy: .public) \
+                missedTrackFrames=\(missStats.missedTrackFrames, privacy: .public) \
+                longestGap=\(missStats.longestGap, privacy: .public) \
+                heldTrackFrames=\(missStats.heldTrackFrames, privacy: .public)
+                """)
             // PERSIST THE ANALYSIS THE MOMENT IT EXISTS, not at the end of the whole render.
             //
             // This is what makes Pause worth having. Pass 1 runs the recognition engine over every frame and is
@@ -1824,6 +1843,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         let line = "estFrames=\(diag.estimatedFrames) hasPass1=\(diag.hasPass1) total=\(ms(totalWall))ms load=\(ms(diag.loadWall))ms "
             + "P1[wall=\(ms(diag.p1Wall)) recog=\(ms(diag.p1Recognize)) frames=\(diag.p1Frames) recogPerFrame=\(per(diag.p1Recognize, diag.p1Frames))ms] "
+            + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames)] "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
             + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms "
             + "VTR[\(range(diag.videoTimeRange, diag.videoTimeScale))] ATR[\(range(diag.audioTimeRange, diag.audioTimeScale))] "
