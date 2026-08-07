@@ -61,6 +61,25 @@ enum CaptureModeRouting {
         raw == "video"
     }
 
+    /// A40 — WHETHER THIS MODE MAY CLAIM A RECORD-CAPABLE AUDIO SESSION.
+    ///
+    /// Only the modes that can actually record sound: Video, and Live (whose paired ~1.5 s movie carries an
+    /// audio track). PHOTO NEVER DOES, and that is the whole point of this predicate — Carl: "the objective is
+    /// to not interrupt music when switching to our app."
+    ///
+    /// A still cannot record audio, so a mic-on Photo session was claiming `.playAndRecord` (deliberately
+    /// WITHOUT `.mixWithOthers`, see `AppAudioSessionPlan.resolve`) for a capture that could never use it —
+    /// and the photographer's music stopped the moment the camera opened, for nothing. Gating the CLAIM on the
+    /// mode leaves Photo at the polite `.ambient` posture that keeps other audio playing.
+    ///
+    /// This gates the SESSION CLAIM ONLY, never the photographer's setting: the mic toggle stays exactly where
+    /// they left it, and switching to Video re-claims the session (`ViewfinderView`'s capture-mode `onChange`).
+    /// Fail-closed on an unknown mode — an unrecognised mode gets the polite posture, and a mode that really
+    /// does record has to say so here.
+    static func claimsMicrophoneSession(modeRawValue raw: String) -> Bool {
+        raw == "video" || raw == "live"
+    }
+
     /// False until CameraSession grows a rolling pre-shutter movie buffer (X11, deliberately excluded here).
     static var livePhotoIncludesMomentBeforeShutter: Bool { false }
 }

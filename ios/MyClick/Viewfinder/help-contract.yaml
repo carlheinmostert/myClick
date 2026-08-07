@@ -66,9 +66,49 @@ implemented:
       - ios/MyClick/Viewfinder/ViewfinderView.swift
       tests:
       - ios/MyClickTests/Viewfinder/ZoomPillVisibilityTests.swift
+  - id: microphone-is-claimed-only-when-something-can-record-it
+    statement: The microphone control sits under Format > Audio and is available in every capture mode. myClick
+      only takes hold of the phone's audio while you are in a mode that can actually record sound — Video or
+      Live. In Photo mode it leaves the audio alone, so music or a podcast keeps playing when you open the
+      camera even with the mic switched on. Switching to Video takes the audio then, which is what pauses
+      other sound; switching back to Photo hands it back.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/CaptureModeRouting.swift
+      - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      tests:
+      - ios/MyClickTests/Viewfinder/MicSessionModeGateTests.swift
+      - ios/MyClickTests/AppAudioSessionPlanTests.swift
+  - id: recording-countdown-stays-readable
+    statement: While a video is recording with the phone held sideways, the floating toolbar keeps out of the
+      countdown's way rather than resting on top of it, so you can still see how long you have been rolling.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Viewfinder/RecordingHUDBand.swift
+      - ios/MyClick/Viewfinder/ViewfinderView.swift
+      tests:
+      - ios/MyClickTests/Viewfinder/RecordingHUDBandTests.swift
   honest_limits:
   - The viewfinder model still publishes many properties from one object, so a view that observes it wholesale
     rather than observing the specific state it needs can still be repainted by unrelated camera changes.
+  - The mic control reads On or Muted as a setting, not as a live claim on the phone's audio. In Photo mode a
+    mic reading On is a promise about the next video you take, not about that moment, and nothing on screen
+    says so yet.
+  - Room is kept for the recording countdown at a fixed size. At very large text sizes the countdown can grow
+    past the space reserved for it, and the toolbar will sit closer to it than intended.
+  - Held upright, the floating toolbar can still cover the recording countdown. Only the sideways case is
+    handled today; upright, the countdown sits behind the toolbar and you have to move the toolbar out of the
+    way to read it.
   failures:
   - Unavailable premises or roster context is surfaced and recognition fails closed.
 planned:

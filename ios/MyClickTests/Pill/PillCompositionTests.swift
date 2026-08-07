@@ -84,8 +84,9 @@ final class PillCompositionTests: XCTestCase {
         } else {
             XCTFail("Format L1 must be icon-only slider.horizontal.3")
         }
-        // AS6 — photo-mode Format shows only Aspect + Quality; the Audio (mic) section is gated to
-        // video / live via a visibility predicate and is filtered out here.
+        // A40 LAYER 1 — PHOTO-MODE FORMAT NOW SHOWS AUDIO TOO. AS6 gated this section to video / live with a
+        // visibility predicate, and since it is the ONLY microphone control on the camera surface, Photo mode
+        // had no way to see or change the mic at all. The gate is gone; the section renders in every mode.
         let photoFormatEnv = PillComposeEnv(surface: .viewfinder, mode: "photo")
         let photoFormatKids = formatNode
             .flatMap { PillComposition.visible($0, in: photoFormatEnv) }?
@@ -93,7 +94,16 @@ final class PillCompositionTests: XCTestCase {
         XCTAssertEqual(photoFormatKids, [
             "pill.surface.viewfinder.l1.format.aspect",
             "pill.surface.viewfinder.l1.format.quality",
+            "pill.surface.viewfinder.l1.format.audio",
         ])
+        // The mic is reachable and operable from Photo, not merely present.
+        let photoAudio = formatNode?.children.first { $0.id.hasSuffix(".audio") }
+        XCTAssertNil(photoAudio?.visibility,
+                     "A40 — a visibility predicate here is what hid the mic in Photo mode")
+        let photoMic = photoAudio?.children.first
+        XCTAssertEqual(photoMic?.id, "pill.surface.viewfinder.l1.format.audio.mic")
+        XCTAssertEqual(photoMic?.kind, .toggle)
+        XCTAssertEqual(photoMic?.isEnabled(), true)
         let aspectChips = formatNode?.children.first { $0.id.hasSuffix(".aspect") }?.children ?? []
         XCTAssertEqual(aspectChips.map(\.label), ["4:3", "16:9", "1:1"])
         let photoQuality = formatNode?.children.first { $0.id.hasSuffix(".quality") }?.children ?? []

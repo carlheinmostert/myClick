@@ -882,9 +882,16 @@ struct ViewfinderView: View {
     /// completely free and unhinged of any other defining context"), EXCEPT the top is inset by the device-true
     /// top safe inset. The old full-width system nav bar is gone (Layer 1, floating tool pill), so the top band
     /// is free chrome now; the only thing still up there is the system Dynamic Island. We keep the pill BELOW it
-    /// so the pill can never tuck under the island and become ungrabbable (the trap this layer fixes), in both
-    /// orientations. Bottom / left / right stay free — the bar may still sit over the shutter and to the screen
+    /// so the pill can never tuck under the island and become ungrabbable (the trap this layer fixes).
+    /// Bottom / left / right stay free — the bar may still sit over the shutter and to the screen
     /// edges (AH3). The default spawn spot still clears the island (see `PillRest.defaultRest`).
+    ///
+    /// A38 — THIS USED TO CLAIM THE TOP INSET KEPT THE PILL CLEAR OF THE ISLAND "IN BOTH ORIENTATIONS", AND
+    /// THAT WAS THE BUG WRITTEN DOWN AS AN INTENTION. In landscape the Island is on the SIDE, so
+    /// `safeAreaInsets.top` is 0 and this inset collapses to nothing — which is fine for the Island (there is
+    /// nothing up there to tuck under) but left the bar free to park on the recording countdown, which IS up
+    /// there at an absolute offset. The recording band is now reserved explicitly instead of being assumed
+    /// away; see `RecordingHUDBand`.
     /// Viewfinder FT host — Misc · Timer · Capture mode. Extracted so `body` type-checks.
     @ViewBuilder
     private func viewfinderFloatingToolPill(safeFrame: CGRect) -> some View {
@@ -921,8 +928,18 @@ struct ViewfinderView: View {
         )
     }
 
+    /// A38 — the top inset is the device-true safe inset, EXCEPT while a Video clip is rolling in landscape,
+    /// where it becomes the recording HUD's whole band so the bar cannot park on the countdown. The whole
+    /// decision lives in `RecordingHUDBand` (pure, tested); this is the thin call into it. The orientation is
+    /// derived from the glass the same way the pill derives its own (`PillOrientation.from(safeFrame:)`) —
+    /// never `UIDevice.orientation`.
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
-        let top = deviceSafeArea.top
+        let top = RecordingHUDBand.reservedTopInset(
+            topSafeInset: deviceSafeArea.top,
+            isRecording: model.isRecordingVideo,
+            showsElapsedTimer: CaptureModeRouting.showsRecordingElapsedTimer(
+                modeRawValue: model.captureMode.rawValue),
+            orientation: PillOrientation.from(safeFrame: CGRect(origin: .zero, size: proxy.size)))
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 
@@ -1155,7 +1172,9 @@ struct ViewfinderView: View {
                let started = model.recordingStartedAt {
                 RecordingCapCountdownHUD(startedAt: started,
                                          rotationHeld: model.rotationHeldDuringRecording)
-                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                    // A38 — the SAME number `pillSafeFrame` reserves out of the toolbar's float area. Read
+                    // from one place so the HUD's position and the band kept clear for it cannot drift apart.
+                    .padding(.top, RecordingHUDBand.topPadding(topSafeInset: deviceSafeArea.top))
                     .transition(.opacity)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("viewfinder.recording.timer")
@@ -1744,9 +1763,11 @@ struct ViewfinderView: View {
         // the persisted state on open; this covers a flip while the camera is live).
         // `userInitiated: true`: this fires from a TAP on the mic toggle, so an undetermined microphone permission
         // is prompted for here and only here (workline AN4).
-        .onChange(of: settings.micEnabled) { _, enabled in
-            model.applyMicrophone(enabled: enabled, userInitiated: true, route: .toggle)
-        }
+        // A40 — BOTH microphone triggers, in ONE hoisted modifier (see `MicrophonePostureModifier`). They were
+        // two `.onChange`s inline here; `body` is at the SwiftUI type-checker ceiling and adding the second
+        // one tipped it over ("unable to type-check this expression in reasonable time"), so the pair moved
+        // out together. Net effect on the chain is one generic modifier FEWER than before this change.
+        .modifier(MicrophonePostureModifier(model: model, settings: settings))
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
         .onChange(of: settings.pauseDetectionDuringBurst) { _, newValue in
@@ -1794,11 +1815,62 @@ struct ViewfinderView: View {
     }
 }
 
+/// A40 — THE TWO THINGS THAT MOVE THE MICROPHONE, kept together because they are one decision seen twice.
+///
+/// 1. THE TOGGLE. The photographer tapped the mic tile. `userInitiated: true` — they just asked for the
+///    microphone, so an undetermined permission is prompted for, and that prompt is the answer to their tap.
+///
+/// 2. THE CAPTURE MODE. Photo cannot record sound, so it holds the polite `.ambient` posture and the
+///    photographer's music keeps playing (`CaptureModeRouting.claimsMicrophoneSession`). The switch to Video
+///    or Live is what claims the record-capable session — WITHOUT this trigger, the Photo-mode gate would
+///    simply mute the microphone for the whole session.
+///
+/// WHY DEFERRING THE CLAIM TO THE SWITCH IS SAFE (the AN4 A19 window — "mic tile ON, session not
+/// record-capable at the shutter"). `CameraSession.setMicrophoneEnabled(true)` applies the audio session
+/// SYNCHRONOUSLY on main and only then queues the capture-graph attach; the recording start goes through that
+/// same serial camera queue. So by the time a shutter press can be delivered — the next run-loop turn at the
+/// earliest — the session is already record-capable and the attach is already enqueued ahead of the start.
+/// `MicSessionModeGateTests` pins the session half of that; the graph half is not observable off-device.
+///
+/// `userInitiated: false` on the mode change: a mode switch is not a request for the microphone and must
+/// never pop a permission prompt. An undetermined permission was already resolved by the tap in (1).
+///
+/// THE ROUTE IS A PLACEHOLDER, AND IT IS THE ONE DISHONEST THING HERE. `CameraSession.MicApplyRoute` has no
+/// case for "the capture mode changed", so a silent-clip diagnostic (`captureAudioDiagLine`) taken after a
+/// mode switch reads `route=unattributed` and tells the reader nothing. A `.modeChange` case is OWED on
+/// `MicApplyRoute`. Nothing branches on the route, so this is a diagnostics gap, not a behaviour one.
+///
+/// A VIEWMODIFIER RATHER THAN TWO INLINE `.onChange`s: `ViewfinderView.body` is at the SwiftUI type-checker
+/// ceiling and the second one broke the build outright. Hoisting both out costs the chain one `.modifier`
+/// where it used to carry two `.onChange`s.
+private struct MicrophonePostureModifier: ViewModifier {
+    @ObservedObject var model: ViewfinderModel
+    @ObservedObject var settings: AppSettings
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: settings.micEnabled) { _, enabled in
+                model.applyMicrophone(enabled: enabled, userInitiated: true, route: .toggle)
+            }
+            .onChange(of: model.captureMode) { _, _ in
+                model.applyMicrophone(enabled: settings.micEnabled,
+                                      userInitiated: false,
+                                      route: .unattributed)
+            }
+    }
+}
+
 /// The VIDEO recording HUD (spec: "Recording HUD"): a distribution-cap COUNTDOWN beside a resolution badge.
 /// It counts the cap's seconds down to `0:00`, then continues into NEGATIVE RED (`-0:03`, `-0:12`, …). The clip
 /// is NEVER auto-stopped — the red only signals "past here it won't distribute in full". Both the countdown and
 /// the badge read the single `StreamDistributionCap`, so a future bolt-on that lifts the cap moves both here.
 /// Mounted only for Video, never Live (Live auto-stops with still-like chrome).
+///
+/// A38 — WHERE THIS SITS IS NOT THIS VIEW'S PRIVATE BUSINESS ANY MORE. The floating toolbar reserves the band
+/// this occupies out of its own float area while a clip rolls in landscape, and it reads that band from
+/// `RecordingHUDBand`. So the `.padding(.vertical, 6)` on the capsule below is load-bearing OUTSIDE this
+/// struct: change it, or the font, and `RecordingHUDBand.capsuleHeight` has to move with it or the toolbar
+/// will start clipping the countdown again.
 private struct RecordingCapCountdownHUD: View {
     let startedAt: Date
     /// A37 — the phone was turned while recording. The line below is why nothing rotated.

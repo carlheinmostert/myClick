@@ -34,7 +34,7 @@
           "statement": "Bean edge handles and the floating tool pill expose the same depth-based routes from the camera-centred shell."
         },
         {
-          "hash": "cdbbe595e745b24815425012f06045bc5b718d15df5e4e06a410fb3bdc512bc0",
+          "hash": "ef2973931851deac27e534dbe6db73e23c04c1cb5524349b3f80940c36d9f066",
           "id": "orientation-aware-shell",
           "load_bearing": true,
           "roles": [
@@ -43,7 +43,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "Navigation chrome and camera controls adapt to device orientation."
+          "statement": "Navigation chrome and camera controls adapt to device orientation. Held sideways, the floating toolbar keeps clear of the recording countdown rather than resting on top of it."
         },
         {
           "hash": "e2fad53ea694c1ef9c0f21fc3a81b6033d7d508447c6b48a0d6fa17aeef19dc4",
@@ -60,7 +60,7 @@
           "statement": "The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating separate app roots."
         },
         {
-          "hash": "05ee52d1353acea49787a809d1aa9b2b58a20915ec4a41f026ffbf3ce37f4620",
+          "hash": "f9b938394c3e3e08178e70ee6ca94a1efe01a78c47192beb8e669330ad10adfa",
           "id": "rotation-held-while-recording",
           "load_bearing": true,
           "roles": [
@@ -69,7 +69,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "While a video is recording, the app holds the orientation the clip started in — turning the phone does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so. Rotation works normally again as soon as the recording stops."
+          "statement": "While a video is recording, the app holds the orientation the clip started in — turning the phone does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so. Rotation works normally again as soon as the recording stops. Because a clip started sideways stays sideways for its whole length, the countdown has to stay readable there, so while a clip records in landscape the floating toolbar is kept out of the countdown's band for as long as the clip runs."
         },
         {
           "hash": "a690ff84f00cd3c1209ba5ac38df4283d111d4c54452b9d747fb31d3553eca27",
@@ -1361,6 +1361,18 @@
           "statement": "The live preview frame is published on its own, separate from the rest of the camera's state, so the running preview refreshes what it must without repainting the surrounding navigation chrome."
         },
         {
+          "hash": "b6c6f803ff31efd559109b3589fe657bf4e993c08eca96662520ba63383cc5b9",
+          "id": "microphone-is-claimed-only-when-something-can-record-it",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "The microphone control sits under Format > Audio and is available in every capture mode. myClick only takes hold of the phone's audio while you are in a mode that can actually record sound — Video or Live. In Photo mode it leaves the audio alone, so music or a podcast keeps playing when you open the camera even with the mic switched on. Switching to Video takes the audio then, which is what pauses other sound; switching back to Photo hands it back."
+        },
+        {
           "hash": "3f0d5019b697b9ba63425cde6a8f816189522180cb9f37c5fbb089b29ec5f6e7",
           "id": "offline-chrome",
           "load_bearing": true,
@@ -1371,6 +1383,18 @@
             "camera"
           ],
           "statement": "When required online context is unavailable, the camera shows an explicit offline banner instead of silently changing recognition behavior."
+        },
+        {
+          "hash": "7825c9914ab3f32e2ff694faf8143678779c138f2d4e3527f9bdc8f4f0e307a0",
+          "id": "recording-countdown-stays-readable",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "While a video is recording with the phone held sideways, the floating toolbar keeps out of the countdown's way rather than resting on top of it, so you can still see how long you have been rolling."
         },
         {
           "hash": "987cb10abe24e86adbaf190beaa061d7fd87e06e2d74e701b83e7705c27f38ec",
@@ -1397,7 +1421,10 @@
         "icons": []
       },
       "honest_limits": [
-        "The viewfinder model still publishes many properties from one object, so a view that observes it wholesale rather than observing the specific state it needs can still be repainted by unrelated camera changes."
+        "The viewfinder model still publishes many properties from one object, so a view that observes it wholesale rather than observing the specific state it needs can still be repainted by unrelated camera changes.",
+        "The mic control reads On or Muted as a setting, not as a live claim on the phone's audio. In Photo mode a mic reading On is a promise about the next video you take, not about that moment, and nothing on screen says so yet.",
+        "Room is kept for the recording countdown at a fixed size. At very large text sizes the countdown can grow past the space reserved for it, and the toolbar will sit closer to it than intended.",
+        "Held upright, the floating toolbar can still cover the recording countdown. Only the sideways case is handled today; upright, the countdown sits behind the toolbar and you have to move the toolbar out of the way to read it."
       ],
       "id": "viewfinder",
       "mental_model": "The Click chip reports the automatically resolved recognition context; it is not a manual shooting-mode picker.",
