@@ -632,6 +632,11 @@ struct LightTableInspectEditor: View {
     /// `editFaces` (the still poster's set) at every other moment. This is what makes a video's face marker
     /// follow its subject instead of sitting frozen at the key-photo position while the baked-in blur moves.
     ///
+    /// "AND HIT-TESTS" IS SUBJECT TO THE MARKERS TOGGLE, on both branches, and neither gate lives here. The
+    /// track branch feeds its router a nil hit when markers are off (A64); the still branch filters through
+    /// `LoupeMarkerHitSet.interactive` (A65). Both mirror what `markerLayer` actually draws — nothing at all
+    /// with markers off, except the manual mask you are actively placing.
+    ///
     /// DISPLAY + HIT-TEST ONLY (the invariant this whole property rests on). `editFaces` remains the sole
     /// mutation target and the sole persistence baseline (`seedFingerprint`). A track face is a per-frame
     /// PROJECTION of the sealed Pass-1 timeline, not an entry in the working copy: it is recomputed on every
@@ -1586,6 +1591,12 @@ struct LightTableInspectEditor: View {
                     // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
                     // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
                     // you are actively placing/editing is exempt so you can always see + grab it.
+                    //
+                    // A65 — THIS EXPRESSION IS ALSO THE TAP RULE. `LoupeMarkerHitSet.interactive` is this exact
+                    // predicate, and `handlePhotoTap` filters its still hit-tests through it so the one marker
+                    // still drawn is the one marker still touchable. Change the exemption here and it must
+                    // change there in the same edit, or the loupe goes back to drawing one set and touching
+                    // another — which is the whole shape of the defect A65 closed.
                     let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
                     if session.showMarkers || isActiveManualMask {
                         MarkerShape(face: face,
@@ -3603,12 +3614,25 @@ struct LightTableInspectEditor: View {
             return
         }
 
+        // A65 — X44 PARITY ON THE STILL PATH, AND IT IS THE DRAW RULE, NOT A BLANKET KILL. Both hit-tests below
+        // ran ungated on `session.showMarkers`, so with markers switched off a tap where a face sat still opened
+        // "Who is this?" — the one surface still contradicting the help contract A64 shipped. `markerLayer` does
+        // draw ONE marker while markers are off (the actively-selected manual mask, item E, with its
+        // move/resize/delete row), so killing every hit would leave a visible outline you could not touch AND,
+        // under Blur mode, let a tap on it fall through to `PhotoTapRouter` with an empty region set — where
+        // K31's `placementClearance` has nothing to defer to and drops a SECOND mask over the first.
+        // `LoupeMarkerHitSet` is that draw predicate transcribed, so the two cannot drift.
+        //
+        // `editFaces`, deliberately, and unchanged: the faces below this line feed the MUTATING router (toggle /
+        // place / teach), and only the working copy may reach it. A per-frame track box is never a mutation
+        // target, and the video branch at the top of this method has already returned by the time we get here.
+        let interactiveFaces = LoupeMarkerHitSet.interactive(faces: editFaces,
+                                                             showMarkers: session.showMarkers,
+                                                             selectedID: selectedFaceId)
         // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees), via the shared
-        // forward projection in `onScreenHit` (which carries the full rationale). `editFaces`, deliberately: the
-        // faces below this line feed the MUTATING router (toggle / place / teach), and only the working copy may
-        // reach it. A per-frame track box is never a mutation target, and the video branch at the top of this
-        // method has already returned by the time we get here.
-        let hit = onScreenHit(at: location, among: editFaces, imageSize: imageSize, fit: fit, anchorPt: anchorPt)
+        // forward projection in `onScreenHit` (which carries the full rationale).
+        let hit = onScreenHit(at: location, among: interactiveFaces,
+                              imageSize: imageSize, fit: fit, anchorPt: anchorPt)
         if let hit {
             let action = ManualPlacementGate.resolve(
                 hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
@@ -3626,7 +3650,12 @@ struct LightTableInspectEditor: View {
         // THE ROUTING DECISION is the pure, regression-checked `PhotoTapRouter` (item 33): a tap inside a
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
-        let regions = editFaces.map {
+        // A65 — the SAME set the on-screen pass used. This is the image-space SECOND pass, and leaving it on the
+        // full `editFaces` would have re-opened the identity menu by the back door the moment the first pass
+        // missed by a pixel. It also carries K31's `placementClearance`, which is why the actively-selected
+        // manual mask must stay IN the set while markers are off rather than be filtered out with the rest: a
+        // near-miss on the one marker still drawn has to act on it, not spawn a duplicate beside it.
+        let regions = interactiveFaces.map {
             PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual,
                                   isRemoved: $0.isRemoved)
         }

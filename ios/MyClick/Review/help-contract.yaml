@@ -195,8 +195,13 @@ implemented:
       that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says
       plainly that showing someone on video does not say who they are, so they stay blurred in anything you
       publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in
-      a clip is not something myClick can do yet; naming still works normally on a photo. With face markers
-      switched off, tapping where a face sits does nothing, on both surfaces.
+      a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face
+      where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the
+      menu opens so the person you named is still the person under your finger. With face markers switched off
+      there is no marker to tap, so no menu opens on either surface — the rest of the tap carries on as it
+      normally would: on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A
+      blur you have just placed stays outlined and stays tappable even with markers off, so the one you are
+      working on is never something you can see but cannot touch.
     load_bearing: true
     roles:
     - photographer
@@ -207,10 +212,13 @@ implemented:
       code:
       - ios/MyClick/Review/LightTable/StripFaceMenuOffer.swift
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
       - ios/MyClick/Review/LightTable/LightTableLayout.swift
       tests:
       - ios/MyClickTests/LightTable/StripFaceMenuOnClipsTests.swift
       - ios/MyClickTests/LightTable/TrackMarkerTapRouterTests.swift
+      - ios/MyClickTests/LightTable/StripPlateTapTargetTests.swift
+      - ios/MyClickTests/LightTable/LoupeMarkerHitSetTests.swift
   honest_limits:
   - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
     included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame

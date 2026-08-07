@@ -2283,25 +2283,35 @@ var body: some View {
                 let imageSize = CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
                 let imagePoint = StripFaceProjection.imagePoint(fromPicturePoint: picturePoint,
                                                                 imageSize: imageSize, picture: picture)
+                // A36 — HIT-TEST WHAT THE PLATE DREW. `plateFaces` is the SAME call the picture branches above
+                // are handed, so "on a marker" means the marker you can actually see. This line replaced two
+                // separate `frame.faces` searches: `plate` was repointed at the tracking set in July and the
+                // hit-tests were not, so from that commit on, a tap on a MOVING clip's face matched the box the
+                // subject had already walked out of, fell past the caption band, and landed on the play/pause
+                // toggle below. The comment that used to sit here claimed the two matched "exactly what the
+                // `StripMarkerLayer` drew"; it was the defect's cover story. `StripPlateTapTarget` now owns both
+                // searches so the claim is structural rather than asserted.
+                let drawnFaces = plateFaces(for: frame, at: index)
                 // AH34a — a tap that lands INSIDE an existing DETECTED face pops the SAME "Who is this?" menu the
                 // loupe shows, IN PLACE on the strip — NO zoom (the founder's principle: manage faces on the strip;
                 // the loupe is only for fine-tuning a blur). It supersedes AH34's old `openInspect` zoom here. Like
                 // AH29 the menu must be reachable in ANY mode, so this runs regardless of `manualObscureMode` (the
-                // Blur-mode gate below covers ONLY the empty-photo placement). Hit-tested in the SAME full-res image
-                // space the placement uses, so "on a marker" matches exactly what the `StripMarkerLayer` drew. The
-                // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
-                // Skip erased faces (`isRemoved`) — their rects still mark the inpainted hole but must NOT offer
-                // "Who is this?" (build 1616: tap on removed/erased region).
-                // X44 — face markers are a VISIBILITY toggle, and a HIDDEN marker is also NON-INTERACTIVE. When
-                // `session.showMarkers` is OFF the strip draws no marker (the `StripMarkerLayer` / `StripPicture`
-                // gate above), so a tap where a face happens to sit must NOT hit an invisible marker and pop the
-                // "Who is this?" / change-who menu. Gated on the SAME `session.showMarkers` the drawing uses, so
-                // the marker neither draws nor hit-tests when hidden; the tap falls through to the browse/placement
-                // handling below (a no-op in browse, a manual mask only under Blur mode) exactly as empty picture.
-                if session.showMarkers, let hit = frame.faces.first(where: {
-                    $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(imagePoint)
-                }) {
-                    let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
+                // Blur-mode gate below covers ONLY the empty-photo placement). Hit-tested in the same full-res image
+                // space the placement uses. Erased faces and the markers-off case are handled inside the seam.
+                if let hit = StripPlateTapTarget.detectedFace(atImagePoint: imagePoint,
+                                                              among: drawnFaces,
+                                                              showMarkers: session.showMarkers) {
+                    // THE MENU IS WORDED FROM THE POSTER ENTRY, resolved by id — the drawn box is where you
+                    // POINTED, not what the menu is ABOUT. Mid-clip a track face's `isHidden` carries a per-frame
+                    // `associationAmbiguous` term, so an already-revealed person can report hidden on one frame
+                    // and the dialog would offer to show someone who is already showing. See `StripFaceMenuState`.
+                    let target = StripFaceMenuState.resolve(hit: hit, posterFaces: frame.faces)
+                    let currentName = (target.isMatch && !(target.name ?? "").isEmpty) ? target.name : nil
+                    // A36 — PAUSE BEFORE THE MENU, exactly as the loupe's `.identify` branch does. What you see
+                    // must be what you act on: with the clip still running the picture keeps moving between the
+                    // tap and the choice, and the face you were looking at is no longer under the dialog by the
+                    // time you answer. A no-op on a still or an unloaded surface.
+                    stripVideoSurface.pause()
                     // CARRY THE FACE ID, not just the rect. On a VIDEO the poster face id IS the track id
                     // (`VideoTrackTimeline.posterFaces` mints `FaceRecord(id: track.id)`), and the session's video
                     // branch resolves the tapped marker to its track by that id alone — there is no rect fallback,
@@ -2311,24 +2321,22 @@ var body: some View {
                     // A35 — and derive the OFFER here, once, from the frame. This is the only place the frame's
                     // kind is read for the menu; everything the dialog shows follows from the stored value, so no
                     // two parts of it can disagree about whether the user tapped a photo, a clip, or a legacy clip.
-                    stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect, faceID: hit.id,
+                    stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: target.rect,
+                                                        faceID: target.id,
                                                         offer: StripFaceMenuOffer.of(frame),
-                                                        isHidden: hit.isHidden, currentName: currentName)
+                                                        isHidden: target.isHidden, currentName: currentName)
                     return
                 }
                 // AI4 — a tap on a recognised face's SCORE CAPTION (the pill BELOW the marker) opens the
                 // plain-English explanation of the number, NOT the identity menu. Runs AFTER the face-rect check
                 // above (so identifying a person is never intercepted) and hit-tests a band just under each scored
                 // face's projected box in PICTURE space — the SAME `StripFaceProjection` the caption is drawn
-                // through — so it lands where the caption actually sits in ANY orientation. Gated on `showMarkers`
-                // (a hidden caption is not a target) and only for faces that actually show a score.
-                if session.showMarkers,
-                   let scored = frame.faces.first(where: { face in
-                       guard face.source == "detected", face.isRemoved != true,
-                             face.isMatch, !(face.name ?? "").isEmpty, face.similarity != nil else { return false }
-                       return StripScoreCaptionBand.band(forFace: face.rect, imageSize: imageSize,
-                                                         picture: picture).contains(picturePoint)
-                   }) {
+                // through — so it lands where the caption actually sits in ANY orientation. Against `drawnFaces`
+                // for the A36 reason above: the caption is drawn under the DRAWN box and travels with it.
+                if let scored = StripPlateTapTarget.scoredFace(atPicturePoint: picturePoint,
+                                                               among: drawnFaces,
+                                                               imageSize: imageSize, picture: picture,
+                                                               showMarkers: session.showMarkers) {
                     scoreExplanation = (title: RecognitionScoreExplanation.title,
                                         message: RecognitionScoreExplanation.message(forName: scored.name))
                     return
@@ -2870,9 +2878,12 @@ var body: some View {
     /// movie played underneath it.
     ///
     /// `drivenBy` is the caller's half of the loupe's `trackingSurface` ladder — the surface whose pixels are
-    /// actually on the plate, or nil when the static poster is drawn. The plain-video branch in `plate` passes
-    /// its embedded surface so markers track the movie; Live strip play-once (`PHLivePhotoView`) is
-    /// deliberately NOT a tracking surface: it exposes no playback time, so there is no frame to track to.
+    /// actually on the plate, or nil when the static poster is drawn. Live strip play-once (`PHLivePhotoView`)
+    /// is deliberately NOT a tracking surface: it exposes no playback time, so there is no frame to track to.
+    ///
+    /// SINCE A36 THERE IS EXACTLY ONE CALLER, `plateFaces`, and that is the point rather than a detail: the
+    /// picture branches used to choose a surface each, and the tap handler chose `frame.faces` instead. Call
+    /// this directly from a view body and you have re-opened the divergence — go through `plateFaces`.
     ///
     /// The clock arrives for free. Both surfaces are `@StateObject`s on this view and publish `currentSeconds`
     /// from a periodic time observer, so the body already re-evaluates on every tick — only the face-set
@@ -2889,6 +2900,44 @@ var body: some View {
                                           durationSeconds: $0.durationSeconds)
             },
             posterPixelSize: CGSize(width: frame.displayRender.width, height: frame.displayRender.height))
+    }
+
+    /// Is the EMBEDDED RENDER MOVIE eligible to paint this plate's picture? Hoisted out of `plate`'s body so
+    /// `plateFaces` reads the SAME predicate the picture branch does — the draw and the hit-test must not be
+    /// able to disagree about whether a movie is on the plate (A36).
+    private func showsStripVideo(_ frame: LightTableFrame, at index: Int) -> Bool {
+        index == session.currentIndex
+            && inspecting == nil
+            && frame.isVideo
+            && !frame.isLivePhoto
+            && !frame.isRendering
+            // AN4 A19 — draw the movie layer only while it IS this frame's current render. A superseded asset
+            // falls back to the (already refreshed) obscured poster for the beat the reload takes, instead of
+            // painting pixels from a render the table has moved past.
+            && stripVideoSurface.isCurrent(frameID: frame.id,
+                                           revision: session.renderRevision(of: frame.id))
+    }
+
+    /// THE ONE FACE SET A STRIP PLATE DRAWS **AND** HIT-TESTS (A36 — device build 2259: "tapping a face on the
+    /// film strip starts playback instead of opening the menu").
+    ///
+    /// Every `StripPicture` on a plate is handed this, and so is the plate's tap handler. They used to be
+    /// chosen separately — the picture from `stripFaces(drivenBy: stripVideoSurface)`, the tap from
+    /// `frame.faces` — which agree only while a clip is PAUSED ON ITS POSTER FRAME. AN35 autoplays a focused
+    /// clip, so by the time a finger landed the drawn marker had walked away from the box being searched, the
+    /// tap matched nothing, and it fell through to the play/pause toggle. Carl saw the menu earlier the same day
+    /// on a paused clip and the playback toggle on a moving one; both observations were true.
+    ///
+    /// THE BRANCH LAW IS `StripPlateTapTarget.isMovieDriven`, the same three terms `plate` picks its picture
+    /// branch from. On a still, a Live Photo, or a parked clip the surface is nil and
+    /// `StripTrackMarkers.faces` returns `frame.faces` VERBATIM — so those paths are byte-identical to what they
+    /// drew and tapped before, and only a genuinely playing clip changes at all.
+    private func plateFaces(for frame: LightTableFrame, at index: Int) -> [FaceRecord] {
+        let movieDriven = StripPlateTapTarget.isMovieDriven(
+            showsStripVideo: showsStripVideo(frame, at: index),
+            motionPlaybackAllowed: localMotionPlaybackAllowed,
+            hasPlayer: stripVideoSurface.player != nil)
+        return stripFaces(for: frame, drivenBy: movieDriven ? stripVideoSurface : nil)
     }
 
     /// Prefetch paired Live resources for the centred Live plate (X5 / AN-T6 play-once). Torn down when paging /
@@ -3114,16 +3163,9 @@ var body: some View {
 
     @ViewBuilder
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
-        let showStripVideo = index == session.currentIndex
-            && inspecting == nil
-            && frame.isVideo
-            && !frame.isLivePhoto
-            && !frame.isRendering
-            // AN4 A19 — draw the movie layer only while it IS this frame's current render. A superseded asset
-            // falls back to the (already refreshed) obscured poster for the beat the reload takes, instead of
-            // painting pixels from a render the table has moved past.
-            && stripVideoSurface.isCurrent(frameID: frame.id,
-                                           revision: session.renderRevision(of: frame.id))
+        let showStripVideo = showsStripVideo(frame, at: index)
+        // A36 — THE ONE SET, drawn here and hit-tested by this plate's tap handler. See `plateFaces`.
+        let drawnFaces = plateFaces(for: frame, at: index)
         // X65 — the on-photo media+counter chip is SUPPRESSED on ALL plates whenever the control band is visible,
         // not just the centred one. The count lives ONLY in the band's merged Status chip for the centred photo;
         // off-centre neighbours are hidden-until-focused (Carl approved: no counter on neighbours). "" draws no
@@ -3153,7 +3195,7 @@ var body: some View {
                    let player = stripVideoSurface.player {
                     return AnyView(
                         StripPicture(image: frame.displayRender,
-                                     faces: stripFaces(for: frame, drivenBy: stripVideoSurface),
+                                     faces: drawnFaces,
                                      showMarkers: session.showMarkers,
                                      embeddedPlayer: player)
                     )
@@ -3168,7 +3210,7 @@ var body: some View {
                     return AnyView(
                         ZStack {
                             StripPicture(image: frame.displayRender,
-                                         faces: stripFaces(for: frame, drivenBy: nil),
+                                         faces: drawnFaces,
                                          showMarkers: session.showMarkers)
                             LivePhotoAperturePressHost(controller: stripLiveAperture,
                                                        surface: .strip,
@@ -3184,6 +3226,7 @@ var body: some View {
                         LensedCentrePicture(model: publishModel,
                                             engine: publishModel.lensEngine,
                                             frame: frame,
+                                            markerFaces: drawnFaces,
                                             effectiveStyle: session.effectiveStyle(for: frame.id),
                                             showMarkers: session.showMarkers)
                             // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
@@ -3197,7 +3240,7 @@ var body: some View {
                 }
                 return AnyView(
                     StripPicture(image: frame.displayRender,
-                                 faces: frame.faces,
+                                 faces: drawnFaces,
                                  showMarkers: session.showMarkers)
                 )
             }()
@@ -5639,6 +5682,11 @@ private struct LensedCentrePicture: View {
     @ObservedObject var model: LightTablePublishModel
     @ObservedObject var engine: DestinationLensEngine
     let frame: LightTableFrame
+    /// THE SET THE PLATE DRAWS — `LightTableView.plateFaces`, the same value its tap handler hit-tests (A36).
+    /// MARKER DRAW ONLY. Everything below that decides PIXELS — the lens key, the engine request, the dev
+    /// decision overlay — stays on `frame.faces`, the persisted set, because a consent re-blur must be computed
+    /// from the photo's own face records and never from a per-frame projection of a playing clip.
+    let markerFaces: [FaceRecord]
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
 
@@ -5692,7 +5740,7 @@ private struct LensedCentrePicture: View {
             return lens
         }
         ZStack {
-            StripPicture(image: presented ?? frame.displayRender, faces: frame.faces,
+            StripPicture(image: presented ?? frame.displayRender, faces: markerFaces,
                          showMarkers: showMarkers, lensActive: lensImage != nil)
             #if MYCLICK_DEVELOPER
             // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
