@@ -92,6 +92,7 @@ struct RenderChromeReproHarness: View {
                             .scaledToFill()
                             .frame(width: aperture.width, height: aperture.height)   // THE FIX
                             .clipped()
+                            .grayscale(1)   // still developing — see the tile's own note
                             .allowsHitTesting(false)
                     }
                     Color.black.opacity(0.22)

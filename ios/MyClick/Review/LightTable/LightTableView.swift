@@ -2966,6 +2966,17 @@ var body: some View {
                         // what it was always meant to mean.
                         .frame(width: aperture.width, height: aperture.height)
                         .clipped()
+                        // STILL DEVELOPING, SO IT IS NOT IN COLOUR YET (Carl 2026-08-07). A live frame that looks
+                        // exactly like the finished photo invites you to treat it as one. Draining the colour
+                        // says "this is not done" without a word, and it is the darkroom's own language: the
+                        // picture arrives, then it arrives in colour. The instant the render lands the tile flips
+                        // to the real thing, and that flip IS the developed moment.
+                        //
+                        // IT ALSO EARNS ITS KEEP DURING PASS 1, which is the half worth stating. Those frames are
+                        // RAW — the app has not decided who anyone is yet, so faces are not blurred (A50). A
+                        // colour frame of unblurred people reads as a publishable photo; a grey one reads as work
+                        // in progress, which is exactly what it is.
+                        .grayscale(1)
                         .allowsHitTesting(false)
                 }
                 // Dim it so the tile still reads "not ready yet" — lighter over a real frame than over grey,
