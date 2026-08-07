@@ -3330,6 +3330,11 @@
               "id": "A-T83",
               "text": "THE BOTTOM OF THE LOUPE, AND THE SPEAKER ON THE STRIP. Open a video full screen. PASS: no dark pill floating on the picture - the speaker sits hard left, play hard right, the slider stretches between them directly above the two times, and both rows fade into the photo the way the lens line does. Check a LETTERBOXED photo too (one that does not reach the bottom of the screen): the controls should still have a soft shade under them rather than floating on bare frosted glass. THAT SHADE IS MY CALL, NOT YOURS - if you hate it, it is one line. Then go back to the film strip with a video centred: the speaker is back in the band row, and you can turn a clip's sound on WITHOUT opening it. [A63, A45]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T84",
+              "text": "THE RECORDING TIMER IN LANDSCAPE, AND WHAT IS STILL BROKEN IN PORTRAIT. Turn the phone sideways FIRST, then start recording a video. PASS: you can read the countdown the whole way through, and the toolbar sits below it instead of on top of it. THEN, and this one is expected to FAIL: record in PORTRAIT and look for the countdown. It is hidden behind the toolbar - measured at 26.33pt of overlap, only the bottom lip of the capsule shows. That is A68 and it was deliberately NOT fixed, because you chose landscape-only on my arithmetic and my arithmetic was wrong about portrait. Confirm you can see the problem, then tell me whether to reserve the band in portrait too - it moves the toolbar's resting place for every photographer on every clip, which is why I did not do it unasked. [A38, A68]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4102,7 +4107,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "230ac966",
+      "tip": "270b3926",
       "deviceBuild": null
     }
   ],
