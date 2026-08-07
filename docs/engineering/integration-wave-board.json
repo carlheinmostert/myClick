@@ -3272,8 +3272,8 @@
             {
               "id": "A-T73",
               "text": "THE TRANSPORT, ON BOTH KINDS. Open a VIDEO in the loupe, then a LIVE PHOTO. PASS: both show the SAME bottom row - sound, play/pause, scrubber, times - in the same order. There is NO play disc in the middle of the picture any more, so tapping a face in the middle of a video HIGHLIGHTS THE FACE instead of playing the clip. Play and the scrubber still work from the row on both. The Live Photo's scrubber still picks the key frame and still offers rather than commits. [A59, and this is what finally flips A-T50]",
-              "status": "Pending",
-              "notes": "build 2357"
+              "status": "Fail",
+              "notes": "build 2358. THE CENTRE DISC IS GONE AND THE TAP NOW REACHES THE FACE - that half of A59/A-T50 works. What it reaches is the WRONG HANDLER. Traced: in the loupe, editable = (original != nil), and a plain video has no still original to decrypt, so editable is false; tapDetected therefore falls past the Who-is-this menu to toggleDetected, which calls allowManualBlurEdit, gets StillOnlyEditAvailability .video, sets a refusal on session.lastError and returns. So a face tap on a video in the loupe attempts a MANUAL BLUR and is refused, instead of offering the video menu. THE STRIP HAS THAT MENU AND THE LOUPE NEVER GOT IT: A31/A35 built the video-aware face menu (reveal / re-blur, no roster names) on the strip's StripFaceMenuTarget and the loupe was not updated. Pre-existing, and newly VISIBLE because the disc no longer swallows the tap - the disc was hiding it. Carl: 'nothing happens when I tap the face (inside of marker). In the filmstrip if I do the same I get the who is this? menu'."
             },
             {
               "id": "A-T74",
@@ -4070,7 +4070,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "08a48e46",
+      "tip": "8e1f05ae",
       "deviceBuild": null
     }
   ],
