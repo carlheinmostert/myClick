@@ -16,9 +16,12 @@
 --      privilege-escalation guard applied at the ACT rather than only at the role grant:
 --      a school-sponsored parent holds a receive-only R49 seat, and it must not buy the
 --      R99 photographer's ability to send.
---   5. authorize_stream_upload -- the byte-plane arm -- answers TRUE in window and FALSE
+--   5. authorize_stream_upload -- the byte-plane arm -- answers TRUE in window and REFUSES
 --      aged out, so a lapsed account is refused the signed PUT slot rather than uploading
---      ciphertext that no stream_blob row would ever reference.
+--      ciphertext that no stream_blob row would ever reference. It refuses by RAISING the
+--      same 42501 + 'licence_lapsed' publish raises, not by returning false; the shape of
+--      that refusal and the gate's check ORDER are covered in detail by
+--      0112_upload_gate_licence_lapsed.test.sql.
 --   6. PLACEMENT PROOF. Publish under a publish_batch_id, age the licence out, then
 --      re-publish under the SAME batch id: the original blob id must come back rather than
 --      an error. The gate sits AFTER the idempotency short-circuit precisely so a batch
@@ -195,11 +198,27 @@ begin
 
     -- =====================================================================
     -- CASE 5b — the byte-plane arm refuses too, so no orphan ciphertext is ever uploaded.
+    -- It refuses by RAISING, not by returning false: this gate runs BEFORE publish on the
+    -- real byte path, so a bare boolean here meant publish's honest sentence was never
+    -- reachable and the app said "not allowed to publish" to someone whose trial ended.
     -- =====================================================================
-    v_ok := public.authorize_stream_upload(v_click);
-    assert v_ok = false,
+    v_raised := false;
+    begin
+        v_ok := public.authorize_stream_upload(v_click);
+    exception when others then
+        v_raised   := true;
+        v_errmsg   := sqlerrm;
+        get stacked diagnostics v_sqlstate = returned_sqlstate;
+    end;
+
+    assert v_raised,
         'CASE 5b FAILED: authorize_stream_upload must refuse an upload slot once the trial has expired';
-    raise notice 'CASE 5b passed: authorize_stream_upload = false out of window.';
+    assert v_sqlstate = '42501',
+        'CASE 5b FAILED: expected sqlstate 42501, got: ' || coalesce(v_sqlstate, '<none>');
+    assert v_errmsg like '%licence_lapsed%',
+        'CASE 5b FAILED: the upload refusal must carry the stable licence_lapsed token, got: '
+        || coalesce(v_errmsg, '<none>');
+    raise notice 'CASE 5b passed: authorize_stream_upload raised 42501/licence_lapsed out of window.';
 
     -- =====================================================================
     -- CASE 3 — a paid PHOTOGRAPHER seat re-opens sending.
@@ -272,9 +291,20 @@ begin
     assert v_errmsg like '%licence_lapsed%',
         'CASE 4 FAILED: expected the licence refusal, got: ' || coalesce(v_errmsg, '<none>');
 
-    v_ok := public.authorize_stream_upload(v_click);
-    assert v_ok = false,
+    v_raised := false;
+    begin
+        v_ok := public.authorize_stream_upload(v_click);
+    exception when others then
+        v_raised   := true;
+        v_errmsg   := sqlerrm;
+        get stacked diagnostics v_sqlstate = returned_sqlstate;
+    end;
+    assert v_raised,
         'CASE 4 FAILED: a streaming-only seat must not be handed an upload slot either';
+    assert v_sqlstate = '42501',
+        'CASE 4 FAILED: expected sqlstate 42501 from the upload arm, got: ' || coalesce(v_sqlstate, '<none>');
+    assert v_errmsg like '%licence_lapsed%',
+        'CASE 4 FAILED: the upload arm must name the licence, got: ' || coalesce(v_errmsg, '<none>');
 
     select count(*) into v_count
       from public.stream_blob

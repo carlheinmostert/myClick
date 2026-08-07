@@ -1424,8 +1424,16 @@ final class LightTablePublishModel: ObservableObject {
                 // streaming seat is the thing a sponsored parent already holds and it does NOT restore
                 // sending. Before this arm existed a lapsed trial fell through to `.notAMember` and told
                 // them they were "no longer a photographer", which was simply untrue.
+                //
+                // DELIBERATELY DOES NOT NAME THE LENGTH OF THE TRIAL. It used to open "The 30 days you got
+                // at signup are up", which put a second copy of that number in the app while the only real
+                // one lives in `_signup_trial_window()` on the server — the function that actually decides
+                // when this refusal fires. Two copies of one number is how they come to disagree, and the
+                // copy on the phone is the one that ships in a build nobody can hot-fix. The server's own
+                // sentence names no number either ("the free trial you got at signup has ended"); this now
+                // matches it.
                 return (title: "Your free trial has ended",
-                        message: "The 30 days you got at signup are up, so myClick can't send this photo to \(destination). Your camera still works and still blurs strangers — this only stops photos leaving the phone. A photographer seat turns sending back on; a streaming seat only lets you receive.",
+                        message: "The free trial you got at signup has ended, so myClick can't send this photo to \(destination). Your camera still works and still blurs strangers — this only stops photos leaving the phone. A photographer seat turns sending back on; a streaming seat only lets you receive.",
                         technicalDetail: nil,
                         shortSummary: "free trial has ended")
             case .streamingDisabled:
@@ -1441,6 +1449,12 @@ final class LightTablePublishModel: ObservableObject {
             // here too rather than as `.notAMember`. `ClickNameCache` holds the account's live `list_my_clicks`
             // rows, so it can name the real reason. A stale or missing row falls through to the generic
             // "Not allowed" — vague, but never a false claim about the user's membership.
+            //
+            // A LAPSED LICENCE NO LONGER LANDS HERE. Both gates now raise the stable `licence_lapsed` token
+            // and both clients read it, so that case reaches `.licenceLapsed` above and gets its own honest
+            // sentence. It used to arrive as this generic "not allowed", which is the vague-but-not-false
+            // surface — and on that one case it WAS false by implication, because nothing about the user's
+            // permissions had changed.
             case .forbidden:
                 if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
                     if !row.streamingEnabled {

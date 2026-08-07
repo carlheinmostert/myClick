@@ -545,6 +545,33 @@ final class LightTablePublishModelTests: XCTestCase {
             sqlState: nil, text: "the network went away"))
     }
 
+    // MARK: - The UPLOAD gate's 403 body, which is the one a lapsed photographer actually hits
+    //
+    // `authorize_stream_upload` runs inside `sealAndUpload`, i.e. BEFORE `publish_stream_blob`, so on the
+    // real byte path the copy the user reads is decided here and not by `classifyPublishError`. The gate
+    // raises 42501 with the stable `licence_lapsed` token, the edge fn maps that to a 403 carrying the
+    // raised message, and `requestUploadSlot` reads it off the response body — the body it used to discard.
+
+    /// The 403 body carrying the gate's token classifies `.licenceLapsed`, so the honest "your free trial
+    /// ended" copy fires instead of the generic "you're not allowed to publish".
+    func test_uploadSlotForbidden_withLicenceToken_isLicenceLapsed() {
+        let body = Data(#"{"error":"not_authorized","detail":"authorize_stream_upload: licence_lapsed — no licence covers publishing in click 0000 — the free trial you got at signup has ended, and sending photos needs a paid photographer seat."}"#.utf8)
+        XCTAssertEqual(SupabaseStreamRelayApiClient.uploadSlotForbiddenError(body: body), .licenceLapsed)
+    }
+
+    /// An eligibility 403 — the gate's bare `false`, which the edge fn still turns into its own body —
+    /// stays `.forbidden`, whose copy resolves the honest per-Click cause from `ClickNameCache`.
+    func test_uploadSlotForbidden_eligibilityRefusal_staysForbidden() {
+        let body = Data(#"{"error":"not authorized to upload to this click"}"#.utf8)
+        XCTAssertEqual(SupabaseStreamRelayApiClient.uploadSlotForbiddenError(body: body), .forbidden)
+    }
+
+    /// An empty or unreadable body falls to `.forbidden`, never to a claim about the user's wallet we
+    /// cannot support. Fail to the vague-but-true case, not the specific-and-possibly-false one.
+    func test_uploadSlotForbidden_emptyBody_staysForbidden() {
+        XCTAssertEqual(SupabaseStreamRelayApiClient.uploadSlotForbiddenError(body: Data()), .forbidden)
+    }
+
     /// `.notAMember`'s copy is about MEMBERSHIP only. It used to claim "You're no longer a photographer",
     /// which was the wrong cause for every error that still maps here.
     func test_failurePresentation_notAMember_saysMembershipNotPhotographer() {

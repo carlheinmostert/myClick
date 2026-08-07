@@ -268,9 +268,11 @@ public enum StreamRelayError: Error, Equatable, Sendable {
     case notAMember
     /// The Click has streaming turned off (`click.streaming_enabled = false`), so the relay refuses to
     /// hand back an upload slot for it. The publish path disambiguates this best-effort from
-    /// `ClickNameCache`'s `streamingEnabled` because the server's `authorize_stream_upload` RPC returns
-    /// a single boolean and does NOT currently distinguish this from `can_capture=false` (both → false
-    /// → edge fn 403). The long-term fix is a server-side error-code distinction + protocol note.
+    /// `ClickNameCache`'s `streamingEnabled` because the server's `authorize_stream_upload` RPC answers
+    /// every ELIGIBILITY refusal with a single boolean and does NOT distinguish this from
+    /// `can_capture=false` (both → false → edge fn 403). The long-term fix is a server-side error-code
+    /// distinction + protocol note. (The gate's one non-boolean refusal — a lapsed licence — IS
+    /// distinguished; see `.licenceLapsed`.)
     case streamingDisabled
     /// A 403 from the relay's upload-slot path that the client could not classify further from local
     /// state (the server returns a single boolean). The publish path resolves this to a honest string
@@ -284,6 +286,12 @@ public enum StreamRelayError: Error, Equatable, Sendable {
     /// person's membership and `can_capture` are untouched, their camera still recognises their people
     /// and still blurs strangers, and only distribution stopped. Saying "you're no longer a photographer"
     /// here would be false on the one screen where they'd otherwise pay us.
+    ///
+    /// RAISED BY BOTH GATES, which matters because only one of them is normally reached. On the real byte
+    /// path `authorize_stream_upload` fires FIRST (inside `sealAndUpload`), so its 403 — carrying the
+    /// `licence_lapsed` token in the body, read by `uploadSlotForbiddenError` — is what a lapsed
+    /// photographer actually hits. `publish_stream_blob`'s raise, classified by `classifyPublishError`,
+    /// covers the metadata-only stub path and the race where the trial ends between slot and publish.
     case licenceLapsed
     /// Caller holds no active entitlement (gate clause 2) — the UI shows a count-only state.
     case noEntitlement
