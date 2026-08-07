@@ -3028,7 +3028,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "68a2414f",
+      "tip": "99cce897",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3040,7 +3040,7 @@
           "featureBranch": "feat/video-audio-capture",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-video-audio-capture",
           "tests": [
             {
@@ -3510,8 +3510,8 @@
             "count": 62,
             "building": 0
           },
-          "notes": "Build 2355 on Phone B. OVERNIGHT 2026-08-06/07, Carl asleep, autonomous per his instruction. BUILT AND SUITE-GREEN (3791 tests, 0 failures): A53+A48+A60 (renderings hold their capture position and the loupe can page onto one - one filter, because both halves were already filters of the same displayOrder-sorted array; the strip heal was measuring the wrong length and is fixed free), A56+A54 (the x button is gone; a rendering clip is destroyed by the same swipe-up cut every capture uses, which is the only path that really crypto-shreds - discardRender only ever ARMED), A59+A42 (ONE transport for video and Live Photos - sound, play, scrubber - and the centre play disc is gone, which is what flips A-T50), A62 (the loupe's black film ribbon removed), A61 (the wordmark: my white, Click in the accent, one shared view, lockup only not body copy), A37 (rotation held during a recording, with an on-screen line), A28 (the visible restart net, once, only for a session that is NOT running). SEVEN NEW DEVICE TESTS A-T70..A-T76. NOT DONE, DELIBERATELY: A44's real fix needs .inputPriority + activeFormat by hand, the manoeuvre that wedged mediaserverd before and is device-only - the MEASUREMENT is built instead (A-T69). A52 (recognition sampling) changes who gets blurred and is Carl's call. A29 needs his copy. A34 he ruled its own wave.",
-          "onDeviceBuild": "Not merged",
+          "notes": "MERGED to integ/post-2217-wave at 99cce897 (real merge, 68a2414f + 0794585e). Device-verified on build 2361: A-T71, A-T73, A-T76, A-T77, A-T78, A-T79 all Pass, and A-T50 flips. Suite 3819/0. The merged tree is bit-identical to the tree device-verified on 2361 - integ's three intervening commits were all tree-neutral, so no new code combination exists to retest. BLOCKS PROMOTION TO STAGING: the help gate fails its FIRST stage on eight areas - four pre-date this merge (encrypted-pocket, enrolment, recognition-context, stream-publish-receive), two are real new gaps (mode-a-capture, viewfinder - the rotation-hold and loupe facts were filed into app-shell and light-table-editing, but the gate checks FILE OWNERSHIP not evidence links, and cd25794f 'bring a dead session back once' has no fact anywhere), two are cosmetic (settings-auth-help, whats-new - the A61 wordmark refactor). The promotion PR also needs a help-pr: line. DO NOT use help-impact: none - it returns early and bypasses BOTH teeth, not just the first.",
+          "onDeviceBuild": null,
           "build": "2361",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
           "branches": [
@@ -4276,7 +4276,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4cd415df",
+      "tip": "df38ebd7",
       "deviceBuild": null
     }
   ],
