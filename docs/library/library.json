@@ -701,6 +701,22 @@
       ]
     },
     {
+      "title": "Business & operations",
+      "blurb": "How the business runs — what it costs to serve a photo, and how the money reaches us.",
+      "items": [
+        {
+          "file": "docs/business/financial-plumbing.md",
+          "title": "Financial plumbing",
+          "desc": "How money reaches myClick and how it reconciles — Apple as merchant of record on the consumer rail, the enterprise-services carve-out and Paystack on the organisation rail, one bank account, one ledger. Corrects the Stripe recommendation in the organisation portal design."
+        },
+        {
+          "file": "docs/business/flow-cost-model.html",
+          "title": "Flow cost model — interactive",
+          "desc": "An interactive model of what a photographer costs us per month — storage plus egress — under low/medium/high shooting and fan-out assumptions. Shows why egress (photo size × recipients) dominates storage, the swing between paying for egress (Supabase) and free egress (Cloudflare R2), and low resolution as the relief valve. Informs the Flow-allowance pricing pivot (metered usage plus top-up, replacing the resolution gate)."
+        }
+      ]
+    },
+    {
       "title": "Specs & plans",
       "blurb": "Engineering design specs and implementation plans.",
       "items": [
@@ -979,11 +995,6 @@
           "file": "docs/superpowers/specs/2026-07-12-refine-two-way-brush-and-face-only-mosaic-design.md",
           "title": "Spec — Refine two-way brush & face-only mosaic",
           "desc": "Defines myClick's two obscuring concepts and keeps them distinct: the FACE MOSAIC is the privacy floor (an unknown face is always obscured), while the OBSCURE EXTENT beyond the face (whole-body vs face-only) is aesthetic. Makes the depth-of-field Refine brush bidirectional (soften and sharpen) and specifies that sharpening a whole-body-melted stranger narrows their extent to face-only — body back in the composition, face still mosaic'd — never below. Records the invariant (face-only is the hard floor; a stranger's face is never sharp; aesthetic only; per-person independence), how it is enforced structurally, the render mechanics, scope boundaries, and the tests that prove it. Approved 2026-07-12."
-        },
-        {
-          "file": "docs/business/flow-cost-model.html",
-          "title": "Flow cost model — interactive",
-          "desc": "An interactive model of what a photographer costs us per month — storage plus egress — under low/medium/high shooting and fan-out assumptions. Shows why egress (photo size × recipients) dominates storage, the swing between paying for egress (Supabase) and free egress (Cloudflare R2), and low resolution as the relief valve. Informs the Flow-allowance pricing pivot (metered usage plus top-up, replacing the resolution gate)."
         },
         {
           "file": "docs/engineering/2026-07-13-r2-blob-storage-migration-plan.md",
