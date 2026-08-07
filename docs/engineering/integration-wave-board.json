@@ -3302,7 +3302,8 @@
             {
               "id": "A-T78",
               "text": "A LIVE PHOTO DOES NOT PIN ROTATION. Switch to Live and take a Live Photo while turning the phone. PASS: the screen rotates normally throughout - the hold is for VIDEO only. A Live capture is sub-second, so pinning it would freeze the screen with nothing on screen saying why, which this project does not do. REGRESSION CHECK for the rotation hold. [A37]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2361 - NEW regression check. The rotation hold is gated to Video only; a Live capture must not pin the screen."
             },
             {
               "id": "A-T79",
@@ -4080,7 +4081,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0c3a98f9",
+      "tip": "a36bc20a",
       "deviceBuild": null
     }
   ],
