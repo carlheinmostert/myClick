@@ -3040,7 +3040,7 @@
           "featureBranch": "feat/video-audio-capture",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "Merged",
+          "intoInteg": "In progress",
           "worktree": "/Users/chm/dev/myclick-video-audio-capture",
           "tests": [
             {
@@ -3510,9 +3510,9 @@
             "count": 62,
             "building": 0
           },
-          "notes": "MERGED to integ/post-2217-wave at 99cce897 (real merge, 68a2414f + 0794585e). Device-verified on build 2361: A-T71, A-T73, A-T76, A-T77, A-T78, A-T79 all Pass, and A-T50 flips. Suite 3819/0. The merged tree is bit-identical to the tree device-verified on 2361 - integ's three intervening commits were all tree-neutral, so no new code combination exists to retest. BLOCKS PROMOTION TO STAGING: the help gate fails its FIRST stage on eight areas - four pre-date this merge (encrypted-pocket, enrolment, recognition-context, stream-publish-receive), two are real new gaps (mode-a-capture, viewfinder - the rotation-hold and loupe facts were filed into app-shell and light-table-editing, but the gate checks FILE OWNERSHIP not evidence links, and cd25794f 'bring a dead session back once' has no fact anywhere), two are cosmetic (settings-auth-help, whats-new - the A61 wordmark refactor). The promotion PR also needs a help-pr: line. DO NOT use help-impact: none - it returns early and bypasses BOTH teeth, not just the first.",
-          "onDeviceBuild": null,
-          "build": "2361",
+          "notes": "OVERNIGHT 2026-08-07, Carl out, working to answers he gave before leaving. WAVE MERGED EARLIER at 99cce897 (bit-identical to the tree device-verified on 2361, so it owes no retest). SINCE THEN, branch is at 12ef2e79 / build 2368, suite 3903 with 0 real failures. BUILT: A36+A65 (the strip's tap now reads the same face set it draws, structurally - plus the loupe's two ungated still hit-tests), A38 (landscape recording timer, LANDSCAPE ONLY - see A68), A40 BOTH LAYERS (Photo mode no longer claims a record-capable audio session, so music survives opening the app; mic control visible in Photo), A45 (speaker restored to the band row), A63 (capsule dropped, transport on the scrim, sound/slider/play, soft shade even letterboxed), A46 captions (Waiting / Paused - persistence NOT built, Carl said not required), A47 (phase named Finding faces / Obscuring, caption black with a WHITE halo because black-on-black was the real case), A67 (the fail-open hold, bounded at 2 frames), legacy-clip upright preview, A69 COUNTER ONLY. HELP GATE: 90 facts, 0 gaps, generated contract regenerated cleanly and deterministic. Four areas still owed, all PRE-DATING this wave: recognition-context and stream-publish-receive are genuinely user-visible and need Carl's copy; encrypted-pocket and enrolment look like help-impact: none. Then the help-pr: line and the gate goes green. NOT INSTALLED - device install needs his per-session permission. Build 2368 is ready at DerivedDataDevice/Build/Products/Debug-iphoneos/MyClick.app.",
+          "onDeviceBuild": "Not merged",
+          "build": "2368",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
           "branches": [
             {
@@ -4276,7 +4276,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "df38ebd7",
+      "tip": "3cbe0b31",
       "deviceBuild": null
     }
   ],
