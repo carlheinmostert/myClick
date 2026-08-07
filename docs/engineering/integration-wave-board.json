@@ -3272,8 +3272,8 @@
             {
               "id": "A-T73",
               "text": "THE FACE MENU, IN THE LOUPE, ON A CLIP. Open a VIDEO in the loupe and tap a face inside its marker. PASS: you get the SAME card the filmstrip gives you, with 'Show them in this clip' on it - and tapping that un-blurs that person for the whole clip. No roster names on a clip. Re-tap the same face straight after: the button now reads 'Blur them again', not the old wording. Also check the transport is unchanged - sound, play/pause, scrubber, times, same order on a video and a Live Photo, and no play disc in the middle of the picture. [A59, A64, and this is what finally flips A-T50]",
-              "status": "Fail",
-              "notes": "build 2358. THE CENTRE DISC IS GONE AND THE TAP NOW REACHES THE FACE - that half of A59/A-T50 works. What it reaches is the WRONG HANDLER. Traced: in the loupe, editable = (original != nil), and a plain video has no still original to decrypt, so editable is false; tapDetected therefore falls past the Who-is-this menu to toggleDetected, which calls allowManualBlurEdit, gets StillOnlyEditAvailability .video, sets a refusal on session.lastError and returns. So a face tap on a video in the loupe attempts a MANUAL BLUR and is refused, instead of offering the video menu. THE STRIP HAS THAT MENU AND THE LOUPE NEVER GOT IT: A31/A35 built the video-aware face menu (reveal / re-blur, no roster names) on the strip's StripFaceMenuTarget and the loupe was not updated. Pre-existing, and newly VISIBLE because the disc no longer swallows the tap - the disc was hiding it. Carl: 'nothing happens when I tap the face (inside of marker). In the filmstrip if I do the same I get the who is this? menu'."
+              "status": "Pending",
+              "notes": "build 2361 - retest. Predicate replaced: the menu now keys off the media kind, not off whether a still original decrypted."
             },
             {
               "id": "A-T74",
@@ -4080,7 +4080,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c73bfebd",
+      "tip": "c893bacf",
       "deviceBuild": null
     }
   ],
