@@ -579,6 +579,17 @@ final class CameraSession: NSObject {
     /// When non-nil, the LIVE PREVIEW is forced to this orientation instead of the resolved device value — the
     /// dev probe that cycles the 4 candidates. nil (default) = no override, proven path stands.
     private var previewOrientationOverride: CGImagePropertyOrientation?
+    /// A37 — when non-nil, the LIVE PREVIEW is pinned to this INTERFACE orientation for the duration of a Video
+    /// recording. DISPLAY-ONLY, and deliberately the interface value rather than a finished
+    /// `CGImagePropertyOrientation` so a camera flip mid-clip still picks up the right front/rear mirror.
+    ///
+    /// The chrome is held by `OrientationGate`'s mask, but `liveInterfaceOrientation()` reads
+    /// `UIDevice.current.orientation` DIRECTLY (that is the whole point of it — see its own doc), so without
+    /// this the picture would keep turning inside chrome that could not. Carl's call: a frozen frame is honest;
+    /// chrome that will not turn over a picture that does is the same broken promise the held-rotation notice
+    /// exists to prevent. THE CAPTURE LANE IS NOT AFFECTED — `captureUprightOrientation()` resolves live, and
+    /// the recorder reads it once at start exactly as before. Guarded by `orientationLock`.
+    private var heldPreviewInterfaceOrientation: UIInterfaceOrientation?
     /// A DIAGNOSTIC-ONLY `RotationCoordinator`, stood up only while diagnostics are on, to READ the preview
     /// angle for the log. It never feeds the preview orientation (that is the device-orientation path). Bound to
     /// the attached `AVCaptureDevice`, so it is rebuilt on a flip; torn down with `diagPreviewAngleObservation`.
@@ -1567,6 +1578,21 @@ final class CameraSession: NSObject {
         let cached = cachedInterfaceOrientation
         orientationLock.unlock()
         return cached
+    }
+
+    /// A37 — pin (or release) the LIVE PREVIEW's orientation. Called from the owner whenever a VIDEO clip
+    /// starts or ends; a no-op for Live Photos, which are never held. Pinning SNAPSHOTS the orientation now,
+    /// through the same `liveInterfaceOrientation()` the capture lane resolves from at `recorder.start` a beat
+    /// later, so the frozen picture is the clip's own orientation. Releasing simply lets the live resolve
+    /// resume — there is nothing to restore.
+    ///
+    /// The snapshot is taken BEFORE the lock: `liveInterfaceOrientation()` takes `orientationLock` itself and
+    /// `NSLock` is not recursive.
+    func setPreviewOrientationHeld(_ held: Bool) {
+        let pinned: UIInterfaceOrientation? = held ? liveInterfaceOrientation() : nil
+        orientationLock.lock()
+        heldPreviewInterfaceOrientation = pinned
+        orientationLock.unlock()
     }
 
     /// Map the PHYSICAL device orientation to the `UIInterfaceOrientation` that makes a capture upright
@@ -3184,7 +3210,13 @@ final class CameraSession: NSObject {
     /// Safe to call on the camera `queue` (the sample-buffer delegate / photo callback both run there):
     /// the device read is a cheap cached property and the cache fallback is taken under the lock.
     private func uprightOrientation() -> CGImagePropertyOrientation {
-        let io = liveInterfaceOrientation()
+        // A37: a rolling Video recording pins this lane, so the picture cannot turn inside chrome the mask is
+        // holding still. Read under the lock, then resolve — `liveInterfaceOrientation()` takes the same
+        // non-recursive lock. Nil (the overwhelmingly common case) is the proven live path, byte-for-byte.
+        orientationLock.lock()
+        let heldInterface = heldPreviewInterfaceOrientation
+        orientationLock.unlock()
+        let io = heldInterface ?? liveInterfaceOrientation()
         // Derive the front/back determination from the ACTUAL attached input device, not the cached
         // `self.position`. `videoInput?.device.position` is the camera actually producing the pixels, so
         // the mirror can never disagree with the live image even if the cached `self.position` drifts out

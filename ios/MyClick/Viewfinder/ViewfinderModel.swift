@@ -212,6 +212,29 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @Published private(set) var rotationHeldDuringRecording = false
     private var rotationHeldNoticeTask: Task<Void, Never>?
 
+    /// A37 — THE ORIENTATION A ROLLING VIDEO CLIP STARTED IN, and the single gate for holding rotation.
+    ///
+    /// Non-nil means "rotation is held right now". `RingNavShell.applyOrientationGate` narrows the shared
+    /// `OrientationGate.mask` to exactly this orientation while it is set, which is what actually stops the
+    /// chrome turning; it is also the baseline the held-rotation notice compares the raw device against.
+    ///
+    /// SET ONLY FOR VIDEO, never for Live (see `recordVideo`), so `!= nil` is the one condition every part of
+    /// the hold reads — the mask, the shutter anchor's freeze, and the notice. `isRecordingVideo` alone is the
+    /// wrong gate: a Live capture sets it too, and pinning the interface for 1.5 s with nothing on screen
+    /// saying why is precisely the silent fallback this project forbids.
+    @Published private(set) var recordingOrientation: ViewfinderPhysicalOrientation? {
+        // Mirror the hold into the camera's PREVIEW lane, from the didSet for the same reason `isRecordingVideo`
+        // does: three call sites move this value (`recordVideo`, `stopVideoRecording`, and the
+        // `didFinishRecordingTo` delegate), and a hand-placed call at each is a fourth path away from being
+        // wrong. DISPLAY-ONLY — `CameraSession.captureUprightOrientation()` (the capture lane) is untouched and
+        // still resolves live. Without this the chrome would hold while the picture inside it turned, which is
+        // the same broken promise the held-rotation notice exists to prevent.
+        didSet {
+            guard (oldValue == nil) != (recordingOrientation == nil) else { return }
+            camera.setPreviewOrientationHeld(recordingOrientation != nil)
+        }
+    }
+
     @Published private(set) var isRecordingVideo = false {
         // Mirror the recording window into the lock-guarded suspend controller the camera queue reads
         // (AN4 A21 — the shared-queue starvation fix). The 4 Hz live detect -> embed -> match runs
@@ -1318,20 +1341,33 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// window scene is found (e.g. very early launch). If BOTH resolve to nil, KEEPS the previous value so
     /// the shutter anchor never flip-flops. Call on the main thread (it touches the @Published value).
     func refreshPhysicalOrientation() {
-        // A37 — ORIENTATION IS HELD FOR THE DURATION OF A RECORDING (Carl's call, 2026-07-31).
+        // A37 — ORIENTATION IS HELD FOR THE DURATION OF A VIDEO RECORDING (Carl's call, 2026-07-31).
         //
         // Rotating mid-clip never worked: `uprightOrientation` is frozen at `recorder.start` and passed in ONCE,
         // in both the old and the new capture code. What CHANGED is the cost of ever supporting it. Since A26,
         // rotation travels as a single FILE-LEVEL transform, and a movie track carries exactly one preferred
         // transform — so a clip whose orientation changes partway literally cannot be expressed that way.
         // Supporting it would mean baking orientation per frame again (giving back the frame-rate win that
-        // change bought) or splitting the recording into segments.
+        // change bought) or splitting the recording into segments. So the chrome no longer rotates either, and
+        // the user is TOLD, because a control that quietly stops responding is a silent fallback.
         //
-        // So the chrome no longer rotates either, and that is the honest half. Letting the glyphs turn while the
-        // recording could not follow was a promise the clip never kept. The user is TOLD — see the recording
-        // HUD's held-rotation line — because a control that quietly stops responding is a silent fallback.
-        if isRecordingVideo {
-            if physicalOrientation != resolvedPhysicalOrientation() { noteRotationHeldDuringRecording() }
+        // WHAT HOLDS THE CHROME IS THE MASK, NOT THIS BRANCH. `OrientationGate.mask` is narrowed to the clip's
+        // single orientation by `RingNavShell.applyOrientationGate` for as long as `recordingOrientation` is
+        // set, and iOS simply never offers the scene another orientation to rotate into. Build 2358 asserted
+        // that freezing THIS value was the hold; it is not, and never was — this feeds only the shutter
+        // cluster's physical-bottom anchor. Freezing it alone left the chrome rotating with the cluster pinned
+        // to the wrong edge, which is worse than doing nothing.
+        //
+        // The branch still earns its place twice over. It keeps the anchor consistent with the PINNED interface
+        // (the no-active-scene device fallback below would otherwise drift it), and it is where the notice is
+        // raised — from the RAW DEVICE, which is the only signal that can still move. Comparing interface
+        // orientations here could never fire: under a pinned interface the resolved value is the frozen value
+        // by construction.
+        if recordingOrientation != nil {
+            if Self.rotationHeldNoticeShouldFire(rawDevice: UIDevice.current.orientation,
+                                                 held: recordingOrientation) {
+                noteRotationHeldDuringRecording()
+            }
             return
         }
         let interfaceOrientation = UIApplication.shared.connectedScenes
@@ -1347,17 +1383,20 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Both nil: keep the previous value (no flip-flop).
     }
 
-    /// What `refreshPhysicalOrientation` WOULD resolve right now. Extracted so the recording-held branch can ask
-    /// "did the phone actually turn?" without mutating anything — the notice must fire on a real rotation, never
-    /// on the periodic refreshes that also call through here.
-    private func resolvedPhysicalOrientation() -> ViewfinderPhysicalOrientation {
-        let io = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?
-            .interfaceOrientation
-        if let io, let resolved = Self.physicalOrientation(forInterface: io) { return resolved }
-        if let resolved = Self.physicalOrientation(for: UIDevice.current.orientation) { return resolved }
-        return physicalOrientation
+    /// A37 — should the held-rotation notice fire? Pure, so the one decision that tells the user why nothing
+    /// turned is testable rather than buried behind `UIApplication`.
+    ///
+    /// IT MUST COMPARE THE RAW DEVICE, and that is the entire lesson of build 2358. While a clip is rolling the
+    /// mask pins the INTERFACE, so any interface-derived reading is the held value by construction and a notice
+    /// keyed off one can never fire. The accelerometer is the only signal left that still moves.
+    ///
+    /// `physicalOrientation(for:)` returns nil for faceUp/faceDown/unknown/upside-down, and nil does NOT fire:
+    /// laying the phone flat is not "the user turned it and we refused", so it earns no explanation.
+    static func rotationHeldNoticeShouldFire(rawDevice: UIDeviceOrientation,
+                                             held: ViewfinderPhysicalOrientation?) -> Bool {
+        guard let held else { return false }              // not holding: nothing to explain
+        guard let turned = Self.physicalOrientation(for: rawDevice) else { return false }
+        return turned != held
     }
 
     /// Raise the transient "rotation is held" line on the recording HUD, and drop it again a few seconds later.
@@ -1739,6 +1778,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         isRecordingVideo = true
         recordingStartedAt = CaptureModeRouting.showsRecordingElapsedTimer(
             modeRawValue: captureMode.rawValue) ? Date() : nil
+        // A37 — freeze the clip's orientation, VIDEO only. Gated on the same routing flag as the elapsed timer
+        // because that flag IS the recording HUD's existence, and the HUD is where the held-rotation line lives:
+        // pin the interface only where there is somewhere to explain the pin. Read from `physicalOrientation`
+        // (the current INTERFACE orientation) rather than the device, so the mask we are about to narrow to
+        // already matches what is on screen and iOS has nothing to snap.
+        recordingOrientation = CaptureModeRouting.showsRecordingElapsedTimer(
+            modeRawValue: captureMode.rawValue) ? physicalOrientation : nil
         // THE CUE GOES QUIET WHEN THE MIC IS LIVE (workline AN4, Carl's decision). The begin/end cues are played
         // through the SPEAKER, so with a microphone on the phone they land in the first fraction of a second of
         // every clip — the app's own beep, recorded into the photographer's footage. Video already has the elapsed
@@ -1769,6 +1815,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         recordingUsesAudioCues = false
         isRecordingVideo = false
         recordingStartedAt = nil
+        // A37 — hand orientation back. NOT "restore `.allButUpsideDown`": the shell recomputes the mask from
+        // the live surface, so ending a clip on a portrait-locked surface correctly stays portrait.
+        recordingOrientation = nil
+        rotationHeldDuringRecording = false
+        rotationHeldNoticeTask?.cancel()
+        rotationHeldNoticeTask = nil
         if usedAudioCues { Self.playRecordingCue(starting: false) }
         camera.stopVideoRecording()
         // Resume the worker; `didFinishRecordingTo` will enqueue the just-recorded clip once it lands.
@@ -3223,6 +3275,12 @@ extension ViewfinderModel: CameraSessionDelegate {
             self.livePhotoAutoStopWorkItem = nil
             self.isRecordingVideo = false
             self.recordingStartedAt = nil
+            // A37 — release the orientation hold on the terminal path too, so a recording that ends without a
+            // `stopVideoRecording` (max duration, a writer error) can never strand the interface pinned.
+            self.recordingOrientation = nil
+            self.rotationHeldDuringRecording = false
+            self.rotationHeldNoticeTask?.cancel()
+            self.rotationHeldNoticeTask = nil
             self.recordingUsesAudioCues = false
             self.videoRenderWorker?.setRecording(false)
             // Recording ended (stop may have already synced); re-apply any stashed Format values.
