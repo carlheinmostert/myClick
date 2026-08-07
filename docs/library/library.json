@@ -726,6 +726,12 @@
           "desc": "What must be true before the first production deploy — the prod APNs key (staging's was Sandbox-scoped and failed 14/14 sends), prod extension App Groups, the unported signing peel, the armed push-to-main deploy, the R2 cutover set, prod migrations, and the privacy gate."
         },
         {
+          "file": "docs/organisation-portal-requirements-register.md",
+          "title": "Organisation portal and licensing — requirements register",
+          "desc": "The durable record of the 2026-08-06 scoping day: every outstanding requirement in the Organisation-portal and licensing area, the twelve decisions taken, what is deliberately not being done, and what is still open.",
+          "badge": "live"
+        },
+        {
           "file": "docs/design/video-develop-sampled-recognition-spec.md",
           "title": "Video develop — sampled recognition speed-up",
           "desc": "Why video develop crawls (measured: the recognise pass is 80–92% of develop time, ~200 ms/frame) and the fail-closed fix — cheap detect every frame, sampled identification, downscaled detection. Proposed; bench-gated."
