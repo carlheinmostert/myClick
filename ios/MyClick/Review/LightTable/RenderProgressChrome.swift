@@ -29,9 +29,17 @@ enum RenderProgressChrome {
     /// at strip scale.
     static let lineWidth: CGFloat = 3
 
-    /// Corner radius the line follows. Matches the plate's own rounding so the line looks like part of the tile
-    /// rather than a rectangle laid on top of it.
+    /// Corner radius the line follows on the STRIP. Matches the plate's own rounding so the line looks like part
+    /// of the tile rather than a rectangle laid on top of it.
     static let cornerRadius: CGFloat = 14
+
+    /// …AND THE LOUPE'S, WHICH IS A DIFFERENT NUMBER BECAUSE THE PICTURE UNDER IT IS ROUNDED DIFFERENTLY.
+    ///
+    /// The loupe draws its photo through `NegativeTrimFrame`'s `trimHidden` branch, which clips at
+    /// `RoundedRectangle(cornerRadius: 6)`. The chrome is supposed to TRACE that picture, so a 14 here cut the
+    /// ring's corners noticeably tighter than the photo's own — the line curving away from the edge it is meant
+    /// to be drawing. Same constant, one value per surface, so neither surface has to guess.
+    static let loupeCornerRadius: CGFloat = 6
 
     /// Diameter of each control button's tap target. 44 is Apple's minimum and this is the floor, not a
     /// preference — these sit on a moving picture and get pressed in a hurry.
@@ -149,6 +157,9 @@ struct RenderProgressRingShape: Shape {
 
 struct RenderProgressRing: View {
     let fraction: Double
+    /// The rounding the line follows. Defaults to the strip's, so every existing mount is unchanged; the loupe
+    /// passes `RenderProgressChrome.loupeCornerRadius` because its picture is clipped at a different radius.
+    var cornerRadius: CGFloat = RenderProgressChrome.cornerRadius
 
     var body: some View {
         let drawn = RenderProgressChrome.drawableFraction(fraction)
@@ -162,9 +173,9 @@ struct RenderProgressRing: View {
             // Blue survives a bright frame where white cannot, so the part that carries the information is the
             // part that is now legible. The empty white frame will still fade into a bright picture; that is the
             // state with nothing to say.
-            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
+            RenderProgressRingShape(cornerRadius: cornerRadius)
                 .stroke(.white, lineWidth: RenderProgressChrome.lineWidth)
-            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
+            RenderProgressRingShape(cornerRadius: cornerRadius)
                 .trim(from: 0, to: drawn)
                 // `Color.accentColor` rather than a fresh literal: this is the same blue every action fill in the
                 // app already resolves, so the progress cannot drift away from the key colour when it is chosen.

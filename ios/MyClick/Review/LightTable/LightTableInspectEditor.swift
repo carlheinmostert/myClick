@@ -1828,7 +1828,11 @@ struct LightTableInspectEditor: View {
                     Color.black.opacity(hasLiveFrame ? 0.22 : 0.38)
                     // The line round the edge rather than a bar across the middle: a bar competes with the
                     // subject, and this surface in particular has already learned that lesson (A-T50).
-                    RenderProgressRing(fraction: clamped)
+                    // ROUNDED LIKE THE PICTURE IT IS TRACING, not like the strip plate. The loupe's photo is
+                    // clipped at `NegativeTrimFrame`'s trimHidden radius; the strip's shared 14 cut this ring's
+                    // corners tighter than the photo's own, so the line curved away from the edge it draws.
+                    RenderProgressRing(fraction: clamped,
+                                       cornerRadius: RenderProgressChrome.loupeCornerRadius)
                         .padding(RenderProgressChrome.lineWidth / 2)
                     // The ring shows how FAR ALONG the work is, never WHERE — and a long clip renders for half an
                     // hour, so the frame numbers are the only place the actual position appears. In the key blue,
@@ -1847,7 +1851,8 @@ struct LightTableInspectEditor: View {
                     }
                 }
                 .frame(width: picture.width, height: picture.height)
-                .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.loupeCornerRadius,
+                                            style: .continuous))
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("loupe.renderProgress")
                 .accessibilityLabel(renderChromeAccessibilityLabel(fraction: clamped, counts: counts))
@@ -4355,6 +4360,13 @@ struct LightTableInspectEditor: View {
         )
         let trigger = diagKeyPhotoBranch ?? LoupeDiagnostic.Trigger.loupeOpen.rawValue
 
+        // A66 — the two rects the developing clip's chrome is built from, hoisted rather than written inline at
+        // the call below. They are only meaningful while a clip renders; on anything else there is no chrome to
+        // describe and a rect here would be a number inviting a wrong conclusion.
+        let renderPicture: CGRect? = frame.isRendering ? loupePictureRect(region: region) : nil
+        let renderChrome: CGRect? = frame.isRendering ? loupeRenderChromeRect(region: region) : nil
+        let renderHasLive: Bool? = frame.isRendering ? (session.latestRenderedFrame[frame.id] != nil) : nil
+
         let snapshot = LoupeDiagnostic.Snapshot(
             capturedAt: isoFmt.string(from: Date()),
             trigger: trigger,
@@ -4378,6 +4390,9 @@ struct LightTableInspectEditor: View {
             frameChipRectRegionLocal: LoupeDiagnostic.r(regionLocal(chipLoupe, region: region)),
             photoLayerRect: LoupeDiagnostic.r(photoLoupe),
             photoLayerRectRegionLocal: LoupeDiagnostic.r(regionLocal(photoLoupe, region: region)),
+            loupePictureRect: renderPicture.map { LoupeDiagnostic.r($0) },
+            loupeRenderChromeRect: renderChrome.map { LoupeDiagnostic.r($0) },
+            loupeRenderHasLiveFrame: renderHasLive,
             frameNumber: frameNumber,
             positionLabel: positionLabel,
             negativeCount: session.negativeFrames.count,
@@ -4390,7 +4405,12 @@ struct LightTableInspectEditor: View {
                 "chromeControlSize": Double(chromeControlSize),
                 "loupeChipGap": Double(loupeChipGap),
                 "loupeChipTopInset": Double(loupeChipTopInset),
-                "chromeTopPadding": Double(safeArea.top + safeEdgeMargin)
+                "chromeTopPadding": Double(safeArea.top + safeEdgeMargin),
+                // A66 — so a reading can check the ring's inset arithmetic without opening the source. The ring
+                // is padded by HALF this, which is what makes an edge-to-edge picture put the stroke's outer half
+                // exactly on the glass edge rather than past it.
+                "renderRingLineWidth": Double(RenderProgressChrome.lineWidth),
+                "renderRingLoupeCornerRadius": Double(RenderProgressChrome.loupeCornerRadius)
             ],
             chrome: chrome,
             faces: faces

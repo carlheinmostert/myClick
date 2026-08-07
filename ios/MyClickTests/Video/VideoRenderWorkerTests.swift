@@ -630,6 +630,128 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertEqual(posterBox.height, 80, accuracy: 0.001)
     }
 
+    /// THE DEVELOPING PICTURE IS ALREADY THE RIGHT WAY UP, ON BOTH PUBLISH SITES.
+    ///
+    /// This is the guard for what the Light Table shows WHILE a clip renders. Both surfaces — the strip tile and
+    /// the loupe — draw `LightTableSession.latestRenderedFrame` with `orientation: .up` and no transform of their
+    /// own, so whatever shape arrives here is the shape Carl sees. A landscape frame published for a portrait clip
+    /// is a sideways developing picture, and in the loupe (which aspect-FITS rather than fills) that is a
+    /// full-width sideways rectangle.
+    ///
+    /// IT IS UPRIGHT BECAUSE OF WHERE THE ORIENTATION LIVES, NOT BECAUSE ANYTHING ROTATES IT LATE. `streamFrames`
+    /// runs `CaptureGeometry.prepare` — `.oriented(upright)` then crop then scale — on every decoded frame before
+    /// the body sees it, so the rotation is IN THE PIXELS from the first frame of Pass 1 onward and the render
+    /// writer carries `.identity`. There is deliberately no display transform to apply at the publish point: a
+    /// `.deferred` clip has none. That is the invariant this test pins, and the reason a "turn the preview
+    /// upright" change must not be written — a second rotation here would turn every portrait clip on its side.
+    ///
+    /// BOTH SITES, SEPARATELY, BECAUSE THE 4 Hz RATE LIMIT HIDES ONE OF THEM. `lastRenderedFramePublish` starts at
+    /// zero so the first frame of a render always publishes, and a 3-frame synthetic clip finishes well inside the
+    /// 0.25 s window — so a single render only ever proves whichever pass ran first. A `timelineOverride` skips
+    /// Pass 1, which is what makes the Pass-2 site reachable on its own.
+    func test_renderMovie_deferredGeometry_publishesTheLiveFrameUpright_onBothPasses() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let sourceSize = CGSize(width: 128, height: 96)          // landscape sensor frame
+        let derivedSize = CGSize(width: 96, height: 128)         // portrait after `.oriented(.right)` + 4:3 crop
+
+        // Portrait capture: the phone held upright, which is the case where a missing orientation is a
+        // 90-degree error rather than a subtle one.
+        let geometry = CaptureGeometry.deferred(upright: .right, aspect: .fourByThree,
+                                                maxLongEdge: 1920, maxShortEdge: 1440)
+        XCTAssertEqual(try XCTUnwrap(geometry.renderedSize(forSourceSize: sourceSize)).width, 96)
+        XCTAssertEqual(try XCTUnwrap(geometry.renderedSize(forSourceSize: sourceSize)).height, 128)
+
+        /// One render, returning every frame the worker published to the Light Table.
+        func publishedFrames(skippingPass1: Bool) throws -> [CGSize] {
+            let inURL = tmp.appendingPathComponent("upright-in-\(UUID().uuidString).mov")
+            let outURL = tmp.appendingPathComponent("upright-out-\(UUID().uuidString).mov")
+            defer {
+                try? FileManager.default.removeItem(at: inURL)
+                try? FileManager.default.removeItem(at: outURL)
+            }
+            try Self.makeSyntheticClip(frames: 3, size: sourceSize).write(to: inURL)
+            var published: [CGSize] = []
+            _ = try VideoRenderWorker.renderMovie(
+                at: inURL, to: outURL,
+                engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+                obscurer: RecordingObscurer(),
+                roster: [],
+                timelineOverride: skippingPass1 ? VideoTrackTimeline(tracks: []) : nil,
+                onLatestRenderedFrame: { published.append(CGSize(width: $0.width, height: $0.height)) },
+                captureGeometry: geometry)
+            return published
+        }
+
+        // PASS 2 — the obscured frame, the pixels actually being written into the sealed render.
+        let pass2 = try publishedFrames(skippingPass1: true)
+        XCTAssertFalse(pass2.isEmpty, "the worker must publish at least one live frame during Pass 2")
+        for size in pass2 {
+            XCTAssertEqual(size, derivedSize,
+                           "a live frame at \(size) means the publish point handed on an unoriented frame — "
+                           + "\(sourceSize) is the raw sensor shape and would draw the clip on its side")
+        }
+
+        // PASS 1 — the raw frame (no verdicts yet, A50). Same `streamFrames`, so the same orientation must hold;
+        // asserted rather than assumed, because it is a second call site and could be fed from elsewhere.
+        let pass1 = try publishedFrames(skippingPass1: false)
+        XCTAssertFalse(pass1.isEmpty, "the worker must publish at least one live frame during Pass 1")
+        for size in pass1 {
+            XCTAssertEqual(size, derivedSize,
+                           "a Pass-1 live frame at \(size) means the raw-frame publish bypassed the geometry")
+        }
+    }
+
+    /// THE OTHER BRANCH, WHERE THE PREVIEW GENUINELY COULD DISAGREE WITH THE FINISHED MOVIE.
+    ///
+    /// A `.legacyPreBaked` clip — a pre-A24 capture, or a Stream recipient re-mask — carries its rotation on the
+    /// TRACK, not in its pixels: `renderMovie` reads the source's `preferredTransform` and hands it straight to
+    /// `writerInput.transform`, so the sealed movie displays rotated while every frame streamed through Pass 1 and
+    /// Pass 2 is in the movie's native, unrotated space. Publish that frame untouched and the developing picture
+    /// lies about which way up the clip is, for the whole render, and then snaps upright when it seals.
+    ///
+    /// So the publish point orients by the render's OWN transform — the same value the writer is about to carry —
+    /// and the two can no longer disagree. On a `.deferred` clip that transform is literally `.identity` (the
+    /// rotation is already in the pixels), so this is a no-op there and the test above still pins that.
+    func test_renderMovie_legacyRotatedTrack_publishesTheLiveFrameAsTheMovieWillDisplayIt() throws {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("rotated-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("rotated-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        // Native landscape pixels, quarter-turned on the track — i.e. a clip that DISPLAYS portrait.
+        let sourceSize = CGSize(width: 128, height: 96)
+        let quarterTurn = CGAffineTransform(rotationAngle: .pi / 2)
+        try Self.makeSyntheticClip(frames: 3, size: sourceSize, transform: quarterTurn).write(to: inURL)
+
+        var published: [CGSize] = []
+        _ = try VideoRenderWorker.renderMovie(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: RecordingObscurer(),
+            roster: [],
+            timelineOverride: VideoTrackTimeline(tracks: []),
+            onLatestRenderedFrame: { published.append(CGSize(width: $0.width, height: $0.height)) },
+            captureGeometry: .legacyPreBaked)
+
+        // The sealed movie displays portrait — native landscape, quarter-turned on the track.
+        let renderedTrack = try XCTUnwrap(AVURLAsset(url: outURL).tracks(withMediaType: .video).first)
+        let displayed = VideoTrackTimeline.displaySize(nativeSize: renderedTrack.naturalSize,
+                                                       transform: renderedTrack.preferredTransform)
+        XCTAssertEqual(displayed.width, 96, accuracy: 1)
+        XCTAssertEqual(displayed.height, 128, accuracy: 1)
+
+        // …and so must the developing picture. A 128x96 here is the defect: the preview showing the clip on its
+        // side for the whole render, then snapping upright the instant it seals.
+        XCTAssertFalse(published.isEmpty, "the worker must publish at least one live frame")
+        for size in published {
+            XCTAssertEqual(size, CGSize(width: 96, height: 128),
+                           "the developing picture must be oriented as the finished clip will display — \(size) "
+                           + "is the movie's NATIVE space, which draws a portrait clip sideways")
+        }
+    }
+
     /// THE LEGACY BRANCH IS UNTOUCHED. The same clip with no geometry to apply renders at the SOURCE size, which
     /// is what every already-final movie (the Stream recipient re-mask, every synthetic test fixture) depends on.
     /// Paired with the test above, this is what makes the derived-size assertions mean "because of the geometry"
@@ -955,8 +1077,14 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// have caught the bug it was standing next to, and lengthening the clip without fixing the ordering would
     /// simply hang the fixture instead. The generator now mirrors the worker: drain audio up to each video frame's
     /// PTS, and drain again inside the ready-wait.
+    ///
+    /// `transform` is the track's DISPLAY transform — identity unless a test is specifically about a movie whose
+    /// rotation lives on the track rather than in its pixels. That is the `.legacyPreBaked` shape (a pre-A24 clip,
+    /// or a Stream recipient re-mask), and it is the only branch where the render's pixel space and its displayed
+    /// space differ, so it is the only branch where a preview frame can disagree with the finished movie.
     static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96),
-                                  includeAudio: Bool = false) throws -> Data {
+                                  includeAudio: Bool = false,
+                                  transform: CGAffineTransform = .identity) throws -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("synthetic-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -966,6 +1094,7 @@ final class VideoRenderWorkerTests: XCTestCase {
                                                         AVVideoWidthKey: Int(size.width),
                                                         AVVideoHeightKey: Int(size.height)])
         input.expectsMediaDataInRealTime = false
+        input.transform = transform
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input,
             sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,

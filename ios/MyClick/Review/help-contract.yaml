@@ -172,8 +172,10 @@ implemented:
   - id: clip-still-finishing-can-be-looked-at
     statement: A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame
       the app is working on right now, the same progress line round the picture the film strip shows, how many
-      frames are done, and a pause control. The picture stays grey until the clip is finished — while it is
-      developing the content is grey and everything the app says about it is in colour — and it turns into the
+      frames are done, and a pause control. The developing picture is the right way up — the same way up as the
+      finished clip will be — on the film strip and in the loupe alike, so a clip never lies on its side while it
+      works and then straightens itself at the end. The picture stays grey until the clip is finished — while it
+      is developing the content is grey and everything the app says about it is in colour — and it turns into the
       real thing the moment the work lands. You cannot edit a clip while it is finishing.
     load_bearing: false
     roles:
@@ -184,8 +186,10 @@ implemented:
       code:
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:
       - ios/MyClickTests/LightTable/RenderProgressChromeTests.swift
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
   - id: tapping-a-face-in-a-clip
     statement: Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip
       that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says

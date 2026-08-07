@@ -984,7 +984,11 @@ final class VideoRenderWorker: @unchecked Sendable {
                 // nothing to show and sat black, which on a 1562-frame clip is minutes of blank rectangle:
                 // exactly the "is it stuck?" state the live frame was built to end.
                 //
-                // This publishes the RAW frame, and that is Carl's explicit call (2026-08-06). The argument
+                // These frames are turned the way the finished clip will be (`displayOriented`, applying the
+                // render's own transform) and are otherwise untouched — a no-op on the `.deferred` path, where
+                // `streamFrames` has already put the rotation in the pixels.
+                //
+                // This publishes the UN-OBSCURED frame, and that is Carl's explicit call (2026-08-06). The argument
                 // is not that these pixels are harmless — it is WHO is looking. This image never leaves the
                 // device, never reaches a Click, and never touches the render: it is one CGImage held in
                 // memory for the photographer who was standing there when it was taken. The Mode A promise
@@ -997,7 +1001,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                     let now = CFAbsoluteTimeGetCurrent()
                     if Self.shouldPublishProgress(now: now, lastPublish: lastRenderedFramePublish, force: false) {
                         lastRenderedFramePublish = now
-                        onLatestRenderedFrame(frame.image)
+                        onLatestRenderedFrame(Self.displayOriented(frame.image, transform: transform))
                     }
                 }
             }
@@ -1293,8 +1297,13 @@ final class VideoRenderWorker: @unchecked Sendable {
             //
             // `obscured` is the frame AFTER the obscurer has run — the exact pixels about to be written into the
             // sealed render, so from the pass boundary onward the tile shows the user precisely what they are
-            // getting. Pass 1 publishes the RAW frame instead (see there): it has no verdicts yet, and the tile
-            // is a local surface for the photographer who was present. Neither image is ever written or sent.
+            // getting. Pass 1 publishes the un-obscured frame instead (see there): it has no verdicts yet, and the
+            // tile is a local surface for the photographer who was present. Neither image is ever written or sent.
+            //
+            // TURNED THE WAY THE FINISHED CLIP WILL BE, and only ever turned — `displayOriented` applies the
+            // render's own `transform`, the same one `writerInput` carries, so the tile cannot disagree with the
+            // movie about which way up it is. A no-op on the `.deferred` path, where the rotation is already in
+            // these pixels; see `displayOriented` for why that matters rather than being tidied away.
             //
             // Rate-limited on the SAME clock as the progress tick, so a 3758-frame clip hands out about four
             // images a second rather than 3758. A human reads that as live.
@@ -1302,7 +1311,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                 let now = CFAbsoluteTimeGetCurrent()
                 if Self.shouldPublishProgress(now: now, lastPublish: lastRenderedFramePublish, force: false) {
                     lastRenderedFramePublish = now
-                    onLatestRenderedFrame(obscured)
+                    onLatestRenderedFrame(Self.displayOriented(obscured, transform: transform))
                 }
             }
 
@@ -1629,6 +1638,49 @@ final class VideoRenderWorker: @unchecked Sendable {
         if reader.status == .failed {
             throw VideoRenderError.readerFailed(reader.error.map { String(describing: $0) } ?? "reader failed mid-stream")
         }
+    }
+
+    /// THE DEVELOPING PICTURE, TURNED THE WAY THE FINISHED CLIP WILL BE (Carl, 2026-08-07: "turn it the way it
+    /// would look when finished").
+    ///
+    /// The Light Table draws `latestRenderedFrame` on two surfaces — the strip tile (`scaledToFill`) and the loupe
+    /// (aspect-FIT) — and NEITHER applies an orientation of its own: both hand the image straight to
+    /// `Image(decorative:scale:orientation: .up)`. So whatever shape leaves here is the shape the photographer
+    /// sees for the length of the render. Orienting once, HERE, is what makes the two surfaces incapable of
+    /// disagreeing; correcting it in each view is the shape that drifts apart the first time one of them changes.
+    ///
+    /// `transform` is the render's OWN — the same value `writerInput.transform` is about to carry — so the preview
+    /// and the sealed movie are turned by one number, read once, and cannot diverge. Which branch is running
+    /// decides whether there is anything to do:
+    ///
+    ///   * `.deferred` (every clip captured since A24) — `streamFrames` already ran `CaptureGeometry.prepare`, so
+    ///     the rotation is IN THE PIXELS and the transform is `.identity`. This returns the image untouched, and
+    ///     that is not an accident to be tidied away later: rotating here as well would turn every portrait clip
+    ///     on its side, which is precisely the bug this function is named for.
+    ///   * `.legacyPreBaked` (a pre-A24 clip, a Stream recipient re-mask) — the rotation lives on the TRACK, so
+    ///     every streamed frame is in the movie's native, unrotated space while the sealed movie will display
+    ///     turned. That is the only branch where a preview frame can lie about which way up the clip is, and this
+    ///     is where that stops.
+    ///
+    /// DISPLAY-ONLY, AND OUT OF THE RENDER'S WAY. Nothing downstream reads this image: Pass 2 writes `obscured`,
+    /// not this, and the timeline's boxes stay in the render's own space. A rotation applied here therefore cannot
+    /// reach the sealed movie, the poster, or any face geometry. It costs one CIImage pass at most four times a
+    /// second, and on the common path it costs nothing at all.
+    ///
+    /// A frame that will not rasterise comes back unrotated rather than failing the render — the render is the
+    /// load-bearing thing here and a preview tile is not worth throwing it away for.
+    static func displayOriented(_ image: CGImage, transform: CGAffineTransform) -> CGImage {
+        guard !transform.isIdentity else { return image }
+        let rotated = CIImage(cgImage: image).transformed(by: transform)
+        let extent = rotated.extent
+        guard extent.width >= 1, extent.height >= 1,
+              extent.minX.isFinite, extent.minY.isFinite,
+              extent.width.isFinite, extent.height.isFinite else { return image }
+        // A rotation about the origin leaves the extent off in a negative quadrant; move it back so the
+        // rasterised image starts at zero rather than being cropped to whatever happens to overlap it.
+        let normalized = rotated.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        return sharedObscurerContext.createCGImage(normalized,
+                                                   from: CGRect(origin: .zero, size: extent.size)) ?? image
     }
 
     // MARK: - Synchronous AVFoundation helpers
