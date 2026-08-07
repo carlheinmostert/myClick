@@ -3315,6 +3315,11 @@
               "id": "A-T80",
               "text": "THE TAP REACHES THE FACE YOU CAN SEE, ON THE FILM STRIP. Open a video on the film strip and LET IT PLAY. While the person is moving, tap the box drawn round their face. PASS: the clip STOPS right there and the face menu opens on that person - not play/pause. Until now the strip drew its boxes from the live frame but hit-tested the frozen poster frame, so once anyone moved you were tapping a box that was no longer there. Also check: with Face Markers OFF, tapping the picture still plays/pauses as before. [A36]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T81",
+              "text": "YOUR MUSIC SURVIVES OPENING THE CAMERA. Play music in another app, then open myClick in PHOTO mode. PASS: the music keeps playing. Then open Format > Audio - the microphone control is THERE in Photo mode now, which it never was before. This is the one you asked for by name: Photo mode cannot record audio anyway, so it no longer claims the audio channel at all. Then switch to Video with the mic ON and record immediately - the clip must still have sound. That last step is the regression guard and the half no test on this machine could prove. [A40]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4087,7 +4092,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8a5db98a",
+      "tip": "e336564e",
       "deviceBuild": null
     }
   ],
