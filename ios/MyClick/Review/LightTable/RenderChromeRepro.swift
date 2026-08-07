@@ -100,7 +100,7 @@ struct RenderChromeReproHarness: View {
                         .padding(RenderProgressChrome.lineWidth / 2)
                     Text("Processing 29 / 191 frames")
                         .font(.caption2)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.accentColor)
                         .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)

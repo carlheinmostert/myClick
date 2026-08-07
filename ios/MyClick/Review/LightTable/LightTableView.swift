@@ -2999,7 +2999,11 @@ var body: some View {
                 if let counts, counts.total > 0 {
                     Text("Processing \(counts.current) / \(counts.total) frames")
                         .font(.caption2)
-                        .foregroundStyle(.white)
+                        // THE KEY BLUE, like the ring (Carl 2026-08-07). It completes a rule the desaturated
+                        // preview started: while a clip develops, everything the APP says is in colour and the
+                        // CONTENT is grey. The two can then never be confused for each other, which is the whole
+                        // point of draining the picture in the first place.
+                        .foregroundStyle(Color.accentColor)
                         .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
