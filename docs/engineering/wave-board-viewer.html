@@ -3454,8 +3454,8 @@
             {
               "id": "A-T71",
               "text": "THE LOUPE REACHES A RENDERING CLIP. With one clip still rendering, open a finished photo in the loupe and swipe sideways towards it. PASS: you land ON the rendering clip and see its live picture with the progress frame - you are no longer walled off, and you can keep swiping past it to whatever is on the other side. You must NOT be able to edit it: the tools refuse with their usual message. [A48]",
-              "status": "Pending",
-              "notes": "build 2357"
+              "status": "Fail",
+              "notes": "build 2358. PAGING WORKS - Carl reached the rendering clip in the loupe, so A48's reachability half is confirmed. PRESENTATION IS MISSING: it shows as a plain grey block, with no live frame, no progress ring, no caption and no pause control. CAUSE: renderProgressOverlay is attached to the STRIP's plate in LightTableView (.overlay on the plate) and the loupe draws its own frame in LightTableInspectEditor, which never mounts it. A48's own stack note said the change was BOTH 'relax the openInspect guard' AND 'mount the same RenderProgressRing and controls the strip now uses' - only the first half was built. Landing on a grey block is worse than being walled off, because now it looks broken rather than forbidden."
             },
             {
               "id": "A-T72",
@@ -4264,7 +4264,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4c546d70",
+      "tip": "08a48e46",
       "deviceBuild": null
     }
   ],
