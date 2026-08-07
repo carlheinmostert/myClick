@@ -3284,8 +3284,8 @@
             {
               "id": "A-T75",
               "text": "THE WORDMARK. Look at the sign-in gate (sign out if you need to), the app-switcher card while a render runs, and the What's New sheet. PASS: everywhere the app writes its own name as a MARK, 'my' is in the surrounding colour and 'Click' is in the blue. Body copy is untouched - sentences that merely contain the word are still plain, which is deliberate. [A61]",
-              "status": "Pending",
-              "notes": "build 2357"
+              "status": "Pass",
+              "notes": "build 2358. The wordmark carries the accent on Click wherever the app writes its name as a MARK. Carl did not ask for it in running text, so the lockup-only scope stands."
             },
             {
               "id": "A-T76",
@@ -4070,7 +4070,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3e5bdf69",
+      "tip": "6b0f8256",
       "deviceBuild": null
     }
   ],
