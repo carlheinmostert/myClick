@@ -1,0 +1,98 @@
+name: DB tests (Supabase)
+
+# The dedicated SQL/backend gate that ios-ci.yml defers to ("The dedicated SQL/pgTAP gate for
+# supabase/** is a separate, future workflow blocked on Docker availability on the runner — see
+# #419 ... and the follow-up #429"). It brings up the local Supabase stack and runs the
+# supabase/tests/*.test.sql suite against it.
+#
+# WHY ubuntu-latest (not the self-hosted [self-hosted, macOS] runner ios-ci.yml uses):
+#   The suite needs Docker to bring up the local Postgres + auth stack. The self-hosted Mac mini
+#   has no Docker — that is exactly what stranded this gate (#419/#429). GitHub-hosted
+#   ubuntu-latest ships Docker, so `supabase start` works here for free.
+#
+# WHY `psql -f` (not `supabase test db`):
+#   `supabase test db` drives pg_prove and expects pgTAP TAP output (plan()/ok()/finish()). The
+#   repo's whole suite is written assert-style instead (a `do $$ ... assert ... $$` block that
+#   raises on failure, run via `psql -f` per each file's header — e.g.
+#   supabase/tests/0061_create_invite_member_gated.test.sql). Running the assert-style files
+#   under pg_prove would report every one as "no plan"/failed. So we wire to the repo's
+#   documented command — `psql -v ON_ERROR_STOP=1 -f <file>` — which fails the job on the first
+#   assert violation. Switch this to `supabase test db` only if/when the suite is rewritten to
+#   emit pgTAP.
+#
+# This gate is intentionally path-filtered to supabase/** and is NOT (yet) a required status
+# check, so — unlike the iOS gate — a path filter here cannot strand a PR on an "Expected" check.
+
+on:
+  pull_request:
+    branches: [staging, main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
+      - 'supabase/config.toml'
+      - 'supabase/seed.sql'
+      - '.github/workflows/db-tests.yml'
+  push:
+    branches: [staging]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
+      - 'supabase/config.toml'
+      - 'supabase/seed.sql'
+      - '.github/workflows/db-tests.yml'
+
+concurrency:
+  group: db-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  db-tests:
+    name: pgTAP suite (supabase test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Ensure a Postgres client (psql) is available
+        run: command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+      - name: Bring up the local Supabase stack (applies migrations)
+        run: supabase start
+
+      - name: Run the supabase/tests/*.test.sql suite
+        run: |
+          set -euo pipefail
+          # Resolve the local DB URL from the running stack; fall back to the CLI default port.
+          DB_URL="$(supabase status -o env 2>/dev/null | grep -E '^DB_URL=' | head -1 | cut -d= -f2- | tr -d '"')"
+          DB_URL="${DB_URL:-postgresql://postgres:postgres@127.0.0.1:54322/postgres}"
+          echo "DB URL: $DB_URL"
+
+          shopt -s nullglob
+          tests=(supabase/tests/*.test.sql)
+          if [ ${#tests[@]} -eq 0 ]; then
+            echo "No supabase/tests/*.test.sql files found." >&2
+            exit 1
+          fi
+
+          fail=0
+          for t in "${tests[@]}"; do
+            echo "==============================================================================="
+            echo ">>> $t"
+            echo "==============================================================================="
+            # ON_ERROR_STOP=1 makes psql exit non-zero the instant an ASSERT (or any error)
+            # aborts the transaction, so a broken privacy/ACL contract fails the gate.
+            if ! psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$t"; then
+              echo "!!! FAILED: $t" >&2
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: Tear down the local Supabase stack
+        if: always()
+        run: supabase stop || true
