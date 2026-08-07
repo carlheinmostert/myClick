@@ -3442,8 +3442,8 @@
             {
               "id": "A-T69",
               "text": "Camera > Format > Video > Better (1080p60). Record ~10 seconds, then tell Claude to pull the capture diagnostic. This is a MEASUREMENT, not a pass/fail on a fix - it settles why Better delivers 30fps. The diagnostic now carries a 'framerate-pin' line saying what the tier asked for, what the format the preset chose can actually deliver, and whether the pin was applied. Also do it on Good and on Best so all three tiers are on record. [A44]",
-              "status": "Pending",
-              "notes": "build 2357"
+              "status": "Pass",
+              "notes": "build 2358. MEASUREMENT DELIVERED AND DECISIVE. good=1920x1080 ranges[2-30] req30 pinned=1; better=1920x1080 ranges[2-30] req60 pinned=0; best=3840x2160 ranges[1-30] req30 pinned=1. BETTER AND GOOD LAND ON THE SAME FORMAT - same resolution, same 30fps ceiling - so Better is Good with a different label. The phone DOES have a 1080p60 format (that is why the tier is offered at all); the .hd1920x1080 preset simply does not select it. So this is not an old-handset limitation and withdrawing the tier would remove a real capability."
             },
             {
               "id": "A-T70",
@@ -4264,7 +4264,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "728c32cd",
+      "tip": "d3c2233d",
       "deviceBuild": null
     }
   ],
