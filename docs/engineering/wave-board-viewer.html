@@ -3504,6 +3504,11 @@
               "text": "PHOTOS ARE UNCHANGED IN THE LOUPE. Open an ordinary PHOTO in the loupe and tap a face. PASS: you get the Who-is-this menu exactly as before, with roster names, and naming somebody still teaches the recogniser. Nothing about stills moved. REGRESSION CHECK - the clip menu was nearly let loose on stills during the build and this is the guard. [A64]",
               "status": "Pass",
               "notes": "build 2361. Stills unchanged in the loupe - Who-is-this menu, roster names present, naming still teaches. The guard holds: the first build of A64 would have opened the clip card on a view-only still, and the switch prevents it."
+            },
+            {
+              "id": "A-T80",
+              "text": "THE TAP REACHES THE FACE YOU CAN SEE, ON THE FILM STRIP. Open a video on the film strip and LET IT PLAY. While the person is moving, tap the box drawn round their face. PASS: the clip STOPS right there and the face menu opens on that person - not play/pause. Until now the strip drew its boxes from the live frame but hit-tested the frozen poster frame, so once anyone moved you were tapping a box that was no longer there. Also check: with Face Markers OFF, tapping the picture still plays/pauses as before. [A36]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4276,7 +4281,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3cbe0b31",
+      "tip": "8a5db98a",
       "deviceBuild": null
     }
   ],
