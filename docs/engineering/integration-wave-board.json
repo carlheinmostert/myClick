@@ -3272,8 +3272,8 @@
             {
               "id": "A-T73",
               "text": "THE FACE MENU, IN THE LOUPE, ON A CLIP. Open a VIDEO in the loupe and tap a face inside its marker. PASS: you get the SAME card the filmstrip gives you, with 'Show them in this clip' on it - and tapping that un-blurs that person for the whole clip. No roster names on a clip. Re-tap the same face straight after: the button now reads 'Blur them again', not the old wording. Also check the transport is unchanged - sound, play/pause, scrubber, times, same order on a video and a Live Photo, and no play disc in the middle of the picture. [A59, A64, and this is what finally flips A-T50]",
-              "status": "Pending",
-              "notes": "build 2361 - retest. Predicate replaced: the menu now keys off the media kind, not off whether a still original decrypted."
+              "status": "Pass",
+              "notes": "build 2361. THE ONE WITH NO AUTOMATED GUARD, AND IT HOLDS. The clip card appears on a video in the loupe with 'Show them in this clip', the reveal applies to the whole clip, and the re-tap reads 'Blur them again' so the stale-label fix holds too. Transport unchanged. Until 2361 this tap did nothing at all - not even refused, just a silent select that drew nothing."
             },
             {
               "id": "A-T74",
@@ -4082,7 +4082,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "448abc1b",
+      "tip": "4cd415df",
       "deviceBuild": null
     }
   ],
