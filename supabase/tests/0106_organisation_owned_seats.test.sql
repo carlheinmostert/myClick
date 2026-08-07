@@ -20,6 +20,15 @@
 --   H. STRUCTURAL: sync_organisation_subscription locks the organisation row and
 --      then the seat rows, in that order, so D4's pre-flight and the surplus
 --      DELETE cannot be raced by a concurrent seat assignment.
+--   I. THE OCCUPIED SLOT WINS (founder decision, 2026-08-06). assign_licence
+--      REFUSES to re-point a seat another account already holds, stays an
+--      idempotent no-op when re-assigned to the SAME account, and the refusal is
+--      the occupied-slot guard rather than D8's membership guard wearing its
+--      clothes. transfer_licence is the named way to move it, and still can.
+--   J. propose_capture carries the SAME refusal on its bundled offer, because
+--      without it an admin could defeat case I by offering the seat through the
+--      other RPC instead. Re-offering a seat its holder already has is still a
+--      no-op.
 
 begin;
 
@@ -40,6 +49,8 @@ declare
     v_sub2   uuid;
     v_lic    uuid;
     v_lic2   uuid;
+    -- Cases I and J: the one photographer seat still unassigned after case E.
+    v_lic3   uuid;
     v_click  uuid;
     v_ctok   text;
     v_cap    boolean;
@@ -223,6 +234,124 @@ begin
              'public.sync_organisation_subscription(uuid, text, integer, integer, text, timestamptz)'))
              like '%for update%for update%',
         'H: sync_organisation_subscription does not lock the organisation row and then the seat rows';
+
+    -- I. THE OCCUPIED SLOT WINS (founder decision, 2026-08-06).
+    --
+    --    The bug this closes is not a missing lock. The `for update` in
+    --    assign_licence was already there and already correct, and two admins
+    --    assigning the same seat already serialised. Admin B blocked on admin A,
+    --    woke, correctly re-read that A's assignee now held the seat — and then
+    --    overwrote them anyway, because nothing sat between the re-read and the
+    --    UPDATE. Both admins got `void` back. Only one of them was telling the
+    --    truth, and no read RPC anywhere reports who a seat was taken from.
+    --
+    --    v_lic is an organisation PHOTOGRAPHER seat held by v_staff since case D.
+    --    v_other has to be admitted to the organisation first, or D8's membership
+    --    guard would refuse the re-point before the occupied-slot guard is even
+    --    reached and this case would pass for the wrong reason.
+    perform pg_temp.become(v_admin);
+    v_token := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_other);
+    perform public.accept_organisation_invitation(v_token);
+    perform pg_temp.become(v_admin);
+
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic and l.assignee_id = v_staff;
+    assert v_n = 1, 'I: precondition — v_lic should still be held by the staffer';
+
+    --    I.1 IDEMPOTENT NO-OP. Re-assigning to the SAME account must not raise:
+    --        accept_licence's two-sided flow and every retrying client depend on
+    --        it, so a guard written as `v_previous is not null` alone — without the
+    --        second half comparing the accounts — would break the ordinary path.
+    --        Broken that way, this assertion fails first, before I.2 ever runs.
+    perform public.assign_licence(v_lic, v_staff);
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic and l.assignee_id = v_staff;
+    assert v_n = 1, 'I.1: re-assigning a seat to its existing holder stopped being an idempotent no-op';
+    select count(*) into v_n from public.licence l where l.id = v_lic;
+    assert v_n = 1, 'I.1: the idempotent re-assign duplicated the seat row, count = ' || v_n;
+
+    --    I.2 THE REFUSAL. Re-pointing to a DIFFERENT account must raise and change
+    --        nothing. DELETE the guard from assign_licence.sql and this is what
+    --        breaks: v_raised stays false and the seat silently belongs to v_other,
+    --        which is precisely the "both admins were told it worked" bug.
+    v_raised := false;
+    begin
+        perform public.assign_licence(v_lic, v_other);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'I.2: assign_licence re-pointed a seat another account already held';
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic and l.assignee_id = v_staff;
+    assert v_n = 1, 'I.2: the refused assignment still moved the seat away from its holder';
+
+    --    I.3 THE REFUSAL IS THE OCCUPIED-SLOT GUARD, NOT D8 IN DISGUISE. Without
+    --        this control I.2 would go green if v_other had simply failed the
+    --        membership check, and the case would assert nothing about the new
+    --        guard at all. So: v_other IS an active member, and the very same
+    --        caller can hand v_other the one photographer seat that is UNASSIGNED.
+    --        The only difference between the call that raised and the call that
+    --        succeeds is whether the seat was occupied.
+    assert exists (select 1 from public.organisation_membership m
+                    where m.organisation_id = v_org and m.account_id = v_other
+                      and m.state = 'active'),
+        'I.3: control — v_other is not an active member, so I.2 proved D8, not the occupied-slot guard';
+    select l.id into v_lic3 from public.licence l
+      where l.organisation_id = v_org and l.product = 'photographer' and l.assignee_id is null
+      limit 1;
+    assert v_lic3 is not null, 'I.3: control — no unassigned photographer seat left to prove the positive';
+    perform public.assign_licence(v_lic3, v_other);
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic3 and l.assignee_id = v_other;
+    assert v_n = 1, 'I.3: the guard broke assigning an UNASSIGNED seat, which is what it must allow';
+
+    --    I.4 THE NAMED ESCAPE HATCH STILL WORKS. The refusal is only defensible
+    --        because moving an occupied seat deliberately remains possible, so this
+    --        is asserted rather than assumed: give transfer_licence the same guard
+    --        by accident and there would be no way to move a seat at all. Moved
+    --        back afterwards so the fixture is left as case J expects it.
+    perform public.transfer_licence(v_lic, v_other);
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic and l.assignee_id = v_other;
+    assert v_n = 1, 'I.4: transfer_licence could not move the seat that assign_licence refused to move';
+    perform public.transfer_licence(v_lic, v_staff);
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic and l.assignee_id = v_staff;
+    assert v_n = 1, 'I.4: the seat was not restored to the staffer';
+
+    -- J. propose_capture's BUNDLED OFFER carries the same refusal, and it has to.
+    --    Its offer is the same write on the same column under the same lock, so
+    --    leaving it open would make case I cosmetic: an admin wanting to clobber an
+    --    occupied seat need only offer it through this RPC instead. A refusal that a
+    --    second RPC defeats is not a refusal.
+    --
+    --    v_other joins the Click on case G's reusable invite. v_lic is held by
+    --    v_staff and v_lic3 is held by v_other, both from case I.
+    perform pg_temp.become(v_other);
+    perform public.join_click(v_ctok);
+    perform pg_temp.become(v_admin);
+
+    --    J.1 Re-offering a seat to the member who ALREADY holds it stays a no-op,
+    --        for the same reason as I.1.
+    perform public.propose_capture(v_click, v_other, v_lic3);
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic3 and l.assignee_id = v_other;
+    assert v_n = 1, 'J.1: re-offering a seat to its existing holder stopped being an idempotent no-op';
+
+    --    J.2 Offering a seat SOMEBODY ELSE holds must raise and change nothing.
+    --        Delete the guard from propose_capture.sql and v_raised stays false and
+    --        v_lic quietly leaves v_staff — with case I still green, which is the
+    --        whole reason this half is asserted separately.
+    v_raised := false;
+    begin
+        perform public.propose_capture(v_click, v_other, v_lic);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'J.2: propose_capture offered a seat another account already held';
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic and l.assignee_id = v_staff;
+    assert v_n = 1, 'J.2: the refused offer still moved the seat away from its holder';
 
     raise notice '0106 organisation owned seats: all assertions passed';
 end $$;

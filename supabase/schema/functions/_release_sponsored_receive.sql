@@ -21,6 +21,21 @@
 -- invariant table; if this block and any of those three disagree, the enumeration
 -- a reviewer is meant to check against is the thing that has drifted.
 --
+-- WHAT THE 2026-08-06 OCCUPIED-SLOT DECISION DID AND DID NOT CHANGE HERE. Both
+-- numbers still hold. What changed is which of them can still reach anything:
+-- exactly ONE writer may now re-point a seat somebody else already holds, and that
+-- is transfer_licence. assign_licence and propose_capture join sponsor_stream_seat
+-- in REFUSING an occupied seat; the other three only ever FREE one. So those two
+-- refusing callers now hand this function a null previous assignee on every
+-- reachable input, and take the `return 0` on its first line every time.
+--
+-- DO NOT DELETE THOSE TWO CALLS AS DEAD CODE. That is the trap this paragraph
+-- exists to spring. They are the same defence in depth transfer_licence's own call
+-- became when ADR-0055 gave it the streaming refusal: removing them would make the
+-- enumeration above false, would silently break the path if a refusal is ever
+-- loosened or a third product added, and would leave 0108 cases I, J and L
+-- asserting against definitions that no longer mention this helper.
+--
 -- READS THE PRODUCT ITSELF, and does nothing for a photographer seat. A staffer
 -- may hold BOTH a photographer seat and a sponsored streaming seat; releasing
 -- the photographer seat must not lapse a receive entitlement that a different
