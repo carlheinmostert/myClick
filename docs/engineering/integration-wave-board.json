@@ -3290,8 +3290,8 @@
             {
               "id": "A-T76",
               "text": "ROTATION IS HELD WHILE RECORDING. Start recording a video in portrait, then turn the phone to landscape. PASS: the chrome does NOT rotate, and a line appears on the recording HUD reading 'Rotation is held while recording' which fades after a few seconds. Stop recording: rotation works normally again. The clip plays back the way it started. [A37]",
-              "status": "Pending",
-              "notes": "build 2357"
+              "status": "Fail",
+              "notes": "build 2358. The chrome still rotates during a recording. I FROZE THE WRONG SIGNAL. ViewfinderModel.physicalOrientation is the landscape SHUTTER-ANCHOR signal - it tracks which way the phone is held so the capture stays upright. What decides whether the chrome rotates at all is OrientationGate.shared.mask, read per-frame by the AppDelegate via application(_:supportedInterfaceOrientationsFor:) and written by RingNavShell when the surface changes. OrientationGate.swift states the separation explicitly and I did not read it before building. Freezing physicalOrientation therefore changed nothing the user can see, and as a side effect the held-rotation notice can never fire either: resolvedPhysicalOrientation reads the interface orientation first, so with the interface still rotating freely the two never disagree in the way the notice keys off."
             },
             {
               "id": "A-T77",
@@ -4070,7 +4070,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6b0f8256",
+      "tip": "92fd6a4b",
       "deviceBuild": null
     }
   ],
