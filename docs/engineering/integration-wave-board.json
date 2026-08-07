@@ -2846,7 +2846,7 @@
           "featureBranch": "feat/video-audio-capture",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-video-audio-capture",
           "tests": [
             {
@@ -4070,7 +4070,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e0958812",
+      "tip": "7d6e1e33",
       "deviceBuild": null
     }
   ],
