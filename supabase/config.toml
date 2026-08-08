@@ -209,6 +209,7 @@ sql_paths = [
   "./schema/functions/republish_stream_blob.sql",
   "./schema/functions/request_capture.sql",
   "./schema/functions/request_guardianship.sql",
+  "./schema/functions/reset_test_account_world.sql",
   "./schema/functions/resolve_live_activity_push_event.sql",
   "./schema/functions/retract_stream_blob.sql",
   "./schema/functions/revoke_capture.sql",

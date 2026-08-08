@@ -78,6 +78,20 @@ struct CaptureProcessor {
     /// viewfinder shares. The processor keeps only its app-only bits (head fallback, ReviewItem).
     private let engine: RecognitionEngine
 
+    #if DEBUG
+    /// DEBUG-ONLY per-face telemetry sink (A-B rig). `ReviewFace` deliberately carries only what the
+    /// review UI needs, so the engine's per-face diagnostics — the UNCONDITIONAL best candidate
+    /// (`bestPersonName` / `bestScore`), `eyesAligned`, `embedFailed` — are dropped at the map below and
+    /// are unrecoverable downstream. This optional sink hands the raw `[RecognizedFace]` to an observer
+    /// BEFORE that loss, so a device run can record why a face was rejected without re-running
+    /// recognition. nil in production assembly; installed only by the Mode-B import path via
+    /// `withABRecognitionDiagnostics` (see ABRecognitionDiagnostics.swift). Value payload only — no
+    /// CGImage, no pixels, no embeddings — so it stays `@Sendable`-clean across the importer's detached
+    /// compute task. Compiled out of Release entirely.
+    var debugRecognitionObserver: (@Sendable (_ faces: [RecognizedFace], _ imageSize: CGSize,
+                                              _ rosterCount: Int, _ headFallbackCount: Int) -> Void)?
+    #endif
+
     init(detector: any TiledFaceDetecting = TiledFaceDetector(),
          pipeline: RecognitionPipeline,
          baseDetector: FaceDetector = FaceDetector(),
@@ -167,6 +181,15 @@ struct CaptureProcessor {
             guard !clamped.isEmpty else { continue }
             reviewFaces.append(ReviewFace(rect: clamped, isMatch: false, isHidden: true))
         }
+
+        #if DEBUG
+        // Report what the pipeline ACTUALLY decided (never a second recognition run), after the head
+        // fallback so the observer can report how many boxes were blur-only fallbacks rather than
+        // matched/rejected faces. `recognized` is the detected-face set; the remainder of `reviewFaces`
+        // is the fallback.
+        debugRecognitionObserver?(recognized, originalSize, roster.count,
+                                  reviewFaces.count - recognized.count)
+        #endif
 
         return ReviewItem(id: UUID(), original: image, faces: reviewFaces,
                           recognitionUnavailable: recognitionUnavailable)

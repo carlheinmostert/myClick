@@ -11,20 +11,16 @@ final class BatchRunner {
     }
 
     func run() {
-        // Load dev-account embedding (fail loud if missing or malformed). This is
-        // the fallback roster source when fixtures/roster.json is absent.
-        let devEmbedding: DevEmbedding
+        // Load the recognition roster. fixtures/roster.json is the modern shape (a real device
+        // export); fixtures/embedding.json is the legacy single-person fallback, read only when
+        // roster.json cannot serve. Fails loud when NEITHER source exists.
+        let roster: [EnrolledPerson]
         do {
-            devEmbedding = try DevEmbedding(testbenchRoot: testbenchRoot)
+            roster = try loadRoster(testbenchRoot: testbenchRoot)
         } catch {
-            fputs("[TestBench] ERROR: could not load fixtures/embedding.json: \(error)\n", stderr)
-            fputs("[TestBench] Copy fixtures/embedding.json.example to fixtures/embedding.json and populate it with your dev-account embedding.\n", stderr)
+            fputs("[TestBench] ERROR: \(error)\n", stderr)
             exit(1)
         }
-
-        // Prefer the real device roster (fixtures/roster.json); fall back to the
-        // single-person dev roster built from the embedding above.
-        let roster = loadRoster(testbenchRoot: testbenchRoot, devEmbedding: devEmbedding)
         print("[TestBench] Roster: \(roster.count) person(s) — \(roster.map { $0.name }.joined(separator: ", "))")
 
         // Collect input photos.

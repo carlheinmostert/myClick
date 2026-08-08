@@ -38,10 +38,17 @@ struct GroundTruthRecord: Codable {
     let hash: String
     let photo: String
     var faces: [GroundTruthFace]
+    /// A human note about this record's PROVENANCE — why a field is the way it is, when that cannot be
+    /// read off the numbers. JSON has no comments, and this file is machine-rewritten by the verdict
+    /// server on every recorded verdict, so a note that lived anywhere else in the file would be
+    /// silently dropped the first time an operator approved a face. Decoded, carried through the
+    /// upsert, and re-encoded; omitted entirely from the JSON when nil, so no existing record changes
+    /// shape. Never read by scoring — `CIReporter` and `ThresholdSweep` do not consult it.
+    var note: String?
 
     enum CodingKeys: String, CodingKey {
         case testCase = "test_case"
-        case hash, photo, faces
+        case hash, photo, faces, note
     }
 }
 
@@ -294,7 +301,8 @@ final class VerdictServer: NSObject {
             record = decoded
         } else {
             let photoName = hashToPhotoName[verdict.photoHash] ?? "unknown"
-            record = GroundTruthRecord(testCase: number, hash: verdict.photoHash, photo: photoName, faces: [])
+            record = GroundTruthRecord(testCase: number, hash: verdict.photoHash, photo: photoName,
+                                       faces: [], note: nil)
         }
 
         // The expected decision is the label the harness sends: on "approve" it's

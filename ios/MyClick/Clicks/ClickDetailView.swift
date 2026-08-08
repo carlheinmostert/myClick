@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import RecognitionKit
 
 /// One Click's detail screen, expressed through ONE reusable **List-Item Pattern**. The Click NAME is
@@ -102,8 +103,8 @@ struct ClickDetailView: View {
         self.enrolledChildrenOverride = enrolledChildren
         self.focusNameOnCreate = false   // reached from the browse list = an EXISTING Click; never auto-focus
         let name = decryptedName ?? ""
-        _editedName = State(initialValue: name)
-        _committedName = State(initialValue: name)
+        _rename = StateObject(wrappedValue: Self.makeRenameModel(
+            clickID: click.clickID, name: name, onChange: onChange))
         _streamingEnabled = State(initialValue: click.streamingEnabled)
         _committedStreamingEnabled = State(initialValue: click.streamingEnabled)
         _streamTtlDays = State(initialValue: click.streamTtlDays)
@@ -129,8 +130,8 @@ struct ClickDetailView: View {
         // healed people (the bug fix). A just-created Click is reached via the create flow, inside the same
         // nav stack the authority is injected over.
         self.enrolledChildrenOverride = nil
-        _editedName = State(initialValue: name)
-        _committedName = State(initialValue: name)
+        _rename = StateObject(wrappedValue: Self.makeRenameModel(
+            clickID: clickID, name: name, onChange: onChange))
         // A freshly-created Click streams off by default; retention seeds to the 30-day base.
         _streamingEnabled = State(initialValue: false)
         _committedStreamingEnabled = State(initialValue: false)
@@ -154,8 +155,8 @@ struct ClickDetailView: View {
         self.enrolledChildrenOverride = enrolledChildren
         self.onChange = onChange
         self.focusNameOnCreate = false   // a rig renders an existing Click; never auto-focus + select-all
-        _editedName = State(initialValue: name)
-        _committedName = State(initialValue: name)
+        _rename = StateObject(wrappedValue: Self.makeRenameModel(
+            clickID: clickID, name: name, onChange: onChange))
         _streamingEnabled = State(initialValue: streamingEnabled)
         _committedStreamingEnabled = State(initialValue: streamingEnabled)
         _streamTtlDays = State(initialValue: streamTtlDays)
@@ -165,15 +166,35 @@ struct ClickDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    /// The live text in the rename field, and the last value we successfully persisted (the one
-    /// we revert to on a blank / unchanged / failed edit).
-    @State private var editedName: String
-    @State private var committedName: String
+    /// The rename field's live text, the last value we persisted, and the commit itself — all in
+    /// `ClickRenameModel` so the rules are unit-testable (they were unreachable while they lived in a
+    /// `private func` on this struct, which is why the rename shipped saving on the return key only).
+    @StateObject private var rename: ClickRenameModel
+
+    /// The one place the three inits agree on how the model is wired: the caller's `onChange` runs on a
+    /// successful rename, and the shared name cache reloads so the Light Table stream chip and the
+    /// RingNav host pick the new name up without a relaunch (F9b). Idempotent and cheap.
+    private static func makeRenameModel(clickID: UUID, name: String,
+                                        onChange: @escaping () -> Void) -> ClickRenameModel {
+        ClickRenameModel(clickID: clickID, name: name, onCommitted: { _ in
+            onChange()
+            Task { await ClickNameCache.shared.load() }
+        })
+    }
+
+    /// Retained ONLY for the create-transition auto-focus + select-all (`autoFocusSelectAllOnCreate`),
+    /// which drives focus INTO the field. It is deliberately not used to detect leaving it: see
+    /// `ClickRenameModel`'s note on the device-confirmed `@FocusState` drop for a toolbar-hosted field.
     @FocusState private var nameFocused: Bool
     /// #5 — one-shot latch so the create-transition auto-focus + select-all fires EXACTLY once (never on a
     /// re-render or a re-appear). Paired with `focusNameOnCreate`.
     @State private var didAutoFocusName = false
-    @State private var renameFailure: String?
+
+    /// The surviving-ancestor sink for a rename that fails while this screen is being torn down. The
+    /// flow host installs it; when none is installed the failure stays on this screen's own alert
+    /// rather than being dropped (see `RenameFailureSink`).
+    @Environment(\.renameFailureSink) private var renameFailureSink
+    @Environment(\.scenePhase) private var scenePhase
     /// The measured rendered width of the editable Click-name text, so the dashed underline HUGS the name
     /// (item 3) instead of spanning a fixed width that overshoots a short name. Seeded to a small non-zero
     /// width so the dash never collapses before the first measurement lands; tracks the live text after.
@@ -231,21 +252,21 @@ struct ClickDetailView: View {
                 // attention badge — so the admin still sees, at a glance, that something needs them.
                 if isActiveMember {
                     ClickRecognisedPeopleRows(
-                        clickID: clickID, clickName: committedName, category: category,
+                        clickID: clickID, clickName: rename.committedName, category: category,
                         accountID: session.accountID,
                         enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
                         onChanged: onChange)
                     ClickMembersRow(
                         clickID: clickID, category: category,
                         viewerAccountID: session.accountID, viewerIsAdmin: isAdmin,
-                        clickName: committedName, inviterDisplayName: myDisplayName,
+                        clickName: rename.committedName, inviterDisplayName: myDisplayName,
                         sealInviterName: { await sealInviterNameBase64() }, onChanged: onChange)
                 }
 
                 // WHERE — the Click's PLACES (premises that scope WHERE it recognises, Slice 5). Admin-
                 // gated CRUD; a family Click has no premises concept (the !isFamily guard above).
                 if isAdmin {
-                    PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName,
+                    PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: rename.committedName,
                                           popToFlowRoot: popToFlowRoot.isAvailable ? { popToFlowRoot() } : nil)
                 }
 
@@ -253,6 +274,10 @@ struct ClickDetailView: View {
             }
         }
         .translucentCardList()
+        // TAP ANYWHERE ELSE TO END THE EDIT. `.simultaneousGesture` rather than `.onTapGesture`: the
+        // rows, switches and steppers below must still act on their FIRST tap, and a plain tap gesture
+        // on the container competes with them. This is the same arbitration tool `StreamView` uses.
+        .simultaneousGesture(TapGesture().onEnded { endEditingAndCommit() })
         .navigationBarTitleDisplayMode(.inline)
         // White chrome on the frosted card backdrop — the same treatment every `CollectionSubscreen` carries
         // (see `CollectionListItem`). `.translucentCardList()` pins `.toolbarColorScheme(.light)` (dark
@@ -271,13 +296,13 @@ struct ClickDetailView: View {
                     // `CardSurfacePalette.panel` — a patch over the `.light` scheme above, which would
                     // otherwise have drawn the text BLACK on the darkened bar. With the scheme corrected the
                     // grey is the only thing left dulling the title, so it goes.
-                    TextField(navTitle, text: $editedName)
+                    TextField(navTitle, text: $rename.editedName)
                         .font(.headline)
                         .multilineTextAlignment(.center)
                         .fixedSize()
                         .focused($nameFocused)
                         .submitLabel(.done)
-                        .onSubmit { commitName() }
+                        .onSubmit { commitInView() }
                         .measuresInlineNameWidth()
                         .disabled(isFamily)   // the family Click's name is fixed plumbing, not user-renamed
                     if !isFamily {
@@ -285,9 +310,12 @@ struct ClickDetailView: View {
                     }
                 }
                 .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
-                .onChange(of: nameFocused) { _, focused in
-                    if !focused { commitName() }
-                }
+                // NO `.onChange(of: nameFocused)` COMMIT HERE, deliberately. It was the shipped fix and it
+                // never fired once: `@FocusState` is device-confirmed unreliable for a `TextField` hosted
+                // in `ToolbarItem(.principal)` (build 1116, `focusedAfterRaise:false` on all 15 retries —
+                // see `InlineNameAutoFocus`), so the `true → false` transition it waited for is not
+                // observable here. Leaving it in place would read as a working safety net. The commit is
+                // driven explicitly instead, from every exit route, below.
                 // #5 — on the create transition only, focus + select-all the default name + pop the keyboard
                 // once, so the user types straight over "New Click". Never for an existing Click (the family
                 // name is fixed, and `focusNameOnCreate` is false for the browse-list / rig inits).
@@ -299,13 +327,29 @@ struct ClickDetailView: View {
         // back chevron's one hop. Self-hides where no flow host installed the action. Coexists with the
         // principal inline-edit title above and the FloatingToolPill hub.
         .doneToFlowRoot()
-        // A failed rename fails loud (no silent fallback): the name reverts and we say so.
+        // COMMIT THE NAME ON THE WAY OUT (#the rename bug). `.onDisappear` is the one hook every exit
+        // route funnels through — the system back chevron, the left-edge back-swipe, `Done`-to-root, a
+        // push into a subscreen, and the hub sheet being dismissed out from under us. None of those can
+        // run code of their own: the chevron and the swipe are the system's, and `.doneToFlowRoot()` is
+        // shared with `RosterListView` / `PremisesEditorView`, so it must not grow a pre-pop hook just
+        // for this screen. Copied from `EnrolmentView`'s "auto-save trigger #2 (leave)", which is the
+        // same fix for the same class of bug.
+        .onDisappear { commitOnExit() }
+        // ...and on the way to the background. iOS can terminate a backgrounded app without ever
+        // running `.onDisappear`, so this is the only trigger that covers "typed a name, swiped up,
+        // never came back". Same `scenePhase` idiom as `MyClicksHubView`.
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { commitOnExit() }
+        }
+        // A failed rename fails loud (no silent fallback): the name reverts and we say so. A failure
+        // raised while this screen is being torn down goes to the surviving ancestor instead — see
+        // `commitOnExit`.
         .alert("Couldn't save that name",
-               isPresented: Binding(get: { renameFailure != nil },
-                                    set: { if !$0 { renameFailure = nil } })) {
+               isPresented: Binding(get: { rename.failure != nil },
+                                    set: { if !$0 { rename.failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(renameFailure ?? "")
+            Text(rename.failure ?? "")
         }
         // LEAVE / ARCHIVE confirm INLINE now (X45) — the danger-zone rows arm-then-confirm in place (see
         // `dangerZone`), so there is no longer a modal confirmation dialog here.
@@ -365,7 +409,7 @@ struct ClickDetailView: View {
     /// the fixed family string for the family Click, else the neutral "Click" placeholder. Mirrors the
     /// list's fail-closed behaviour — a name we can't read is never leaked or shown as bytes.
     private var navTitle: String {
-        let trimmed = committedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rename.committedName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         return isFamily ? ClicksListModel.familyClickDisplayName : "Click"
     }
@@ -430,38 +474,45 @@ struct ClickDetailView: View {
 
     // MARK: - Actions
 
-    /// Persist an edited name if it is non-empty and changed; revert otherwise. A failed write
-    /// fails loud (a visible message) and reverts the field — never throws into the UI. Mirrors
-    /// RosterListView.commitLookName.
-    private func commitName() {
-        let trimmed = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != committedName else {
-            editedName = committedName   // revert blank / unchanged edits
-            renameFailure = nil
-            return
-        }
-        Task {
-            do {
-                // The Click name is E2EE at rest (migration 0023): re-seal the new name under the
-                // Click's group key (recovered from the held wraps) and send CIPHERTEXT. Fail-loud —
-                // a seal failure (not a member / no held key) throws and the rename aborts; we never
-                // fall back to sending a plaintext Click name.
-                let ciphertext = try await Backend.crypto.sealClickName(trimmed, forClick: clickID)
-                try await Backend.api.updateClick(
-                    clickID: clickID, nameCiphertextBase64: ciphertext.base64EncodedString())
-                committedName = trimmed
-                editedName = trimmed
-                renameFailure = nil
-                onChange()
-                // F9b live-update: reload the shared name cache so the Light Table stream chip /
-                // RingNav host reflect the new name without a relaunch, regardless of which caller's
-                // `onChange` runs. Idempotent + cheap.
-                Task { await ClickNameCache.shared.load() }
-            } catch {
-                renameFailure = "Couldn't save that name. Check your connection and try again."
-                editedName = committedName
-            }
-        }
+    /// Commit from a trigger on a screen that is STAYING — the keyboard's return key, and a tap
+    /// somewhere else on this list. A failure shows on this screen's own alert.
+    private func commitInView() {
+        Task { await rename.commit(surfacing: .inView) }
+    }
+
+    /// Commit from a trigger that means this screen is LEAVING — `.onDisappear` (back chevron,
+    /// back-swipe, Done-to-root, a push, the hub sheet dismissing) or the app backgrounding.
+    ///
+    /// The write itself survives the teardown: `commit` runs on an unstructured `Task`, which is not
+    /// bound to view lifetime, so the seal and the RPC complete even after this view is gone. What does
+    /// NOT survive is the alert — it is bound to state on a view nobody renders any more — so a failure
+    /// here is routed to the surviving ancestor's sink instead (the My Clicks hub installs it). Where no
+    /// host installed one, the failure stays on this screen's own alert rather than being dropped: for a
+    /// push, that is exactly right, because the screen comes back.
+    private func commitOnExit() {
+        guard rename.hasPendingEdit else { return }   // nothing typed → no task, no RPC
+        let sink = renameFailureSink
+        let surface: ClickRenameModel.Surface =
+            sink.isAvailable ? .onAncestor { sink($0) } : .inView
+        Task { await rename.commit(surfacing: surface) }
+    }
+
+    /// End editing when the user taps anywhere else on the screen, and commit what they typed.
+    ///
+    /// This is the route that made the bug so easy to hit: tapping a row or a switch in a SwiftUI
+    /// `List` does not resign first responder, so the keyboard stayed up, the field kept the edit, and
+    /// nothing ever committed. `sendAction(resignFirstResponder:)` reaches the toolbar field's REAL
+    /// first responder — the same mechanism `InlineNameAutoFocus` needs for the raise, because a
+    /// `TextField` in `ToolbarItem(.principal)` is not reliably reachable through `@FocusState`.
+    ///
+    /// Attached with `.simultaneousGesture` so it never competes with the controls underneath: the
+    /// switches, steppers and rows on this list must keep working on the first tap, which is the
+    /// regression to watch for.
+    private func endEditingAndCommit() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
+        guard rename.hasPendingEdit else { return }
+        commitInView()
     }
 
     private func runLeave() {
@@ -679,10 +730,24 @@ private struct ClickDetailMemberPrefsSections: View {
 /// surface must read fail-closed: the toggle shows what you *may do*, never what you have *asked* to do.
 ///
 /// The derivation is deliberately **total** — `off` is `!canCapture && state != .requested`, NOT an
-/// enumeration of `{none, declined}`. `!canCapture && state == .approved` is reachable in real data:
-/// `remove_member` clears `can_capture` without resetting `capture_request_state`, so a removed-then-
-/// rejoined member carries `approved` with no grant. Enumerating would leave that member unmapped and
-/// render nothing at all — a member who silently cannot find the control. Same for `.selfGranted`.
+/// enumeration of `{none, declined}`. `!canCapture && state == .approved` WAS reachable in real data:
+/// until migration 0099, `leave_click` and `remove_member` cleared `can_capture` without resetting
+/// `capture_request_state`, so a left-or-removed-then-rejoined member carried `approved` with no grant.
+/// 0099 fixed both exit RPCs and backfilled the rows already written, so that pair is no longer
+/// mintable. The derivation stays total anyway: `.declined` at `!canCapture` is an ordinary live shape,
+/// and any future value must land somewhere. Enumerating would leave such a member unmapped and render
+/// nothing at all — someone who silently cannot find the control. See `ClickMembersModel`
+/// `photographyState` for the full argument.
+///
+/// **Rendering it was never the whole answer, and the toggle stays ENABLED for those shapes on purpose.**
+/// `off` leaves the control live, and the write it routes to (`request_capture`) is a state-stamped
+/// conditional UPDATE that can refuse SILENTLY — so the member tapped, the call landed, and this section
+/// then showed "Waiting for an admin", disabled the toggle and offered Cancel request, all of it fiction.
+/// Disabling the toggle for those shapes would HIDE the control instead of answering, which is precisely
+/// the failure mode the total derivation exists to prevent: the member must be able to tap and be TOLD.
+/// The telling lives in `ClickMembersModel.requestCapture()`, which re-reads after the write and picks
+/// its copy from the settled state — including a `requestNotice` when the screen was simply stale and the
+/// role was already held.
 ///
 /// **What each edge does.** Off → on shows the mandatory email disclosure first (never a silent opt-in),
 /// then: an **admin** self-grants in one atomic call and is a photographer immediately (no waiting state
@@ -692,8 +757,9 @@ private struct ClickDetailMemberPrefsSections: View {
 /// the Click's **only** photographer they are warned first, always, that nobody will be able to take
 /// photos under it — a warning, never a block.
 ///
-/// Not `private` so `PhotographyRig` can mount the REAL section over four seeded memberships and show all
-/// four states in one camera-less shot.
+/// Not `private` so `PhotographyRig` can mount the REAL section over five seeded memberships and show
+/// every state in one camera-less shot — four states across five seeds, because the stale-granted-stamp
+/// seed renders identically to the never-asked one on purpose (see `PhotographyRig`).
 struct ClickDetailPhotographySection: View {
     @ObservedObject var model: ClickMembersModel
 
@@ -773,22 +839,160 @@ struct ClickDetailPhotographySection: View {
         } message: {
             Text("If you stop, no one will be able to take photos under this Click until an admin makes someone a photographer. Photos already taken stay where they are.")
         }
-        // A failed role write fails loud; the model has already reverted the optimistic flip.
-        .alert("Couldn't do that",
-               isPresented: Binding(get: { model.requestFailure != nil },
-                                    set: { if !$0 { model.requestFailure = nil } })) {
-            Button("OK", role: .cancel) {}
+        // ONE alert surface for both outcomes of a photographer-role write — the failure (the model
+        // has already reverted the optimistic flip) and the NOT-a-failure notice (the tap found a
+        // truth instead: they already hold the role, or an admin decided mid-tap). The two keep their
+        // distinct titles, because "Couldn't do that" over "you already have it" would be one more
+        // untruth on this surface.
+        //
+        // WHY ONE MODIFIER AND NOT TWO. This was two stacked `.alert(isPresented:)` on the same view.
+        // SwiftUI presents at most one of those, and it never touches the loser's binding — so the
+        // loser stayed `true` with no dismissal path anywhere on screen, and every later alert from
+        // this section was swallowed by a flag the viewer could not clear. `ClickMembersModel.roleAlert`
+        // collapses the two into one value and `dismissRoleAlert()` is the single clearing path, so
+        // the double-present is unrepresentable rather than merely unlikely.
+        // Shape copied verbatim from the house's existing one-alert-many-outcomes pattern
+        // (`ReviewView`, `LightTableView`, `LightTableInspectEditor` all use it): a derived title, a
+        // derived `isPresented`, and one clearing path in the setter.
+        .alert(model.roleAlert?.title ?? "",
+               isPresented: Binding(get: { model.roleAlert != nil },
+                                    set: { if !$0 { model.dismissRoleAlert() } })) {
+            Button("OK", role: .cancel) { model.dismissRoleAlert() }
         } message: {
-            Text(model.requestFailure ?? "")
+            Text(model.roleAlert?.message ?? "")
         }
     }
 
-    /// The toggle and its caption. The control is a plain `Toggle` over a derived `Binding<Bool>` with a
-    /// guarded setter — the pattern this screen already uses twice (`notificationsRow`'s setter that
-    /// no-ops when gated, and `streamingBinding`'s setter that intercepts the off → on edge to raise a
-    /// confirmation). No custom `ToggleStyle`: there is none anywhere in this app, and a bespoke one here
-    /// would be the first.
+    /// The viewer's own photographer control. **Two shapes, chosen by whether the viewer is an admin.**
+    ///
+    /// An ADMIN keeps the `Toggle`, unchanged. `self_grant_capture` is atomic — an admin has nobody to
+    /// ask — so for them the control really is a binary setting that takes effect on tap, which is what
+    /// a switch means. (An admin CAN still be `awaiting`: a member asks, an admin then promotes them,
+    /// leaving a `.requested` stamp with no grant. That shape keeps today's behaviour exactly — a
+    /// disabled switch plus a Cancel request line — because it is a real state and the admin path is
+    /// deliberately untouched.)
+    ///
+    /// A MEMBER gets an ACTION ROW instead: the state on the left, and exactly one button on the right
+    /// whose label changes with the state. The switch was dishonest for them and it was also unusable.
+    /// Dishonest, because a member's path is request → wait → granted, which is a workflow and not a
+    /// setting: the switch sprang back on tap and opened a dialog, and the one state it could not
+    /// express at all (waiting) it conveyed by going DEAD, plus a second button on its own line.
+    /// Unusable, because a control that advertises itself as a switch and never changes value resists
+    /// assistive activation as surely as it resisted the rig — two synthesised taps dead-centre on its
+    /// own accessibility frame produced no dialog, no state change and no write, while a real finger
+    /// worked first time.
+    ///
+    /// **Nothing here is ever disabled for a STATE reason.** Waiting is said in words, in the row
+    /// itself, rather than by grey. The only disable left is the in-flight one, which is a different
+    /// claim ("this is happening now") and has to stay: every write method opens with a
+    /// `guard changingPhotographerRole == false`, so without the visible disable a second tap would be
+    /// a SILENT no-op — the exact failure this section exists to prevent.
+    ///
+    /// No bespoke `ToggleStyle` was added: there is none anywhere in this app and this must not be the
+    /// first.
     @ViewBuilder private func photographerRow(_ member: ClickMembersModel.Member) -> some View {
+        if model.viewerIsAdmin {
+            adminPhotographerToggle(member)
+        } else {
+            memberPhotographerRow(member)
+        }
+    }
+
+    /// The MEMBER's action row: the state, and the one thing you can do about it.
+    ///
+    /// The button label wraps INSIDE the pill rather than truncating or pushing a second control below.
+    /// That is load-bearing arithmetic, not a preference: `StableProminentButtonStyle` owns its label
+    /// font (17pt semibold — a `.font` at the call site is a silent no-op) and adds 16pt of padding
+    /// each side, so "Relinquish photographer access" alone is ~282pt against a row content width of
+    /// ~300pt at 375pt. Beside a state label it cannot fit on ANY iPhone, including the largest. So the
+    /// pill grows taller instead of the row growing a second line, and the state label yields first.
+    @ViewBuilder private func memberPhotographerRow(_ member: ClickMembersModel.Member) -> some View {
+        let copy = Self.memberPhotographyCopy(canCapture: member.canCapture,
+                                              requestState: member.captureRequestState)
+        // THE LAYOUT, and both halves of it were established by shots on a 375pt device rather than by
+        // arithmetic — the arithmetic got this wrong twice.
+        //
+        // The button hugs its label and wraps it when there is not room for one line, which is what lets
+        // "Relinquish photographer access" (~282pt on one line, against ~300pt of row) share a row with
+        // its state at all. But wrapping ALONE is not enough: with nothing holding the left side open,
+        // the button takes its natural width first and crushes the state into a hyphen-broken column
+        // ("Pho-/togra-/pher"), which is truncation wearing a different hat.
+        //
+        // So the state label carries a minimum width. It may wrap to two lines — "Waiting for / an
+        // admin" does — but it can never be compressed below something a word fits in, and whatever is
+        // left over is what the button wraps itself into. A `ViewThatFits` fallback was tried here and
+        // is deliberately NOT used: it re-flowed EVERY state onto two stacked lines, including the ones
+        // that fitted side by side perfectly well, because it measures a candidate at its ideal width
+        // and the ideal width of this row is always slightly too wide.
+        memberRowSideBySide(copy)
+        if let caption = copy.caption {
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// State on the left, one button on the right.
+    @ViewBuilder private func memberRowSideBySide(_ copy: MemberPhotographyCopy) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            memberStateLabel(copy)
+            Spacer(minLength: 0)
+            memberActionButton(copy)
+        }
+    }
+
+    /// The state label. `minWidth` is the whole trick: it is the floor that stops the button starving
+    /// the label, and it is set to roughly the width of the longest single word here ("Photographer"),
+    /// so a label may wrap onto a second line but never break mid-word.
+    @ViewBuilder private func memberStateLabel(_ copy: MemberPhotographyCopy) -> some View {
+        Text(copy.state)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 96, alignment: .leading)
+            .accessibilityIdentifier("photography-state-label")
+    }
+
+    @ViewBuilder private func memberActionButton(_ copy: MemberPhotographyCopy,
+                                                 fullWidth: Bool = false) -> some View {
+        Group {
+            Button {
+                switch copy.action {
+                case .ask:
+                    // The mandatory email disclosure comes FIRST, always — never a silent opt-in.
+                    confirmBecomePhotographer = true
+                case .cancel:
+                    // No dialog: withdrawing your own unanswered request is non-destructive and
+                    // reversible in one tap, and friction on the exit from a consent is forbidden.
+                    Task { await model.cancelCaptureRequest() }
+                case .relinquish:
+                    if model.viewerIsOnlyPhotographer { confirmLastPhotographer = true }
+                    else { Task { await model.relinquish() } }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(copy.button)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // The spinner lives INSIDE the label now. It used to sit in the caption row, which
+                    // only renders when there IS a caption — so in the never-asked state an in-flight
+                    // request showed a dimmed button and nothing else. `StableProminentButtonStyle`
+                    // pins `.tint(.white)` precisely so an inline spinner reads on the blue fill.
+                    if model.changingPhotographerRole { ProgressView() }
+                }
+            }
+            .buttonStyle(StableProminentButtonStyle(expandsToFullWidth: fullWidth))
+            .disabled(model.changingPhotographerRole)
+            .accessibilityIdentifier(copy.action.accessibilityIdentifier)
+            // A Toggle announced state and control as ONE element ("I take photos here, switch, off").
+            // Split apart, a VoiceOver user landing on the button alone would hear "Cancel request,
+            // button" with no idea why — so the state travels with it as a hint.
+            .accessibilityHint(copy.state)
+        }
+    }
+
+    /// The ADMIN's toggle — today's control, unchanged, including the awaiting shape.
+    @ViewBuilder private func adminPhotographerToggle(_ member: ClickMembersModel.Member) -> some View {
         let photographyState = ClickMembersModel.photographyState(
             canCapture: member.canCapture, requestState: member.captureRequestState)
         let isAwaiting = photographyState == .awaiting
@@ -815,6 +1019,8 @@ struct ClickDetailPhotographySection: View {
             Toggle("I take photos here", isOn: binding)
                 .labelsHidden()
                 .disabled(isAwaiting || model.changingPhotographerRole)
+                // The switch never had an identifier, so nothing could drive it. It has one now.
+                .accessibilityIdentifier("photography-role-toggle")
         } label: {
             Text("I take photos here")
                 .font(.subheadline)
@@ -858,6 +1064,70 @@ struct ClickDetailPhotographySection: View {
         }
     }
 
+    /// The MEMBER row's copy and action, as a pure mapping — so the four states can be asserted in a
+    /// test rather than only ever eyeballed on a simulator. There were no tests on this view at all.
+    ///
+    /// Four states from three, deliberately. `photographyState` stays a THREE-state derivation and does
+    /// NOT grow a `.declined` case (see `ClickMembersModel.photographyState` for why that argument was
+    /// settled); declined is `.off` plus the stamp, exactly as `caption(for:)` already reads it. Note
+    /// that never-asked and declined resolve to the SAME button — asking again is asking — and differ
+    /// only in whether a caption explains that someone already said no.
+    static func memberPhotographyCopy(canCapture: Bool,
+                                      requestState: CaptureRequestState) -> MemberPhotographyCopy {
+        switch ClickMembersModel.photographyState(canCapture: canCapture, requestState: requestState) {
+        case .on:
+            return MemberPhotographyCopy(
+                state: "Photographer",
+                button: "Relinquish photographer access",
+                action: .relinquish,
+                // The disclosure stays up for as long as the role is held, not just at the moment of
+                // consent — one you can read only once is one you cannot check later.
+                caption: "Your account email is written into every photo you take here.")
+        case .awaiting:
+            return MemberPhotographyCopy(
+                state: "Waiting for an admin",
+                button: "Cancel request",
+                action: .cancel,
+                // No caption: the state label already says it, and saying it twice is noise.
+                caption: nil)
+        case .off:
+            return MemberPhotographyCopy(
+                state: "Not a photographer",
+                button: "Ask to be a photographer",
+                action: .ask,
+                // A decline is surfaced. It used to render identically to never-asked, so a member
+                // could not tell "nobody has looked at this" from "someone looked, and said no". The
+                // "you can ask again" half now lives in the button, so the caption is just the fact.
+                caption: requestState == .declined ? "An admin declined." : nil)
+        }
+    }
+
+    /// The member row's resolved copy — state on the left, one button on the right, an optional line
+    /// beneath.
+    struct MemberPhotographyCopy: Equatable {
+        let state: String
+        let button: String
+        let action: MemberPhotographyAction
+        let caption: String?
+    }
+
+    /// What the member row's single button does. Also carries its accessibility identifier, so the id
+    /// and the action can never drift apart: an id whose meaning changes under a driver is a footgun,
+    /// which is why these are state-suffixed rather than one stable "photography-action" slot.
+    enum MemberPhotographyAction: Equatable {
+        case ask
+        case cancel
+        case relinquish
+
+        var accessibilityIdentifier: String {
+            switch self {
+            case .ask:        return "photography-ask"
+            case .cancel:     return "photography-cancel-request"
+            case .relinquish: return "photography-relinquish"
+            }
+        }
+    }
+
     /// The line underneath the toggle, driven by the model's TOTAL derivation (see
     /// `ClickMembersModel.photographyState`) so an `approved`-with-no-grant row (a removed-then-rejoined
     /// member) and a `self_granted` row both land somewhere real rather than rendering nothing.
@@ -891,9 +1161,13 @@ struct ClickDetailPhotographySection: View {
             return "An admin decides who takes photos under this Click. Yours is waiting for one of them."
         case .off:
             // An admin has no one to ask, so the copy must not promise them a queue that never runs.
+            // The MEMBER's line no longer names a switch — there isn't one on their row any more, and
+            // copy that points at a control the reader cannot see is its own small lie. It opens on
+            // what the button actually does instead. The ADMIN's line is unchanged: they still have a
+            // switch, and they still need nobody's approval.
             return model.viewerIsAdmin
                 ? "Switch this on to take photos under this Click — your camera will recognise this Click's people and obscure everyone else. As an admin here, you don't need anyone's approval."
-                : "Switch this on to take photos under this Click — your camera will recognise this Click's people and obscure everyone else. An admin approves who can."
+                : "Ask to be a photographer here and your camera will recognise this Click's people and obscure everyone else. An admin approves who can."
         }
     }
 }

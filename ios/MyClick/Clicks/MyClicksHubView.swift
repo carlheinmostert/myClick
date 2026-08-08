@@ -78,6 +78,12 @@ struct MyClicksHubView: View {
     /// My Family in one assignment — which reliably lands the user in the enrol flow.
     @State private var path: [HubRoute] = []
 
+    /// A Click rename that failed on its way out, escalated from `ClickDetailView` once that screen was
+    /// gone (see `RenameFailureSink`). Shown here because this hub is the one surface still on screen
+    /// by then — and because the list behind the alert is showing the OLD name, which is exactly the
+    /// context that makes the message make sense.
+    @State private var renameFailure: String?
+
     /// True when the `.family` route was opened by a Click's "Enrol someone new" link (vs the family row
     /// tap) — it ARMS enrolment on the pushed `RosterListView` so the user lands ready to enrol. Reset
     /// whenever the route changes so a later plain family-row tap never inherits the armed state.
@@ -289,6 +295,13 @@ struct MyClicksHubView: View {
             // same reason — a "Enrol someone new" tap fired from a just-created Click's detail
             // must pop the create sheet before pushing the family route.
             .popToFlowRootAction(popToRoot)
+            // THE SURVIVING-ANCESTOR RENAME SINK. Installed here for the same reason
+            // `.popToFlowRootAction` is: a `.navigationDestination` inherits the environment from the
+            // stack's ROOT content, not from modifiers wrapping the stack. A Click rename that fails
+            // while its detail screen is being torn down (Done, the back chevron, backgrounding) has
+            // no alert of its own left to present on — this hub outlives the whole drill-through, so
+            // the message lands here instead of being silently dropped.
+            .renameFailureSink { renameFailure = $0 }
             .enrolNewDependentAction {
                 familyAutoEnrol = true
                 showCreate = false
@@ -299,6 +312,16 @@ struct MyClicksHubView: View {
             // above skip its body on a frame tick. The store is re-injected onto this sheet by ViewfinderView,
             // and resolves to the SAME obscured display frame the Light Table floats over.
             .translucentCardList()
+            // The escalated rename failure (see `.renameFailureSink` above). Same title and copy as the
+            // alert on `ClickDetailView`, deliberately: it is the same failure, and only the screen it
+            // can be shown on has changed.
+            .alert("Couldn't save that name",
+                   isPresented: Binding(get: { renameFailure != nil },
+                                        set: { if !$0 { renameFailure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(renameFailure ?? "")
+            }
             .navigationTitle("My Clicks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

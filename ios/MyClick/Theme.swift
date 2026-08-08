@@ -564,6 +564,20 @@ private struct CardRowSurfaceModifier: ViewModifier {
             // band across every row join.
             CardPlate(opacity: plateOpacity)
         )
+        // RESTORE THE ACCENT INSIDE THE CARD. `translucentCardList()` pins `.tint(CardSurfacePalette.panel)`
+        // to colour the NAV BAR's chrome — that is all it was ever for, and its own comment says so
+        // ("pins bar controls"). But `.tint` is an environment value, so it does not stop at the bar: it
+        // reaches every control in the list BODY too, and `Color.accentColor` resolves against it. The
+        // result was device-proven on an iPhone 12 mini: a Toggle that is ON renders in the same grey as
+        // the card it sits on, near-indistinguishable from OFF, and a primary action button fills
+        // `#292929` instead of `#2F6BFF` — permanently, not as a settle flash (zero accent pixels after
+        // ten seconds). Which of the two a given row got depended only on whether it was realised at
+        // first paint or later on scroll, so one screen showed both.
+        //
+        // Re-asserting the accent HERE is the scoped fix: the bar keeps its panel-grey chrome, and
+        // everything on the card plate goes back to reading the brand accent. One place, rather than a
+        // `.tint` at every call site that would have to be remembered forever.
+        .tint(Color("AccentColor"))
         // The hairlines that separate the rows INSIDE the card. The system already draws these (nothing in
         // the app ever calls `.listRowSeparator`), but at their default tint they are INVISIBLE on the
         // panel grey — the card then reads as one undifferentiated block instead of "one thing with sub
@@ -662,7 +676,12 @@ private struct FrostedBackdropFromStore: View {
 /// any button in the list BODY whose style FOLLOWS the tint (`.automatic`, `.borderless`) renders its label
 /// in that near-black on the near-black card plate — measured 1.07:1 to 2.23:1 depending on what the camera
 /// is pointed at, i.e. effectively invisible. This style never consults the tint: it paints an opaque
-/// `Color.accentColor` fill with a hard-coded white label, so contrast is a constant 4.02:1 on ANY backdrop.
+/// `Color.accentColor` fill with a hard-coded white label, so contrast is constant on ANY backdrop.
+/// That constant is **4.50:1** against the brand accent `#2F6BFF` — computed, not estimated. (It used to
+/// say 4.02:1, which was white on the SYSTEM blue `#007AFF` and predates the accent being pinned to the
+/// brand colour.) Two honest caveats on that number: it is 4.4988:1 before rounding, i.e. a hair UNDER the
+/// 4.5:1 AA floor for body-size text, and comfortably over the 3:1 floor that applies to large text and UI
+/// components — which a 17pt semibold button label arguably is. Founder-accepted at that value.
 /// That is why it — not a tint override at the call site — is the house answer for an action on a card screen.
 ///
 /// ## Width
@@ -708,7 +727,12 @@ struct StableProminentButtonStyle: ButtonStyle {
                 .padding(.vertical, 14)        // ~ the height of `.controlSize(.large)`
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(Color.accentColor)
+                        // `Color("AccentColor")` reads the ASSET, not the environment. `Color.accentColor`
+                        // resolves against the ambient `.tint`, which is exactly what this style claims to
+                        // be immune to and was not: inside `translucentCardList()` (tint pinned to the
+                        // panel grey) it filled `#292929` on a `#292929` card. Belt to the brace added in
+                        // `cardSurface()` — this one holds even where no card surface is involved.
+                        .fill(Color("AccentColor"))
                 )
                 .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
                 .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))

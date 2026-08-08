@@ -7,12 +7,12 @@
     },
     {
       "expected_decision" : "recognised",
-      "expected_person" : "Adams",
       "expected_score_min" : 0.7,
       "index" : 1
     }
   ],
   "hash" : "a916d9a71a8f531e7ff3e3336e0537610dd05ab588200bbc49df862aeb3de62e",
+  "note" : "UNPINNED PERSON — NEEDS RE-RECORDING. face[1] carried expected_person = \"Adams\", which names nobody in fixtures/roster.json (Mekenzie, mary anne, Sophia, Carl, Lauren); roster names are display FIRST names and \"Adams\" is a surname, so it was never one and could only ever have failed the person check. The key is REMOVED rather than corrected because input/IMG_1764.JPG is absent from this checkout: who is actually in that photo is genuinely unknown, and inventing a plausible name would be fabricating the ground truth CI gates on. Cases 6 and 7 already assert a recognised face with no expected_person, so this is the corpus's own way of saying \"recognised, person not pinned\" — the decision and the 0.7 score floor are still asserted. Restore the input corpus, look at the photo, and re-record the verdict through the harness to pin the person properly.",
   "photo" : "IMG_1764.JPG",
   "test_case" : 2
 }
