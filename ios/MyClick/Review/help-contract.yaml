@@ -230,6 +230,49 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       tests:
       - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+  - id: a-preview-that-cannot-be-built-says-so
+    statement: When you pick a Click to see what its members would get, and myClick cannot build that preview,
+      it says so over the picture and keeps saying it for as long as that Click stays picked. What is
+      underneath is your own copy, in which somebody who is not being shared is still perfectly clear, so the
+      message names both halves — that the preview could not be built, and that you are looking at your copy
+      rather than theirs. Your copy used to stand there bare, on the strength of a caption that appeared once
+      and then went; picking the same Click again said nothing at all. Nothing is published on that path
+      either way. Building the preview and sealing the copy that actually goes out are two separate pieces of
+      work, and the send refuses on its own.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/LensPlatePresentation.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensPlatePresentationTests.swift
+  - id: an-edit-that-did-not-land-says-which
+    statement: An edit that does not land tells you which of two things happened, because they cost you
+      different amounts. If myClick cannot redraw the photo with a change you have just made, it says the
+      change is not in the picture you are looking at and that you are still seeing the previous version — the
+      change is not lost, it is only undrawn. If the change cannot be kept when you close the photo, it says
+      the edit was not saved and the photo is unchanged, which is the one that costs you the work. Both used
+      to happen in silence, so a blur you had just drawn could fail to appear, or fail to survive the photo
+      closing, with nothing said either time. The message follows you back to the film strip rather than
+      leaving with the photo.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LoupeEditRefusal.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LoupeEditRefusalTests.swift
+      - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
   - id: clip-still-finishing-can-be-looked-at
     statement: A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame
       the app is working on right now, the same progress line round the picture the film strip shows, how many
@@ -304,6 +347,10 @@ implemented:
   failures:
   - A publish that reaches its destinations but cannot erase the local original leaves the photo on the Light
     Table with a message, rather than reporting a clean success.
+  - A destination preview that cannot be built is covered over rather than replaced by your own copy. Your copy
+    is what is underneath, and the covering says so.
+  - An edit that cannot be redrawn, or cannot be kept, raises a message instead of leaving the photo looking
+    unchanged with nothing said.
 planned:
   status: none
   references: []
