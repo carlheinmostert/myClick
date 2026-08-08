@@ -13,11 +13,11 @@
 -- not had 0112 it fails loudly on the return type, which is correct.
 --
 -- THE READ DOES NOT TOUCH auth.users AND MUST NEVER START. The address comes off
--- the membership row, written by create_organisation, accept_organisation_invitation,
--- reinstate_organisation_member and the member's own record_my_organisation_email.
--- Anyone adding a join here to "freshen" the value is undoing the founder decision
--- the column exists to implement — the snapshot is a historical fact about ONE
--- relationship and deliberately does not follow a later change to the account.
+-- the membership row, written by create_organisation and by
+-- accept_organisation_invitation, and by nothing else. Anyone adding a join here
+-- to "freshen" the value is undoing the founder decision the column exists to
+-- implement — the snapshot is a historical fact about ONE relationship and
+-- deliberately does not follow a later change to the account.
 -- supabase/tests/0112_organisation_member_contact_email.test.sql case N asserts
 -- this structurally, against pg_get_functiondef.
 --
@@ -30,6 +30,12 @@
 -- reachable from that row. A closed account's ADDRESS is absent because
 -- close_account erased it; the CASE below is defence in depth for a row closed
 -- before 0112 shipped.
+--
+-- A REMOVED MEMBER STILL SHOWS THEIR ADDRESS (ADR-0057 §6). Removal does not
+-- erase, so the status stays 'on_record' and the Standing column is what says
+-- they are gone. An erased-on-removal row would have read 'none_recorded' —
+-- indistinguishable from a member whose address was never held, which was a lie
+-- on the one row an admin most needs to read correctly.
 --
 -- contact_email_status IS RETURNED FROM THE SERVER rather than inferred in the
 -- browser, because escapeHtml(null) renders "" — a silently blank PII cell, which
@@ -63,9 +69,8 @@ as $$
            case when a.closed_at is null then m.contact_email_provenance  end as contact_email_provenance,
            case when a.closed_at is null then m.contact_email_recorded_at end as contact_email_recorded_at,
            case
-               when a.closed_at is not null                  then 'account_closed'
-               when m.contact_email is not null              then 'on_record'
-               when m.contact_email_forgotten_at is not null then 'forgotten_at_member_request'
+               when a.closed_at is not null     then 'account_closed'
+               when m.contact_email is not null then 'on_record'
                else 'none_recorded'
            end as contact_email_status
       from public.organisation_membership m
@@ -76,7 +81,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_members(uuid) is
-    'ADR-0055 / ADR-0057 — the admin roster read. Non-admins get an empty result, not an error. Returns the address this Organisation RECORDED (never a live resolution of auth.users), its provenance and its date, plus contact_email_status — on_record / none_recorded / forgotten_at_member_request / account_closed — so an empty cell explains itself. Row semantics are unchanged from 0104: closed and removed members still list.';
+    'ADR-0055 / ADR-0057 — the admin roster read. Non-admins get an empty result, not an error. Returns the address this Organisation RECORDED (never a live resolution of auth.users), its provenance and its date, plus contact_email_status — on_record / none_recorded / account_closed — so an empty cell explains itself. Row semantics are unchanged from 0104: closed and removed members still list.';
 
 revoke execute on function public.list_organisation_members(uuid) from public, anon;
 grant execute on function public.list_organisation_members(uuid)  to authenticated;

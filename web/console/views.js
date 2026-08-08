@@ -104,11 +104,13 @@ export function accountLabel(accountId, viewerAccountId, members) {
 
 // WHERE THE ADDRESS CAME FROM, IN WORDS, ON EVERY ROW.
 //
-// "Confirmed by invitation" means this person proved they hold the address by
-// redeeming an invitation sent to it. "Recorded from the account" means we read it
-// off their account and nobody proved anything to this Organisation. Both are
-// addresses their own account confirmed -- the difference is who verified it for
-// whom, and this is the screen where somebody acts on it.
+// "Recorded from the account" means we read it off their account and nobody proved
+// anything to this Organisation. That is every address on this screen today.
+// "Confirmed by invitation" is reserved for invite-by-email -- somebody proving
+// they hold the address by redeeming an invitation sent to it -- and NOTHING
+// WRITES IT YET. The branch ships now so the day it does write, the words are
+// already right; the shipped hint copy deliberately does not promise a state
+// nobody can currently be in.
 //
 // NEVER A BLANK. escapeHtml(null) returns "", so a naive interpolation would
 // render an empty cell -- which reads as a rendering fault rather than as the
@@ -120,7 +122,6 @@ export function accountLabel(accountId, viewerAccountId, members) {
 // look odd, not invisible.
 const CONTACT_STATUS_NOTES = {
   none_recorded: "No address on record",
-  forgotten_at_member_request: "They asked us to forget it",
   account_closed: "This account has been closed",
 };
 
@@ -396,32 +397,6 @@ export function renderFlowGauge(pool) {
       <span>${escapeHtml(pool.consumed_gb)} GB used of ${escapeHtml(pool.allowance_gb)} GB</span>
       <span>${escapeHtml(pool.period_start)} to ${escapeHtml(pool.period_end)}</span>
     </div>`;
-}
-
-// YOUR OWN ADDRESS, AND IT IS NOT ADMIN-ONLY. A plain member's screen otherwise
-// says "there is nothing here for you to manage", and the erasure right this
-// feature leans on for its whole privacy argument would be unreachable by exactly
-// the people it is for. So this block sits OUTSIDE the admin region.
-//
-// It carries no state read from the server: forget and record are both idempotent
-// and both return how many Organisations changed, so the write reports the truth
-// and there is nothing to read first. Pressing Forget when nothing is recorded is
-// the valuable case -- it stamps the objection BEFORE anyone records anything.
-export function renderAddressControls(organisationName) {
-  const org = escapeHtml(organisationName);
-  return `<div class="addressbar">
-    <div>
-      <strong>Your email address here</strong>
-      <p>${org} sees the email address on your myClick account, so their screen names a
-      person instead of an account number. Only they see it. It is not attached to any
-      photo, any Click, or any child. If you tell us to forget it, they cannot record it
-      again - only you can.</p>
-    </div>
-    <div class="addressbar-buttons">
-      <button type="button" class="btn small quiet" data-act="forget-my-email">Forget my address here</button>
-      <button type="button" class="btn small quiet" data-act="record-my-email">Let them have my address</button>
-    </div>
-  </div>`;
 }
 
 export function renderNotice({ title, body }) {

@@ -25,7 +25,7 @@
 -- ADR-0057 records a SNAPSHOT address on organisation_membership. That is a
 -- different fact for a different purpose and it is NOT a source for delivery —
 -- the address is still resolved from auth.users at claim time, so a queued notice
--- cannot outlive the erasure of the record that caused it.
+-- cannot be sent to an address a closed account no longer holds.
 --
 -- Internal: revoked from every client role, granted to nobody.
 -- ---------------------------------------------------------------------------

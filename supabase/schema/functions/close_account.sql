@@ -25,10 +25,15 @@
 --   and none purges accounts, and no function or job anywhere in the repo deletes
 --   an account row — the only textual hit is a commented-out line in a staging
 --   demo script. So anything left on a soft-closed row is left there forever, and
---   organisation_membership.contact_email is the first ACCOUNT HOLDER's contact
+--   organisation_membership.contact_email is the first NATURAL PERSON's contact
 --   address this schema has carried. It goes now, in the same transaction that
---   stamps closed_at, and the member's objection is stamped with it so nothing can
---   read it back out of the auth layer afterwards.
+--   stamps closed_at.
+--
+--   THIS IS THE ONLY ERASER, and that is deliberate. Removal from an Organisation
+--   does NOT erase (ADR-0057 §6): the address is a historical fact about a
+--   relationship, and it ends when the person's account ends rather than when one
+--   Organisation ejects them. Nothing can re-record afterwards either, because
+--   _organisation_contact_email resolves a closed account to NULL.
 -- ---------------------------------------------------------------------------
 create or replace function public.close_account()
 returns void
@@ -57,17 +62,16 @@ begin
     -- reclaim their seat; the ADDRESS is the account holder's and goes when they
     -- go. That is also why the roster read needs no closed-account filter.
     update public.organisation_membership
-       set contact_email              = null,
-           contact_email_provenance   = null,
-           contact_email_recorded_at  = null,
-           contact_email_forgotten_at = coalesce(contact_email_forgotten_at, now())
+       set contact_email             = null,
+           contact_email_provenance  = null,
+           contact_email_recorded_at = null
      where account_id = v_account_id
-       and (contact_email is not null or contact_email_forgotten_at is null);
+       and contact_email is not null;
 end;
 $$;
 
 comment on function public.close_account() is
-    'data-model.md §7.2 — soft-deletes the caller''s account (30-day window precedes hard-delete; PROTOCOL.md §8.5). ADR-0057: it ALSO erases, immediately, every address an Organisation holds for this account and stamps the member''s objection, because the hard-delete sweep that window refers to has never been built. The membership rows survive: belonging is the Organisation''s record, the address is the account holder''s.';
+    'data-model.md §7.2 — soft-deletes the caller''s account (30-day window precedes hard-delete; PROTOCOL.md §8.5). ADR-0057: it ALSO erases, immediately, every address an Organisation holds for this account, because the hard-delete sweep that window refers to has never been built. The membership rows survive: belonging is the Organisation''s record, the address is the account holder''s.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.close_account()                              from public, anon;

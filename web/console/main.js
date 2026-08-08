@@ -24,7 +24,6 @@ import {
   renderConfirm,
   renderFlowGauge,
   renderNotice,
-  renderAddressControls,
   recordedAddress,
   seatLabel,
   roleLabel,
@@ -299,11 +298,6 @@ async function openOrganisation(row) {
   clearNotice("people-notice");
   clearNotice("invitations-notice");
   el("minted-region").innerHTML = "";
-  // Every surface, admin or not. The erasure right this feature leans on for its
-  // whole privacy argument has to be reachable by the people it is for, and
-  // everything below the admin region is hidden from them.
-  el("address-region").innerHTML = renderAddressControls(row.name);
-  clearNotice("address-notice");
   show("screen-org");
 
   // Three surfaces, decided from list_my_organisations alone. The plain-member
@@ -379,15 +373,6 @@ el("mint-button").addEventListener("click", async (event) => {
   await runAction(event.currentTarget, "mint");
 });
 
-// The address block is OUTSIDE the admin region -- deliberately, so a plain member
-// can reach it -- so it needs its own delegated listener rather than riding on the
-// admin one.
-el("address-region").addEventListener("click", async (event) => {
-  const button = event.target.closest("button[data-act]");
-  if (!button) return;
-  await runAction(button, button.dataset.act);
-});
-
 // Disable while it runs. Not a retry guard and not a lock -- it stops the same
 // press landing twice, which on assign_licence is the one write where two
 // identical calls are not the same as one.
@@ -415,8 +400,6 @@ const NOTICE_BY_ACT = {
   role: "people-notice",
   remove: "people-notice",
   reinstate: "people-notice",
-  "forget-my-email": "address-notice",
-  "record-my-email": "address-notice",
 };
 const noticeFor = (act) => NOTICE_BY_ACT[act] ?? "seats-notice";
 
@@ -466,20 +449,6 @@ async function dispatch(button, act) {
 
   if (act === "revoke-invitation") {
     return actions.revokeInvitation({ invitationToken: button.dataset.token });
-  }
-
-  if (act === "forget-my-email" || act === "record-my-email") {
-    // Only repaint People when the viewer really is an admin of an ACTIVE
-    // Organisation: a plain member's People read comes back empty and the reload
-    // would set current.members = null, which two other call sites read as
-    // "unknown, not none".
-    const isAdmin = organisationSurface(row) === "admin";
-    return actions.myAddress({
-      forget: act === "forget-my-email",
-      organisationId: row.organisation_id,
-      organisationName: row.name,
-      repaintPeople: isAdmin,
-    });
   }
 
   if (act === "assign" || act === "sponsor") {

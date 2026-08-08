@@ -12,7 +12,6 @@ import {
   renderConfirm,
   renderFlowGauge,
   renderNotice,
-  renderAddressControls,
   accountLabel,
   recordedAddress,
   contactNote,
@@ -410,20 +409,37 @@ test("a member with NO address falls back to the id and says why, rather than re
   assert.ok(html.includes("No address on record"));
 });
 
-test("a member who asked us to forget their address says so, and a closed account says so", () => {
+test("a closed account says its account is closed, and does not read as an oversight", () => {
   const html = renderMemberRows(
-    [
-      { account_id: "acc-3", role: "member", state: "active", joined_at: "2026-07-01", contact_email_status: "forgotten_at_member_request" },
-      { account_id: "acc-4", role: "member", state: "active", joined_at: "2026-07-01", contact_email_status: "account_closed" },
-    ],
+    [{ account_id: "acc-4", role: "member", state: "active", joined_at: "2026-07-01", contact_email_status: "account_closed" }],
     null,
     { canAdmin: true },
   );
-  assert.ok(html.includes("They asked us to forget it"));
   assert.ok(html.includes("This account has been closed"));
-  assert.ok(!html.includes("No address on record"), "the member's own objection must not read as an oversight");
+  assert.ok(!html.includes("No address on record"), "a closed account must not read as an address nobody bothered to record");
 });
 
+// ADR-0057 section 6. Erasing on removal made this row indistinguishable from a
+// member whose address was never held -- a raw UUID beside "No address on record",
+// on the one row an admin most needs to read correctly. Removal now leaves the
+// record alone, and the Standing column is what says they are gone.
+test("a REMOVED member still reads as their address, and the row says they are removed", () => {
+  const html = renderMemberRows(
+    [{ ...ON_RECORD, state: "removed", removed_at: "2026-08-09T00:00:00Z" }],
+    null,
+    { canAdmin: true },
+  );
+  assert.ok(html.includes("parent@greenfield.test"), "removal blanked the address an admin needs to identify who left");
+  assert.ok(html.includes("Removed 2026-08-09"), "the row does not say the member was removed");
+  assert.ok(
+    !html.includes("No address on record"),
+    "a removed member reads exactly like one whose address was never held -- the console is lying about which case it shows",
+  );
+});
+
+// Nothing writes 'confirmed' yet -- invite-by-email is owed. The branch ships so
+// the words are already right the day it does, and this test is what keeps the two
+// provenances from collapsing into one string in the meantime.
 test("an address CONFIRMED by invitation is not described as one we merely read off the account", () => {
   const html = renderMemberRows(
     [{ ...ON_RECORD, contact_email_provenance: "confirmed" }],
@@ -481,14 +497,6 @@ test("a hostile contact_email cannot break out of the People table, in the cell 
   );
   assert.ok(!html.includes(`onclick="alert(1)"`));
   assert.ok(html.includes("&quot;"));
-});
-
-test("the address controls are offered to every member, and promise an undo only they can perform", () => {
-  const html = renderAddressControls("Greenfield <School>");
-  assert.ok(html.includes(`data-act="forget-my-email"`));
-  assert.ok(html.includes(`data-act="record-my-email"`));
-  assert.ok(html.includes("only you can"), "the copy must say who can undo it");
-  assert.ok(!html.includes("<School>"), "the Organisation name is operator-supplied text and must be escaped");
 });
 
 test("a role arriving as markup is escaped, not rendered", () => {

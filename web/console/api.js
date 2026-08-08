@@ -249,28 +249,5 @@ export function makeApi(client) {
         "set_organisation_role",
       );
     },
-
-    // ---- Writes: your own address ---------------------------------------
-
-    // The only two writes on this console that a member issues about themselves,
-    // and the only two an ordinary member can reach at all.
-    //
-    // Both return the number of Organisations changed, so these are NOT void
-    // writes -- unwrap is correct here and unwrapVoid would throw away the count.
-    // A zero-row result is a legitimate answer ("nothing to do"), and unwrap will
-    // not misread it as a failure: 0 is neither null nor undefined.
-    async forgetMyEmail(organisationId) {
-      return unwrap(
-        await client.rpc("forget_my_organisation_email", { p_organisation_id: organisationId }),
-        "forget_my_organisation_email",
-      );
-    },
-
-    async recordMyEmail(organisationId) {
-      return unwrap(
-        await client.rpc("record_my_organisation_email", { p_organisation_id: organisationId }),
-        "record_my_organisation_email",
-      );
-    },
   };
 }

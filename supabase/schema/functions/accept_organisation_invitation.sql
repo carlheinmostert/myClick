@@ -68,7 +68,7 @@
 -- LINK REMAINS for the forwarding case. No migration, no second column, no
 -- backfill. Do not add a parallel write path.
 --
--- AND THE ACTIVE-MEMBER SHORT-CIRCUIT ABOVE IS WHY THE EXISTING SEVEN NEEDED A
+-- AND THE ACTIVE-MEMBER SHORT-CIRCUIT ABOVE IS WHY EXISTING MEMBERS NEEDED A
 -- BACKFILL. An already-active member re-presenting a token returns before every
 -- liveness guard and touches nothing, so re-inviting somebody who is already in
 -- cannot record an address for them, however the token is addressed. That is

@@ -320,43 +320,6 @@ test("the console cannot reach the four writes that are deliberately not exposed
   }
 });
 
-// ---------------------------------------------------------------------------
-// The member's own address (ADR-0057)
-// ---------------------------------------------------------------------------
-
-test("forget and record return a COUNT, and a count of zero is a real answer rather than a failure", async () => {
-  // These two are the only writes here that do not return void, apart from the
-  // invitation mint. Routing them through unwrapVoid would throw the count away;
-  // treating a zero as absent would report "nothing to do" to the member as a
-  // failure. 0 is neither null nor undefined, so unwrap is correct -- and this is
-  // the test that says so.
-  const zero = makeApi(fakeClient({ data: 0, error: null }));
-  assert.equal(await zero.forgetMyEmail("org-1"), 0);
-  assert.equal(await zero.recordMyEmail("org-1"), 0);
-
-  const one = makeApi(fakeClient({ data: 1, error: null }));
-  assert.equal(await one.forgetMyEmail("org-1"), 1);
-});
-
-test("forget and record name the right RPCs and pass the Organisation through", async () => {
-  const client = fakeClient({ data: 1, error: null });
-  const api = makeApi(client);
-  await api.forgetMyEmail("org-1");
-  await api.recordMyEmail("org-2");
-  assert.deepEqual(client.calls, [
-    { name: "forget_my_organisation_email", args: { p_organisation_id: "org-1" } },
-    { name: "record_my_organisation_email", args: { p_organisation_id: "org-2" } },
-  ]);
-});
-
-test("a failing address write throws and carries the Postgres code, like every other write here", async () => {
-  const api = makeApi(fakeClient({ data: null, error: { message: "nope", code: "42501" } }));
-  await assert.rejects(
-    () => api.forgetMyEmail("org-1"),
-    (e) => e.code === "42501" && /forget_my_organisation_email failed/.test(e.message),
-  );
-});
-
 test("a scripted client proves the fake itself advances, so the sequencing tests mean something", async () => {
   const client = scriptedClient([VOID_SUCCESS, { data: null, error: { message: "second" } }]);
   const api = makeApi(client);

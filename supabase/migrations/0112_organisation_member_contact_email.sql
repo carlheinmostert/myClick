@@ -5,30 +5,39 @@
 -- ===========================================================================
 -- POSTURE-CRACKING. Read ADR-0057 before touching this.
 -- ===========================================================================
--- This is the first ACCOUNT HOLDER's contact address to enter the app schema. It
--- falsifies an unqualified sentence carried in ADR-0046 §2.3/§3/§5, ADR-0056
--- §2.2/§3/§5, and docs/legal/DPIA-note-818-admin-verified-emails.md §9/§12 —
--- "no contact PII is stored in the app schema ... no column, no table, no
--- roster". Those amendments ship WITH this migration (CLAUDE.md: the triggering
--- feature ships its own protocol updates). It must not land without them.
+-- This is the first NATURAL PERSON's contact address to enter the app schema. It
+-- falsifies an unqualified sentence carried in PROTOCOL.md §5.1/§5.9 (separate
+-- repo, myclick-protocol), ADR-0046 §2.3/§3/§5, ADR-0056 §2.2/§3/§5, and
+-- docs/legal/DPIA-note-818-admin-verified-emails.md §9/§12 — "no contact PII is
+-- stored in the app schema ... no column, no table, no roster". Those amendments
+-- ship WITH this migration (CLAUDE.md: the triggering feature ships its own
+-- protocol updates). It must not land without them.
 --
 -- BE PRECISE, OR BE CAUGHT. The line was never clean: organisation.billing_email
 -- has been `text not null` since 0104. What changes here is the narrower and more
 -- important claim — that no NATURAL PERSON's contact address is stored. Do not
--- let the ADR present this as the first contact address in the schema; a reviewer
--- finds billing_email in ninety seconds. The honest distinction is the one
--- ADR-0055 already leans on: billing_email is a business address on a commercial
--- record, this is a person's.
+-- let the ADR or the protocol amendment present this as the first contact address
+-- in the schema; a reviewer finds billing_email in ninety seconds. The honest
+-- distinction is the one ADR-0055 already leans on: billing_email is a business
+-- address on a commercial record, this is a person's.
 --
 -- WHY A STORED VALUE, NOT A LOOKUP (founder decision, 2026-08-06/08). A live read
 -- shows whatever the account holds right now and would silently follow an address
 -- change this Organisation was never given. A stored value is a historical fact
--- about ONE relationship. It carries a date, a provenance, and an end.
+-- about ONE relationship. It carries a date and a provenance.
 --
 -- Nothing in the shipped client can change an account's address today (no
 -- email-change RPC exists, and no call site reaches GoTrue's updateUser), so
 -- drift is a FUTURE risk rather than a demonstrated one. The decision rests on
 -- the historical-fact framing, which stands on its own. Do not overstate it.
+--
+-- WHAT THIS DELIBERATELY DOES NOT SHIP: a member-facing erasure right over the
+-- address an Organisation holds for them. Storing a person's address incurs one,
+-- and ADR-0057 §8 records it as OWED rather than declined. It is not here because
+-- the version that was written did not work — its restore path refused exactly
+-- the caller it existed to serve — and a half-working erasure that tells a member
+-- their address is gone while the console still shows it is worse than not
+-- shipping it yet. Do not add one without reading ADR-0057 §8 first.
 --
 -- WHY THE BACKFILL IS HERE AND THE HELPER IS NOT. CI and the staging deploy both
 -- apply migrations FIRST and supabase/schema/functions SECOND
@@ -82,19 +91,16 @@ end $$;
 -- (2) THE COLUMNS.
 -- ===========================================================================
 alter table public.organisation_membership
-    add column if not exists contact_email              text,
-    add column if not exists contact_email_provenance   public.organisation_contact_provenance,
-    add column if not exists contact_email_recorded_at  timestamptz,
-    add column if not exists contact_email_forgotten_at timestamptz;
+    add column if not exists contact_email             text,
+    add column if not exists contact_email_provenance  public.organisation_contact_provenance,
+    add column if not exists contact_email_recorded_at timestamptz;
 
 comment on column public.organisation_membership.contact_email is
-    'ADR-0057 — the address this Organisation has on record for this member. A SNAPSHOT, never a live resolution: it is a historical fact about THIS relationship and deliberately does not follow a later change to the account. Only ever an address auth.users had CONFIRMED (ADR-0046 §2.2''s rule, applied to a write). Normalised to lower(btrim(...)) and held to that by organisation_membership_contact_email_shape. NULL is an ordinary, permanent state, not a pending one.';
+    'ADR-0057 — the address this Organisation has on record for this member. A SNAPSHOT, never a live resolution: it is a historical fact about THIS relationship and deliberately does not follow a later change to the account. Only ever an address auth.users had CONFIRMED (ADR-0046 §2.2''s rule, applied to a write). Normalised to lower(btrim(...)) and held to that by organisation_membership_contact_email_shape. NULL is an ordinary, permanent state, not a pending one. Erased only when the account itself closes.';
 comment on column public.organisation_membership.contact_email_provenance is
-    'ADR-0057 — how the address got here. ''snapshot'': read off the account; nobody proved anything to this Organisation. ''confirmed'': the person proved control by redeeming an invitation addressed to it. Both are GoTrue-confirmed addresses — the difference is who verified it for whom. NEVER a gate: nothing refuses an action because a provenance is ''snapshot'', or the backfilled seven become second-class members for a reason nobody decided.';
+    'ADR-0057 — how the address got here. ''snapshot'': read off the account; nobody proved anything to this Organisation. ''confirmed'': the person proved control by redeeming an invitation addressed to it — reserved for invite-by-email, nothing writes it yet. Both are GoTrue-confirmed addresses; the difference is who verified it for whom. NEVER a gate: nothing refuses an action because a provenance is ''snapshot'', or the backfilled rows become second-class members for a reason nobody decided.';
 comment on column public.organisation_membership.contact_email_recorded_at is
-    'ADR-0057 — when the Organisation obtained the address. NOT joined_at: the 0112 backfill recorded seven addresses months after those members joined, and after 0112 those two stamps differ on every existing row. This is where a retention period starts counting and how an admin judges whether a snapshot is stale. A RECORD, never a comparison operand.';
-comment on column public.organisation_membership.contact_email_forgotten_at is
-    'ADR-0057 — the MEMBER''s own objection. Set ONLY by their own acts: forget_my_organisation_email and close_account. Deliberately NOT set by remove_organisation_member (the Organisation''s housekeeping, which leaves the door open). While it stands no Organisation-side writer may record an address; the member''s own record_my_organisation_email is the only thing that clears it. That asymmetry is the whole meaning of the column: the stamp belongs to the data subject and to nobody else.';
+    'ADR-0057 — when the Organisation obtained the address. NOT joined_at: the 0112 backfill recorded existing members'' addresses months after they joined, and after 0112 those two stamps differ on every pre-existing row. This is where a retention period starts counting and how an admin judges whether a snapshot is stale. A RECORD, never a comparison operand.';
 
 -- ===========================================================================
 -- (3) THE CONSTRAINTS. Each makes a wrong write impossible, not merely unlikely.
@@ -141,31 +147,25 @@ begin
             and length(contact_email) <= 320)
       );
   end if;
-
-  -- An address and a standing objection are mutually exclusive. Recording while a
-  -- stamp stands therefore REQUIRES clearing the stamp in the same statement, and
-  -- `contact_email_forgotten_at = null` is greppable: exactly one function in the
-  -- repo may contain it, and it is the member's own.
-  if not exists (select 1 from pg_constraint
-                  where conname  = 'organisation_membership_contact_email_not_while_forgotten'
-                    and conrelid = 'public.organisation_membership'::regclass) then
-    alter table public.organisation_membership
-      add constraint organisation_membership_contact_email_not_while_forgotten check (
-        contact_email is null or contact_email_forgotten_at is null
-      );
-  end if;
 end $$;
 
 -- ===========================================================================
 -- (4) THE RATCHET. Write-once lives on the TABLE, not inside a function, so the
 --     next function somebody writes inherits it without reading anything.
 --
+--     THIS IS NOT LEFTOVER SCAFFOLDING FROM THE ERASURE RIGHT. It enforces the
+--     one property the snapshot cannot do without: a recorded address, its
+--     provenance and its date are written together, once, and thereafter the only
+--     permitted move is erasing all three. An in-place edit would produce a row
+--     whose recorded_at describes a value that came from somewhere else, and a
+--     silently rewritten provenance would make the marker worthless.
+--
 --     Function body defined HERE (0078 precedent) because the trigger binding is
 --     a migration object and CREATE TRIGGER resolves the function at creation.
 --     supabase/schema/functions/organisation_membership_contact_email_ratchet.sql
 --     carries the identical body from now on; this copy becomes inert history.
 --
---     UPDATE only. The three CHECKs above govern INSERT, and there is no prior
+--     UPDATE only. The two CHECKs above govern INSERT, and there is no prior
 --     state to ratchet against on a row that did not exist.
 -- ===========================================================================
 create or replace function public.organisation_membership_contact_email_ratchet()
@@ -175,45 +175,34 @@ security definer
 set search_path = ''
 as $$
 begin
-    if new.contact_email              is not distinct from old.contact_email
-   and new.contact_email_provenance   is not distinct from old.contact_email_provenance
-   and new.contact_email_recorded_at  is not distinct from old.contact_email_recorded_at
-   and new.contact_email_forgotten_at is not distinct from old.contact_email_forgotten_at then
+    if new.contact_email             is not distinct from old.contact_email
+   and new.contact_email_provenance  is not distinct from old.contact_email_provenance
+   and new.contact_email_recorded_at is not distinct from old.contact_email_recorded_at then
         return new;                              -- not our business
     end if;
 
-    -- ERASURE IS NEVER REFUSED. close_account, remove_organisation_member and
-    -- forget_my_organisation_email all travel this branch and none of them may
-    -- ever be blocked by a rule about writes.
+    -- ERASURE IS NEVER REFUSED. close_account travels this branch and must never
+    -- be blocked by a rule about writes. The triple CHECK already guarantees the
+    -- other two columns went null with it.
     if new.contact_email is null then
-        -- ...but an erasure may not quietly withdraw the member's objection. Only
-        -- a statement that RECORDS an address may clear the stamp, and only the
-        -- member's own RPC does that.
-        if old.contact_email_forgotten_at is not null
-           and new.contact_email_forgotten_at is null then
-            raise exception 'organisation_membership: contact_email_forgotten_at records the member''s own objection; it is cleared only by recording an address, never by an erasure'
-                using errcode = 'insufficient_privilege';
-        end if;
         return new;
     end if;
 
-    -- A CONFIRMED address is not downgradable by one read off the account. This
-    -- closes a real attack: wait for the member's auth address to change, record,
-    -- and the Organisation now holds an address the member never gave it, sitting
-    -- where a proved one used to be.
-    if old.contact_email_provenance = 'confirmed'
-       and new.contact_email_provenance = 'snapshot' then
-        raise exception 'organisation_membership: a CONFIRMED address is not overwritable by one read off the account'
-            using errcode = 'insufficient_privilege';
+    -- FIRST RECORD. Nothing to ratchet against.
+    if old.contact_email is null then
+        return new;
     end if;
 
-    -- WRITE-ONCE. Erase and record again; never edit in place. An in-place edit
-    -- produces a row whose recorded_at says one thing and whose value came from
-    -- somewhere else. Forcing the erase makes the intermediate state real, and it
-    -- means every non-null value in this column has a single dated origin.
-    if old.contact_email is not null
-       and old.contact_email is distinct from new.contact_email then
-        raise exception 'organisation_membership: a recorded address is written once; erase it and record again, never edit it in place'
+    -- WRITE-ONCE. Erase and record again; never edit in place. This is what stops
+    -- a future writer quietly replacing a value an admin has already acted on --
+    -- including replacing a 'confirmed' address with one merely read off the
+    -- account, which is the same defect wearing the provenance column's clothes.
+    -- When invite-by-email needs to upgrade a 'snapshot' to 'confirmed' in place,
+    -- that is a NAMED exception and belongs in its own ADR, not in a quiet
+    -- loosening here.
+    if old.contact_email            is distinct from new.contact_email
+    or old.contact_email_provenance is distinct from new.contact_email_provenance then
+        raise exception 'organisation_membership: a recorded address and its provenance are written once; erase them and record again, never edit in place'
             using errcode = 'insufficient_privilege';
     end if;
 
@@ -222,7 +211,7 @@ end;
 $$;
 
 comment on function public.organisation_membership_contact_email_ratchet() is
-    'ADR-0057 — the write-once ratchet on organisation_membership''s recorded address, enforced on the TABLE so no function can forget it. Erasure always passes but may not withdraw the member''s objection. A CONFIRMED address is never overwritten by a ''snapshot''. An existing value is never edited in place.';
+    'ADR-0057 — the write-once ratchet on organisation_membership''s recorded address, enforced on the TABLE so no function can forget it. A recorded address and its provenance are written once; erasure always passes; an in-place edit of either raises.';
 
 revoke execute on function public.organisation_membership_contact_email_ratchet() from public, anon;
 
@@ -239,22 +228,24 @@ create trigger organisation_membership_contact_email_ratchet
 --     It runs AFTER the ratchet on purpose: the backfill is itself the proof that
 --     the ratchet admits a legitimate write.
 --
---     Honest about what it is. These seven joined by BEARER CODE, so no address
+--     Honest about what it is. These members joined by BEARER CODE, so no address
 --     was ever part of forming the relationship; this goes and fetches one after
 --     the fact. That is exactly what 'snapshot' means and why the provenance
 --     column exists — so nobody later mistakes these for addresses somebody proved.
 --
 --     It is REQUIRED, not merely convenient: accept_organisation_invitation
 --     short-circuits on an already-active member before the bind, so re-inviting
---     the seven writes nothing at all. Without this they stay UUIDs indefinitely.
+--     an existing member writes nothing at all. Without this they stay UUIDs
+--     indefinitely.
 --
 --     Reads auth.users.email, NOT account.auth_ref — see the shape CHECK above.
 --
---     Five guards, each mirroring a rule the feature keeps elsewhere:
+--     Four guards, each mirroring a rule the feature keeps elsewhere:
 --       contact_email is null       idempotent; a replay is a no-op and can never
 --                                   clobber a later 'confirmed' back to a snapshot
---       contact_email_forgotten_at  replay-safety: never records over an objection
---       m.state = 'active'          matches remove_organisation_member's erasure
+--       m.state = 'active'          a removed member's row is a historical record
+--                                   of a relationship that ended; do not go and
+--                                   fetch a fresh address for it now
 --       a.closed_at is null         matches close_account's erasure
 --       email_confirmed_at not null ADR-0046 §2.2: exclude the VALUE, not the MEMBER
 --
@@ -274,7 +265,6 @@ update public.organisation_membership m
   join auth.users u on u.id = a.id
  where a.id = m.account_id
    and m.contact_email is null
-   and m.contact_email_forgotten_at is null
    and m.state = 'active'
    and a.closed_at is null
    and u.email is not null
@@ -311,9 +301,16 @@ update public.organisation_membership m
 --     account still lists and a removed member still lists — an admin must see who
 --     holds a seat in order to take it back, and reinstatement is only reachable
 --     from that row. Quietly starting to hide rows would be a visible behaviour
---     change smuggled in with an email column. The closed account's ADDRESS is
---     absent because close_account erased it, and the CASE below is defence in
---     depth for a row closed before 0112 shipped.
+--     change smuggled in with an email column.
+--
+--     A REMOVED MEMBER KEEPS THEIR ADDRESS, deliberately. Erasing it on removal
+--     produced a row indistinguishable from a member who never had one — an admin
+--     saw a raw UUID beside "No address on record", which was false. It also was
+--     not a privacy control: reinstatement re-read the address straight back off
+--     the account, so the "erasure" was one click deep against the only party it
+--     constrained. The address is a historical fact about a relationship, exactly
+--     like the membership row it sits on, and both end together when the ACCOUNT
+--     closes. See ADR-0057 §6.
 --
 --     contact_email_status IS RETURNED FROM THE SERVER rather than inferred in the
 --     browser, because escapeHtml(null) renders "" — a silently blank PII cell,
@@ -349,9 +346,8 @@ as $$
            case when a.closed_at is null then m.contact_email_provenance  end as contact_email_provenance,
            case when a.closed_at is null then m.contact_email_recorded_at end as contact_email_recorded_at,
            case
-               when a.closed_at is not null                  then 'account_closed'
-               when m.contact_email is not null              then 'on_record'
-               when m.contact_email_forgotten_at is not null then 'forgotten_at_member_request'
+               when a.closed_at is not null     then 'account_closed'
+               when m.contact_email is not null then 'on_record'
                else 'none_recorded'
            end as contact_email_status
       from public.organisation_membership m
@@ -362,7 +358,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_members(uuid) is
-    'ADR-0055 / ADR-0057 — the admin roster read. Non-admins get an empty result, not an error. Returns the address this Organisation RECORDED (never a live resolution of auth.users), its provenance and its date, plus contact_email_status — on_record / none_recorded / forgotten_at_member_request / account_closed — so an empty cell explains itself. Row semantics are unchanged from 0104: closed and removed members still list.';
+    'ADR-0055 / ADR-0057 — the admin roster read. Non-admins get an empty result, not an error. Returns the address this Organisation RECORDED (never a live resolution of auth.users), its provenance and its date, plus contact_email_status — on_record / none_recorded / account_closed — so an empty cell explains itself. Row semantics are unchanged from 0104: closed and removed members still list.';
 
 revoke execute on function public.list_organisation_members(uuid) from public, anon;
 grant  execute on function public.list_organisation_members(uuid)  to authenticated;

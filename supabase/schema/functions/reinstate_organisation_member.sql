@@ -52,7 +52,6 @@ set search_path = ''
 as $$
 declare
     v_prior_state public.organisation_member_state;
-    v_contact     text;
 begin
     if not public.is_organisation_admin(p_organisation_id) then
         raise exception 'reinstate_organisation_member: caller is not an admin of %', p_organisation_id
@@ -72,32 +71,17 @@ begin
             p_account_id, p_organisation_id;
     end if;
 
-    -- ADR-0057 — removal erased the address, so readmission re-records one.
-    -- ALWAYS 'snapshot', NEVER 'confirmed', even if the removed row had been
-    -- confirmed: that confirmation was proof about a redemption the removal spent,
-    -- and an admin readmitting somebody unilaterally has proved nothing about an
-    -- address. Downgrading is the truthful move, and it is the tempting bug.
-    --
-    -- AND IT RESPECTS A STANDING OBJECTION. This is the ONE Organisation-side
-    -- writer that can meet one: forget stamps, a later removal erases again, and
-    -- the stamp survives. Resolving to null here means the ratchet's belt is never
-    -- reached; the belt exists for the writer that forgets.
-    select case when m.contact_email_forgotten_at is null
-                then public._organisation_contact_email(p_account_id) end
-      into v_contact
-      from public.organisation_membership m
-     where m.organisation_id = p_organisation_id
-       and m.account_id = p_account_id;
-
+    -- ADR-0057 — THE CONTACT COLUMNS ARE DELIBERATELY UNTOUCHED HERE. Removal does
+    -- not erase the recorded address (ADR-0057 §6), so there is nothing to put
+    -- back, and re-reading one off the account on readmission would be a fresh,
+    -- unasked-for collection that also silently replaced a dated record with a
+    -- newer value. The write-once ratchet would refuse it anyway; not writing is
+    -- the honest version of the same rule.
     update public.organisation_membership
        set state      = 'active',
            removed_at = null,
-           role       = 'member',
+           role       = 'member'
            -- joined_at is deliberately NOT written. See the note above.
-           contact_email             = v_contact,
-           contact_email_provenance  = case when v_contact is null then null
-                                            else 'snapshot'::public.organisation_contact_provenance end,
-           contact_email_recorded_at = case when v_contact is null then null else now() end
      where organisation_id = p_organisation_id
        and account_id = p_account_id
        and state = 'removed';   -- idempotent, and never touches an active admin

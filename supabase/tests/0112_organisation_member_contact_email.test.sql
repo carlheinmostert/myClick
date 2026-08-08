@@ -20,31 +20,29 @@
 --      list_organisation_members, and the ROW COUNT is unchanged by the widening.
 --   F. A plain member of the same Organisation gets ZERO ROWS — ADR-0046 §7's
 --      explicitly rejected "return a member's email to any member".
---   G. remove_organisation_member ERASES the address, leaves role/state/removed_at
---      alone, and the row still LISTS, reading 'none_recorded'.
---   H. reinstate_organisation_member re-records as 'snapshot', NEVER 'confirmed',
---      even when the row had been confirmed before the removal. A spent
---      confirmation is not resurrected.
---   I. close_account erases the address in EVERY Organisation, stamps the
---      member's objection, and the read reports 'account_closed' with a null
---      address — while the membership row, its role and its state are untouched.
---   J. forget_my_organisation_email erases and stamps, the status flips to
---      'forgotten_at_member_request', a second call does not move the stamp, and
---      a subsequent admin reinstatement does NOT re-record over the objection.
---   K. record_my_organisation_email clears the stamp and records 'snapshot',
---      touches only the caller's own rows, and is a no-op returning 0 when there
---      is nothing to do. Without it the objection is a one-way door and the
---      console copy promising an undo is a lie.
---   L. NEGATIVE CONTROLS on the three CHECKs. Each asserts the refusal AND that
---      the refusal names the right constraint, so a test cannot pass by being
---      refused for an unrelated reason.
---   M. NEGATIVE CONTROLS on the ratchet: 'snapshot' over 'confirmed' raises, an
---      in-place edit raises, clearing the stamp without recording raises, and
---      erasure always passes.
---   N. ACL + STRUCTURE. anon and PUBLIC cannot execute the widened read,
+--   G. remove_organisation_member KEEPS the address (ADR-0057 §6) and the row
+--      still reads 'on_record'. Erasing it made a removed member indistinguishable
+--      from one whose address was never held, on the one row an admin most needs
+--      to read correctly.
+--   H. reinstate_organisation_member does not touch the contact columns at all —
+--      no erase, no re-read, no new date. The record is older than the removal and
+--      survives it unchanged.
+--   I. close_account erases the address in EVERY Organisation and the read reports
+--      'account_closed' with a null address — while the membership row, its role
+--      and its state are untouched. This is the ONLY eraser.
+--   J. NEGATIVE CONTROLS on the two CHECKs. Each asserts the refusal AND that the
+--      refusal names the right constraint, so a test cannot pass by being refused
+--      for an unrelated reason.
+--   K. NEGATIVE CONTROLS on the ratchet: an in-place edit of the address raises, an
+--      in-place rewrite of the provenance raises, and erasure always passes.
+--   L. ACL + STRUCTURE. anon and PUBLIC cannot execute the widened read,
 --      authenticated still can, the auth.users resolver is executable by no
 --      client role, the table itself is still deny-all, and the read's shipped
 --      definition does not mention auth.users.
+--   M. THE ERASURE RIGHT IS NOT HERE, and that is asserted rather than assumed:
+--      no forget/record RPC exists and no forgotten-at column exists. ADR-0057 §8
+--      records the obligation as owed. If somebody ships one, this test tells them
+--      to go and read §8 first.
 
 begin;
 
@@ -61,23 +59,17 @@ declare
     v_unconf  uuid := gen_random_uuid();
     v_gone    uuid := gen_random_uuid();
     v_closer  uuid := gen_random_uuid();
-    v_forget  uuid := gen_random_uuid();
     v_org     uuid;
     v_org2    uuid;
     v_token   text;
     v_token2  text;
     v_email   text;
-    v_email2  text;
     v_prov    public.organisation_contact_provenance;
     v_status  text;
     v_rec     timestamptz;
-    v_rec0    timestamptz;
-    v_forgot  timestamptz;
-    v_forgot0 timestamptz;
     v_state   public.organisation_member_state;
     v_role    public.organisation_role;
     v_removed timestamptz;
-    v_joined  timestamptz;
     v_n       int;
     v_count   integer;
     v_raised  boolean;
@@ -90,8 +82,7 @@ begin
         (v_admin,  'c-admin@test.local',  now()),
         (v_joiner, 'c-joiner@test.local', now()),
         (v_gone,   'c-gone@test.local',   now()),
-        (v_closer, 'c-closer@test.local', now()),
-        (v_forget, 'c-forget@test.local', now());
+        (v_closer, 'c-closer@test.local', now());
     insert into auth.users (id, email) values (v_unconf, 'c-unconf@test.local');
 
     perform pg_temp.become(v_admin);  perform public.create_account('c-admin@test.local');
@@ -99,7 +90,6 @@ begin
     perform pg_temp.become(v_unconf); perform public.create_account('c-unconf@test.local');
     perform pg_temp.become(v_gone);   perform public.create_account('c-gone@test.local');
     perform pg_temp.become(v_closer); perform public.create_account('c-closer@test.local');
-    perform pg_temp.become(v_forget); perform public.create_account('c-forget@test.local');
 
     perform pg_temp.become(v_admin);
     v_org  := public.create_organisation('Greenfield School', 'billing@greenfield.test');
@@ -140,7 +130,16 @@ begin
     assert v_rec is not null, 'A: accept recorded no date';
 
     -- ---------------------------------------------------------------------
-    -- B. It does not follow a later change to the account.
+    -- B. It does not follow a later change to the account -- and the documented
+    --    already-active no-op still writes nothing.
+    --
+    --    MOVING THE ACCOUNT'S ADDRESS FIRST IS WHAT MAKES THIS DETECT ANYTHING.
+    --    now() is frozen for the whole transaction, so comparing recorded_at
+    --    before and after cannot tell a re-record from a no-op: a writer that
+    --    erased and re-recorded would stamp the identical timestamp. Changing the
+    --    auth address first means a re-record produces a DIFFERENT VALUE, and the
+    --    assertion is on the value. A recorded_at comparison here would be a test
+    --    that passes while guarding nothing.
     -- ---------------------------------------------------------------------
     update auth.users set email = 'c-joiner-moved@test.local' where id = v_joiner;
     select m.contact_email into v_email
@@ -149,6 +148,15 @@ begin
     assert v_email = 'c-joiner@test.local',
         'B: the recorded address followed a change to auth.users -- it is meant to be a snapshot, got '
         || coalesce(v_email, '<null>');
+
+    perform public.accept_organisation_invitation(v_token);
+    select m.contact_email into v_email
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_joiner;
+    assert v_email = 'c-joiner@test.local',
+        'A: re-presenting a token to an ALREADY-ACTIVE member rewrote the contact record -- the documented '
+        || 'no-op is broken, got ' || coalesce(v_email, '<null>');
+
     perform pg_temp.become(v_admin);
     select r.contact_email into v_email
       from public.list_organisation_members(v_org) r where r.account_id = v_joiner;
@@ -205,40 +213,49 @@ begin
         'F: a plain member read ' || v_n || ' roster rows -- every member can now see every other member''s address';
 
     -- ---------------------------------------------------------------------
-    -- G. Removal erases the address and keeps the row.
-    -- H. Reinstatement re-records as snapshot, never confirmed.
+    -- G. Removal KEEPS the address, and keeps the row.
+    -- H. Reinstatement does not touch the contact columns at all.
+    --
+    --    ADR-0057 §6. The earlier design erased on removal, which produced a row
+    --    reading exactly like a member whose address was never held -- a raw UUID
+    --    beside "No address on record" -- on the one row an admin uses to work out
+    --    who they just ejected. It was not a privacy control either: reinstatement
+    --    re-read the address straight back off the account, so the erasure was one
+    --    click deep against the only party it constrained.
     -- ---------------------------------------------------------------------
     perform pg_temp.become(v_gone);
     perform public.accept_organisation_invitation(v_token);
 
-    -- Promote the recorded snapshot to 'confirmed' by hand: nothing writes that
-    -- value yet (invite-by-email is owed), and H is meaningless without a row that
-    -- once carried it. The ratchet permits this — same address, snapshot -> confirmed.
-    update public.organisation_membership
-       set contact_email_provenance = 'confirmed'
-     where organisation_id = v_org and account_id = v_gone;
+    -- SAME TRICK AS B, FOR THE SAME REASON. Move the account's address before the
+    -- removal, so a writer that erased and re-recorded is caught by the VALUE. A
+    -- recorded_at comparison cannot catch it: now() is frozen for the transaction,
+    -- so the re-record stamps the identical timestamp and the assertion guards
+    -- nothing. This was found by a negative control that stayed green.
+    update auth.users set email = 'c-gone-moved@test.local' where id = v_gone;
 
     perform pg_temp.become(v_admin);
     perform public.remove_organisation_member(v_org, v_gone);
 
     select m.state, m.role, m.removed_at, m.contact_email,
-           m.contact_email_provenance, m.contact_email_recorded_at, m.contact_email_forgotten_at
-      into v_state, v_role, v_removed, v_email, v_prov, v_rec, v_forgot
+           m.contact_email_provenance, m.contact_email_recorded_at
+      into v_state, v_role, v_removed, v_email, v_prov, v_rec
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_gone;
     assert v_state = 'removed',   'G: removal did not stamp the state';
     assert v_removed is not null, 'G: removal did not stamp removed_at';
     assert v_role = 'member',     'G: removal rewrote the role';
-    assert v_email is null,
-        'G: the Organisation kept the address of somebody it ejected: ' || coalesce(v_email, '');
-    assert v_prov is null and v_rec is null, 'G: removal left half a record behind';
-    assert v_forgot is null,
-        'G: removal stamped the MEMBER''s objection -- that stamp belongs to the data subject, not to the Organisation';
+    assert v_email = 'c-gone@test.local',
+        'G: removal erased the address -- a removed member now reads exactly like one whose address was never held, got '
+        || coalesce(v_email, '<null>');
+    assert v_prov = 'snapshot' and v_rec is not null,
+        'G: removal disturbed the provenance or the date of a record it should not have touched';
 
-    select r.contact_email_status into v_status
+    select r.contact_email_status, r.contact_email into v_status, v_email
       from public.list_organisation_members(v_org) r where r.account_id = v_gone;
-    assert v_status = 'none_recorded',
-        'G: a removed member reads ' || coalesce(v_status, '<null>') || ', not none_recorded';
+    assert v_status = 'on_record',
+        'G: a removed member reads ' || coalesce(v_status, '<null>') || ', not on_record -- the console cannot tell '
+        || 'a removed member from one whose address was never held';
+    assert v_email = 'c-gone@test.local', 'G: the read hid the address of a removed member';
     select count(*) into v_n from public.list_organisation_members(v_org);
     assert v_n = 4, 'G: the roster stopped listing the removed member (got ' || v_n || ' rows, expected 4)';
 
@@ -248,13 +265,16 @@ begin
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_gone;
     assert v_email = 'c-gone@test.local',
-        'H: reinstatement did not re-record the address, got ' || coalesce(v_email, '<null>');
-    assert v_prov = 'snapshot',
-        'H: reinstatement resurrected a SPENT confirmation (provenance ' || coalesce(v_prov::text, '<null>') || ')';
-    assert v_rec is not null, 'H: reinstatement recorded no date';
+        'H: reinstatement re-read the address off the account -- the record is older than the removal and must '
+        || 'survive it unchanged, got ' || coalesce(v_email, '<null>');
+    assert v_prov = 'snapshot', 'H: reinstatement rewrote the provenance';
+    assert v_rec is not null, 'H: reinstatement dropped the recorded date';
+    -- Put it back before the closer's scenario reasons about addresses.
+    update auth.users set email = 'c-gone@test.local' where id = v_gone;
 
     -- ---------------------------------------------------------------------
     -- I. Closing an account erases the address in EVERY Organisation.
+    --    The ONLY eraser there is.
     -- ---------------------------------------------------------------------
     perform pg_temp.become(v_closer);
     perform public.accept_organisation_invitation(v_token);
@@ -273,10 +293,6 @@ begin
             or m.contact_email_provenance is not null
             or m.contact_email_recorded_at is not null);
     assert v_n = 0, 'I: closing the account left ' || v_n || ' addresses on record';
-    select count(*) into v_n
-      from public.organisation_membership m
-     where m.account_id = v_closer and m.contact_email_forgotten_at is not null;
-    assert v_n = 2, 'I: closing the account stamped ' || v_n || ' objections, expected 2';
 
     select m.state, m.role into v_state, v_role
       from public.organisation_membership m
@@ -294,85 +310,7 @@ begin
         'I: the read emitted something for a closed account';
 
     -- ---------------------------------------------------------------------
-    -- J. The member's own erasure right, and that it BINDS.
-    -- ---------------------------------------------------------------------
-    perform pg_temp.become(v_forget);
-    perform public.accept_organisation_invitation(v_token);
-    select m.contact_email into v_email
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_forget;
-    assert v_email = 'c-forget@test.local', 'J: precondition failed -- no address to forget';
-
-    v_count := public.forget_my_organisation_email(v_org);
-    assert v_count = 1, 'J: forget reported ' || v_count || ' Organisations changed, expected 1';
-    select m.contact_email, m.contact_email_provenance, m.contact_email_recorded_at,
-           m.contact_email_forgotten_at
-      into v_email, v_prov, v_rec, v_forgot0
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_forget;
-    assert v_email is null and v_prov is null and v_rec is null, 'J: forget did not erase the record';
-    assert v_forgot0 is not null, 'J: forget did not stamp the objection';
-
-    perform pg_temp.become(v_admin);
-    select r.contact_email_status into v_status
-      from public.list_organisation_members(v_org) r where r.account_id = v_forget;
-    assert v_status = 'forgotten_at_member_request',
-        'J: a forgotten address reads ' || coalesce(v_status, '<null>') || ', not forgotten_at_member_request';
-
-    perform pg_temp.become(v_forget);
-    v_count := public.forget_my_organisation_email(v_org);
-    assert v_count = 0, 'J: a second forget reported ' || v_count || ' changed, expected 0';
-    select m.contact_email_forgotten_at into v_forgot
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_forget;
-    assert v_forgot = v_forgot0, 'J: a second forget moved the date of the FIRST objection';
-
-    -- And the objection survives the Organisation's own writers. Removal erases
-    -- again (a no-op here) and reinstatement must NOT record over the stamp.
-    perform pg_temp.become(v_admin);
-    perform public.remove_organisation_member(v_org, v_forget);
-    perform public.reinstate_organisation_member(v_org, v_forget);
-    select m.contact_email, m.contact_email_forgotten_at, m.state
-      into v_email, v_forgot, v_state
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_forget;
-    assert v_state = 'active', 'J: precondition failed -- the reinstatement did not land';
-    assert v_email is null,
-        'J: an admin reinstatement recorded over a standing objection: ' || coalesce(v_email, '');
-    assert v_forgot = v_forgot0, 'J: the Organisation''s own writers moved the member''s objection';
-
-    -- ---------------------------------------------------------------------
-    -- K. The way back, and that only the caller walks it.
-    -- ---------------------------------------------------------------------
-    select m.contact_email_recorded_at into v_rec0
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_admin;
-
-    perform pg_temp.become(v_forget);
-    v_count := public.record_my_organisation_email(null);   -- every Organisation they are in
-    assert v_count = 1, 'K: record reported ' || v_count || ' Organisations changed, expected 1';
-    select m.contact_email, m.contact_email_provenance, m.contact_email_recorded_at,
-           m.contact_email_forgotten_at
-      into v_email, v_prov, v_rec, v_forgot
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_forget;
-    assert v_email = 'c-forget@test.local',
-        'K: record did not put the address back, got ' || coalesce(v_email, '<null>');
-    assert v_prov = 'snapshot',
-        'K: re-consenting recorded ' || coalesce(v_prov::text, '<null>') || ' -- it is not proof of control';
-    assert v_rec is not null,   'K: record wrote no date';
-    assert v_forgot is null,    'K: record did not clear the objection it was written to clear';
-
-    v_count := public.record_my_organisation_email(null);
-    assert v_count = 0, 'K: a second record reported ' || v_count || ' changed, expected 0';
-
-    select m.contact_email_recorded_at into v_rec
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_admin;
-    assert v_rec = v_rec0, 'K: record_my_organisation_email touched somebody else''s row';
-
-    -- ---------------------------------------------------------------------
-    -- L. NEGATIVE CONTROLS -- the three CHECK constraints.
+    -- J. NEGATIVE CONTROLS -- the two CHECK constraints.
     --    Each asserts BOTH that the write was refused and that it was refused for
     --    the right reason. A refusal from an unrelated rule would otherwise read
     --    as a pass.
@@ -384,9 +322,9 @@ begin
          where organisation_id = v_org and account_id = v_unconf;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
-    assert v_raised, 'L: an address with no provenance and no date was accepted';
+    assert v_raised, 'J: an address with no provenance and no date was accepted';
     assert v_err like '%organisation_membership_contact_email_triple%',
-        'L: the triple write was refused for the WRONG reason: ' || coalesce(v_err, '');
+        'J: the triple write was refused for the WRONG reason: ' || coalesce(v_err, '');
 
     v_raised := false; v_err := null;
     begin
@@ -397,9 +335,9 @@ begin
          where organisation_id = v_org and account_id = v_unconf;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
-    assert v_raised, 'L: a raw account UUID was accepted as an address -- the auth_ref trap is open';
+    assert v_raised, 'J: a raw account UUID was accepted as an address -- the auth_ref trap is open';
     assert v_err like '%organisation_membership_contact_email_shape%',
-        'L: the UUID write was refused for the WRONG reason: ' || coalesce(v_err, '');
+        'J: the UUID write was refused for the WRONG reason: ' || coalesce(v_err, '');
 
     v_raised := false; v_err := null;
     begin
@@ -410,44 +348,18 @@ begin
          where organisation_id = v_org and account_id = v_unconf;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
-    assert v_raised, 'L: an un-normalised address was accepted -- two spellings of one address can now coexist';
+    assert v_raised, 'J: an un-normalised address was accepted -- two spellings of one address can now coexist';
     assert v_err like '%organisation_membership_contact_email_shape%',
-        'L: the mixed-case write was refused for the WRONG reason: ' || coalesce(v_err, '');
-
-    v_raised := false; v_err := null;
-    begin
-        update public.organisation_membership
-           set contact_email              = 'both@test.local',
-               contact_email_provenance   = 'snapshot',
-               contact_email_recorded_at  = now(),
-               contact_email_forgotten_at = now()
-         where organisation_id = v_org and account_id = v_unconf;
-    exception when others then v_raised := true; v_err := sqlerrm;
-    end;
-    assert v_raised, 'L: an address and a standing objection were accepted on one row';
-    assert v_err like '%organisation_membership_contact_email_not_while_forgotten%',
-        'L: the address-over-objection write was refused for the WRONG reason: ' || coalesce(v_err, '');
+        'J: the mixed-case write was refused for the WRONG reason: ' || coalesce(v_err, '');
 
     -- ---------------------------------------------------------------------
-    -- M. NEGATIVE CONTROLS -- the ratchet.
+    -- K. NEGATIVE CONTROLS -- the ratchet.
+    --
+    --    This is the part of the trigger that is NOT scaffolding from the erasure
+    --    right that ADR-0057 §8 defers: it is what stops a future writer replacing
+    --    a value an admin has already acted on, leaving a recorded_at describing a
+    --    value that came from somewhere else.
     -- ---------------------------------------------------------------------
-    -- Set up a CONFIRMED row to ratchet against. v_gone currently holds a
-    -- snapshot; promote it in place (permitted: same address, upgrade).
-    update public.organisation_membership
-       set contact_email_provenance = 'confirmed'
-     where organisation_id = v_org and account_id = v_gone;
-
-    v_raised := false; v_err := null;
-    begin
-        update public.organisation_membership
-           set contact_email_provenance = 'snapshot'
-         where organisation_id = v_org and account_id = v_gone;
-    exception when others then v_raised := true; v_err := sqlerrm;
-    end;
-    assert v_raised, 'M: a CONFIRMED address was downgraded by one read off the account';
-    assert v_err like '%not overwritable by one read off the account%',
-        'M: the downgrade was refused for the WRONG reason: ' || coalesce(v_err, '');
-
     v_raised := false; v_err := null;
     begin
         update public.organisation_membership
@@ -455,9 +367,22 @@ begin
          where organisation_id = v_org and account_id = v_gone;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
-    assert v_raised, 'M: a recorded address was edited in place -- recorded_at now describes a different value';
+    assert v_raised, 'K: a recorded address was edited in place -- recorded_at now describes a different value';
     assert v_err like '%written once%',
-        'M: the in-place edit was refused for the WRONG reason: ' || coalesce(v_err, '');
+        'K: the in-place edit was refused for the WRONG reason: ' || coalesce(v_err, '');
+
+    -- Rewriting the provenance in place is the same defect wearing the provenance
+    -- column's clothes: 'confirmed' stops meaning anybody proved anything.
+    v_raised := false; v_err := null;
+    begin
+        update public.organisation_membership
+           set contact_email_provenance = 'confirmed'
+         where organisation_id = v_org and account_id = v_gone;
+    exception when others then v_raised := true; v_err := sqlerrm;
+    end;
+    assert v_raised, 'K: a recorded provenance was rewritten in place -- ''confirmed'' no longer means anybody proved anything';
+    assert v_err like '%written once%',
+        'K: the provenance rewrite was refused for the WRONG reason: ' || coalesce(v_err, '');
 
     -- Erasure ALWAYS passes. If this raises, close_account cannot close.
     update public.organisation_membership
@@ -468,47 +393,60 @@ begin
     select m.contact_email into v_email
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_gone;
-    assert v_email is null, 'M: the ratchet refused an ERASURE -- erasure is never refused';
+    assert v_email is null, 'K: the ratchet refused an ERASURE -- erasure is never refused';
 
-    -- ...but an erasure may not withdraw the member's objection. v_closer's rows
-    -- carry a stamp and no address, which is exactly that shape.
-    v_raised := false; v_err := null;
-    begin
-        update public.organisation_membership
-           set contact_email_forgotten_at = null
-         where organisation_id = v_org and account_id = v_closer;
-    exception when others then v_raised := true; v_err := sqlerrm;
-    end;
-    assert v_raised, 'M: the member''s objection was withdrawn without recording an address';
-    assert v_err like '%cleared only by recording an address%',
-        'M: the stamp-clearing was refused for the WRONG reason: ' || coalesce(v_err, '');
+    -- ...and recording again after an erasure is the permitted way to change a
+    -- value. Without this the ratchet would be a one-way door on the column.
+    update public.organisation_membership
+       set contact_email             = 're-recorded@test.local',
+           contact_email_provenance  = 'snapshot',
+           contact_email_recorded_at = now()
+     where organisation_id = v_org and account_id = v_gone;
+    select m.contact_email into v_email
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_gone;
+    assert v_email = 're-recorded@test.local',
+        'K: the ratchet refused a record after an erasure -- write-once became write-never';
 
     -- ---------------------------------------------------------------------
-    -- N. ACL + STRUCTURE. The 0018/0032 grant-loss shape, and the tempting join.
+    -- L. ACL + STRUCTURE. The 0018/0032 grant-loss shape, and the tempting join.
     -- ---------------------------------------------------------------------
     assert not has_function_privilege('anon', 'public.list_organisation_members(uuid)', 'EXECUTE'),
-        'N: anon can execute list_organisation_members after the 0112 drop + create';
+        'L: anon can execute list_organisation_members after the 0112 drop + create';
     assert not has_function_privilege('public', 'public.list_organisation_members(uuid)', 'EXECUTE'),
-        'N: PUBLIC can execute list_organisation_members after the 0112 drop + create';
+        'L: PUBLIC can execute list_organisation_members after the 0112 drop + create';
     assert has_function_privilege('authenticated', 'public.list_organisation_members(uuid)', 'EXECUTE'),
-        'N: authenticated LOST execute on list_organisation_members';
+        'L: authenticated LOST execute on list_organisation_members';
     assert not has_function_privilege('authenticated', 'public._organisation_contact_email(uuid)', 'EXECUTE'),
-        'N: the auth.users resolver is executable by a client role';
+        'L: the auth.users resolver is executable by a client role';
     assert not has_function_privilege('anon', 'public._organisation_contact_email(uuid)', 'EXECUTE'),
-        'N: the auth.users resolver is executable by anon';
-    assert not has_function_privilege('anon', 'public.forget_my_organisation_email(uuid)', 'EXECUTE'),
-        'N: anon can execute forget_my_organisation_email';
-    assert not has_function_privilege('anon', 'public.record_my_organisation_email(uuid)', 'EXECUTE'),
-        'N: anon can execute record_my_organisation_email';
-    assert has_function_privilege('authenticated', 'public.forget_my_organisation_email(uuid)', 'EXECUTE'),
-        'N: authenticated cannot exercise its own erasure right';
-    assert has_function_privilege('authenticated', 'public.record_my_organisation_email(uuid)', 'EXECUTE'),
-        'N: authenticated cannot undo its own objection';
+        'L: the auth.users resolver is executable by anon';
     assert not has_table_privilege('authenticated', 'public.organisation_membership', 'SELECT'),
-        'N: authenticated can select organisation_membership directly, addresses and all';
+        'L: authenticated can select organisation_membership directly, addresses and all';
     assert pg_get_functiondef(to_regprocedure('public.list_organisation_members(uuid)'))
              not like '%auth.users%',
-        'N: list_organisation_members now reads auth.users -- the snapshot must not be freshened on read';
+        'L: list_organisation_members now reads auth.users -- the snapshot must not be freshened on read';
+
+    -- ---------------------------------------------------------------------
+    -- M. THE ERASURE RIGHT IS OWED, NOT SHIPPED (ADR-0057 §8).
+    --
+    --    Asserted rather than assumed, because the first attempt at it landed
+    --    broken: the restore path raised 42501 on exactly the caller it existed to
+    --    serve -- somebody whose address could not be resolved, which is the state
+    --    a member who has just erased theirs is in. If you are here because one of
+    --    these failed, you are shipping the erasure right: go and read ADR-0057 §8,
+    --    then delete the assertion you just broke.
+    -- ---------------------------------------------------------------------
+    assert to_regprocedure('public.forget_my_organisation_email(uuid)') is null,
+        'M: forget_my_organisation_email exists. Read ADR-0057 section 8 before shipping it.';
+    assert to_regprocedure('public.record_my_organisation_email(uuid)') is null,
+        'M: record_my_organisation_email exists. Read ADR-0057 section 8 before shipping it.';
+    assert not exists (
+        select 1 from information_schema.columns
+         where table_schema = 'public'
+           and table_name   = 'organisation_membership'
+           and column_name  = 'contact_email_forgotten_at'),
+        'M: contact_email_forgotten_at exists. It records a member objection nothing can set. Read ADR-0057 section 8.';
 end $$;
 
 -- `raise notice` does not come back through the MCP relay, so an empty result
