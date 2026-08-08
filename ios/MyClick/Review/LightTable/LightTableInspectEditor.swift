@@ -1899,8 +1899,11 @@ struct LightTableInspectEditor: View {
     /// twice in the same builder (the drawn caption and the spoken label) and this body is at the type-checker's
     /// ceiling. (It replaces `renderChromeAccessibilityLabel`, whose whole body moved to
     /// `RenderProgressChrome.accessibilityLabel` so the strip could stop keeping its own copy.)
+    /// A72 — the whose-decision-was-it read is done HERE rather than passed in from the builder, for the same
+    /// ceiling reason the hoist itself exists, and identically to the strip's twin.
     private func renderCaption(counts: (current: Int, total: Int)?, isPaused: Bool) -> String? {
         RenderProgressChrome.caption(isPaused: isPaused,
+                                     pausedForBackground: session.backgroundPausedRenders.contains(frame.id),
                                      isInFlight: session.renderInFlightID == frame.id,
                                      phase: session.renderPhases[frame.id],
                                      counts: counts)

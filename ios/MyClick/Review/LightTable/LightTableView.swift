@@ -3027,13 +3027,18 @@ var body: some View {
     }
 
     /// A46 / A47 — what this tile SAYS it is doing, or nil for "say nothing". The decision is
-    /// `RenderProgressChrome.caption`'s; this only reads the three session facts it needs. Hoisted because it is
+    /// `RenderProgressChrome.caption`'s; this only reads the session facts it needs. Hoisted because it is
     /// wanted twice in the same builder (the drawn caption and the accessibility label) and this body is at the
     /// SwiftUI type-checker's ceiling — a second inline expression here has broken the build before.
+    ///
+    /// A72 — the whose-decision-was-it read is done HERE rather than passed in from the builder, for that same
+    /// ceiling: the caller already computes `isPaused`, and one more `let` in that body is exactly the kind of
+    /// addition that has broken this file's type-check before.
     private func renderCaption(for frame: LightTableFrame,
                                counts: (current: Int, total: Int)?,
                                isPaused: Bool) -> String? {
         RenderProgressChrome.caption(isPaused: isPaused,
+                                     pausedForBackground: session.backgroundPausedRenders.contains(frame.id),
                                      isInFlight: session.renderInFlightID == frame.id,
                                      phase: session.renderPhases[frame.id],
                                      counts: counts)
@@ -3195,46 +3200,61 @@ var body: some View {
     /// (`VideoRenderError`) rides in the accessibility label so a device tester can name the failure without the
     /// tile shouting it at a parent.
     ///
+    /// A69/A13 — AND WHEN THE SAME FAILURE COMES BACK, THE OFFER GOES AWAY. Retry re-enqueues the same clip
+    /// through the same two passes over the same bytes, so a DETERMINISTIC failure will never succeed no matter
+    /// how many times it is pressed — and A69's throw (right: a lost render is recoverable and a leaked face is
+    /// not) is precisely that kind of failure. A button that cannot work is the app pretending it has an answer.
+    /// Past the second identical failure the copy says the clip cannot be finished and names the way out that
+    /// does work: the swipe-up cut, which still destroys it exactly as it destroys any other capture.
+    ///
     /// This is the one place in the render overlay that takes taps; the progress state stays `allowsHitTesting(false)`.
     @ViewBuilder
     private func renderFailedOverlay(for frame: LightTableFrame, reason: String) -> some View {
+        let terminal = session.terminalRenderFailures.contains(frame.id)
         ZStack {
             Color.black.opacity(0.55)
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
-                Text("Couldn't finish this video")
+                Text(terminal ? "This video can't be finished" : "Couldn't finish this video")
                     .font(.caption)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
-                Text("Nothing was saved to Photos. Your clip is still here.")
+                Text(terminal
+                     ? "It failed the same way twice. Nothing was saved to Photos. Swipe up to cut it."
+                     : "Nothing was saved to Photos. Your clip is still here.")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(3)
                     .minimumScaleFactor(0.7)
-                Button {
-                    Haptics.tap()
-                    session.retryRender(id: frame.id)
-                } label: {
-                    Text("Retry")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
+                if !terminal {
+                    Button {
+                        Haptics.tap()
+                        session.retryRender(id: frame.id)
+                    } label: {
+                        Text("Retry")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("lighttable.tile.renderRetry")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("lighttable.tile.renderRetry")
             }
             .frame(maxWidth: plateSize.width * 0.86)
             .padding(.horizontal, 6)
         }
         .accessibilityIdentifier("lighttable.tile.renderFailed")
-        .accessibilityLabel("Couldn't finish this video. Nothing was saved to Photos. Reason: \(reason)")
+        .accessibilityLabel(terminal
+                            ? "This video can't be finished. It failed the same way twice. Nothing was saved to "
+                              + "Photos. Swipe up to cut it. Reason: \(reason)"
+                            : "Couldn't finish this video. Nothing was saved to Photos. Reason: \(reason)")
     }
 
     @ViewBuilder

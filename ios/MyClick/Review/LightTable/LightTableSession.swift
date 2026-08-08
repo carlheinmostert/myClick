@@ -635,6 +635,13 @@ final class LightTableSession: ObservableObject {
         // Seed the per-photo edit op-list from the sidecar (ADR-0035 / PROTOCOL §8.9) so undo depth
         // survives relaunch. Checkpoints are runtime-only and stay empty until the next expensive Apply.
         editHistory.restoreAll(from: frames)
+        // A69/A13 — seed the RENDER FAILURES from the sidecar, so a clip that failed stays failed across a
+        // relaunch instead of being forgotten and silently re-run. Forgetting them is what let the launch drain
+        // burn a full Pass-1 sweep on the same doomed clip on every single cold start.
+        renderFailures = Dictionary(uniqueKeysWithValues:
+            frames.compactMap { frame in frame.renderFailure.map { (frame.id, $0) } })
+        terminalRenderFailures = Set(
+            frames.filter { $0.renderFailureRepeats >= VideoRenderWorker.terminalFailureRepeats }.map(\.id))
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
@@ -711,6 +718,22 @@ final class LightTableSession: ObservableObject {
     }
     var hasRenderingVideos: Bool { renderingVideoFrames.isEmpty == false }
 
+    /// A69/A13 — the clips the LAUNCH DRAIN should actually pick up: everything still `.rendering` MINUS anything
+    /// that already ended in a recorded failure.
+    ///
+    /// WHY THE SUBTRACTION EXISTS. The drain re-enqueued every `.rendering` item on every cold start, and a
+    /// failure changed nothing on disk — so a clip that failed deterministically was re-run from scratch, burning
+    /// a full Pass-1 recognition sweep, on every single launch, forever, to fail identically each time. A69's
+    /// throw (right, and Carl's call: a lost render is recoverable, a leaked face is not) is exactly the kind of
+    /// failure that repeats, which is what turned that from a theoretical loop into a real one.
+    ///
+    /// A FIRST FAILURE STILL HAS A WAY BACK, and it is the photographer's: the A13 tile's Retry. What stops here
+    /// is the AUTOMATIC re-run — the one nobody asked for and nobody can see. Read against `renderFailures`,
+    /// which is seeded from the pocket on load, so this holds across a relaunch rather than only within a run.
+    var rendersOwedOnLaunch: [UUID] {
+        renderingVideoFrames.filter { renderFailures[$0.id] == nil }.map(\.id)
+    }
+
     /// X46 — the REAL render-progress fraction (0…1) per still-rendering frame id, fed by the background
     /// `VideoRenderWorker`'s frame-counted `onProgress`. The Light Table filmstrip draws an IN-PLACE progress
     /// bar on the rendering tile off this — never a faked timer. Absent until the first real tick lands (the
@@ -753,6 +776,19 @@ final class LightTableSession: ObservableObject {
     /// founder-voice sentence and carries this reason in its accessibility label and the log, so a device tester
     /// can say which failure they saw without the tile shouting AVFoundation at a parent.
     @Published private(set) var renderFailures: [UUID: String] = [:]
+
+    /// A69/A13 — the clips that have now failed the SAME way twice, so another attempt is a loop rather than an
+    /// offer. Subset of `renderFailures`.
+    ///
+    /// WHAT MADE THIS NECESSARY. Retry re-enqueues the same clip through the same code over the same bytes, so a
+    /// DETERMINISTIC failure can never succeed — and A69 turned the Pass-2 obscure fail-open into exactly such a
+    /// failure (rightly: a lost render is recoverable and a leaked face is not). Offering "Retry" forever to
+    /// somebody whose clip will never finish is the app pretending it has an answer. Past the second identical
+    /// failure the tile says the clip cannot be finished and offers no button; the swipe-up cut still destroys
+    /// it, and the sealed original is untouched either way.
+    ///
+    /// Seeded from the pocket on load, because the whole point is that it survives the process.
+    @Published private(set) var terminalRenderFailures: Set<UUID> = []
 
     /// AN4 A19 — the RENDER REVISION per frame id: how many obscured render movies have landed for that frame
     /// while this session has been alive. Absent means "the one it was loaded from the pocket with" (revision 0).
@@ -843,6 +879,20 @@ final class LightTableSession: ObservableObject {
     /// has to be distinguishable from a clip that is broken.
     @Published private(set) var pausedRenders: Set<UUID> = []
 
+    /// A72 (repaired) — the subset of `pausedRenders` the PHOTOGRAPHER DID NOT PAUSE. iOS took the render's
+    /// background time back while the app was away, so the clip was set aside where it stood.
+    ///
+    /// IT IS A SUBSET, NOT A RIVAL STATE. Everything a paused clip already does is right for this one — the ring
+    /// freezes, the live frame is dropped, the control becomes a play glyph, and pressing it resumes. The only
+    /// thing the existing state cannot express is WHOSE decision it was, and that changes exactly two things:
+    /// the caption says so ("Paused, picks up when you come back" rather than a bare "Paused", which would read
+    /// as a choice the photographer made and forgot), and `resumeRendersPausedForBackground()` restarts these
+    /// and only these when the app comes back to the foreground.
+    ///
+    /// A DELIBERATE Pause on a clip already parked here takes it over: from that moment the photographer owns
+    /// the decision and the app must not restart it behind them.
+    @Published private(set) var backgroundPausedRenders: Set<UUID> = []
+
     /// The newest OBSCURED frame of each clip still rendering, so the tile can show the work rather than a grey
     /// placeholder. Obscured, never the scene frame — the placeholder exists to keep unobscured pixels off the
     /// strip and that rule is untouched; these are the pixels being written into the sealed render.
@@ -869,7 +919,45 @@ final class LightTableSession: ObservableObject {
     func pauseRender(id: UUID) {
         guard frames.contains(where: { $0.id == id }) else { return }
         pausedRenders.insert(id)
+        // A72 — the photographer has now taken the decision over. A clip iOS parked and this app was going to
+        // restart on the next foreground must stop being one, or their Pause would silently undo itself.
+        backgroundPausedRenders.remove(id)
         cancelRender?(id)
+    }
+
+    /// A72 (repaired) — iOS took the render's background time back, so SET THE CLIP ASIDE where it stood.
+    ///
+    /// WHY THIS IS NOT `markRenderFailed`. A72's first cut sent an expiry there, which raises "Couldn't finish
+    /// this video / Nothing was saved to Photos" with a Retry. But nothing failed and the photographer did
+    /// nothing wrong: they put the phone in a pocket. Before A72 that froze the render (iOS suspends the
+    /// process) and it carried on when they came back — so a failure message is a working behaviour turned into
+    /// a chore. The clip is parked instead, keeps its Pass-1 head start, and
+    /// `resumeRendersPausedForBackground()` starts it again the moment the app is back.
+    ///
+    /// The live frame goes with it, exactly as it does for a deliberate Pause (`clearLatestRenderedFrame` is
+    /// called from the worker's cancel binding for that one) — a frozen picture of work that has stopped is the
+    /// same lie either way.
+    func markRenderPausedForBackground(id: UUID) {
+        guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
+        pausedRenders.insert(id)
+        backgroundPausedRenders.insert(id)
+        clearLatestRenderedFrame(id: id)
+    }
+
+    /// A72 (repaired) — the app is back in the foreground: restart every clip iOS parked, and nothing else.
+    ///
+    /// AUTOMATIC ON PURPOSE, AND IT IS NOT THE A13 RETRY RULE IN DISGUISE. Carl's rule that a FAILED render is
+    /// only ever retried by hand exists because a failure repeats: re-running it loops against whatever broke.
+    /// This is the opposite case — the render was interrupted by something that has just stopped being true, and
+    /// the launch drain already re-enqueues every `.rendering` clip on a cold start with nobody pressing
+    /// anything. Restoring the pre-A72 behaviour (background, come back, the clip carries on) is what this is.
+    ///
+    /// A clip the PHOTOGRAPHER paused is untouched: it is not in this set.
+    func resumeRendersPausedForBackground() {
+        guard !backgroundPausedRenders.isEmpty else { return }
+        let ids = backgroundPausedRenders
+        backgroundPausedRenders.removeAll()
+        for id in ids { resumeRender(id: id) }
     }
 
     /// Put a paused clip back in the queue. It resumes at the halfway mark if its analysis survived, and starts
@@ -877,6 +965,9 @@ final class LightTableSession: ObservableObject {
     /// because the worker decides what it can skip, not the UI.
     func resumeRender(id: UUID) {
         guard pausedRenders.remove(id) != nil else { return }
+        // A72 — whether iOS parked it or the photographer did, it is running again, so it is no longer owed an
+        // automatic restart. Unconditional: this is also the route `resumeRendersPausedForBackground` takes.
+        backgroundPausedRenders.remove(id)
         requestReRender?(id)
     }
 
@@ -894,24 +985,35 @@ final class LightTableSession: ObservableObject {
     func stopRenderForCut(id: UUID) {
         cancelRender?(id)
         pausedRenders.remove(id)
+        // A72 — and never resume a clip that is being destroyed. Left in, the next foreground would re-enqueue a
+        // render for a capture the photographer has just cut.
+        backgroundPausedRenders.remove(id)
     }
 
     /// Record that the background render FAILED for a still-rendering frame (A13). Clears the progress bar and
     /// its frame caption — a frozen bar next to an error reads as "still working", which is the lie the tile was
     /// telling. Ignores frames that are gone or already flipped, so a late worker callback cannot resurrect one.
-    func markRenderFailed(id: UUID, reason: String) {
+    /// `terminal` (A69/A13): this clip has now failed the SAME way twice, so it is not going to work. The tile
+    /// stops offering Retry and says so — see `terminalRenderFailures`.
+    func markRenderFailed(id: UUID, reason: String, terminal: Bool = false) {
         guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
         renderProgress[id] = nil
         renderFrameCounts[id] = nil
         renderPhases[id] = nil   // A47 — and the phase it was in; a failed tile names the failure, not a sweep
         renderFailures[id] = reason
+        if terminal { terminalRenderFailures.insert(id) }
     }
 
     /// Retry a failed render (A13). Carl's decision: the USER presses this — never an automatic re-run, which
     /// would loop silently against whatever made it fail the first time. Clears the failure so the tile returns
     /// to an honest empty bar, then asks the worker for another attempt.
+    ///
+    /// A69/A13 — AND IT REFUSES ONCE THE FAILURE IS TERMINAL. Retry runs the same two passes over the same bytes
+    /// through the same code, so a clip that has already failed the same way twice will fail that way again,
+    /// having burnt a full recognition sweep to get there. The tile draws no button in that state; this guard is
+    /// the second half of the same statement, so no other caller can re-open the loop.
     func retryRender(id: UUID) {
-        guard renderFailures[id] != nil else { return }
+        guard renderFailures[id] != nil, !terminalRenderFailures.contains(id) else { return }
         renderFailures[id] = nil
         requestReRender?(id)
     }
@@ -977,6 +1079,9 @@ final class LightTableSession: ObservableObject {
         renderFrameCounts[id] = nil   // X46 — and its frame-count caption
         renderPhases[id] = nil   // A47 — and the sweep it was in; there is no sweep once it is developed
         renderFailures[id] = nil   // A13 — a retry that succeeded clears the error state with it
+        // A69/A13 — and the terminal mark with it. A clip that has now rendered is not a clip that cannot be
+        // rendered, and leaving the mark would make its next, unrelated failure look like a repeat.
+        terminalRenderFailures.remove(id)
         // AN4 A19 — a NEW render movie now exists for this frame id. Bump the revision so every playback surface
         // holding the previous one reloads instead of early-returning on a matching frame id (see
         // `renderRevisions`). This is the ONLY bump: it is the one place a completed render reaches the session.
@@ -1381,6 +1486,10 @@ final class LightTableSession: ObservableObject {
         pendingShred.remove(id)
         frames.removeAll { $0.id == id }   // @Published — publishes the removal
         editHistory.drop(photoID: id)
+        // A69/A13 — the failure state goes with the item it described. A cut clip that left its entries behind
+        // would keep an unreachable id in two published sets for the life of the session.
+        renderFailures[id] = nil
+        terminalRenderFailures.remove(id)
         clampIndex()
     }
 

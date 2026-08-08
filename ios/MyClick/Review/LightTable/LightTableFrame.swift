@@ -58,6 +58,12 @@ struct LightTableFrame: Identifiable {
     var keyPhotoIsFullResShutter: Bool
     /// Pass-1 track timeline for video corrections / Show-anyway (#669). Nil for stills.
     var videoTracks: VideoTrackTimeline?
+    /// A69/A13 — the render failure this clip last ended on, seeded from the sidecar so the failure survives a
+    /// relaunch instead of being forgotten and re-run. Nil = never failed / a later attempt succeeded.
+    var renderFailure: String?
+    /// How many times in a row this clip failed the SAME way. Two or more is terminal: the app stops retrying it
+    /// and says so, and the swipe-up cut is the way out.
+    var renderFailureRepeats: Int
 
     /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
     /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
@@ -77,6 +83,8 @@ struct LightTableFrame: Identifiable {
         keyPhotoTimeSeconds = item.keyPhotoTimeSeconds
         keyPhotoIsFullResShutter = item.keyPhotoIsFullResShutter
         videoTracks = item.videoTracks
+        renderFailure = item.renderFailure
+        renderFailureRepeats = item.renderFailureRepeats
     }
 
     #if DEBUG
@@ -96,6 +104,8 @@ struct LightTableFrame: Identifiable {
         self.keyPhotoTimeSeconds = nil
         self.keyPhotoIsFullResShutter = true
         self.videoTracks = nil
+        self.renderFailure = nil
+        self.renderFailureRepeats = 0
     }
     #endif
 

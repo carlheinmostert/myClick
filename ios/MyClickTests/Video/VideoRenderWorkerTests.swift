@@ -171,7 +171,7 @@ final class VideoRenderWorkerTests: XCTestCase {
         // DispatchSemaphore is Sendable, so it can be captured in the @Sendable callback without a data-race warning.
         let failed = DispatchSemaphore(value: 0)
         let reasonBox = FailureReasonBox()
-        worker.setOnRenderFailed { failedID, reason in
+        worker.setOnRenderFailed { failedID, reason, _ in
             guard failedID == id else { return }
             reasonBox.set(reason)
             failed.signal()
@@ -188,6 +188,123 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertThrowsError(try store.decryptRender(id), "and no poster")
         XCTAssertEqual(try store.decryptOriginalVideo(id), notAMovie,
                        "the sealed original is untouched, which is what makes a retry a real offer")
+    }
+
+    /// A69/A13 — THE SAME FAILURE TWICE IS TERMINAL, AND IT IS WRITTEN DOWN.
+    ///
+    /// The failure state lived only in `LightTableSession.renderFailures` and nothing about a failure touched the
+    /// item's `.rendering` state on disk — so the launch drain re-enqueued the same clip on every cold start and
+    /// burned a full Pass-1 recognition sweep before failing identically, forever. A69's throw (right, and Carl's
+    /// call: a lost render is recoverable and a leaked face is not) made exactly the kind of failure that
+    /// repeats, which is what turned the loop from theoretical into real.
+    ///
+    /// The fixture is a clip with no video track, so Pass 1 throws for the same reason every time — which is the
+    /// point: this is the deterministic case, not a flaky one.
+    func test_a69_theSameFailureTwice_isRecordedAsTerminal() throws {
+        let store = try makeStore()
+        let notAMovie = Data((0..<4096).map { _ in UInt8.random(in: 0...255) })
+        let id = try store.putRenderingVideo(originalMovie: notAMovie, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let worker = VideoRenderWorker(store: store)
+
+        let terminalReports = TerminalReportBox()
+        let failed = DispatchSemaphore(value: 0)
+        worker.setOnRenderFailed { failedID, _, terminal in
+            guard failedID == id else { return }
+            terminalReports.append(terminal)
+            failed.signal()
+        }
+
+        worker.enqueue(id)
+        XCTAssertEqual(failed.wait(timeout: .now() + 60), .success, "first attempt must fail")
+        worker.enqueue(id)
+        XCTAssertEqual(failed.wait(timeout: .now() + 60), .success, "second attempt must fail the same way")
+
+        XCTAssertEqual(terminalReports.value, [false, true],
+                       "one failure is bad luck and keeps its Retry; the SAME failure twice is a statement about "
+                       + "the clip, and a third attempt is a full recognition sweep spent arriving in the same "
+                       + "place; got \(terminalReports.value)")
+
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertNotNil(item.renderFailure,
+                        "the failure must be WRITTEN DOWN — in memory only, the launch drain forgets it and "
+                        + "re-runs this clip from scratch on every single cold start")
+        XCTAssertGreaterThanOrEqual(item.renderFailureRepeats, VideoRenderWorker.terminalFailureRepeats,
+                                    "the repeat count is what survives the process; without it the terminal "
+                                    + "verdict dies with the app that made it")
+        XCTAssertEqual(item.state, .rendering,
+                       "a terminal failure must still leave the clip destroyable by the ordinary swipe-up cut, "
+                       + "which only runs `stopRenderForCut` on a `.rendering` item")
+        XCTAssertEqual(try store.decryptOriginalVideo(id), notAMovie, "the sealed original is untouched")
+    }
+
+    /// A DIFFERENT FAILURE IS A DIFFERENT QUESTION, and gets its own attempt. Counting any two failures as
+    /// terminal would retire a clip that hit a transient writer stall and then a transient decode error — two
+    /// pieces of bad luck, neither of which says the clip cannot be rendered.
+    func test_a69_aDifferentFailure_resetsTheCount() throws {
+        let store = try makeStore()
+        let notAMovie = Data((0..<4096).map { _ in UInt8.random(in: 0...255) })
+        let id = try store.putRenderingVideo(originalMovie: notAMovie, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+
+        XCTAssertEqual(try store.recordRenderFailure(id: id, reason: "AVAssetWriter failed: stalled",
+                                                    signature: "VideoRenderError.writerFailed"), 1)
+        XCTAssertEqual(try store.recordRenderFailure(id: id, reason: "AVAssetWriter failed: stalled again",
+                                                    signature: "VideoRenderError.writerFailed"), 2,
+                       "the same KIND twice is a repeat, even though the two reason strings differ — which is "
+                       + "the whole reason the signature is a separate field")
+        XCTAssertEqual(try store.recordRenderFailure(id: id, reason: "AVAssetReader failed: other",
+                                                    signature: "VideoRenderError.readerFailed"), 1,
+                       "a different failure must start its own count, not inherit the last one's")
+    }
+
+    /// MUTATION GUARD on the signature itself. Comparing REASON strings is what the first cut did, and it
+    /// counted no repeats at all: a bridged `NSError` prints pointer addresses for its userInfo, so the same
+    /// broken clip produced a different reason every single attempt and stayed retryable forever. The failing
+    /// fixture below is exactly that shape — AVFoundation's "Cannot Open" — so this pins the property that
+    /// makes the terminal rule work in production rather than only on hand-written strings.
+    func test_a69_theFailureSignature_isStableAcrossIdenticalAttempts() {
+        let a = NSError(domain: AVFoundationErrorDomain, code: -11829,
+                        userInfo: [NSUnderlyingErrorKey: NSError(domain: "X", code: 1)])
+        let b = NSError(domain: AVFoundationErrorDomain, code: -11829,
+                        userInfo: [NSUnderlyingErrorKey: NSError(domain: "X", code: 1)])
+        XCTAssertNotEqual(String(describing: a), String(describing: b),
+                          "precondition: two identical NSErrors do NOT describe identically — they print "
+                          + "pointer addresses, which is why the reason string cannot be the comparison key")
+        XCTAssertEqual(VideoRenderWorker.failureSignature(of: a), VideoRenderWorker.failureSignature(of: b))
+
+        // And our own errors key on the CASE, not on a payload that moves between attempts.
+        XCTAssertEqual(
+            VideoRenderWorker.failureSignature(of: VideoRenderWorker.VideoRenderError.obscureFailed(frameIndex: 0, boxCount: 2)),
+            VideoRenderWorker.failureSignature(of: VideoRenderWorker.VideoRenderError.obscureFailed(frameIndex: 900, boxCount: 1)),
+            "dying on a later frame is the same failure, not a new one")
+        XCTAssertNotEqual(
+            VideoRenderWorker.failureSignature(of: VideoRenderWorker.VideoRenderError.obscureFailed(frameIndex: 0, boxCount: 2)),
+            VideoRenderWorker.failureSignature(of: VideoRenderWorker.VideoRenderError.noVideoTrack),
+            "but two different kinds must stay different, or any two failures would retire a clip")
+    }
+
+    /// A RENDER THAT WORKED CLEARS THE HISTORY. Left behind, a clip that failed once and then rendered fine
+    /// would count its NEXT, unrelated failure as a repeat and retire itself on the first go.
+    func test_a69_aSuccessfulRender_forgetsAnEarlierFailure() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 4)
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        XCTAssertEqual(try store.recordRenderFailure(id: id, reason: "AVAssetWriter failed: stalled",
+                                                    signature: "VideoRenderError.writerFailed"), 1)
+
+        let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer(),
+                                       backgroundTask: FakeRenderBackgroundTask())
+        let rendered = DispatchSemaphore(value: 0)
+        worker.setOnRendered { _ in rendered.signal() }
+        worker.enqueue(id)
+        XCTAssertEqual(rendered.wait(timeout: .now() + 180), .success, "the render must actually finish")
+
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertNil(item.renderFailure,
+                     "a clip that has now rendered is not a clip that cannot be rendered")
+        XCTAssertEqual(item.renderFailureRepeats, 0)
     }
 
     /// Long enough that `AVAssetWriter` genuinely applies back-pressure between the two inputs. 15 fps, so
@@ -1100,17 +1217,23 @@ final class VideoRenderWorkerTests: XCTestCase {
                        "the assertion outlived the render — iOS reclaims an overstayed one by killing the app")
     }
 
-    /// WHEN THE OS TAKES THE TIME BACK, THE CLIP ENDS WHERE THE PHOTOGRAPHER CAN SEE IT.
+    /// WHEN THE OS TAKES THE TIME BACK, THE CLIP IS SET ASIDE — NOT FAILED, AND NOT REPORTED AS A CANCEL.
     ///
     /// The expiry is fired through the closure THE WORKER PASSED to `begin`, so this exercises the real wiring
     /// rather than the test's own idea of what should happen. It fires the instant the assertion is taken, which
     /// lands the stop before the render's first frame boundary — deterministic, and not dependent on a progress
     /// tick arriving at a particular moment.
     ///
-    /// The half that matters is WHICH handler fires. The render loop raises one error for a stop whoever asked
-    /// for it, so an expiry reported as a cancel would leave a clip that simply went quiet with no tile, no
-    /// message and no Retry — the silent suspension this change exists to end, now with extra steps.
-    func test_a72_backgroundTimeExpiring_failsTheRenderVisibly_notAsAUserCancel() throws {
+    /// THE HALF THAT MATTERS IS WHICH HANDLER FIRES, AND A72'S FIRST CUT PICKED THE WRONG ONE. It routed an
+    /// expiry to `_onRenderFailed`, which raises "Couldn't finish this video / Nothing was saved to Photos" with
+    /// a Retry. Backgrounding a phone is the most ordinary act there is — a pocket, a call, a glance at a
+    /// message — and BEFORE A72 that act merely froze the render, which then completed when the photographer
+    /// came back. So the failure tile turned a working behaviour into a chore the user has to clear.
+    ///
+    /// `_onRenderCancelled` is wrong in the other direction: that route shows nothing at all, which is the
+    /// silent suspension A72 exists to end, with extra steps. The clip goes to its own handler, which parks it
+    /// in the paused state and lets the next foreground pick it up.
+    func test_a72_backgroundTimeExpiring_setsTheClipAside_ratherThanFailingIt() throws {
         let store = try makeStore()
         let clip = try Self.makeSyntheticClip(frames: 6)
         let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
@@ -1118,34 +1241,100 @@ final class VideoRenderWorkerTests: XCTestCase {
         let background = FakeRenderBackgroundTask(expireOnBegin: true)
         let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer(), backgroundTask: background)
 
-        let failed = DispatchSemaphore(value: 0)
-        let reasonBox = FailureReasonBox()
+        let parked = DispatchSemaphore(value: 0)
+        let failedInstead = FlagBox()
         let cancelledInstead = FlagBox()
-        worker.setOnRenderFailed { failedID, reason in
-            guard failedID == id else { return }
-            reasonBox.set(reason)
-            failed.signal()
+        worker.setOnRenderPausedForBackground { pausedID in
+            guard pausedID == id else { return }
+            parked.signal()
         }
+        worker.setOnRenderFailed { _, _, _ in failedInstead.set() }
         worker.setOnRenderCancelled { _ in cancelledInstead.set() }
         worker.enqueue(id)
 
-        XCTAssertEqual(failed.wait(timeout: .now() + 120), .success,
-                       "an expired background window must reach the failure handler, which is what raises the "
-                       + "A13 tile with its Retry")
+        XCTAssertEqual(parked.wait(timeout: .now() + 120), .success,
+                       "an expired background window must set the clip aside — that is what makes it resume on "
+                       + "the next foreground instead of waiting for somebody to press Retry")
+        XCTAssertFalse(failedInstead.value,
+                       "the expiry raised the A13 failure tile at a photographer who put their phone in a "
+                       + "pocket; before A72 that same act simply froze the render and it finished on the way back")
         XCTAssertFalse(cancelledInstead.value,
-                       "the expiry was reported as a user-asked stop — that route shows no tile, so the clip "
+                       "the expiry was reported as a user-asked stop — that route shows nothing, so the clip "
                        + "would go quiet exactly as a suspension does")
-        XCTAssertTrue(reasonBox.value.contains("background execution time"),
-                      "the reason must name background time rather than a Discard nobody pressed; got: "
-                      + reasonBox.value)
         XCTAssertEqual(background.begins, 1, "the expiry has to have come from a real assertion")
 
         let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
-        XCTAssertEqual(item.state, .rendering, "an interrupted render must stay retryable, not flip")
+        XCTAssertEqual(item.state, .rendering, "an interrupted render must stay resumable, not flip")
         XCTAssertThrowsError(try store.decryptRenderVideo(id),
                              "a render stopped part-way must seal no render movie")
         XCTAssertEqual(try store.decryptOriginalVideo(id), clip,
-                       "the sealed original is untouched, which is what makes the Retry a real second attempt")
+                       "the sealed original is untouched, which is what makes the resume a real second attempt")
+    }
+
+    /// THE STOP REACHES THE RENDER BEFORE THE ASSERTION IS RELEASED, NOT AFTER.
+    ///
+    /// This is a two-line ordering and it is the entire substance of what A72 promises the photographer. Ending
+    /// the background-task assertion is precisely what permits iOS to suspend the process; A72's first cut ended
+    /// it FIRST and told the render second, so across those two statements the app had no execution time and the
+    /// render had not been told anything — the published guarantee was false for the length of that window.
+    ///
+    /// Asserted through `runExpiration` because `beginBackgroundTask`'s own handler is unreachable from a unit
+    /// test. The production expiration closure is one call to this function and nothing else, so the ordering
+    /// checked here is the ordering that ships.
+    func test_a72_expirationTellsTheRender_beforeReleasingTheAssertion() {
+        var order: [String] = []
+        UIApplicationRenderBackgroundTask.runExpiration({ order.append("stop") },
+                                                        thenEnd: { order.append("release") })
+        XCTAssertEqual(order, ["stop", "release"],
+                       "the assertion was released before the render was told to stop — between those two the "
+                       + "app can be suspended with a render that has no idea it is about to be, which is the "
+                       + "exact case A72 says it handles")
+    }
+
+    /// A STRAY STOP LEFT ON THE GATE MUST NOT SURVIVE INTO THE NEXT RENDER.
+    ///
+    /// `kick()`'s tail disarms the gate on every outcome, but OUTSIDE the lock that clears `renderingID` — so a
+    /// stop request landing in that window arms the gate for a render that has already finished. A user Discard
+    /// could always reach it and the window is microseconds; A72 added an OS-driven caller
+    /// (`stopForExpiredBackgroundTime`, fired on the main thread by the expiration handler) that can land there
+    /// with nobody touching the phone.
+    ///
+    /// WHAT A STRAY ARM ACTUALLY BREAKS, and it is worth being exact because it is not what it looks like. It
+    /// does NOT make the next clip throw: the stop DECISION is read from `cancelRequestedID`, which the tail
+    /// clears. It disables the A21 PARK. `waitWhilePaused` refuses to park a render that has been told to stop —
+    /// `guard paused, !cancelled` — so an armed gate means the next render grinds straight through a recording,
+    /// competing with the capture pipeline for CPU, GPU and the Neural Engine. That is silent, and it is the
+    /// exact regression A21 exists to prevent.
+    ///
+    /// READ FROM INSIDE THE RENDER, through the obscurer, because that is the only place the answer means
+    /// anything: by the time the render finishes the tail has disarmed the gate and the reading is the same
+    /// either way. The obscurer is called on every Pass-2 frame, so the first call is a guaranteed vantage point
+    /// well after `kick()` had its chance to disarm.
+    func test_a72_aStrayStopBetweenRenders_doesNotSurviveIntoTheNextRender() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 4)
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let probe = ProbingObscurer()
+        let worker = VideoRenderWorker(store: store, obscurer: probe,
+                                       backgroundTask: FakeRenderBackgroundTask())
+        probe.sample = { [weak worker] in worker?.isPauseGateArmedForTesting ?? false }
+
+        // The state the unwind race produces: a stop armed on the gate with nothing in flight.
+        worker.armPauseGateForTesting()
+        XCTAssertTrue(worker.isPauseGateArmedForTesting, "the test's own premise — the gate starts armed")
+
+        let rendered = DispatchSemaphore(value: 0)
+        worker.setOnRendered { _ in rendered.signal() }
+        worker.enqueue(id)
+        XCTAssertEqual(rendered.wait(timeout: .now() + 180), .success, "the render must actually finish")
+
+        XCTAssertTrue(probe.callCount > 0,
+                      "the probe never ran, so this test asserted nothing about the gate")
+        XCTAssertEqual(probe.armedSamples, 0,
+                       "the stray stop survived into this render (\(probe.armedSamples) of \(probe.callCount) "
+                       + "frames saw it armed), so `waitWhilePaused` would refuse to park it and the next "
+                       + "recording would run on top of a live render — the A21 regression, silently")
     }
 
     // MARK: - A69: the Pass-2 obscure failure — THROW, never a clear frame
@@ -1988,6 +2177,31 @@ private final class FailingObscurer: ImageObscuring {
     }
 }
 
+/// A72 — an obscurer that SAMPLES WORKER STATE FROM INSIDE THE RENDER, and otherwise passes the frame through.
+///
+/// It exists because the interesting question — did `kick()` disarm the pause gate before the first frame? — has
+/// no answer from outside: by the time the render finishes, the tail has disarmed the gate and the reading is
+/// the same whether or not the fix is present. The obscurer is called on every Pass-2 frame, so it is a vantage
+/// point INSIDE the render that needs no timing and no sleeping.
+private final class ProbingObscurer: ImageObscuring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _callCount = 0
+    private var _armedSamples = 0
+    /// Set after the worker exists (it cannot be captured at init — the worker takes the obscurer).
+    var sample: (@Sendable () -> Bool)?
+
+    var callCount: Int { lock.lock(); defer { lock.unlock() }; return _callCount }
+    /// How many frames saw a stop still armed on the gate. Zero is the only correct answer.
+    var armedSamples: Int { lock.lock(); defer { lock.unlock() }; return _armedSamples }
+
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
+        let armed = sample?() ?? false
+        lock.lock(); _callCount += 1; if armed { _armedSamples += 1 }; lock.unlock()
+        return image
+    }
+}
+
 /// A72 — a `RenderBackgroundTasking` a test can drive. Counts assertions taken and released, and keeps the
 /// EXPIRATION CLOSURE THE WORKER PASSED, so firing it exercises the real wiring rather than the test's own idea
 /// of what should happen. `expireOnBegin` fires it the instant the assertion is taken, which lands the stop
@@ -2024,6 +2238,15 @@ private final class FlagBox: @unchecked Sendable {
     private var stored = false
     var value: Bool { lock.lock(); defer { lock.unlock() }; return stored }
     func set() { lock.lock(); stored = true; lock.unlock() }
+}
+
+/// A69 — a lock-guarded ordered log of the TERMINAL flag each failure reported, so a test can assert on the
+/// sequence (bad luck, then a statement) rather than only on the last value.
+private final class TerminalReportBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Bool] = []
+    var value: [Bool] { lock.lock(); defer { lock.unlock() }; return stored }
+    func append(_ terminal: Bool) { lock.lock(); stored.append(terminal); lock.unlock() }
 }
 
 /// A lock-guarded box so the `@Sendable` failure callback can hand its reason back to the test body.

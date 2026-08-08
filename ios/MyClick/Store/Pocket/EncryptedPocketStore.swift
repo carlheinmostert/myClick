@@ -177,7 +177,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
                                   videoTracks: record.videoTracks,
                                   isLivePhoto: record.isLivePhoto == true,
                                   keyPhotoTimeSeconds: record.keyPhotoTimeSeconds,
-                                  keyPhotoIsFullResShutter: record.keyPhotoIsFullResShutter ?? true)
+                                  keyPhotoIsFullResShutter: record.keyPhotoIsFullResShutter ?? true,
+                                  renderFailure: record.renderFailure,
+                                  renderFailureRepeats: record.renderFailureRepeats ?? 0)
             }
     }
 
@@ -558,6 +560,41 @@ final class EncryptedPocketStore: @unchecked Sendable {
     func videoTracks(for id: UUID) throws -> VideoTrackTimeline? {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         return record.videoTracks
+    }
+
+    /// A69/A13 — WRITE DOWN THE RENDER FAILURE THIS CLIP JUST ENDED ON, and say whether it is now terminal.
+    ///
+    /// Returns the repeat count AFTER this failure: 1 for a first (or newly-different) failure, 2+ when the SAME
+    /// reason has now come back. Two the same way is what makes a failure terminal — see `PocketRecord`
+    /// `.renderFailure` for the argument.
+    ///
+    /// The caller gets the count rather than a Bool because the count is the durable fact and "terminal" is a
+    /// reading of it; a caller that wanted a different cut-off should not have to re-derive the history.
+    @discardableResult
+    func recordRenderFailure(id: UUID, reason: String, signature: String) throws -> Int {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        // COMPARED ON THE SIGNATURE, NEVER ON THE REASON. Two identical attempts produce different reason
+        // strings — a bridged `NSError` prints pointer addresses for its userInfo — so comparing reasons counted
+        // no repeats at all and left every deterministically-broken clip retryable forever.
+        let repeats = (record.renderFailureSignature == signature) ? ((record.renderFailureRepeats ?? 1) + 1) : 1
+        record.renderFailure = reason
+        record.renderFailureSignature = signature
+        record.renderFailureRepeats = repeats
+        try journal.upsert(record)
+        return repeats
+    }
+
+    /// A69/A13 — forget a recorded render failure. Called when a render SUCCEEDS, so a clip that failed once and
+    /// then worked is not carrying a history that would make its next unrelated failure look terminal.
+    ///
+    /// Silent on an unknown id, unlike its siblings: this runs on the success path beside `setVideoRender`, and
+    /// throwing here would fail a render that has already produced its movie.
+    func clearRenderFailure(id: UUID) {
+        guard var record = try? journal.loadOne(id), record.renderFailure != nil else { return }
+        record.renderFailure = nil
+        record.renderFailureSignature = nil
+        record.renderFailureRepeats = nil
+        try? journal.upsert(record)
     }
 
     /// The render-owed capture geometry for a video item (`PocketRecord.captureGeometry`). O(1) sidecar read,
@@ -984,4 +1021,11 @@ struct PocketItem: Identifiable {
     var keyPhotoTimeSeconds: Double? = nil
     /// Whether the current key photo is the full-res shutter still (vs a movie-res scrub pick).
     var keyPhotoIsFullResShutter: Bool = true
+    /// A69/A13 — the render failure this clip last ended on, surfaced from the sidecar so the Light Table can
+    /// seed its failure state across a relaunch instead of forgetting and re-running the same doomed render.
+    /// Nil = never failed, or a later attempt succeeded.
+    var renderFailure: String? = nil
+    /// How many times in a row this clip failed with THAT reason. Two or more is terminal. Zero when it has
+    /// never failed.
+    var renderFailureRepeats: Int = 0
 }

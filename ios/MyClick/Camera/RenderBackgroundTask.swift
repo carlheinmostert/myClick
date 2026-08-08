@@ -16,6 +16,13 @@ import os
 /// buys is a GRACE WINDOW in which a render either finishes, or stops at a frame boundary of its own choosing
 /// with its Pass-1 analysis already checkpointed, rather than being cut mid-frame by a suspension it never saw.
 ///
+/// AND WHEN IT DOES RUN OUT, THE CLIP IS SET ASIDE — NOT FAILED. Backgrounding a phone is the most ordinary
+/// thing a photographer does, and before A72 it simply froze the render (iOS suspends the process) which then
+/// carried on when they came back. The first cut of A72 turned that into "Couldn't finish this video" with a
+/// Retry, which is a regression dressed as a fix. An expiry now puts the clip in the same paused state a
+/// deliberate Pause uses, and the app resumes it on the next foreground — see
+/// `VideoRenderWorker.VideoRenderError.backgroundTimeExpired`.
+///
 /// ASYNCHRONOUS ON PURPOSE. `UIApplication` is main-thread-only and the render runs on `VideoRenderWorker`'s
 /// utility queue. A `DispatchQueue.main.sync` from there DEADLOCKS the headless tests, which drive `enqueue` and
 /// then block the MAIN thread on a semaphore the worker queue signals — so the hop is `async` in both directions
@@ -24,7 +31,10 @@ import os
 /// implementation, loudly, rather than handed back to a caller that could not have used it in time anyway.
 protocol RenderBackgroundTasking: Sendable {
     /// Take an assertion for the render about to start. `expiration` fires on the OS's terms shortly before the
-    /// granted time runs out, on the main thread; the implementation releases the assertion BEFORE calling it.
+    /// granted time runs out, on the main thread, and the implementation releases the assertion IMMEDIATELY
+    /// AFTER it returns — never before, or the render would be unaware of the stop across the very window in
+    /// which the app can be suspended. `expiration` must therefore be non-blocking; see the production
+    /// implementation for the full argument.
     func begin(name: String, expiration: @escaping @Sendable () -> Void)
     /// Release it. Idempotent, and safe to call when no assertion was ever granted.
     func end()
@@ -46,11 +56,7 @@ final class UIApplicationRenderBackgroundTask: RenderBackgroundTasking, @uncheck
             // sit there until the OS reclaimed it, and reclaiming it is the OS killing us.
             endOnMain()
             let id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-                // THE OS IS TAKING THE TIME BACK. End the assertion FIRST — an expiration handler that returns
-                // without ending its task is how an app gets killed instead of warned — and only then tell the
-                // render, which stops at its next frame boundary and ends somewhere the photographer can see it.
-                self?.endOnMain()
-                expiration()
+                Self.runExpiration(expiration, thenEnd: { self?.endOnMain() })
             }
             if id == .invalid {
                 // FAIL LOUD. No assertion means the next backgrounding suspends this render mid-frame exactly as
@@ -62,6 +68,28 @@ final class UIApplicationRenderBackgroundTask: RenderBackgroundTasking, @uncheck
             }
             lock.lock(); identifier = id; lock.unlock()
         }
+    }
+
+    /// THE OS IS TAKING THE TIME BACK: TELL THE RENDER FIRST, THEN RELEASE THE ASSERTION.
+    ///
+    /// A separate function purely so the ORDER is a checkable fact rather than two adjacent lines nobody can
+    /// assert on — `beginBackgroundTask`'s handler is unreachable from a unit test, and this ordering is the
+    /// whole substance of what A72 promises.
+    ///
+    /// The first cut of A72 had these the other way round, on the reasonable-sounding rule that an expiration
+    /// handler which returns without ending its task gets the app killed. But ending the assertion is exactly
+    /// what permits the process to be suspended — so between the `end` and the `expiration()` the app held no
+    /// execution time AND the render had not been told to stop. That window is the one A72 published a
+    /// guarantee about, and inside it the guarantee was false.
+    ///
+    /// THIS IS ONLY SAFE BECAUSE `expiration` IS NON-BLOCKING, which is a constraint on the caller rather than a
+    /// hope: the one production caller is `VideoRenderWorker.stopForExpiredBackgroundTime`, which takes a lock,
+    /// writes two fields, logs one line and broadcasts an `NSCondition`. Microseconds, no I/O, no waiting on the
+    /// render — so the task is still ended in the same handler turn, well inside the moment iOS allows. If
+    /// anything ever makes that closure block, put the `end` back first and narrow the published claim instead.
+    static func runExpiration(_ expiration: () -> Void, thenEnd end: () -> Void) {
+        expiration()
+        end()
     }
 
     func end() {
