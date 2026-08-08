@@ -45,10 +45,7 @@ extension CameraSessionDelegate {
 /// TEST_HOST, so launching the suite mounts the SwiftUI viewfinder, which calls `configure()` and
 /// tries to open a camera. On a Simulator there is no camera, so input attachment legitimately fails;
 /// the runtime handling for that (the loud `.noInput` delegate + UI state) is correct and stays. What
-/// must NOT happen under test is the *developer* `assertionFailure` trap — it would crash the host app
-/// during test bootstrap and take the whole suite down. This flag suppresses ONLY that debug trap when
-/// running tests; the delegate fail-loud path is untouched, so behaviour on real devices is unchanged.
-private let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
+// isRunningUnderXCTest removed — use CameraSession.isHostedTest (the canonical static) instead.
 
 /// THE PROVEN BUILD-412 CAMERA TOPOLOGY (issue #153 item 55 REVERT). This file was reverted to the pre-item-55
 /// reference (commit 481976a) because the item-55 "silent shutter" rework WEDGED the camera on a real iPhone 17
@@ -735,7 +732,7 @@ final class CameraSession: NSObject {
                 // load-bearing fail-loud signal (drives the `.noInput` UI); the assertion is a developer
                 // trap, suppressed under XCTest AND on any interactive Simulator (both camera-less hosts
                 // where it would otherwise crash on launch). The real-device path keeps the assert.
-                if !isRunningUnderXCTest && !SimRig.active {
+                if !Self.isHostedTest && !SimRig.active {
                     assertionFailure("CameraSession could not attach a video input for the requested position")
                 }
                 delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
@@ -756,7 +753,7 @@ final class CameraSession: NSObject {
         // The delegate is the load-bearing fail-loud signal; the assertion is a developer trap suppressed
         // under XCTest AND on any interactive Simulator (both camera-less hosts where it would otherwise
         // crash on launch). The real-device path keeps the assert.
-        if !isRunningUnderXCTest && !SimRig.active {
+        if !Self.isHostedTest && !SimRig.active {
             assertionFailure("CameraSession could not attach a video input for the requested position")
         }
         delegate?.cameraSession(self, didFailInputWith: currentInputFailureReason())
