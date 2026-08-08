@@ -30,7 +30,9 @@ enum ModeBGate {
         case .preciseLocationOff:
             return .blocked(reason: "Precise Location is off, so myClick can't tell which of your places you're on. Turn it on in Settings to process these photos here.")
         case .noCaptureClick:
-            return .blocked(reason: "You don't have a Click you can capture under, so there's nothing to recognise against.")
+            // A77 — the ROLE, in the product's word. `noCaptureClick` names the internal `can_capture`
+            // predicate; the user copy for it is PHOTOGRAPHER, never capture/capturer.
+            return .blocked(reason: "You're not a photographer in any Click, so there's nothing to recognise against.")
         case .signedOut:
             return .blocked(reason: "Sign in to process photos.")
         case .pending:

@@ -1358,11 +1358,16 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     /// Maps publish errors to plain-English copy for the failure sheet (and the flash banner's short line).
+    ///
+    /// `clickRows` is the account's live `list_my_clicks` set, used ONLY by the `.forbidden` arm to name the real
+    /// per-Click cause. It defaults to nil, which reads `ClickNameCache.shared` — the production source. It is a
+    /// parameter at all so the refusal copy can be asserted without seeding a process-wide singleton from a test.
     static func failurePresentation(for error: Error?,
                                     destination: String,
                                     isMyPhotos: Bool,
                                     clickID: UUID? = nil,
-                                    myPhotosSaveFailed: Bool = false)
+                                    myPhotosSaveFailed: Bool = false,
+                                    clickRows: [MyClickRow]? = nil)
     -> (title: String, message: String, technicalDetail: String?, shortSummary: String) {
         if myPhotosSaveFailed {
             return (title: "Couldn't save to My Photos",
@@ -1442,18 +1447,29 @@ final class LightTablePublishModel: ObservableObject {
             // rows, so it can name the real reason. A stale or missing row falls through to the generic
             // "Not allowed" — vague, but never a false claim about the user's membership.
             case .forbidden:
-                if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
+                let rows = clickRows ?? ClickNameCache.shared.rows
+                if let id = clickID, let row = rows.first(where: { $0.clickID == id }) {
                     if !row.streamingEnabled {
                         return (title: "Streaming is off",
                                 message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",
                                 technicalDetail: nil,
                                 shortSummary: "streaming is off for this Click")
                     }
+                    // A77 — DRAW THE DISTINCTION, and draw it in the product's own word. This copy used to read
+                    // "Not authorized to capture" / "You're not a capture-authorized member of X", which got both
+                    // halves wrong at once: `can_capture` is the INTERNAL field name and the house rule is
+                    // PHOTOGRAPHER in user copy, never capture/capturer; and "not a member" is the one claim this
+                    // message exists to AVOID — they ARE a member, which is exactly why the refusal needs saying.
+                    // Carl's wording (2026-08-08): name the membership first, then the missing right.
+                    //
+                    // Calm, not alarming, on purpose: the publish picker already filters to Clicks the account
+                    // holds photographer rights in (`validBands`), so this fires mainly on a stale roster row or
+                    // a revoke that raced the flick — not on something the user did wrong.
                     if !row.canCapture {
-                        return (title: "Not authorized to capture",
-                                message: "You're not a capture-authorized member of \(destination), so this photo can't be published there.",
+                        return (title: "Not a photographer here",
+                                message: "You're in \(destination), but you're not one of its photographers — so photos can't go there from you.",
                                 technicalDetail: nil,
-                                shortSummary: "not a capture-authorized member")
+                                shortSummary: "not one of this Click's photographers")
                     }
                 }
                 return (title: "Not allowed",

@@ -556,6 +556,58 @@ final class LightTablePublishModelTests: XCTestCase {
         XCTAssertTrue(copy.message.contains("not an active member of Class 3B"), copy.message)
         XCTAssertFalse(copy.message.lowercased().contains("photographer"), copy.message)
     }
+
+    // MARK: - A77: the refusal copy names the ROLE, and never denies the membership
+
+    /// The `.forbidden` / lost-`can_capture` refusal must draw the distinction it exists for: the account IS a
+    /// member of this Click and is NOT one of its photographers. Two separate regressions are pinned here —
+    /// the banned internal word ("capture"/"capturer", house rule: PHOTOGRAPHER in user copy), and any form of
+    /// "not a member", which is the one claim this card must never make.
+    func test_failurePresentation_lostPhotographerRight_saysRoleNotMembership() {
+        let click = UUID()
+        let copy = LightTablePublishModel.failurePresentation(
+            for: StreamRelayError.forbidden,
+            destination: "Greenfield 3B",
+            isMyPhotos: false,
+            clickID: click,
+            clickRows: [clickRow(click, name: "Greenfield 3B", canCapture: false, streamingEnabled: true)])
+        XCTAssertEqual(copy.title, "Not a photographer here")
+        XCTAssertEqual(copy.message,
+                       "You're in Greenfield 3B, but you're not one of its photographers — so photos can't go there from you.")
+        for text in [copy.title, copy.message, copy.shortSummary] {
+            XCTAssertFalse(text.lowercased().contains("captur"),
+                           "user copy must never carry the internal word: \(text)")
+            XCTAssertFalse(text.lowercased().contains("not a member"), text)
+            XCTAssertFalse(text.lowercased().contains("not an active member"), text)
+        }
+        XCTAssertTrue(copy.shortSummary.contains("photographers"), copy.shortSummary)
+    }
+
+    /// The streaming-off arm of the same `.forbidden` classification is untouched by A77 — pinned so the
+    /// row lookup above cannot be "fixed" into answering the wrong cause.
+    func test_failurePresentation_forbiddenWithStreamingOff_stillSaysStreamingOff() {
+        let click = UUID()
+        let copy = LightTablePublishModel.failurePresentation(
+            for: StreamRelayError.forbidden,
+            destination: "Greenfield 3B",
+            isMyPhotos: false,
+            clickID: click,
+            clickRows: [clickRow(click, name: "Greenfield 3B", canCapture: false, streamingEnabled: false)])
+        XCTAssertEqual(copy.title, "Streaming is off")
+    }
+
+    /// No row for this Click (stale / missing `list_my_clicks`) still falls through to the vague-but-true
+    /// "Not allowed" — never a guessed claim about the account's membership or its role.
+    func test_failurePresentation_forbiddenWithNoRow_staysGeneric() {
+        let copy = LightTablePublishModel.failurePresentation(
+            for: StreamRelayError.forbidden,
+            destination: "Greenfield 3B",
+            isMyPhotos: false,
+            clickID: UUID(),
+            clickRows: [])
+        XCTAssertEqual(copy.title, "Not allowed")
+        XCTAssertFalse(copy.message.lowercased().contains("captur"), copy.message)
+    }
 }
 
 @MainActor
