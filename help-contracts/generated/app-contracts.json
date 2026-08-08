@@ -47,7 +47,7 @@
           "statement": "The three places the app shows its own name as a mark — the sign-in screen, the What's New header, and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than as branding."
         },
         {
-          "hash": "ef2973931851deac27e534dbe6db73e23c04c1cb5524349b3f80940c36d9f066",
+          "hash": "9086193bf9e1543524d0b3dc086ebef1c3f5a9e3eac1584fe58901e015e67e0d",
           "id": "orientation-aware-shell",
           "load_bearing": true,
           "roles": [
@@ -56,7 +56,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "Navigation chrome and camera controls adapt to device orientation. Held sideways, the floating toolbar keeps clear of the recording countdown rather than resting on top of it."
+          "statement": "Navigation chrome and camera controls adapt to device orientation. Whichever way the phone is held, the floating toolbar keeps clear of the recording countdown rather than resting on top of it."
         },
         {
           "hash": "e2fad53ea694c1ef9c0f21fc3a81b6033d7d508447c6b48a0d6fa17aeef19dc4",
@@ -73,7 +73,7 @@
           "statement": "The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating separate app roots."
         },
         {
-          "hash": "f9b938394c3e3e08178e70ee6ca94a1efe01a78c47192beb8e669330ad10adfa",
+          "hash": "e4ba005737855e3c031fb16dcfc58914a93119bf73f69ba1a64b590770dcd2c6",
           "id": "rotation-held-while-recording",
           "load_bearing": true,
           "roles": [
@@ -82,7 +82,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "While a video is recording, the app holds the orientation the clip started in — turning the phone does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so. Rotation works normally again as soon as the recording stops. Because a clip started sideways stays sideways for its whole length, the countdown has to stay readable there, so while a clip records in landscape the floating toolbar is kept out of the countdown's band for as long as the clip runs."
+          "statement": "While a video is recording, the app holds the orientation the clip started in — turning the phone does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so. Rotation works normally again as soon as the recording stops. Because a clip keeps the orientation it started in for its whole length, the countdown has to stay readable in that orientation, so while a clip records — held upright or sideways — the floating toolbar is kept out of the countdown's band for as long as the clip runs. Expect the toolbar to step down the screen as recording starts and back to where it was when it stops."
         },
         {
           "hash": "a690ff84f00cd3c1209ba5ac38df4283d111d4c54452b9d747fb31d3553eca27",
