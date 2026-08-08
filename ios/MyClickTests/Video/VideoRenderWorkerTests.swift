@@ -1227,6 +1227,256 @@ final class VideoRenderWorkerTests: XCTestCase {
         }
     }
 
+    // MARK: - A70: STAGE 1 RENDER INSTRUMENTATION (measurement only)
+    //
+    // WHY THESE EXIST. Two clips in one device diag file differed 3x in obscure cost (1178.4 vs 397.7
+    // ms/frame) and NOTHING RECORDED COULD EXPLAIN IT. A prior analysis predicted a signature for the slow
+    // clip; the device data showed that signature on the FAST one. So the render architecture gets decided
+    // against numbers rather than arguments, and the numbers that were missing are added here.
+    //
+    // WHAT THEY MUST NOT DO. Not one of these fields may change what gets blurred, how many frames are
+    // written, or which branch anything takes. `test_a70_instrumentation_changesNoRenderedByte` is the guard.
+
+    /// One A70 render with a caller-owned diag, a caller-chosen timeline, and Pass 1 optionally REAL. The
+    /// A69 helper always passes a `timelineOverride`, which skips Pass 1 outright — fine for the fail-open
+    /// count, useless for a recognition split that only exists inside Pass 1.
+    private func a70Render(source: Data,
+                           obscurer: ImageObscuring,
+                           timelineOverride: VideoTrackTimeline?,
+                           diag: VideoRenderWorker.RenderDiag) throws -> Data {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("a70-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("a70-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        try source.write(to: inURL)
+        _ = try VideoRenderWorker.renderMovieMeasured(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: obscurer,
+            roster: [],
+            style: .mosaic(.square),
+            timelineOverride: timelineOverride,
+            shutterStill: nil,
+            onProgress: nil,
+            pauseGate: nil,
+            cancelledRenderID: nil,
+            onPass1Complete: nil,
+            onLatestRenderedFrame: nil,
+            captureGeometry: .legacyPreBaked,
+            diag: diag)
+        return try Data(contentsOf: outURL)
+    }
+
+    /// A timeline that puts ONE obscure box of a chosen width on every frame of the clip.
+    private func obscureEveryFrame(frames: Int, box: CGRect) -> VideoTrackTimeline {
+        VideoTrackTimeline(tracks: [
+            VideoTrack(id: UUID(),
+                       observations: (0..<frames).map {
+                           VideoTrackObservation(frameIndex: $0, rect: box, isMatch: false,
+                                                 similarity: 0, personID: nil, personName: nil,
+                                                 associationAmbiguous: false)
+                       },
+                       personID: nil, personName: nil, verdict: .obscure),
+        ])
+    }
+
+    /// THE RESOLUTION — the single biggest gap in this file before A70. Every cost it reports is per-pixel
+    /// and video ships at 1080p or 4K, so without this two runs simply are not comparable. Asserted against a
+    /// clip built at a NON-DEFAULT, non-square size, so a field that happened to be hard-coded or read off
+    /// the wrong image cannot pass.
+    func test_a70_frameSize_isRecorded_onBothPassOneAndAResumedRender() throws {
+        let size = CGSize(width: 160, height: 112)
+        let source = try Self.makeSyntheticClip(frames: 4, size: size)
+
+        // Pass 1 runs (no override): the dimensions come off the first analysed frame.
+        let full = VideoRenderWorker.RenderDiag()
+        _ = try a70Render(source: source, obscurer: RecordingObscurer(), timelineOverride: nil, diag: full)
+        XCTAssertEqual(full.frameWidth, 160)
+        XCTAssertEqual(full.frameHeight, 112)
+
+        // A RESUMED render skips Pass 1 entirely. It must still say what resolution it worked at, or the one
+        // case somebody re-runs after a pause is the case with no denominator.
+        let resumed = VideoRenderWorker.RenderDiag()
+        _ = try a70Render(source: source, obscurer: RecordingObscurer(),
+                          timelineOverride: VideoTrackTimeline(tracks: []), diag: resumed)
+        XCTAssertEqual(resumed.frameWidth, 160)
+        XCTAssertEqual(resumed.frameHeight, 112)
+    }
+
+    /// THE BOX SIZING — now the prime suspect for the 3x. `SegmentationObscurer.render` EARLY-RETURNS on an
+    /// empty box set, so a frame with no boxes is nearly free; and the feather radius scales with the largest
+    /// box, driving two full-resolution morphology + Gaussian chains. A render that obscured nothing and one
+    /// that obscured everything used to produce the same `P2[frames=]`.
+    func test_a70_boxSizing_countsBoxes_theWidestOne_andTheFreeFrames() throws {
+        let frames = 5
+        let source = try Self.makeSyntheticClip(frames: frames, size: CGSize(width: 128, height: 96))
+        let box = CGRect(x: 4, y: 4, width: 61, height: 20)
+
+        let boxed = VideoRenderWorker.RenderDiag()
+        _ = try a70Render(source: source, obscurer: RecordingObscurer(),
+                          timelineOverride: obscureEveryFrame(frames: frames, box: box), diag: boxed)
+        XCTAssertGreaterThan(boxed.p2Frames, 0, "the fixture has to have actually run Pass 2")
+        XCTAssertEqual(boxed.p2Boxes, boxed.p2Frames, "one box on every Pass-2 frame")
+        XCTAssertEqual(boxed.p2MaxBoxWidth, 61, "the widest box's width, in source pixels")
+        XCTAssertEqual(boxed.p2EmptyBoxFrames, 0, "no frame here was free")
+
+        // THE OTHER HALF, without which the first is unreadable: an empty timeline must read as free frames,
+        // not as an absent measurement.
+        let empty = VideoRenderWorker.RenderDiag()
+        _ = try a70Render(source: source, obscurer: RecordingObscurer(),
+                          timelineOverride: VideoTrackTimeline(tracks: []), diag: empty)
+        XCTAssertEqual(empty.p2Boxes, 0)
+        XCTAssertEqual(empty.p2MaxBoxWidth, 0)
+        XCTAssertEqual(empty.p2EmptyBoxFrames, empty.p2Frames,
+                       "every frame skipped the obscurer's real work and the count must say so")
+    }
+
+    /// THE RECOGNITION SPLIT, inside the 690 ms. This is the number that decides how much of Pass 1 a
+    /// detection-cadence change could actually recover, so it has to be real elapsed work in the passes it
+    /// names — not a field that defaults to zero and looks populated because the run did nothing.
+    ///
+    /// `embedMatch` is NOT asserted positive: this clip is a flat synthetic frame with no faces, so the
+    /// crop -> embed -> match kernel maps over an empty array and honestly costs nothing. Asserting it
+    /// non-zero here would be asserting on Vision hallucinating a face.
+    func test_a70_recognitionSplit_isPopulated_andBoundedByThePassItSplits() throws {
+        let source = try Self.makeSyntheticClip(frames: 3, size: CGSize(width: 128, height: 96))
+        let diag = VideoRenderWorker.RenderDiag()
+        _ = try a70Render(source: source, obscurer: RecordingObscurer(), timelineOverride: nil, diag: diag)
+
+        XCTAssertTrue(diag.hasPass1, "no override was passed, so Pass 1 must have run")
+        XCTAssertGreaterThan(diag.p1Frames, 0)
+        XCTAssertGreaterThan(diag.p1DetectFanOut, 0, "the detect fan-out never ran, or is not being timed")
+        XCTAssertGreaterThan(diag.p1DetectTiled, 0, "the tiled pass is not being timed")
+        XCTAssertGreaterThan(diag.p1DetectRotations, 0, "the rotation passes are not being timed")
+        XCTAssertGreaterThanOrEqual(diag.p1Merge, 0)
+        XCTAssertGreaterThanOrEqual(diag.p1EmbedMatch, 0)
+
+        // THE SPLIT IS INSIDE THE PASS IT SPLITS. A fan-out wall larger than the whole recognise time would
+        // mean the timer is spanning something other than what it claims.
+        XCTAssertLessThanOrEqual(diag.p1DetectFanOut, diag.p1Recognize + 0.001,
+                                 "fanOut \(diag.p1DetectFanOut)s exceeds the recognise time "
+                                 + "\(diag.p1Recognize)s it is supposed to sit inside")
+        XCTAssertLessThanOrEqual(diag.p1Recognize, diag.p1Wall + 0.001)
+    }
+
+    /// **THE ASSERTION THAT MATTERS FOR A70.** Every field above was added to a LIVE render path on the
+    /// explicit condition that it change nothing about what gets blurred. So a render measured through the
+    /// instrumented obscurer and one measured through a bare one must seal frame-for-frame identical movies.
+    ///
+    /// This is the A70 twin of `test_a69_obscureFailure_writesTheClearFrameThrough_exactlyAsBefore`: two
+    /// independent renders of the SAME source bytes, compared through the writer.
+    func test_a70_instrumentation_changesNoRenderedByte() throws {
+        let frames = 4
+        let source = try Self.makeSyntheticClip(frames: frames, size: CGSize(width: 128, height: 96))
+        let timeline = obscureEveryFrame(frames: frames, box: CGRect(x: 10, y: 10, width: 40, height: 30))
+
+        // WITH a sink on the real production obscurer, and WITHOUT one — the only difference between the two.
+        let measuredDiag = VideoRenderWorker.RenderDiag()
+        let measured = try a70Render(source: source,
+                                     obscurer: SegmentationObscurer(stageTimings: ObscureStageTimings()),
+                                     timelineOverride: timeline, diag: measuredDiag)
+        let bareDiag = VideoRenderWorker.RenderDiag()
+        let bare = try a70Render(source: source, obscurer: SegmentationObscurer(),
+                                 timelineOverride: timeline, diag: bareDiag)
+
+        XCTAssertEqual(measuredDiag.p2Frames, bareDiag.p2Frames,
+                       "a different Pass-2 count is a behaviour change before any pixel is compared")
+        XCTAssertEqual(measuredDiag.p2ObscureFailures, bareDiag.p2ObscureFailures,
+                       "the instrumented run must not have failed to obscure where the bare one did not")
+
+        let measuredFrames = try Self.movieVideoFrameBytes(measured)
+        let bareFrames = try Self.movieVideoFrameBytes(bare)
+        XCTAssertFalse(measuredFrames.isEmpty, "the instrumented render must seal a real movie")
+        XCTAssertEqual(measuredFrames.count, bareFrames.count)
+        for (index, (lhs, rhs)) in zip(measuredFrames, bareFrames).enumerated() {
+            XCTAssertTrue(lhs == rhs,
+                          "sealed frame \(index) differs in \(differingBytes(lhs, rhs)) bytes — the A70 "
+                          + "instrumentation changed the render's output, which it was not allowed to do")
+        }
+
+        // And the run that WAS instrumented actually measured something, or the comparison above is between
+        // two identical unmeasured renders and proves nothing.
+        XCTAssertGreaterThan(measuredDiag.p2Segmentation + measuredDiag.p2Rasterise, 0,
+                             "the instrumented render recorded no obscure split — this test would then be "
+                             + "comparing two un-instrumented renders")
+        XCTAssertEqual(bareDiag.p2Segmentation, 0, "the bare obscurer has no sink and must report zeros")
+        XCTAssertEqual(bareDiag.p2Rasterise, 0)
+    }
+
+    /// EVERY A70 FIELD REACHES THE LINE, INCLUDING ON A RENDER THAT THREW — the same contract A69 holds to,
+    /// and for the same reason: a failed render is exactly when somebody reads this file.
+    func test_a70_reachesTheDiagLine_presentOrZero_andOnAFailedRender() {
+        let d = VideoRenderWorker.RenderDiag()
+        d.frameWidth = 1920; d.frameHeight = 1080
+        d.p1FailClosedFrames = 12
+        d.p1DetectFanOut = 0.400; d.p1DetectTiled = 0.250; d.p1DetectRotations = 1.100
+        d.p1Merge = 0.010; d.p1EmbedMatch = 0.290
+        d.p2Boxes = 800; d.p2Frames = 400; d.p2MaxBoxWidth = 1920; d.p2EmptyBoxFrames = 37
+        d.p2Segmentation = 0.500; d.p2MaskGraph = 0.002; d.p2Rasterise = 0.670
+        let line = VideoRenderWorker.diagLine(d)
+
+        XCTAssertTrue(line.contains(" frame=1920x1080 "), "the resolution must be on the line; got: \(line)")
+        XCTAssertTrue(line.contains("A70R[fanOut=400 tiled=250 rot=1100 merge=10 embed=290 failClosedFrames=12]"),
+                      "the recognition split is missing or reshaped; got: \(line)")
+        XCTAssertTrue(line.contains("A70O[seg=500 graph=2 raster=670 boxes=800 boxesPerFrame=2.00 "
+                                    + "maxBoxW=1920 emptyBoxFrames=37]"),
+                      "the obscure split + box sizing are missing or reshaped; got: \(line)")
+        XCTAssertTrue(line.contains("A69[obscureFailures="), "A70 must not have displaced A69")
+        XCTAssertTrue(line.contains("A67[missedTrackFrames="), "A70 must not have displaced A67")
+
+        // A CLEAN DIAG STILL EMITS EVERY FIELD. A line whose fields come and go cannot be diffed between two
+        // device runs, and diffing runs is the entire use of this file.
+        let clean = VideoRenderWorker.diagLine(VideoRenderWorker.RenderDiag())
+        XCTAssertTrue(clean.contains(" frame=0x0 "))
+        XCTAssertTrue(clean.contains("A70R[fanOut=0 tiled=0 rot=0 merge=0 embed=0 failClosedFrames=0]"))
+        XCTAssertTrue(clean.contains("A70O[seg=0 graph=0 raster=0 boxes=0 boxesPerFrame=- maxBoxW=0 "
+                                     + "emptyBoxFrames=0]"))
+
+        let failed = VideoRenderWorker.RenderDiag()
+        failed.frameWidth = 3840; failed.frameHeight = 2160
+        failed.error = "writerFailed(\"synthetic\")"
+        let failedLine = VideoRenderWorker.diagLine(failed)
+        XCTAssertTrue(failedLine.contains(" frame=3840x2160 "),
+                      "a render that THREW must still say what resolution it died at; got: \(failedLine)")
+        XCTAssertTrue(failedLine.contains("A70R["), "the recognition split must survive a failure")
+        XCTAssertTrue(failedLine.contains("A70O["), "the obscure split must survive a failure")
+        XCTAssertTrue(failedLine.contains("OUTCOME=FAILED"))
+    }
+
+    /// THE LINE IS DATED. Everything else on it is relative, so a diag file pulled off a phone could not be
+    /// placed in time at all — the last investigation dated its lines from the file's mtime plus which fields
+    /// happened to be present, and lost an hour to it.
+    ///
+    /// The stamp is read from `startedAt`, NOT from the clock at write time, which is what keeps `diagLine`
+    /// pure: the same diag must format to the same string however long after the fact it is read.
+    func test_a70_diagLine_leadsWithAStableISOTimestampOfTheRendersStart() {
+        let d = VideoRenderWorker.RenderDiag()
+        let line = VideoRenderWorker.diagLine(d)
+
+        let stamp = String(line.prefix(20))
+        XCTAssertEqual(stamp.count, 20)
+        let iso = DateFormatter()
+        iso.locale = Locale(identifier: "en_US_POSIX")
+        iso.timeZone = TimeZone(secondsFromGMT: 0)
+        iso.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        let parsed = iso.date(from: stamp)
+        XCTAssertNotNil(parsed, "the line must LEAD with an ISO-8601 UTC stamp; got: \(line)")
+        if let parsed {
+            XCTAssertEqual(parsed.timeIntervalSince1970, d.startedAt.timeIntervalSince1970, accuracy: 1.0,
+                           "the stamp must name the render's START, not some other moment")
+        }
+        XCTAssertTrue(line.dropFirst(20).hasPrefix(" estFrames="),
+                      "the stamp must PREFIX the existing line rather than displace its first field")
+
+        // PURE: formatting the same diag twice, a moment apart, must produce the same stamp — a stamp read
+        // from the clock at write time would drift and two reads of one render would disagree.
+        Thread.sleep(forTimeInterval: 1.1)
+        XCTAssertEqual(String(VideoRenderWorker.diagLine(d).prefix(20)), stamp)
+    }
+
     /// How many bytes two decoded buffers disagree on. Exists so a failure above reads as a number instead of two
     /// megabyte-scale array literals; a length mismatch reports the whole longer buffer as differing.
     private func differingBytes(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {

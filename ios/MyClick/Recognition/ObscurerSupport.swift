@@ -15,6 +15,65 @@ import Foundation
 protocol ImageObscuring {
     func obscure(_ image: CGImage, blurring boxes: [CGRect],
                  style: ObscureStyle, quality: StyleFill.Quality) -> CGImage?
+
+    /// A70 INSTRUMENTATION ONLY — where an obscurer accumulates its internal stage timings, or nil if it
+    /// does not keep any. Nothing about the obscure decision reads this, and nothing may ever start to: it
+    /// exists so the video render's diag line can say WHERE the per-frame obscure cost went, on a path that
+    /// is 56% of the render budget and was entirely opaque.
+    ///
+    /// A PROTOCOL REQUIREMENT WITH A DEFAULT, not an extension-only property, and that distinction is
+    /// load-bearing: the render worker holds an `ImageObscuring` EXISTENTIAL, and a property that lives only
+    /// in an extension dispatches statically to the default — it would read nil for every obscurer forever
+    /// and the measurement would silently be of nothing. Conformers that keep no timings inherit the nil
+    /// below and are untouched.
+    var stageTimings: ObscureStageTimings? { get }
+}
+
+extension ImageObscuring {
+    /// The default: this obscurer keeps no stage timings. Only `SegmentationObscurer` overrides it, and only
+    /// when a caller hands it a sink.
+    var stageTimings: ObscureStageTimings? { nil }
+}
+
+/// A70 — WHERE ONE OBSCURE CALL'S TIME WENT, accumulated across a whole render.
+///
+/// Three stages, and the split is not the one it looks like, which is the entire reason it is worth
+/// measuring rather than reasoning about:
+///
+///   * `segmentation` — `PersonSegmenter.silhouetteMask`. A Vision request, so it runs EAGERLY and this is
+///     real elapsed work.
+///   * `maskGraph` — building the dilate / head-region / union / feather / fill chain. CoreImage is LAZY, so
+///     this is graph CONSTRUCTION only and is expected to be near zero. A large number here would itself be
+///     the finding.
+///   * `rasterise` — `renderObscured`, which is where the whole lazy graph above actually executes, plus the
+///     heap-backed copy. Expect this to carry nearly all of what `maskGraph` looks like it should cost.
+///
+/// Reference type on purpose: `SegmentationObscurer` is a struct copied by value into the worker, and a
+/// value-typed counter would be written into a copy nobody reads. `@unchecked Sendable` with a lock rather
+/// than an unguarded box, because the obscurer is handed across queue boundaries; three uncontended lock
+/// acquisitions per frame against a ~1178 ms/frame obscure is unmeasurable.
+final class ObscureStageTimings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _segmentation = 0.0
+    private var _maskGraph = 0.0
+    private var _rasterise = 0.0
+
+    var segmentation: Double { lock.lock(); defer { lock.unlock() }; return _segmentation }
+    var maskGraph: Double { lock.lock(); defer { lock.unlock() }; return _maskGraph }
+    var rasterise: Double { lock.lock(); defer { lock.unlock() }; return _rasterise }
+
+    func addSegmentation(_ seconds: Double) { lock.lock(); _segmentation += seconds; lock.unlock() }
+    func addMaskGraph(_ seconds: Double) { lock.lock(); _maskGraph += seconds; lock.unlock() }
+    func addRasterise(_ seconds: Double) { lock.lock(); _rasterise += seconds; lock.unlock() }
+
+    /// Zero the accumulators. The video worker owns ONE obscurer across every clip it renders, so a render
+    /// that did not reset would report the sum of every clip since launch and the per-frame split would be
+    /// meaningless.
+    func reset() {
+        lock.lock()
+        _segmentation = 0; _maskGraph = 0; _rasterise = 0
+        lock.unlock()
+    }
 }
 
 extension ImageObscuring {

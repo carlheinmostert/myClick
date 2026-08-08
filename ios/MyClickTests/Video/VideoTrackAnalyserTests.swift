@@ -148,6 +148,60 @@ final class VideoTrackAnalyserTests: XCTestCase {
         }
     }
 
+    // MARK: - A70 sizing (instrumentation only)
+
+    /// The fail-closed counter has to count the branch it names, and ONLY that branch. It is the number that
+    /// most cheaply separates two clips whose Pass-2 obscure cost differs 3x: a nil from the detector puts a
+    /// WHOLE-FRAME box on the frame, which is the widest box the obscurer can be handed.
+    ///
+    /// Both directions are asserted, because a counter that also ticked on healthy frames would make every
+    /// device diag line look like a collapse and the real ones impossible to pick out.
+    func test_a70_failClosedFrames_countsOnlyTheDetectorNilFrames() {
+        let img = solid(80, 60)
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        // Frame 0 detects, frame 1 fails closed, frame 2 detects again.
+        let script = ScriptedRecognizer(frames: [
+            [face(rect: box, match: false)],
+            nil,
+            [face(rect: box, match: false)],
+        ])
+        var analyser = VideoTrackAnalyser(recognizer: script)
+        XCTAssertEqual(analyser.failClosedFrames, 0, "nothing ingested yet")
+        analyser.ingest(frame: img, roster: [])
+        XCTAssertEqual(analyser.failClosedFrames, 0, "a frame the detector DID decide must not be counted")
+        analyser.ingest(frame: img, roster: [])
+        XCTAssertEqual(analyser.failClosedFrames, 1, "the nil frame must be counted")
+        analyser.ingest(frame: img, roster: [])
+        XCTAssertEqual(analyser.failClosedFrames, 1,
+                       "a later decided frame must not keep the counter climbing")
+    }
+
+    /// **THE GUARD THAT MATTERS FOR A70.** The counter was added to a live fail-closed path on the condition
+    /// that it change nothing. Same script, run twice; the verdicts, tracks and blur boxes must be identical
+    /// whether or not anybody reads the counter. If this ever goes red, the sizing changed the sizing.
+    func test_a70_failClosedCounter_changesNoTimeline() {
+        let img = solid(80, 60)
+        func run() -> VideoTrackTimeline {
+            var analyser = VideoTrackAnalyser(recognizer: ScriptedRecognizer(frames: [nil, nil]))
+            analyser.ingest(frame: img, roster: [])
+            analyser.ingest(frame: img, roster: [])
+            return analyser.finalize()
+        }
+        let a = run(), b = run()
+        // Track ids are fresh UUIDs per run, so compare the parts that describe BEHAVIOUR.
+        XCTAssertEqual(a.tracks.count, b.tracks.count)
+        XCTAssertEqual(a.tracks.map(\.verdict), b.tracks.map(\.verdict))
+        for frame in 0..<2 {
+            let boxes = a.blurBoxes(onFrame: frame)
+            XCTAssertEqual(boxes, b.blurBoxes(onFrame: frame))
+            XCTAssertFalse(boxes.isEmpty, "a fail-closed frame must still be covered")
+            for box in boxes {
+                XCTAssertEqual(box, CGRect(x: 0, y: 0, width: 80, height: 60),
+                               "the fail-closed cover is the WHOLE FRAME, and the counter did not change it")
+            }
+        }
+    }
+
     // MARK: - Persistence shape
 
     func test_timeline_roundTripsThroughCodable() throws {

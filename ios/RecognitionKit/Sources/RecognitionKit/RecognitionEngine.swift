@@ -1,10 +1,59 @@
 import CoreImage
 import CoreGraphics
 import Dispatch
+import Foundation   // NSLock — the A70 timing sink's guard, and the DEBUG disjoint-slot-write assertion.
 import os
-#if DEBUG
-import Foundation   // NSLock for the DEBUG-only disjoint-slot-write assertion below; not linked in release.
-#endif
+
+/// A70 — WHERE ONE `recognizeStill` CALL'S TIME WENT, accumulated across a whole video render's Pass 1.
+///
+/// Pass 1 is ~690 ms/frame on the clips that provoked this, and the reason it is measured rather than argued
+/// about is that the answer decides how much of it a detection-cadence change could actually recover: time in
+/// DETECTION is recoverable by running the passes less often; time in EMBED + MATCH scales with how many
+/// faces were found and is not.
+///
+///   * `detectFanOut` — WALL time of the whole `concurrentPerform` block: tiled pass, in-plane rotation
+///     passes and secondary detectors, all running CONCURRENTLY.
+///   * `detectTiled` / `detectRotations` — CPU time inside those slots. THEY DO NOT SUM TO `detectFanOut`,
+///     and must never be read as if they do: they overlap in wall-clock by construction. They answer a
+///     different question — which pass is the expensive one — and a rotations figure several times the
+///     fan-out wall is the normal, correct reading on a multi-core device.
+///   * `merge` — `BoxMerging.nonMaxSuppress` over the reassembled candidate list.
+///   * `embedMatch` — the per-face crop -> embed -> match kernel over the merged boxes.
+///
+/// Reference type because `RecognitionEngine` is a struct copied by value into `VideoTrackAnalyser`; a
+/// value-typed counter would be incremented on a copy nobody reads. `@unchecked Sendable` with a lock
+/// because the detect slots are written from inside `DispatchQueue.concurrentPerform` — five uncontended
+/// lock acquisitions per frame against a ~690 ms/frame recognition is unmeasurable.
+public final class RecognitionStageTimings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _detectFanOut = 0.0
+    private var _detectTiled = 0.0
+    private var _detectRotations = 0.0
+    private var _merge = 0.0
+    private var _embedMatch = 0.0
+
+    public init() {}
+
+    public var detectFanOut: Double { lock.lock(); defer { lock.unlock() }; return _detectFanOut }
+    public var detectTiled: Double { lock.lock(); defer { lock.unlock() }; return _detectTiled }
+    public var detectRotations: Double { lock.lock(); defer { lock.unlock() }; return _detectRotations }
+    public var merge: Double { lock.lock(); defer { lock.unlock() }; return _merge }
+    public var embedMatch: Double { lock.lock(); defer { lock.unlock() }; return _embedMatch }
+
+    public func addDetectFanOut(_ s: Double) { lock.lock(); _detectFanOut += s; lock.unlock() }
+    public func addDetectTiled(_ s: Double) { lock.lock(); _detectTiled += s; lock.unlock() }
+    public func addDetectRotations(_ s: Double) { lock.lock(); _detectRotations += s; lock.unlock() }
+    public func addMerge(_ s: Double) { lock.lock(); _merge += s; lock.unlock() }
+    public func addEmbedMatch(_ s: Double) { lock.lock(); _embedMatch += s; lock.unlock() }
+
+    /// Zero the accumulators, so a sink reused across renders reports one clip rather than every clip since
+    /// it was made.
+    public func reset() {
+        lock.lock()
+        _detectFanOut = 0; _detectTiled = 0; _detectRotations = 0; _merge = 0; _embedMatch = 0
+        lock.unlock()
+    }
+}
 
 /// One recognised (or unrecognised) face, in the UPRIGHT image's pixel space.
 ///
@@ -95,6 +144,17 @@ public struct RecognitionEngine {
     private let rotationAngles: [Double]
     private let mergeIoUThreshold: Double
     private let secondaryDetectors: [FaceDetecting]
+
+    /// A70 INSTRUMENTATION ONLY — where `recognizeStill` accumulates its stage timings, or nil (the default,
+    /// and what the live viewfinder path and the bench both use) for no measurement at all.
+    ///
+    /// Set AFTER construction rather than through `init`, on a local copy: the video render worker takes an
+    /// engine it did not build, copies the struct, attaches a sink, and hands the copy to Pass 1. That keeps
+    /// the measurement entirely inside one render — no construction site changes, and the still-capture
+    /// path's own engine can never share an accumulator with a render.
+    ///
+    /// Nothing in the recognition decision reads this, and nothing may start to.
+    public var stageTimings: RecognitionStageTimings?
 
     /// Observability for the still path's recall passes. The rotation and secondary-detector passes
     /// are fail-soft (`try?` + silent `return`): a throw there contributes no boxes but never fails the
@@ -225,6 +285,9 @@ public struct RecognitionEngine {
         // only after the barrier. Do NOT add a write to a shared slot (or to any captured state other than
         // slotBuf[i] / failBuf[i]) without updating this invariant — the DEBUG assert above will catch a
         // duplicate slot write, but only in DEBUG.
+        // A70: the fan-out's WALL time. Read `detectTiled` / `detectRotations` against this, never as a sum
+        // of it — the slots run concurrently, so on a multi-core device their total legitimately exceeds it.
+        let _fanOut0 = CFAbsoluteTimeGetCurrent()
         slots.withUnsafeMutableBufferPointer { slotBuf in
             failedSlots.withUnsafeMutableBufferPointer { failBuf in
                 DispatchQueue.concurrentPerform(iterations: slotCount) { i in
@@ -234,6 +297,10 @@ public struct RecognitionEngine {
                     switch i {
                     case tiledIndex:
                         // Tiled pass on the upright full-res frame.
+                        // A70: timed on BOTH exits (the `catch` falls through to the add below), so a clip
+                        // whose tiled pass keeps throwing still reports what the throwing calls cost.
+                        let _t0 = CFAbsoluteTimeGetCurrent()
+                        defer { stageTimings?.addDetectTiled(CFAbsoluteTimeGetCurrent() - _t0) }
                         do { slotBuf[tiledIndex] = try tiledDetector.detectFaces(in: upright) }
                         catch {
                             // Mark the still fail-closed (the flag below returns nil), but LOG the
@@ -266,6 +333,11 @@ public struct RecognitionEngine {
                         slotBuf[i] = out
                     default:
                         // Rotation pass: detect on one in-plane rotation of the FULL frame, map back.
+                        // A70: covers the rotate AND the detect on the rotated frame, on every exit
+                        // including the two fail-soft `return`s — a rotation that keeps failing is not free,
+                        // and a split that only measured the succeeding passes would hide that.
+                        let _t0 = CFAbsoluteTimeGetCurrent()
+                        defer { stageTimings?.addDetectRotations(CFAbsoluteTimeGetCurrent() - _t0) }
                         let a = i - rotationBase
                         let angle = rotationAngles[a]
                         // Fail-soft: a rotation failure OR a detector throw on the rotated frame contributes
@@ -294,6 +366,8 @@ public struct RecognitionEngine {
             }
         }
 
+        stageTimings?.addDetectFanOut(CFAbsoluteTimeGetCurrent() - _fanOut0)
+
         if failedSlots[tiledIndex] { return nil }   // detection failed -> fail closed
 
         // Deterministic reassembly: tiled, then rotations (rotationAngles order), then temporal
@@ -319,8 +393,16 @@ public struct RecognitionEngine {
         for s in 0..<nSecondary { candidates.append(contentsOf: slots[secondaryBase + s]) }
 
         // Merge all passes into one box per face (NMS), then decide per merged face.
+        // A70: the two are timed apart because they answer different questions — NMS scales with the
+        // CANDIDATE count (how hard the passes worked), embed+match with the MERGED count (how many faces
+        // are actually there), and a cadence change moves only the first.
+        let _m0 = CFAbsoluteTimeGetCurrent()
         let merged = BoxMerging.nonMaxSuppress(candidates, iouThreshold: mergeIoUThreshold)
-        return merged.map { recognise($0, in: upright, against: roster) }
+        stageTimings?.addMerge(CFAbsoluteTimeGetCurrent() - _m0)
+        let _e0 = CFAbsoluteTimeGetCurrent()
+        let recognised = merged.map { recognise($0, in: upright, against: roster) }
+        stageTimings?.addEmbedMatch(CFAbsoluteTimeGetCurrent() - _e0)
+        return recognised
     }
 
     // MARK: - Shared crop -> embed -> match kernel
