@@ -25,9 +25,11 @@
 --   and none purges accounts, and no function or job anywhere in the repo deletes
 --   an account row — the only textual hit is a commented-out line in a staging
 --   demo script. So anything left on a soft-closed row is left there forever, and
---   organisation_membership.contact_email is the first NATURAL PERSON's contact
---   address this schema has carried. It goes now, in the same transaction that
---   stamps closed_at.
+--   organisation_membership.contact_email is the first column this schema holds AS
+--   a person's contact address and reads as one (account.auth_ref is an
+--   authentication identifier and organisation.billing_email is a business
+--   address — see 0112's header). It goes now, in the same transaction that stamps
+--   closed_at.
 --
 --   THIS IS THE ONLY ERASER, and that is deliberate. Removal from an Organisation
 --   does NOT erase (ADR-0057 §6): the address is a historical fact about a

@@ -5,21 +5,34 @@
 -- ===========================================================================
 -- POSTURE-CRACKING. Read ADR-0057 before touching this.
 -- ===========================================================================
--- This is the first NATURAL PERSON's contact address to enter the app schema. It
--- falsifies an unqualified sentence carried in PROTOCOL.md §5.1/§5.9 (separate
--- repo, myclick-protocol), ADR-0046 §2.3/§3/§5, ADR-0056 §2.2/§3/§5, and
--- docs/legal/DPIA-note-818-admin-verified-emails.md §9/§12 — "no contact PII is
--- stored in the app schema ... no column, no table, no roster". Those amendments
--- ship WITH this migration (CLAUDE.md: the triggering feature ships its own
--- protocol updates). It must not land without them.
+-- This is the first column the schema holds AS a natural person's contact address
+-- and READS as one. It falsifies an unqualified sentence carried in PROTOCOL.md
+-- §5.1/§5.9 (separate repo, myclick-protocol), ADR-0046 §2.3/§3/§5, ADR-0056
+-- §2.2/§3/§5, and docs/legal/DPIA-note-818-admin-verified-emails.md §9/§12 — "no
+-- contact PII is stored in the app schema ... no column, no table, no roster".
+-- Those amendments ship WITH this migration (CLAUDE.md: the triggering feature
+-- ships its own protocol updates). It must not land without them.
 --
--- BE PRECISE, OR BE CAUGHT. The line was never clean: organisation.billing_email
--- has been `text not null` since 0104. What changes here is the narrower and more
--- important claim — that no NATURAL PERSON's contact address is stored. Do not
--- let the ADR or the protocol amendment present this as the first contact address
--- in the schema; a reviewer finds billing_email in ninety seconds. The honest
--- distinction is the one ADR-0055 already leans on: billing_email is a business
--- address on a commercial record, this is a person's.
+-- BE PRECISE, OR BE CAUGHT. The line was never clean, in TWO ways, and a reviewer
+-- finds both in minutes:
+--
+--   account.auth_ref     `text not null` since 0001. With auth_provider='email'
+--                        it holds whatever the client registered with, which for
+--                        most accounts IS their address (3 of 5 on staging; the
+--                        other 2 hold their own account UUID). It is an
+--                        AUTHENTICATION IDENTIFIER: unvalidated text that keys the
+--                        account to its provider, and nothing reads it as a way to
+--                        reach or to name anybody.
+--   organisation.billing_email
+--                        `text not null` since 0104. A BUSINESS address on a
+--                        commercial record, of the kind an invoice goes to. The
+--                        Organisation is outside the encryption boundary by design
+--                        (ADR-0055), precisely so the server can bill it.
+--
+-- So do NOT let the ADR or the protocol amendment say "the first contact address
+-- in the schema". The honest claim is the narrower one above: first held as, and
+-- read as, a person's contact address — which is why it carries a provenance and
+-- a date, things a contact record needs and an authentication key does not.
 --
 -- WHY A STORED VALUE, NOT A LOOKUP (founder decision, 2026-08-06/08). A live read
 -- shows whatever the account holds right now and would silently follow an address
