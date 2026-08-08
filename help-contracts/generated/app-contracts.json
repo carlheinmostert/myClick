@@ -476,6 +476,19 @@
           "statement": "The lens decision ledger — the on-disk record naming each recognised person and whether they were kept or obscured for a destination — is off unless you switch it on in Settings. With it off nothing is written to disk at all; with it on the file is encrypted at rest and excluded from backup like every other item on the table, and a write it cannot protect goes silent rather than landing unprotected."
         },
         {
+          "hash": "f297935a57d4cdf2cae0d4655af09d98aae2932f834b016b3329eaa9130d81af",
+          "id": "photo-bar-reads-in-full",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "The bar along the bottom of the centred photo always shows the lens and the word Provenance in full. Neither is ever shortened to fit, whatever else the bar is carrying — a speaker on a clip, or a long count on a full table. Where you are in the set is shown beside them as a number out of the total, and on a table of hundreds that number is what gets shortened rather than either label. The bar carries no separate mark for whether a photo has been kept; a kept photo is simply one that has left the film strip."
+        },
+        {
           "hash": "c2baf479b8ab636cade0a2ab9b61ffae85a985589677c8560525baae34a1327b",
           "id": "protected-light-table",
           "load_bearing": true,

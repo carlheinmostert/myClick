@@ -90,7 +90,6 @@ struct LoupeChromeReproHarness: View {
                                     statusCounter: "1 / 1",
                                     statusMode: CaptureMode.forLightTableMedia(isVideo: f.isVideo,
                                                                                isLivePhoto: f.isLivePhoto),
-                                    statusDot: LightTableStatusDot.resolve(isKept: f.isKept),
                                     contentInset: LoupeChromeStack.contentInset,
                                     scrim: scrim,
                                     // A63 — the LOUPE's taller ramp, the same number the editor hands

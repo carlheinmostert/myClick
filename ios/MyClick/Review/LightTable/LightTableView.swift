@@ -2787,7 +2787,6 @@ var body: some View {
             provenance: bandProvenance(for: frame),
             statusCounter: positionTop(frame),
             statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
-            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
             contentInset: contentInset,
             scrim: scrim,
             scrimRampHeight: scrimRampHeight,

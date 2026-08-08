@@ -18,14 +18,10 @@ final class LightTableControlBandTests: XCTestCase {
     private let gutter: CGFloat = NegativeTrimGeometry.gutter
     private let rebate: CGFloat = NegativeTrimGeometry.rebate
 
-    // MARK: - LightTableStatusDot
-
-    func test_statusDot_keptVsPending() {
-        XCTAssertEqual(LightTableStatusDot.resolve(isKept: true), .kept)
-        XCTAssertEqual(LightTableStatusDot.resolve(isKept: false), .pending)
-        XCTAssertEqual(LightTableStatusDot.kept.accessibilityName, "kept")
-        XCTAssertEqual(LightTableStatusDot.pending.accessibilityName, "pending")
-    }
+    // A81 (2026-08-08) — THE STATE DOT IS GONE, so `LightTableStatusDot` and the test that pinned its
+    // kept/pending resolution are gone with it. Nothing else read the enum. The band's chip is now the media
+    // glyph plus the counter, and the row's width law (the labels never truncate) is pinned by
+    // `LightTableBandNoTruncateTests`, which measures a real hosted layout rather than arguing about one.
 
     // MARK: - THE C3 REGRESSION GUARD: no plate is a different size from any other
 
@@ -125,7 +121,7 @@ final class LightTableControlBandTests: XCTestCase {
     /// public surface, so its defaults are checked by constructing one.
     func test_bandDefaults_areTheFilmstrips_soTheStripIsUntouchedByTheLoupesOverrides() {
         let band = LightTableControlBand(lens: nil, provenance: nil, statusCounter: "1 / 1",
-                                         statusMode: .photo, statusDot: .pending)
+                                         statusMode: .photo)
         XCTAssertEqual(band.scrimRampHeight, LightTableControlBandLayout.scrimHeight, accuracy: 0.0001,
                        "A63: the taller ramp is the LOUPE's, passed per-mount; the strip keeps the constant")
         XCTAssertEqual(band.scrim, .full, "the strip seats on the picture's own bottom edge — nothing trimmed")
@@ -174,9 +170,12 @@ final class LightTableControlBandTests: XCTestCase {
 
     /// The Status chip opens nothing, so its tap is a SWALLOW — but it still needs a real target, for the same
     /// reason: it DRAWS as a control on a band lying on the photo, and a tap on it must not place a mask.
+    ///
+    /// A81 narrowed the plate (the state dot and its 5pt of stack spacing left it) — the swallow is what must
+    /// survive that, so this asserts the target off whatever the plate now measures, not off a pinned width.
     func test_statusChipHitTarget_fillsTheWholeBandRow() {
-        // The drawn plate: glyph row (13pt icon / 9pt counter / 6pt dot) inside 4pt vertical padding.
-        let plate = CGSize(width: 74, height: 21)
+        // The drawn plate since A81: glyph row (13pt icon / 9pt counter) inside 4pt vertical padding.
+        let plate = CGSize(width: 63, height: 21)
         let hit = LightTableControlBandLayout.chipHitSize(plateSize: plate)
 
         XCTAssertEqual(hit.height, LightTableControlBandLayout.baseRowHeight, accuracy: 0.0001)
