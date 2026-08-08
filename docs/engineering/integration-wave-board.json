@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-08-07",
+    "updatedAt": "2026-08-08",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -3314,7 +3314,8 @@
             {
               "id": "A-T80",
               "text": "THE TAP REACHES THE FACE YOU CAN SEE, ON THE FILM STRIP. Open a video on the film strip and LET IT PLAY. While the person is moving, tap the box drawn round their face. PASS: the clip STOPS right there and the face menu opens on that person - not play/pause. Until now the strip drew its boxes from the live frame but hit-tested the frozen poster frame, so once anyone moved you were tapping a box that was no longer there. Also check: with Face Markers OFF, tapping the picture still plays/pauses as before. [A36]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2368. The strip's tap now reads the same face set it draws - plateFaces is the single source for both, so divergence is structurally impossible rather than test-guarded. Clip pauses before the menu opens. Markers-off keeps play/pause as chosen. This closes the build-2259 report (A-T49) that only ever reproduced on a PLAYING clip, which is why it looked intermittent."
             },
             {
               "id": "A-T81",
@@ -4107,7 +4108,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "270b3926",
+      "tip": "8285a212",
       "deviceBuild": null
     }
   ],
