@@ -2088,7 +2088,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// plain, unalarmed, no apology, no blame. A pure mapping so it is unit-testable.
     static func secondaryDeviceBanner() -> String {
         "Your Clicks are set up on another device, so they can't be opened here yet. "
-        + "Use that device for now — myClick can't share keys between your devices at the moment."
+        + "Open myClick on that device to keep it active. If you no longer have it, this device "
+        + "can take over after a month of that one going unused."
     }
 
     /// Which roster banner to show: the already-computed orphan line, or the secondary-device line

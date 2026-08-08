@@ -245,6 +245,25 @@ final class AuthSessionModel: ObservableObject {
         await reconcileRoster(accountID: accountID, trigger: .reconcile)
     }
 
+    /// ADR-0048 §10 — tell the server this device still holds the account's registered identity key.
+    ///
+    /// The clock that a reclaim has to out-wait. `reclaim_identity_key` can only take the single
+    /// identity-key slot once the registered key has been silent for the dormancy window, so a device
+    /// that is genuinely in use must keep saying so — otherwise the gate protecting it decays into a
+    /// gate that eventually opens on its own.
+    ///
+    /// Deliberately does nothing on a SECONDARY device: the server stamps only for a byte-equal key, so
+    /// the call would be a no-op anyway, but skipping it locally keeps the intent legible — a device
+    /// that lost the slot must never be the one holding its window open.
+    ///
+    /// Best-effort and silent about ordinary failure. A liveness stamp is not load-bearing for anything
+    /// the user is doing right now, and a missed one costs nothing while the window is measured in weeks.
+    func stampIdentityKeyLiveness() async {
+        guard accountID != nil, !isSecondaryDevice else { return }
+        guard let pubkey = try? Backend.crypto.bootstrap() else { return }
+        _ = try? await Backend.api.assertIdentityKey(pubkeyBase64: pubkey.base64EncodedString())
+    }
+
     /// Re-read the current session from `AuthService` and publish it. Idempotent and
     /// safe to call repeatedly: on `.onAppear`, after `signIn`, after the magic-link
     /// callback, and after `signOut`. A no-op write when nothing changed.

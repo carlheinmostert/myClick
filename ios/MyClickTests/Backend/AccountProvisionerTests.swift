@@ -46,6 +46,26 @@ final class AccountProvisionerTests: XCTestCase {
             if let pubkeyFetchError { throw pubkeyFetchError }
             return registeredPubkeyBase64
         }
+
+        // ADR-0048 §10 — the dormancy gate's two calls.
+        //
+        // `reclaimSucceeds` defaults FALSE, i.e. the reclaim throws, i.e. the incumbent device is
+        // still live. That is deliberately the pre-amendment behaviour, so every expectation already
+        // written in this file about `.secondaryDevice` keeps meaning what it meant.
+        var reclaimSucceeds = false
+        private(set) var assertCount = 0
+        private(set) var reclaimCount = 0
+        @discardableResult
+        func assertIdentityKey(pubkeyBase64: String) async throws -> String {
+            assertCount += 1
+            return "stamped"
+        }
+        @discardableResult
+        func reclaimIdentityKey(pubkeyBase64: String) async throws -> String {
+            reclaimCount += 1
+            guard reclaimSucceeds else { throw NSError(domain: "reclaim", code: 1) }
+            return "reclaimed"
+        }
     }
 
     /// Records what `AccountProvisioner` hands to the family-3 `create_click` RPC, and can be
@@ -777,5 +797,84 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(clicksRead.callCount, 2, "one failure, then one successful retry")
         // The stamp (empty before) is healed to the server's Click.
         XCTAssertEqual(stamp.homeClickID(forAccount: accountID), serverClickID)
+    }
+
+    // MARK: - ADR-0048 §10 — the dormancy gate
+
+    /// A public key that is structurally valid and definitely not this device's.
+    private var foreignKeyBase64: String {
+        Data([0x04] + Array(repeating: UInt8(0xAB), count: 64)).base64EncodedString()
+    }
+
+    /// THE REGRESSION THIS FIXES. A wiped phone finds the slot holding a key it does not have. If that
+    /// key has been silent past the dormancy window it is not a rival device — it is this phone's own
+    /// dead predecessor — and standing down would lock the account out of every Click permanently, which
+    /// is exactly what Stage 0 did before the amendment.
+    func test_dormantIncumbent_isReclaimed_andThisDeviceProvisionsNormally() async throws {
+        let (core, idStore, vaultStore) = try makeCore()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        let api = MockAccountApi()
+        api.registeredPubkeyBase64 = foreignKeyBase64
+        api.reclaimSucceeds = true          // the incumbent has gone quiet
+        let provisioner = AccountProvisioner(
+            crypto: core, api: api, clickApi: MockClickApi(), homeClick: MockHomeClick())
+
+        let outcome = try await provisioner.ensureProvisioned(accountID: UUID(), authRef: "a@b.c")
+
+        XCTAssertEqual(outcome, .provisioned,
+                       "a dormant incumbent must not strand this device in secondary mode — that is the lockout")
+        XCTAssertEqual(api.reclaimCount, 1, "the gate is consulted exactly once")
+    }
+
+    /// AND THE HALF THAT MUST NOT REGRESS. A live incumbent is a real second phone, and taking its slot
+    /// is precisely the destruction ADR-0048 §3 refused to build. The answer stays "stand down".
+    func test_liveIncumbent_isNotDisplaced_andThisDeviceStandsDown() async throws {
+        let (core, idStore, vaultStore) = try makeCore()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        let api = MockAccountApi()
+        api.registeredPubkeyBase64 = foreignKeyBase64
+        api.reclaimSucceeds = false         // still in use
+        let provisioner = AccountProvisioner(
+            crypto: core, api: api, clickApi: MockClickApi(), homeClick: MockHomeClick())
+
+        let outcome = try await provisioner.ensureProvisioned(accountID: UUID(), authRef: "a@b.c")
+
+        XCTAssertEqual(outcome, .secondaryDevice,
+                       "a device in use must never be displaced on demand — §3's rejection stands")
+        XCTAssertEqual(api.reclaimCount, 1, "asked, refused, and not retried into a loop")
+    }
+
+    /// The gate is only as good as the clock feeding it: the registered device has to keep saying it is
+    /// here, or the window protecting it decays into one that opens on its own.
+    func test_theRegisteredDevice_stampsItsOwnLiveness() async throws {
+        let (core, idStore, vaultStore) = try makeCore()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        let api = MockAccountApi()          // no key registered → ordinary first registration
+        let provisioner = AccountProvisioner(
+            crypto: core, api: api, clickApi: MockClickApi(), homeClick: MockHomeClick())
+
+        let outcome = try await provisioner.ensureProvisioned(accountID: UUID(), authRef: "a@b.c")
+
+        XCTAssertEqual(outcome, .provisioned)
+        XCTAssertGreaterThan(api.assertCount, 0,
+                             "without a stamp this device could itself be reclaimed later while in use")
+        XCTAssertEqual(api.reclaimCount, 0, "nothing was held by anyone else, so nothing to reclaim")
+    }
+
+    /// A device that stood down must NOT stamp — it would be holding open a window belonging to the
+    /// device it just lost to, which inverts the mechanism.
+    func test_aStoodDownDevice_doesNotStampLiveness() async throws {
+        let (core, idStore, vaultStore) = try makeCore()
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        let api = MockAccountApi()
+        api.registeredPubkeyBase64 = foreignKeyBase64
+        api.reclaimSucceeds = false
+        let provisioner = AccountProvisioner(
+            crypto: core, api: api, clickApi: MockClickApi(), homeClick: MockHomeClick())
+
+        _ = try await provisioner.ensureProvisioned(accountID: UUID(), authRef: "a@b.c")
+
+        XCTAssertEqual(api.assertCount, 0,
+                       "a secondary device stamping would keep the incumbent's window open for it")
     }
 }

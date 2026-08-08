@@ -66,6 +66,17 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
             returnedAccountID
         }
         func fetchAccountPubkey(accountID: UUID) async throws -> String? { registeredPubkeyBase64 }
+        // ADR-0048 §10. Reclaim THROWS by default — the incumbent is live, which is the ordinary
+        // second-device path and what every pre-existing expectation in this file assumes.
+        var reclaimSucceeds = false
+        private(set) var assertCount = 0
+        @discardableResult
+        func assertIdentityKey(pubkeyBase64: String) async throws -> String { assertCount += 1; return "stamped" }
+        @discardableResult
+        func reclaimIdentityKey(pubkeyBase64: String) async throws -> String {
+            guard reclaimSucceeds else { throw NSError(domain: "reclaim", code: 1) }
+            return "reclaimed"
+        }
     }
 
     /// Satisfies the `AccountProvisioner.init` signature only — `ensureProvisioned` never creates a

@@ -756,6 +756,19 @@ struct MyClickApp: App {
                                 await connectivity.reengage()
                             }
                             if let accountID = session.accountID {
+                                // ADR-0048 §10 — THE LIVENESS STAMP. This is what stops a phone in daily
+                                // use from ever being reclaimed out from under itself: the dormancy gate
+                                // only opens after the registered key has been silent for the whole
+                                // window, and every foreground resets that clock.
+                                //
+                                // It lives HERE, on plain foreground, rather than beside the crypto it
+                                // protects, and that placement is the point. Stamping only when the device
+                                // does key work would make a phone that is opened daily but rarely joins a
+                                // Click look dormant, and "dormant" is the one signal standing between a
+                                // live device and being displaced. Best-effort and deliberately un-awaited
+                                // for its result: a failed stamp must never block a foreground, and the
+                                // window is generous enough to absorb a missed one.
+                                await session.stampIdentityKeyLiveness()
                                 await ProfileNameModel.reconcileMemberName(accountID: accountID)
                                 if !connectivity.isOffline {
                                     await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)

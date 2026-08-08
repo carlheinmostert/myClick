@@ -381,6 +381,11 @@ private final class GatedAccountApi: AccountProvisioningApi, @unchecked Sendable
     }
 
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { nil }
+    // ADR-0048 §10 — inert here: this double never reaches the mismatch branch.
+    @discardableResult
+    func assertIdentityKey(pubkeyBase64: String) async throws -> String { "stamped" }
+    @discardableResult
+    func reclaimIdentityKey(pubkeyBase64: String) async throws -> String { throw NSError(domain: "reclaim", code: 1) }
 }
 
 /// A `create_account` double that SUCCEEDS. `registeredPubkeyBase64` is the ADR-0048 Stage 0 seam: nil
@@ -400,6 +405,12 @@ private final class SucceedingAccountApi: AccountProvisioningApi, @unchecked Sen
     }
 
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { registeredPubkeyBase64 }
+    // ADR-0048 §10 — reclaim throws (incumbent live), preserving the secondary-device expectation
+    // these tests were written against.
+    @discardableResult
+    func assertIdentityKey(pubkeyBase64: String) async throws -> String { "stamped" }
+    @discardableResult
+    func reclaimIdentityKey(pubkeyBase64: String) async throws -> String { throw NSError(domain: "reclaim", code: 1) }
 }
 
 /// A `create_click` double that never runs (the tests using it never reach `ensureFirstClick`).
