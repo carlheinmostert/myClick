@@ -1428,8 +1428,8 @@
           "statement": "The live preview frame is published on its own, separate from the rest of the camera's state, so the running preview refreshes what it must without repainting the surrounding navigation chrome."
         },
         {
-          "hash": "b6c6f803ff31efd559109b3589fe657bf4e993c08eca96662520ba63383cc5b9",
-          "id": "microphone-is-claimed-only-when-something-can-record-it",
+          "hash": "379dd439ebe5803452b5a6f8e99f3037a589f5dcc82e557a248437cffe15b9e7",
+          "id": "microphone-control-is-reachable-in-every-capture-mode",
           "load_bearing": true,
           "roles": [
             "photographer"
@@ -1437,7 +1437,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "The microphone control sits under Format > Audio and is available in every capture mode. myClick only takes hold of the phone's audio while you are in a mode that can actually record sound — Video or Live. In Photo mode it leaves the audio alone, so music or a podcast keeps playing when you open the camera even with the mic switched on. Switching to Video takes the audio then, which is what pauses other sound; switching back to Photo hands it back."
+          "statement": "The microphone control sits under Format > Audio and is there in every capture mode, Photo included. It is the only microphone control on the camera surface, so wherever you are you can see whether the mic is On or Muted and change it. Muted is the default, and it is what lets music or a podcast keep playing while the camera is open."
         },
         {
           "hash": "3f0d5019b697b9ba63425cde6a8f816189522180cb9f37c5fbb089b29ec5f6e7",
@@ -1489,7 +1489,7 @@
       },
       "honest_limits": [
         "The viewfinder model still publishes many properties from one object, so a view that observes it wholesale rather than observing the specific state it needs can still be repainted by unrelated camera changes.",
-        "The mic control reads On or Muted as a setting, not as a live claim on the phone's audio. In Photo mode a mic reading On is a promise about the next video you take, not about that moment, and nothing on screen says so yet.",
+        "With the microphone On, myClick holds the phone's audio for recording the whole time the camera is open — in Photo mode too, where a still cannot record sound. So a mic left On pauses music or a podcast as soon as you open the camera. Switching the mic to Muted hands the audio straight back. Leaving Photo mode's audio alone was built and then withdrawn, because the way it was done stopped video from recording at all.",
         "Room is kept for the recording countdown at a fixed size. At very large text sizes the countdown can grow past the space reserved for it, and the toolbar will sit closer to it than intended.",
         "Held upright, the floating toolbar can still cover the recording countdown. Only the sideways case is handled today; upright, the countdown sits behind the toolbar and you have to move the toolbar out of the way to read it."
       ],

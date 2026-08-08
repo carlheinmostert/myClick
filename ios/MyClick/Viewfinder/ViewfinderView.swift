@@ -1763,10 +1763,11 @@ struct ViewfinderView: View {
         // the persisted state on open; this covers a flip while the camera is live).
         // `userInitiated: true`: this fires from a TAP on the mic toggle, so an undetermined microphone permission
         // is prompted for here and only here (workline AN4).
-        // A40 — BOTH microphone triggers, in ONE hoisted modifier (see `MicrophonePostureModifier`). They were
-        // two `.onChange`s inline here; `body` is at the SwiftUI type-checker ceiling and adding the second
-        // one tipped it over ("unable to type-check this expression in reasonable time"), so the pair moved
-        // out together. Net effect on the chain is one generic modifier FEWER than before this change.
+        // The one microphone trigger, in a hoisted modifier (see `MicrophonePostureModifier`) rather than
+        // inline: `body` is at the SwiftUI type-checker ceiling, and keeping this out of the chain is free
+        // headroom. It was inline until A40 hoisted a PAIR out here; Layer 2's capture-mode trigger is
+        // reverted and the wrapper is kept, because putting the survivor back inline buys nothing and costs
+        // type-check budget.
         .modifier(MicrophonePostureModifier(model: model, settings: settings))
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
@@ -1815,34 +1816,24 @@ struct ViewfinderView: View {
     }
 }
 
-/// A40 — THE TWO THINGS THAT MOVE THE MICROPHONE, kept together because they are one decision seen twice.
+/// THE ONE THING THAT MOVES THE MICROPHONE: the photographer tapped the mic tile. `userInitiated: true` —
+/// they just asked for the microphone, so an undetermined permission is prompted for here and only here
+/// (workline AN4), and that prompt is the answer to their tap.
 ///
-/// 1. THE TOGGLE. The photographer tapped the mic tile. `userInitiated: true` — they just asked for the
-///    microphone, so an undetermined permission is prompted for, and that prompt is the answer to their tap.
+/// THERE WAS A SECOND TRIGGER HERE AND IT IS REVERTED (build 2368). A40 Layer 2 added
+/// `.onChange(of: model.captureMode)`, re-applying the microphone on every capture-mode switch so that Photo
+/// could hold the polite `.ambient` posture and leave the photographer's music playing. It wedged the camera:
+/// the re-apply pushed `microphoneEnabled` false in Photo and true again on the switch to Video, which moved
+/// `CameraSession`'s mic-input attach off the stopped session in `start()` and onto a RUNNING session at the
+/// switch. On device the whole capture session then went silent — zero video AND zero audio sample buffers,
+/// no `AVCaptureSessionRuntimeError`, dead until force-quit. The evidence is written up in
+/// `CaptureModeRouting`, where the gate used to live.
 ///
-/// 2. THE CAPTURE MODE. Photo cannot record sound, so it holds the polite `.ambient` posture and the
-///    photographer's music keeps playing (`CaptureModeRouting.claimsMicrophoneSession`). The switch to Video
-///    or Live is what claims the record-capable session — WITHOUT this trigger, the Photo-mode gate would
-///    simply mute the microphone for the whole session.
+/// DO NOT RE-ADD A CAPTURE-MODE TRIGGER HERE without separating the audio-session claim from the
+/// capture-graph attach. It is the attach, not the posture, that cannot move.
 ///
-/// WHY DEFERRING THE CLAIM TO THE SWITCH IS SAFE (the AN4 A19 window — "mic tile ON, session not
-/// record-capable at the shutter"). `CameraSession.setMicrophoneEnabled(true)` applies the audio session
-/// SYNCHRONOUSLY on main and only then queues the capture-graph attach; the recording start goes through that
-/// same serial camera queue. So by the time a shutter press can be delivered — the next run-loop turn at the
-/// earliest — the session is already record-capable and the attach is already enqueued ahead of the start.
-/// `MicSessionModeGateTests` pins the session half of that; the graph half is not observable off-device.
-///
-/// `userInitiated: false` on the mode change: a mode switch is not a request for the microphone and must
-/// never pop a permission prompt. An undetermined permission was already resolved by the tap in (1).
-///
-/// THE ROUTE IS A PLACEHOLDER, AND IT IS THE ONE DISHONEST THING HERE. `CameraSession.MicApplyRoute` has no
-/// case for "the capture mode changed", so a silent-clip diagnostic (`captureAudioDiagLine`) taken after a
-/// mode switch reads `route=unattributed` and tells the reader nothing. A `.modeChange` case is OWED on
-/// `MicApplyRoute`. Nothing branches on the route, so this is a diagnostics gap, not a behaviour one.
-///
-/// A VIEWMODIFIER RATHER THAN TWO INLINE `.onChange`s: `ViewfinderView.body` is at the SwiftUI type-checker
-/// ceiling and the second one broke the build outright. Hoisting both out costs the chain one `.modifier`
-/// where it used to carry two `.onChange`s.
+/// A VIEWMODIFIER RATHER THAN AN INLINE `.onChange`: `ViewfinderView.body` is at the SwiftUI type-checker
+/// ceiling. Hoisting was A40's doing and it is kept — putting the survivor back inline buys nothing.
 private struct MicrophonePostureModifier: ViewModifier {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var settings: AppSettings
@@ -1851,11 +1842,6 @@ private struct MicrophonePostureModifier: ViewModifier {
         content
             .onChange(of: settings.micEnabled) { _, enabled in
                 model.applyMicrophone(enabled: enabled, userInitiated: true, route: .toggle)
-            }
-            .onChange(of: model.captureMode) { _, _ in
-                model.applyMicrophone(enabled: settings.micEnabled,
-                                      userInitiated: false,
-                                      route: .unattributed)
             }
     }
 }

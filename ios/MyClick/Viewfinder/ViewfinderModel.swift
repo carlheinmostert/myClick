@@ -2030,24 +2030,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// a foreground return, or a tap, so the run records which one it was (see `CameraSession.MicApplyRoute`).
     func applyMicrophone(enabled: Bool, userInitiated: Bool, route: CameraSession.MicApplyRoute) {
         camera.noteMicApplyRoute(route)
-        // A40 — WHETHER THE SESSION IS ACTUALLY CLAIMED, as distinct from whether the photographer wants the mic.
+        // THE MODE DOES NOT ENTER INTO THIS, AND THAT IS A DELIBERATE REVERT (build 2368). A40 Layer 2 gated the
+        // session claim on `CaptureModeRouting.claimsMicrophoneSession(modeRawValue:)` so Photo held the polite
+        // `.ambient` posture and the photographer's music kept playing; the switch to Video re-claimed it from a
+        // capture-mode `onChange`. It wedged the camera: gating the claim also gated the capture-graph attach
+        // behind it, which moved `CameraSession`'s mic attach off the STOPPED session in `start()` and onto a
+        // RUNNING one at every Photo -> Video switch. The phone then delivered ZERO video and zero audio sample
+        // buffers, with no runtime error, until the app was force-quit. The evidence and the shape a second
+        // attempt would have to take are written up over the hole `claimsMicrophoneSession` left in
+        // `CaptureModeRouting`.
         //
-        // Photo cannot record sound, so a mic-on Photo session was taking `.playAndRecord` (no `.mixWithOthers`,
-        // deliberately — see `AppAudioSessionPlan.resolve`) and killing the photographer's music for a capture
-        // that could never use it. Carl: "the objective is to not interrupt music when switching to our app."
-        //
-        // NOTE WHAT THIS IS NOT. It is not a revert: `AppSettings.micEnabled` is untouched, `onMicrophoneReverted`
-        // is not called, and the mic tile keeps saying what the photographer set. It is the SESSION CLAIM alone
-        // that waits for a mode that can record. `ViewfinderView`'s capture-mode `onChange` re-enters here on the
-        // switch to Video / Live, which is what re-claims it — WITHOUT that re-entry this would simply mute the
-        // mic for the whole session.
-        //
-        // THE PERMISSION FLOW BELOW IS DELIBERATELY LEFT ALONE. A tap on the mic tile in Photo mode still prompts
-        // if permission is undetermined, and a denial still reverts and says so. Front-loading it there is the
-        // honest order: the photographer just asked for the microphone, and resolving it now is what stops the
-        // switch to Video from silently muting itself later (the mode-change re-entry passes
-        // `userInitiated: false`, which by contract must never prompt).
-        let claimsSession = CaptureModeRouting.claimsMicrophoneSession(modeRawValue: captureMode.rawValue)
+        // So the mic state pushed to the camera is simply what the photographer asked for. It is claimed while
+        // the camera is open and handed back when the mic goes off or the camera closes.
         // Mic OFF needs no permission at all — it is the polite default and the release of the hardware.
         guard enabled else {
             pushMicrophoneState(false)
@@ -2056,14 +2050,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Camera-less hosts (XCTest / SimRig) have no permission dialog and no capture graph; keep the plain path so
         // the audio-session category still lands and nothing sits waiting on a prompt that can never appear.
         if CameraSession.isHostedTest || SimRig.active {
-            pushMicrophoneState(claimsSession)
+            pushMicrophoneState(true)
             return
         }
         // Mirrors `start()`'s video-permission switch exactly — all four arms, the same shapes, the same `onMain`
         // hop for every UI write — so the two permissions this surface asks for behave the same way.
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
-            pushMicrophoneState(claimsSession)
+            pushMicrophoneState(true)
         case .notDetermined:
             guard userInitiated else {
                 // A camera open must not prompt (see `userInitiated` above). Revert to muted, quietly: nothing has
@@ -2076,11 +2070,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 guard let self else { return }
                 self.onMain {
                     if granted {
-                        // A40 — RE-READ the mode rather than using the `claimsSession` computed above: the
-                        // photographer has been staring at a permission dialog since then and may well have
-                        // switched modes behind it. The answer that matters is the mode they are in NOW.
-                        self.pushMicrophoneState(CaptureModeRouting.claimsMicrophoneSession(
-                            modeRawValue: self.captureMode.rawValue))
+                        self.pushMicrophoneState(true)
                     } else {
                         self.revertMicrophoneToMuted(message: Self.microphoneDeniedMessage)
                     }

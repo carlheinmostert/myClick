@@ -116,11 +116,13 @@ enum PillChromeBuilders {
         // change it before switching modes, and the state they could not see was the one deciding whether
         // their music kept playing.
         //
-        // WHAT THE TILE MEANS IN PHOTO MODE, since it is a fair question: it is the setting, not a live claim
-        // on the hardware. Photo never takes a record-capable audio session (A40 Layer 2, see
-        // `CaptureModeRouting.claimsMicrophoneSession`), so a tile reading "On" here is a promise about the
-        // NEXT video rather than about right now. The copy is unchanged and that distinction is not yet said
-        // anywhere the photographer can read it — OWED.
+        // WHAT THE TILE MEANS IN PHOTO MODE, since it is a fair question: exactly what it says. A40 Layer 2
+        // briefly made it mean something narrower — the claim was gated on the capture mode, so a tile reading
+        // "On" in Photo was a promise about the next video rather than about right now — and Layer 2 is
+        // reverted (build 2368; the evidence is in `CaptureModeRouting`). With it gone the mic is claimed
+        // whenever it reads On and the camera is open, in every mode, so the tile and the hardware agree
+        // again. Layer 1 — this section being visible in Photo at all — stands: it is the only mic control on
+        // the surface, and it is how the photographer gets their music back.
         let audioSection = PillNode(
             id: "pill.surface.viewfinder.l1.format.audio",
             kind: .branch,

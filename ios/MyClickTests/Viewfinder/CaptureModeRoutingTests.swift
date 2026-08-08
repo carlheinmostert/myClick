@@ -61,16 +61,9 @@ final class CaptureModeRoutingTests: XCTestCase {
         XCTAssertFalse(CaptureModeRouting.playsRecordingCues(modeRawValue: "photo"))
     }
 
-    /// A40 — only the modes that can record sound may claim a record-capable audio session. Photo holding
-    /// `.playAndRecord` (no `.mixWithOthers`) stopped the photographer's music for a capture that could never
-    /// use it. The full behaviour is pinned in `MicSessionModeGateTests`; this is the pure map.
-    func test_onlyVideoAndLive_claimTheMicrophoneSession() {
-        XCTAssertTrue(CaptureModeRouting.claimsMicrophoneSession(modeRawValue: "video"))
-        XCTAssertTrue(CaptureModeRouting.claimsMicrophoneSession(modeRawValue: "live"))
-        XCTAssertFalse(CaptureModeRouting.claimsMicrophoneSession(modeRawValue: "photo"))
-        XCTAssertFalse(CaptureModeRouting.claimsMicrophoneSession(modeRawValue: "cinematic"),
-                       "fail closed — an unknown mode gets the polite, non-interrupting posture")
-    }
+    // A40 Layer 2's `claimsMicrophoneSession` map was asserted here, and it is GONE with the predicate
+    // (build 2368 — it wedged the capture session; see `CaptureModeRouting`). What replaced it is pinned in
+    // `MicSessionClaimTests`: the microphone claim does not read the capture mode at all.
 
     func test_livePhoto_doesNotIncludeMomentBeforeShutter_withoutPreRoll() {
         XCTAssertFalse(CaptureModeRouting.livePhotoIncludesMomentBeforeShutter)
