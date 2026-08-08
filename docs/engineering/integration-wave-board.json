@@ -3326,7 +3326,8 @@
             {
               "id": "A-T82",
               "text": "THE DEVELOPING CLIP SAYS WHAT IT IS DOING. Record a long clip and watch the tile develop. PASS: the caption reads 'Finding faces' first, then 'Obscuring', with the frame count running straight through both without resetting. The copy is BLACK now, not blue. Check it on a DARK clip as well as a bright one - it carries a white halo so it should hold on both, and if it does not, that is the thing to tell me. While it develops, record a second clip: the one waiting its turn should say 'Waiting' rather than showing an empty ring that looks broken. Pause one: it should say 'Paused'. NOTE the first half genuinely shows faces UNBLURRED - no verdicts exist yet - which is exactly why the caption now names the phase. [A47, A46]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2369. Phase named 'Finding faces' then 'Obscuring', count monotonic across the change, copy black, legible on dark and bright. Waiting and Paused both read correctly. NOTE the phase is PLUMBED THROUGH from the worker, not derived from the progress fraction - the derive-from-fraction shortcut in the original brief would have announced 'Finding faces' while writing obscured frames on any RESUMED or RE-RENDERED clip, both of which skip Pass 1. The caption's halo is WHITE, not the band's black drop shadow: black-on-black is the real case here since a Pass 1 frame is whatever was shot, so a black shadow behind black text is no shadow at all."
             },
             {
               "id": "A-T83",
@@ -4109,7 +4110,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "75d11b3c",
+      "tip": "6d82019b",
       "deviceBuild": null
     }
   ],
