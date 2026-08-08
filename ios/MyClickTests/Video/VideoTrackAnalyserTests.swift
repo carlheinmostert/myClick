@@ -221,6 +221,44 @@ final class VideoTrackAnalyserTests: XCTestCase {
                       "and the recognised person is still cleared on their own frames")
     }
 
+    /// **EXPIRY MUST NOT RE-ROUTE A MATCH ONTO A LIVE STRANGER.** The horizon removes a candidate from the
+    /// association list, and removing a candidate does not merely drop one pairing — it re-runs the whole
+    /// greedy assignment, so a detection that used to land on the stale track lands on the NEXT-BEST open one
+    /// instead. One match promotes an ENTIRE track, so that re-route hands a live stranger's whole span a
+    /// `keep` verdict and ships frames CLEAR that were obscured before the horizon existed.
+    ///
+    /// The geometry is the point. Three 20x20 boxes on one row: the stale one at x=0 (seen only on frame 0),
+    /// a stranger stood at x=12 for the whole clip, and a confident match arriving at x=5 on the frame the
+    /// stale track ages out. x=5 against x=0 is IoU 0.6; against x=12 it is 0.48 — both over `continueIoU`,
+    /// and the stale one wins. x=12 against x=0 is 0.25, under the gate, which is what keeps the stranger a
+    /// separate track in the first place.
+    func test_trackExpiry_doesNotRerouteAMatchOntoALiveStrangerTrack() {
+        let horizon = VideoTrackAnalyser.trackExpiryFrames
+        let staleRect = CGRect(x: 0, y: 10, width: 20, height: 20)
+        let strangerRect = CGRect(x: 12, y: 10, width: 20, height: 20)
+        let matchRect = CGRect(x: 5, y: 10, width: 20, height: 20)
+
+        // Sanity on the geometry, so a failure below is about the analyser and not about the boxes.
+        XCTAssertGreaterThan(BoxMerging.iou(matchRect, staleRect), BoxMerging.iou(matchRect, strangerRect))
+        XCTAssertGreaterThan(BoxMerging.iou(matchRect, strangerRect), VideoTrackAnalyser.continueIoU)
+        XCTAssertLessThan(BoxMerging.iou(strangerRect, staleRect), VideoTrackAnalyser.continueIoU)
+
+        let frames: [[RecognizedFace]?] =
+            [[face(rect: staleRect, match: false)]]
+            + Array(repeating: [face(rect: strangerRect, match: false)], count: horizon)
+            + [[face(rect: matchRect, match: true, id: personA, name: "Ada")]]
+        let timeline = runAll(ScriptedRecognizer(frames: frames), frames: horizon + 2)
+
+        XCTAssertEqual(timeline.blurBoxes(onFrame: horizon / 2), [strangerRect],
+                       "the live stranger must stay obscured — a match that could only reach their track "
+                       + "because a BETTER candidate expired is not evidence about who they are")
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 0), [staleRect],
+                       "and the stale track the match really overlapped must stay obscured too")
+        let kept = timeline.tracks.filter { $0.verdict == .keep }
+        XCTAssertEqual(kept.map { $0.observations.map(\.frameIndex) }, [[horizon + 1]],
+                       "exactly one track is kept, and it holds only the frame the match was actually seen on")
+    }
+
     /// EXPIRING A TRACK MUST NOT REORDER THE TIMELINE. Track order is the order of `blurBoxes`' array and of
     /// the poster's markers, and the expiry moves tracks onto a second list — so `finalize` has to put them
     /// back in the order Pass 1 first saw them, not open-tracks-last.
