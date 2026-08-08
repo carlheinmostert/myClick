@@ -1061,6 +1061,19 @@
           "statement": "Recognition uses the union of active can-capture Clicks whose premises apply at the device's current location."
         },
         {
+          "hash": "26dc6afda775674adcad8b20be31427256aa5346f368ae79d7a5762127639aef",
+          "id": "publish-destinations-are-the-clicks-you-shoot-for",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "Clicks you don't take photos for don't show up as places to publish. Being in a Click and taking photos for it are two different things — your child can be in a class Click, recognised and opted in exactly as you agreed, without you being one of the people who puts photos into it. That is a separate right, and someone has to offer it to you and you have to accept it. So when you go to publish, you see the Clicks you shoot for. The others aren't hidden from you, and nothing has been taken away — you're just not the one who fills them."
+        },
+        {
           "hash": "6cb01ff550adb623a95bfac6546ccc8d5fefd125c5d1f88f30c462c46624dc27",
           "id": "roster-backfill-failure",
           "load_bearing": false,
@@ -1085,7 +1098,9 @@
         "concepts": [],
         "icons": []
       },
-      "honest_limits": [],
+      "honest_limits": [
+        "Which Clicks you can publish to changes what appears when you go to publish. It does not change what you can see, or what anyone already has."
+      ],
       "id": "recognition-context",
       "mental_model": "Active photographer memberships are filtered by premises, decrypted on-device and merged by person.",
       "purpose": "Resolve the roster the device is allowed to use at the current place.",
@@ -1349,6 +1364,32 @@
             "stream-prefs"
           ],
           "statement": "A member's receive scope controls whether they receive nothing, photos of their own people, or all eligible photos subject to Click rules."
+        },
+        {
+          "hash": "8a5b2edf70e835153a93e95145aa4e7292e0983d3401a0573c7b7817cb1abc71",
+          "id": "refusal-names-the-real-reason",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A publish refused because you are not one of that Click's photographers now says so, and names the Click. It no longer tells you that you are not a member of a Click you are still in. Not being a member and not being one of a Click's photographers are different things, and the message says which one it is."
+        },
+        {
+          "hash": "be6d6684670ce5a7b9c6fd0a3da023204c8c6b676b5fbad006e20a29ada68907",
+          "id": "sound-control-in-the-stream",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "The speaker has three answers, not two — sound is on, you've turned it off, or this clip never had any. That third one earns its place. A silent clip and a muted clip look identical otherwise; you'd tap the speaker, hear nothing, and have no way to know whether you'd muted it or there was never anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a clip has sound it says that rather than guessing either way. This is the same behaviour the film strip already has — the Stream was the surface that hadn't caught up. One difference stays on purpose. In the Stream the choice is per clip and every clip opens quiet, so paging through the feed never starts sound at you."
         },
         {
           "hash": "0f888b219c21182d59a2c5579b2664917bcd05c1382b526d4b982a5b0d9ea5c1",
