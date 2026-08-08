@@ -778,6 +778,55 @@ final class LightTableSession: ObservableObject {
     /// session (the overwhelmingly common case: everything loaded from the pocket at open).
     func renderRevision(of id: UUID) -> Int { renderRevisions[id] ?? 0 }
 
+    // MARK: - A80: does this clip carry sound?
+
+    /// One clip's audio answer, stamped with the render it was read from. The stamp is the point: a Retry or a
+    /// Show-anyway re-render replaces the movie bytes under an unchanged frame id, and an answer read from the
+    /// superseded bytes must expire rather than be believed.
+    struct ClipAudioProbe: Equatable {
+        let revision: Int
+        let hasAudio: Bool
+    }
+
+    /// Completed audio probes by frame id. Published so a surface reading `clipHasAudio` repaints when an
+    /// answer lands.
+    @Published private(set) var clipAudio: [UUID: ClipAudioProbe] = [:]
+    private var clipAudioInFlight: Set<UUID> = []
+
+    /// Does `id`'s obscured render carry an audio track? `nil` means UNKNOWN — not probed, or probed against a
+    /// render that has since been replaced — and callers must treat unknown as "say nothing", never as "no
+    /// sound" (see `PublishSoundNotice`).
+    ///
+    /// This is the fallback answer. The playback surfaces already probe the clip they hold and are cheaper to
+    /// ask; this exists for the case they cannot answer — chiefly a DESTINATION LENS being viewed, which tears
+    /// both of them down (local render movies are not honest under a Click lens), and that is exactly a moment
+    /// someone is about to publish.
+    func clipHasAudio(_ id: UUID) -> Bool? {
+        guard let probe = clipAudio[id], probe.revision == renderRevision(of: id) else { return nil }
+        return probe.hasAudio
+    }
+
+    /// Read `id`'s obscured render movie for an audio track, once per (frame, render). A no-op for a still, a
+    /// clip still rendering, an answer already held for the current render, and a probe already running — so
+    /// paging back and forth over the same clip costs one decrypt for the life of that render.
+    func probeClipAudio(for id: UUID) {
+        guard let frame = frames.first(where: { $0.id == id }), frame.isVideo, !frame.isRendering else { return }
+        let revision = renderRevision(of: id)
+        if let probe = clipAudio[id], probe.revision == revision { return }
+        guard clipAudioInFlight.insert(id).inserted else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.clipAudioInFlight.remove(id) }
+            guard let url = try? await self.renderMovieTempFileURLOffMain(for: id) else { return }
+            defer { try? FileManager.default.removeItem(at: url) }
+            guard let tracks = try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio) else { return }
+            // Stamp the revision READ BEFORE the decrypt, never the current one: a render landing mid-probe
+            // would otherwise mark an answer from superseded bytes as current. Conservative in the safe
+            // direction — the stale stamp simply expires and the next ask re-probes.
+            self.clipAudio[id] = ClipAudioProbe(revision: revision, hasAudio: !tracks.isEmpty)
+        }
+    }
+
     /// A13 — late-bound re-render request, wired by `ViewfinderModel` to `VideoRenderWorker.enqueue`. The session
     /// has no worker of its own (it is constructed before one exists and is used headless in tests), so Retry
     /// asks through this rather than reaching for a dependency it cannot have. Nil in tests: `retryRender` then

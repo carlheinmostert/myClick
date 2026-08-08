@@ -1503,6 +1503,10 @@ var body: some View {
                                           // retry's success reaches confirmShred instead of being dropped by the
                                           // consumingFrameIDs guard (the failure already evicted the id).
                                           onRetryArmed: retryArmSink)
+                    // A80 — hand the publish model the clip's own audio answer, so every publish path (the
+                    // flick AND the honest gate's "publish the first N seconds") says the same thing at the
+                    // same moment. Assigned after `configure` because the model does not exist until then.
+                    publishHost.model?.clipHasAudio = { frame in centredClipHasAudio(frame) }
                     LightTableOpenTrace.checkpoint("publishHost.configure")
                     LightTableOpenTrace.checkpoint("playActivation.deferred")
                     playActivation()
@@ -2844,6 +2848,11 @@ var body: some View {
     /// AN35 / AN-T9 — autoplay when the focused plate's surface is ready; pause (via tearDown) when
     /// scrolled past / loupe / non-video. Live long-press play-once is unchanged (separate surface).
     private func syncStripEmbeddedVideo() {
+        // A80 — keep the session's fallback audio answer warm for the CENTRED clip, whatever the playback
+        // surfaces are doing. It is cheap after the first read (one decrypt per clip per render, cached and
+        // de-duplicated) and it is what makes the publish-time sound line survive the states that tear the
+        // players down — a destination lens being viewed, chiefly.
+        if let centred = current, centred.isVideo { session.probeClipAudio(for: centred.id) }
         guard inspecting == nil, let frame = centredPlayableVideoFrame else {
             // Scroll-past / loupe / still: tearDown pauses + shreds the decrypt temp.
             applyStripVideoFocusAction(
@@ -2990,6 +2999,31 @@ var body: some View {
                                   placeholderImage: frame.displayRender,
                                   keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds,
                                   renderRevision: session.renderRevision(of: frame.id))
+    }
+
+    /// A80 — DOES THE CENTRED CLIP CARRY SOUND, for the publish-time honesty line.
+    ///
+    /// Asks the surface that already knows before spending anything: the strip's plain-video player and the
+    /// strip's Live aperture each probe the pairing they hold, and `isCurrent` is what stops a surface still
+    /// holding the PREVIOUS clip answering for this one. The session probe is the fallback, and it is not
+    /// hypothetical — viewing a destination lens tears both surfaces down (a local render movie is not honest
+    /// under a Click lens), which is precisely a moment someone is about to publish.
+    ///
+    /// `nil` is UNKNOWN and stays unknown: a still, a clip mid-render, or a probe that has not landed. Only a
+    /// positive answer speaks — telling a parent who muted the microphone that their silent clip has sound is
+    /// the fastest way to make the line worth ignoring.
+    private func centredClipHasAudio(_ frame: LightTableFrame) -> Bool? {
+        guard frame.isVideo else { return nil }
+        let revision = session.renderRevision(of: frame.id)
+        if stripVideoSurface.isCurrent(frameID: frame.id, revision: revision),
+           let probed = stripVideoSurface.hasAudioTrack {
+            return probed
+        }
+        if stripLiveAperture.isCurrent(frameID: frame.id, revision: revision),
+           let probed = stripLiveAperture.hasAudioTrack {
+            return probed
+        }
+        return session.clipHasAudio(frame.id)
     }
 
     /// A46 / A47 — what this tile SAYS it is doing, or nil for "say nothing". The decision is

@@ -379,6 +379,22 @@ final class LightTablePublishModel: ObservableObject {
         lensEngine.onFailure = { [weak self] message in self?.flash(message) }
     }
 
+    /// A80 — does THIS frame's clip carry an audio track? `false` for a muted clip, `nil` for a still and for a
+    /// clip whose probe has not resolved. Set by the host, which owns the playback surfaces that already know
+    /// the answer for the centred clip and the session probe that answers for the rest. Defaults to `nil` so a
+    /// harness / preview model simply never speaks (see `PublishSoundNotice.message` — only a POSITIVE answer
+    /// does).
+    var clipHasAudio: (LightTableFrame) -> Bool? = { _ in nil }
+
+    /// A80 — say, at the moment of publishing, that this clip's sound is going with it.
+    ///
+    /// Fired from EVERY publish start, so the honest-gate's "publish the first N seconds" carries it as well as
+    /// the flick. Per clip, per publish — never once per lifetime (see `PublishSoundNotice`).
+    private func announceSoundIfCarried(_ frame: LightTableFrame) {
+        guard let message = PublishSoundNotice.message(hasAudio: clipHasAudio(frame)) else { return }
+        flash(message)
+    }
+
     // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
 
     /// The valid destination streams for `frame`, ORDERED over ALL streaming-on destination Clicks
@@ -760,6 +776,9 @@ final class LightTablePublishModel: ObservableObject {
         // My Photos if armed). At p==1 the glyphs flip non-teleporting and take over in their lanes.
         let targets = validClickTargets + (savesToPhotos ? [myPhotosID] : [])
         startTeleport(frameID: frame.id, targetBandIDs: targets, photoRect: photoRect)
+        // A80 — LAST, so it cannot be overwritten by anything above it, and only on a flick that really
+        // dispatched: the rejection path above has its own caption and this would have stolen the slot.
+        announceSoundIfCarried(frame)
         return true
     }
 
@@ -1167,6 +1186,9 @@ final class LightTablePublishModel: ObservableObject {
         for clickID in gate.clickTargets {
             startTrimmedStreamPublish(frame: frame, into: clickID)
         }
+        // A80 — the trimmed copy is still a clip, and `StreamVideoTrimmer` copies its audio through. This is a
+        // publish, so it says the same thing the flick does.
+        announceSoundIfCarried(frame)
     }
 
     /// Upgrade CTA — the stub hook for the future bolt-on that lifts the distribution cap (raises both length and

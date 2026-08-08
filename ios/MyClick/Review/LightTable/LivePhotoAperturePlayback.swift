@@ -75,6 +75,16 @@ final class LivePhotoApertureController: ObservableObject {
     private var preparedRenderRevision: Int = 0
     @Published private(set) var loadFailure: String?
 
+    /// A80 — whether the PAIRED MOVIE carries an audio track. `nil` until the probe resolves (or when nothing
+    /// is prepared), exactly the three-state shape `EmbeddedRenderMovieController.hasAudioTrack` uses and for
+    /// the same reason: "no sound" is a positive claim, and guessing it during the probe window is how a clip
+    /// gets published in silence about its own audio. A Live Photo's paired clip can carry sound like any
+    /// other, so the publish-time honesty line needs an answer for Live as well as for plain video.
+    ///
+    /// The aperture's own long-press peek stays unconditionally muted — this reports what the movie HAS, not
+    /// what this surface plays.
+    @Published private(set) var hasAudioTrack: Bool?
+
     private var stillURL: URL?
     private var movieURL: URL?
     private var requestID: PHLivePhotoRequestID = PHInvalidImageRequestID
@@ -116,6 +126,7 @@ final class LivePhotoApertureController: ObservableObject {
                                       still: resources.still,
                                       movie: resources.movie,
                                       placeholder: self.placeholder)
+                await self.probeAudioTrack(frameID: frameID, movie: resources.movie)
             } catch {
                 guard self.loadedFrameID == frameID else { return }
                 self.loadFailure = "Couldn't open that Live Photo for preview."
@@ -123,6 +134,24 @@ final class LivePhotoApertureController: ObservableObject {
                 print("[LivePhotoAperture] prepare failed for \(frameID): \(error)")
             }
         }
+    }
+
+    /// A80 — is `frameID` at `revision` the pairing this controller currently holds? The SAME currency test
+    /// `EmbeddedRenderMovieController.isCurrent` answers, and it exists for the same reason: a surface still
+    /// holding the previous clip's pairing knows THAT clip's audio, not this one's.
+    func isCurrent(frameID: UUID, revision: Int) -> Bool {
+        loadedFrameID == frameID && preparedRenderRevision == revision
+    }
+
+    /// Resolve the paired movie's audio-track presence off the main actor. Folded into the existing prepare so
+    /// it costs no extra decrypt — the movie is already on disk by the time this runs. Discarded if the pairing
+    /// moved on while it ran, so a late answer can never be attributed to another clip.
+    private func probeAudioTrack(frameID: UUID, movie: URL) async {
+        let tracks = try? await AVURLAsset(url: movie).loadTracks(withMediaType: .audio)
+        guard !Task.isCancelled, loadedFrameID == frameID else { return }
+        // A failed load leaves this `nil` — unknown, which says nothing — rather than asserting "no sound"
+        // about a clip we could not read.
+        hasAudioTrack = tracks.map { !$0.isEmpty }
     }
 
     /// Strip (AN-T6): long-press recognized → play the full Live motion once, then idle on the key photo.
@@ -185,6 +214,8 @@ final class LivePhotoApertureController: ObservableObject {
         loadedFrameID = nil
         preparedKeyPhotoTimeSeconds = nil
         preparedRenderRevision = 0
+        // A80 — back to "unknown", never a stale "no sound" carried onto whatever is prepared next.
+        hasAudioTrack = nil
         loadFailure = nil
         placeholder = nil
         if deleteTemp {

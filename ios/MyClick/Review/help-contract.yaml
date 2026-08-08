@@ -151,6 +151,26 @@ implemented:
       tests:
       - ios/MyClickTests/LightTable/LightTableBandNoTruncateTests.swift
       - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
+  - id: a-published-clip-carries-its-sound
+    statement: Publishing a clip sends its sound along with it. myClick obscures faces and does not touch
+      voices, so whatever was audible in the recording is audible to everyone the clip reaches. When the clip
+      you are publishing carries sound, myClick says so at the moment you send it — that a clip has sound,
+      that faces are obscured, and that voices are not. It says it every time you publish such a clip, not
+      once, because being told months ago is not the same as knowing now. A clip recorded with the microphone
+      muted carries no sound and says nothing, and neither does a photo.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/PublishSoundNotice.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamVideoTrimmer.swift
+      tests:
+      - ios/MyClickTests/LightTable/PublishSoundNoticeTests.swift
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
   - id: sound-control-on-the-film-strip
     statement: A clip with sound plays with the sound off until you ask for it, and you can ask from the film
       strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the
@@ -275,6 +295,9 @@ implemented:
     and ignored by the clip, so it was withdrawn rather than left looking like it worked.
   - Showing someone in a clip is editorial only. They become visible in this phone's copy and in a copy developed
     to Photos, and stay blurred in anything published, because a reveal on video asserts no identity.
+  - myClick does not obscure sound. There is no voice masking and no mute-on-publish — a clip goes out with the
+    audio it was recorded with, or with none if the microphone was muted when it was taken. The only way a
+    published clip carries no voices is to have recorded none.
   - Publishing cannot retract copies already delivered to another person's Photos.
   - Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that
     already received it. The retry offered with the failure re-sends only the destinations that missed out.

@@ -596,6 +596,68 @@ final class LightTablePublishModelTests: XCTestCase {
         XCTAssertEqual(copy.title, "Streaming is off")
     }
 
+    // MARK: - A80: the publish says a clip's sound is going with it
+
+    /// A flick that really dispatches a sound-bearing clip raises the honesty line. The line has to arrive at
+    /// PUBLISH, not only at capture: at capture you are recording a room; here you are sending other people's
+    /// voices to other people's phones.
+    func test_flickPublish_soundBearingClip_saysSoundTravelsWithIt() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [])
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+        m.toggleArm(click, for: frame)
+
+        XCTAssertTrue(m.flickPublish(frame), "precondition: the flick must actually dispatch")
+        XCTAssertEqual(m.status, PublishSoundNotice.line)
+    }
+
+    /// AND EVERY TIME. Carl rejected show-it-once outright — "you were told once, months ago" is a consent
+    /// claim this product does not make — so a second publish of the same clip says it again.
+    func test_flickPublish_saysItOnEveryPublishNotJustTheFirst() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [])
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+        m.toggleArm(click, for: frame)
+
+        XCTAssertTrue(m.flickPublish(frame))
+        m.status = nil                      // as the banner's dwell would leave it
+        XCTAssertTrue(m.flickPublish(frame))
+        XCTAssertEqual(m.status, PublishSoundNotice.line, "a second publish of the same clip says it again")
+    }
+
+    /// A muted clip is silent about being silent, and so is a still or an unresolved probe. Saying it here
+    /// would tell a parent who muted the microphone something false about their own recording.
+    func test_flickPublish_mutedOrUnknownClip_saysNothing() {
+        for answer in [false, nil] as [Bool?] {
+            let click = UUID()
+            let m = model(streamingClickIDs: [click])
+            let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [])
+            m.clipHasAudio = { _ in answer }
+            m.setCurrentFrame(frame)
+            m.toggleArm(click, for: frame)
+
+            XCTAssertTrue(m.flickPublish(frame))
+            XCTAssertNil(m.status, "hasAudio == \(String(describing: answer)) must say nothing")
+        }
+    }
+
+    /// A REJECTED flick keeps its own caption. The sound line fires only on a publish that really dispatched —
+    /// otherwise it would steal the one banner slot from the message telling the user why nothing happened.
+    func test_flickPublish_rejected_keepsTheRejectionCaptionNotTheSoundLine() {
+        let m = model(streamingClickIDs: [])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [])
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+
+        XCTAssertFalse(m.flickPublish(frame), "precondition: nothing armed, so nothing dispatches")
+        XCTAssertNotEqual(m.status, PublishSoundNotice.line)
+        XCTAssertEqual(m.status, "Pick a stream to publish to")
+    }
+
     /// No row for this Click (stale / missing `list_my_clicks`) still falls through to the vague-but-true
     /// "Not allowed" — never a guessed claim about the account's membership or its role.
     func test_failurePresentation_forbiddenWithNoRow_staysGeneric() {
