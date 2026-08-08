@@ -34,7 +34,20 @@
           "statement": "Bean edge handles and the floating tool pill expose the same depth-based routes from the camera-centred shell."
         },
         {
-          "hash": "cdbbe595e745b24815425012f06045bc5b718d15df5e4e06a410fb3bdc512bc0",
+          "hash": "2a950f376c858745cf8ed876ad252bd0072aa577087cf6f408585c52b42670a2",
+          "id": "one-mark-across-the-branded-surfaces",
+          "load_bearing": false,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings",
+            "whats-new"
+          ],
+          "statement": "The three places the app shows its own name as a mark — the sign-in screen, the What's New header, and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than as branding."
+        },
+        {
+          "hash": "9086193bf9e1543524d0b3dc086ebef1c3f5a9e3eac1584fe58901e015e67e0d",
           "id": "orientation-aware-shell",
           "load_bearing": true,
           "roles": [
@@ -43,7 +56,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "Navigation chrome and camera controls adapt to device orientation."
+          "statement": "Navigation chrome and camera controls adapt to device orientation. Whichever way the phone is held, the floating toolbar keeps clear of the recording countdown rather than resting on top of it."
         },
         {
           "hash": "e2fad53ea694c1ef9c0f21fc3a81b6033d7d508447c6b48a0d6fa17aeef19dc4",
@@ -60,7 +73,7 @@
           "statement": "The app shell routes among camera, Clicks, Stream, Settings and Light Table surfaces without creating separate app roots."
         },
         {
-          "hash": "05ee52d1353acea49787a809d1aa9b2b58a20915ec4a41f026ffbf3ce37f4620",
+          "hash": "e4ba005737855e3c031fb16dcfc58914a93119bf73f69ba1a64b590770dcd2c6",
           "id": "rotation-held-while-recording",
           "load_bearing": true,
           "roles": [
@@ -69,7 +82,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "While a video is recording, the app holds the orientation the clip started in — turning the phone does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so. Rotation works normally again as soon as the recording stops."
+          "statement": "While a video is recording, the app holds the orientation the clip started in — turning the phone does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so. Rotation works normally again as soon as the recording stops. Because a clip keeps the orientation it started in for its whole length, the countdown has to stay readable in that orientation, so while a clip records — held upright or sideways — the floating toolbar is kept out of the countdown's band for as long as the clip runs. Expect the toolbar to step down the screen as recording starts and back to where it was when it stops."
         },
         {
           "hash": "a690ff84f00cd3c1209ba5ac38df4283d111d4c54452b9d747fb31d3553eca27",
@@ -399,7 +412,7 @@
           "statement": "A reviewed photo can be saved to Apple Photos through the explicit save destination."
         },
         {
-          "hash": "99e44dbd7b404f4ee6e3b65dc67ec20779d526eaed9d3eb220b805aca22244de",
+          "hash": "0e85c5802505e8b36f5a3657e5837fe7b07939bc67e4bac0e12f0ee647eb5a14",
           "id": "clip-still-finishing-can-be-looked-at",
           "load_bearing": false,
           "roles": [
@@ -408,7 +421,7 @@
           "screens": [
             "capture-review"
           ],
-          "statement": "A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame the app is working on right now, the same progress line round the picture the film strip shows, how many frames are done, and a pause control. The picture stays grey until the clip is finished — while it is developing the content is grey and everything the app says about it is in colour — and it turns into the real thing the moment the work lands. You cannot edit a clip while it is finishing."
+          "statement": "A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame the app is working on right now, the same progress line round the picture the film strip shows, how many frames are done, and a pause control. The developing picture is the right way up — the same way up as the finished clip will be — on the film strip and in the loupe alike, so a clip never lies on its side while it works and then straightens itself at the end. The picture stays grey until the clip is finished — the content goes grey while it develops, and whatever the app says about it stays readable over it — and it turns into the real thing the moment the work lands. Both surfaces also say in words what the clip is doing, so a tile that looks stuck can be told from one that is not. myClick finishes one clip at a time, so anything recorded behind a long one says it is Waiting rather than sitting at nought with nothing to read; a clip you have set aside says Paused. A clip being worked on names the stage it is in — Finding faces first, then Obscuring — with the frame count beside it running once from start to finish. Those two stages look different on screen and that is expected — during Finding faces the app has not decided who anyone is yet, so nobody is blurred in the picture you can see; once it moves to Obscuring the picture shows the finished treatment. Nothing is written anywhere until the whole clip is done. You cannot edit a clip while it is finishing."
         },
         {
           "hash": "e4fc39ee0ae5e4091ebf1b1770d2226b469bb2fe5801d732558a29ad8a08ac41",
@@ -463,6 +476,19 @@
           "statement": "The lens decision ledger — the on-disk record naming each recognised person and whether they were kept or obscured for a destination — is off unless you switch it on in Settings. With it off nothing is written to disk at all; with it on the file is encrypted at rest and excluded from backup like every other item on the table, and a write it cannot protect goes silent rather than landing unprotected."
         },
         {
+          "hash": "f297935a57d4cdf2cae0d4655af09d98aae2932f834b016b3329eaa9130d81af",
+          "id": "photo-bar-reads-in-full",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "The bar along the bottom of the centred photo always shows the lens and the word Provenance in full. Neither is ever shortened to fit, whatever else the bar is carrying — a speaker on a clip, or a long count on a full table. Where you are in the set is shown beside them as a number out of the total, and on a table of hundreds that number is what gets shortened rather than either label. The bar carries no separate mark for whether a photo has been kept; a kept photo is simply one that has left the film strip."
+        },
+        {
           "hash": "c2baf479b8ab636cade0a2ab9b61ffae85a985589677c8560525baae34a1327b",
           "id": "protected-light-table",
           "load_bearing": true,
@@ -515,7 +541,20 @@
           "statement": "A refused edit says so on the surface you are actually on. On the film strip the message appears over the table; with a photo open in the loupe it appears over that photo, for every kind of item and whatever tool is armed, rather than only while the erase brush happens to be up. It stays long enough to read, fades in and out rather than snapping, and clears on a tap or on its own. A Publish notice arriving alongside it no longer covers it or takes it away early, and the same message raised twice in a row gets its own full turn instead of inheriting the first one's remaining time."
         },
         {
-          "hash": "28c50170080bd03b6a1f862240126274c831a8d80230667bc1c2dd827074c2eb",
+          "hash": "de2f01aea0b8432f0c449b9c480fd0e845a8acfc8f02e99d79597b71ae49e5ed",
+          "id": "sound-control-on-the-film-strip",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A clip with sound plays with the sound off until you ask for it, and you can ask from the film strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the photo to reach it. The choice is remembered for as long as the app is open and applies everywhere, so unmuting on the strip and then opening the photo does not mute it again. A clip that carries no sound at all shows a different, dimmed mark rather than an unmute that would do nothing, and while myClick is still checking whether a clip has sound it says so instead of guessing. Photos show no speaker at all, and the quick look you get by holding a Live Photo on the strip stays silent whatever you have chosen."
+        },
+        {
+          "hash": "91f2d089190f9612fb063a612644fb3f512cd37c3fa3116956014652d52226e8",
           "id": "tapping-a-face-in-a-clip",
           "load_bearing": true,
           "roles": [
@@ -525,7 +564,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. With face markers switched off, tapping where a face sits does nothing, on both surfaces."
+          "statement": "Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the menu opens so the person you named is still the person under your finger. With face markers switched off there is no marker to tap, so no menu opens on either surface — the rest of the tap carries on as it normally would, so on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so the one you are working on is never something you can see but cannot touch."
         },
         {
           "hash": "25cc0897e3bb43354fa70a9b8b7b6c7f2673973b9b1784bdba1119857354636f",
@@ -571,6 +610,18 @@
       "build": "current",
       "facts": [
         {
+          "hash": "491b7f6803915feb61082c87bb1c5f997413a3fcf73e98b00eb4664467f48222",
+          "id": "camera-comes-back-once-and-says-so",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "If the camera stops working part-way through, myClick starts it again for you and tells you it did. The message is headed Camera restarted rather than Capture failed, because nothing you had already taken was lost, and it says plainly that a clip you were recording ended where the camera stopped — that is the part that costs you something. It never does this quietly. A camera that fixed itself in silence would leave you thinking it had merely glitched, and would hide the fault from us as well. It also only does it once. If the camera stops again after that, myClick stops trying and tells you the camera is unavailable, rather than looping behind a reassuring sentence."
+        },
+        {
           "hash": "340b42d998a9a9183808018f98f649f843b4af64b67b261bcdee18d377ac65ab",
           "id": "capture-orientation",
           "load_bearing": true,
@@ -607,6 +658,19 @@
             "capture-review"
           ],
           "statement": "Video is matched at the same recognition cut-off as stills. A face that would be obscured in a photo is obscured in a clip taken at the same moment, because the video render reads the live operating point when it renders rather than a fixed value compiled into the app."
+        },
+        {
+          "hash": "7dcd39b76e25216d27b7970264f7bf1e7fb328935a96b70c6f5ca0c194c4d665",
+          "id": "video-blur-holds-through-a-missed-frame",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "Someone the clip blurs stays blurred on the frames where face detection loses them for a moment. The blur holds their last known position across a brief drop instead of blinking off for a frame, because a frame the app could not read is a frame it covers rather than guesses at."
         }
       ],
       "failures": [],
@@ -620,7 +684,10 @@
         "icons": []
       },
       "honest_limits": [
-        "Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only path."
+        "Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only path.",
+        "The blur holds through a brief detection drop, not a long one. If face detection loses someone for a sustained stretch in the middle of a clip, the frames past the hold can still show them uncovered.",
+        "The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a different fault and this does not fire for it, so not every camera problem ends in a Camera restarted message.",
+        "Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera stopped; there is no way to pick it up again from there."
       ],
       "id": "mode-a-capture",
       "mental_model": "The shutter creates a reviewable item; recognition and obscuring happen before a shareable result leaves the private working area.",
@@ -994,6 +1061,19 @@
           "statement": "Recognition uses the union of active can-capture Clicks whose premises apply at the device's current location."
         },
         {
+          "hash": "26dc6afda775674adcad8b20be31427256aa5346f368ae79d7a5762127639aef",
+          "id": "publish-destinations-are-the-clicks-you-shoot-for",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "Clicks you don't take photos for don't show up as places to publish. Being in a Click and taking photos for it are two different things — your child can be in a class Click, recognised and opted in exactly as you agreed, without you being one of the people who puts photos into it. That is a separate right, and someone has to offer it to you and you have to accept it. So when you go to publish, you see the Clicks you shoot for. The others aren't hidden from you, and nothing has been taken away — you're just not the one who fills them."
+        },
+        {
           "hash": "6cb01ff550adb623a95bfac6546ccc8d5fefd125c5d1f88f30c462c46624dc27",
           "id": "roster-backfill-failure",
           "load_bearing": false,
@@ -1018,7 +1098,9 @@
         "concepts": [],
         "icons": []
       },
-      "honest_limits": [],
+      "honest_limits": [
+        "Which Clicks you can publish to changes what appears when you go to publish. It does not change what you can see, or what anyone already has."
+      ],
       "id": "recognition-context",
       "mental_model": "Active photographer memberships are filtered by premises, decrypted on-device and merged by person.",
       "purpose": "Resolve the roster the device is allowed to use at the current place.",
@@ -1154,6 +1236,18 @@
           "statement": "Settings has a Viewfinder section with one switch, \"Show zoom pill\". It is on by default so the zoom factor stays on the camera. Turn it off to hide the pill when you are not zooming — it can still appear while you drag."
         },
         {
+          "hash": "a21a050748bd4c40da83c7138e8547c112479c7f0cda3f319edef87b22b32fc3",
+          "id": "sign-in-screen-shows-the-mark",
+          "load_bearing": false,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "settings"
+          ],
+          "statement": "The sign-in screen presents the app's name as a mark rather than as plain text — my in white and Click in the app's accent colour. It is drawn from one shared mark, so the sign-in screen, the What's New header and the cover the app shows in the app switcher cannot drift apart. Read aloud by VoiceOver it is still one word, myClick."
+        },
+        {
           "hash": "528089b092c6c3b8f47572d650541c2c67ce7929ff39982668c14b5a9b845aa1",
           "id": "stream-autoplay-preference",
           "load_bearing": false,
@@ -1179,6 +1273,7 @@
       },
       "honest_limits": [
         "Some support information is technical and does not change product behavior.",
+        "myClick's signature colour has not been chosen yet. The mark follows whatever accent colour the app is currently using, so the Click half will change colour when the real one is picked.",
         "Your own account name is one free-text field. It is not split into a first name and a surname, because we will not guess where someone's surname starts in their own name."
       ],
       "id": "settings-auth-help",
@@ -1271,6 +1366,32 @@
           "statement": "A member's receive scope controls whether they receive nothing, photos of their own people, or all eligible photos subject to Click rules."
         },
         {
+          "hash": "8a5b2edf70e835153a93e95145aa4e7292e0983d3401a0573c7b7817cb1abc71",
+          "id": "refusal-names-the-real-reason",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A publish refused because you are not one of that Click's photographers now says so, and names the Click. It no longer tells you that you are not a member of a Click you are still in. Not being a member and not being one of a Click's photographers are different things, and the message says which one it is."
+        },
+        {
+          "hash": "be6d6684670ce5a7b9c6fd0a3da023204c8c6b676b5fbad006e20a29ada68907",
+          "id": "sound-control-in-the-stream",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "The speaker has three answers, not two — sound is on, you've turned it off, or this clip never had any. That third one earns its place. A silent clip and a muted clip look identical otherwise; you'd tap the speaker, hear nothing, and have no way to know whether you'd muted it or there was never anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a clip has sound it says that rather than guessing either way. This is the same behaviour the film strip already has — the Stream was the surface that hadn't caught up. One difference stays on purpose. In the Stream the choice is per clip and every clip opens quiet, so paging through the feed never starts sound at you."
+        },
+        {
           "hash": "0f888b219c21182d59a2c5579b2664917bcd05c1382b526d4b982a5b0d9ea5c1",
           "id": "spine-in-view-marks",
           "load_bearing": false,
@@ -1361,6 +1482,18 @@
           "statement": "The live preview frame is published on its own, separate from the rest of the camera's state, so the running preview refreshes what it must without repainting the surrounding navigation chrome."
         },
         {
+          "hash": "379dd439ebe5803452b5a6f8e99f3037a589f5dcc82e557a248437cffe15b9e7",
+          "id": "microphone-control-is-reachable-in-every-capture-mode",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "The microphone control sits under Format > Audio and is there in every capture mode, Photo included. It is the only microphone control on the camera surface, so wherever you are you can see whether the mic is On or Muted and change it. Muted is the default, and it is what lets music or a podcast keep playing while the camera is open."
+        },
+        {
           "hash": "3f0d5019b697b9ba63425cde6a8f816189522180cb9f37c5fbb089b29ec5f6e7",
           "id": "offline-chrome",
           "load_bearing": true,
@@ -1371,6 +1504,18 @@
             "camera"
           ],
           "statement": "When required online context is unavailable, the camera shows an explicit offline banner instead of silently changing recognition behavior."
+        },
+        {
+          "hash": "7825c9914ab3f32e2ff694faf8143678779c138f2d4e3527f9bdc8f4f0e307a0",
+          "id": "recording-countdown-stays-readable",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "While a video is recording with the phone held sideways, the floating toolbar keeps out of the countdown's way rather than resting on top of it, so you can still see how long you have been rolling."
         },
         {
           "hash": "987cb10abe24e86adbaf190beaa061d7fd87e06e2d74e701b83e7705c27f38ec",
@@ -1397,7 +1542,10 @@
         "icons": []
       },
       "honest_limits": [
-        "The viewfinder model still publishes many properties from one object, so a view that observes it wholesale rather than observing the specific state it needs can still be repainted by unrelated camera changes."
+        "The viewfinder model still publishes many properties from one object, so a view that observes it wholesale rather than observing the specific state it needs can still be repainted by unrelated camera changes.",
+        "With the microphone On, myClick holds the phone's audio for recording the whole time the camera is open — in Photo mode too, where a still cannot record sound. So a mic left On pauses music or a podcast as soon as you open the camera. Switching the mic to Muted hands the audio straight back. Leaving Photo mode's audio alone was built and then withdrawn, because the way it was done stopped video from recording at all.",
+        "Room is kept for the recording countdown at a fixed size. At very large text sizes the countdown can grow past the space reserved for it, and the toolbar will sit closer to it than intended.",
+        "Held upright, the floating toolbar can still cover the recording countdown. Only the sideways case is handled today; upright, the countdown sits behind the toolbar and you have to move the toolbar out of the way to read it."
       ],
       "id": "viewfinder",
       "mental_model": "The Click chip reports the automatically resolved recognition context; it is not a manual shooting-mode picker.",
@@ -1501,6 +1649,18 @@
             "whats-new"
           ],
           "statement": "The app presents What's New entries that have not yet been acknowledged for the installed release."
+        },
+        {
+          "hash": "ba9329a95609d3b8c858a8f1f0af6ddcad07e1e81fd89070586dbac653130e0f",
+          "id": "whats-new-is-headed-by-the-mark",
+          "load_bearing": false,
+          "roles": [
+            "member"
+          ],
+          "screens": [
+            "whats-new"
+          ],
+          "statement": "What's New is headed by the app's own mark set small and in capitals — MY in grey, CLICK in the app's accent colour. It is the same shared mark the sign-in screen uses, so the two cannot drift apart. Read aloud by VoiceOver it is still one word, myClick."
         }
       ],
       "failures": [],

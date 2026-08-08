@@ -830,11 +830,19 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
         // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
         // the main actor to touch the @Published session state.
-        videoRenderWorker?.setOnProgress { [weak self] id, fraction, currentFrame, totalFrames in
+        videoRenderWorker?.setOnProgress { [weak self] id, phase, fraction, currentFrame, totalFrames in
             Task { @MainActor in
-                self?.lightTable?.updateRenderProgress(id: id, fraction: fraction,
+                self?.lightTable?.updateRenderProgress(id: id, phase: phase, fraction: fraction,
                                                        currentFrame: currentFrame, totalFrames: totalFrames)
             }
+        }
+        // A46 — WHICH CLIP IS ACTUALLY TURNING OVER. Renders are single-flight, so everything recorded behind a
+        // long one sits `.rendering` with no progress and no frame count — which the Light Table drew as an empty
+        // ring with no caption, indistinguishable from a render broken at 0%. This is the only honest source for
+        // "waiting its turn" versus "being worked on"; without it the tile would have to guess from progress that
+        // has not arrived. Fires off the worker queue; hop to the main actor for the @Published write.
+        videoRenderWorker?.setOnRenderingIDChanged { [weak self] id in
+            Task { @MainActor in self?.lightTable?.renderInFlightID = id }
         }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
@@ -2022,6 +2030,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// a foreground return, or a tap, so the run records which one it was (see `CameraSession.MicApplyRoute`).
     func applyMicrophone(enabled: Bool, userInitiated: Bool, route: CameraSession.MicApplyRoute) {
         camera.noteMicApplyRoute(route)
+        // THE MODE DOES NOT ENTER INTO THIS, AND THAT IS A DELIBERATE REVERT (build 2368). A40 Layer 2 gated the
+        // session claim on `CaptureModeRouting.claimsMicrophoneSession(modeRawValue:)` so Photo held the polite
+        // `.ambient` posture and the photographer's music kept playing; the switch to Video re-claimed it from a
+        // capture-mode `onChange`. It wedged the camera: gating the claim also gated the capture-graph attach
+        // behind it, which moved `CameraSession`'s mic attach off the STOPPED session in `start()` and onto a
+        // RUNNING one at every Photo -> Video switch. The phone then delivered ZERO video and zero audio sample
+        // buffers, with no runtime error, until the app was force-quit. The evidence and the shape a second
+        // attempt would have to take are written up over the hole `claimsMicrophoneSession` left in
+        // `CaptureModeRouting`.
+        //
+        // So the mic state pushed to the camera is simply what the photographer asked for. It is claimed while
+        // the camera is open and handed back when the mic goes off or the camera closes.
         // Mic OFF needs no permission at all — it is the polite default and the release of the hardware.
         guard enabled else {
             pushMicrophoneState(false)

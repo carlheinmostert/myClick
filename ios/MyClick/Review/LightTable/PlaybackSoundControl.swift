@@ -11,10 +11,14 @@
 // video transport, the loupe's Live key-photo scrub and the Stream cannot drift into showing different
 // answers for the same clip.
 //
-// THERE WERE FOUR SURFACES; THERE ARE THREE. AN4 Part 2 put a glyph in the filmstrip band's plain-video
-// transport row too, and C5 then took that whole row off the band (the filmstrip owns the SET, the loupe owns
-// the PHOTO, including every transport). The strip's player still HONOURS the preference on every load — it
-// simply no longer offers a control to change it.
+// FOUR SURFACES AGAIN, BY A DIFFERENT ROUTE (A45, Carl 2026-08-07: "restore in band row"). AN4 Part 2 put a
+// glyph in the filmstrip band's plain-video TRANSPORT ROW; C5 removed that whole row four hours later on a
+// different workline, and the merge kept the deletion, so the glyph lost its host and the strip spent three
+// weeks autoplaying clips nobody could mute. C5's rule is untouched — the filmstrip owns the SET, the loupe
+// owns the PHOTO, including every transport — because sound is NOT transport: it does not seek, scrub, play or
+// pause, it answers "may this thing make noise at me", which is a property of the surface doing the playing.
+// So the control came back into the band's EXISTING 34pt base row rather than by reviving the row C5 deleted.
+// Nothing about the band's height, its seating or its scrim moved.
 
 import SwiftUI
 
@@ -39,6 +43,19 @@ enum PlaybackSoundState: Equatable {
         guard let hasAudio else { return .unknown }
         guard hasAudio else { return .noAudio }
         return userWantsSound ? .on : .mutedByUser
+    }
+
+    /// The same machine, for a surface whose player can be holding a DIFFERENT clip than the one on screen
+    /// (A45 — the filmstrip). `probeBelongsToThisClip` false discards `hasAudio` entirely and yields `.unknown`.
+    ///
+    /// WHY THIS IS NOT PARANOIA. The strip's player is loaded asynchronously: paging onto a clip settles the band
+    /// immediately, then a decrypt runs off the main actor before `load` is called, and until it lands the surface
+    /// still holds the PREVIOUS clip's asset — including its `hasAudioTrack`. Page from a mic-on clip onto a
+    /// silent one and the glyph would say "you muted this" about a clip with no sound at all, then correct itself.
+    /// `.unknown` exists precisely so a surface can say "not yet" instead of guessing, and the strip's readiness
+    /// question is already answered by the same `isCurrent(frameID:revision:)` the plate's play tap consults.
+    static func resolve(hasAudio: Bool?, userWantsSound: Bool, probeBelongsToThisClip: Bool) -> PlaybackSoundState {
+        resolve(hasAudio: probeBelongsToThisClip ? hasAudio : nil, userWantsSound: userWantsSound)
     }
 
     /// The SF Symbol. Monochrome throughout, per the house rule — the three states are separated by SHAPE
@@ -131,9 +148,14 @@ final class PlaybackSoundOwnerToken {}
 /// The accessibility identifiers the Light Table sound glyphs carry, spelled out in one place so automation and
 /// the views cannot disagree.
 ///
-/// There were three. The filmstrip's went with the band's plain-video transport row (C5 — the filmstrip owns the
-/// SET, the loupe owns the PHOTO, including every transport), so both remaining glyphs are the loupe's.
+/// Three again (A45). The filmstrip's went with the band's plain-video transport row when C5 deleted that row;
+/// the control came back into the band's existing base row instead, so the identifier comes back with it. It is
+/// the SAME string it was before the deletion, deliberately — any device script or note that named it still means
+/// this glyph.
 enum PlaybackSoundControlIdentifier {
+    /// The FILMSTRIP band's glyph, on the centred plain video. The only sound control reachable without opening
+    /// the loupe, which is what makes it worth having: the strip AUTOPLAYS a centred clip.
+    static let strip = "strip.video.sound"
     /// The loupe's plain-video transport row.
     static let loupeVideo = "loupe.video.sound"
     /// The loupe's Live key-photo scrub row (AN4 decision 8 — in scope, and it gets the same control).

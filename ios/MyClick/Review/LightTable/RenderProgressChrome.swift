@@ -29,9 +29,17 @@ enum RenderProgressChrome {
     /// at strip scale.
     static let lineWidth: CGFloat = 3
 
-    /// Corner radius the line follows. Matches the plate's own rounding so the line looks like part of the tile
-    /// rather than a rectangle laid on top of it.
+    /// Corner radius the line follows on the STRIP. Matches the plate's own rounding so the line looks like part
+    /// of the tile rather than a rectangle laid on top of it.
     static let cornerRadius: CGFloat = 14
+
+    /// …AND THE LOUPE'S, WHICH IS A DIFFERENT NUMBER BECAUSE THE PICTURE UNDER IT IS ROUNDED DIFFERENTLY.
+    ///
+    /// The loupe draws its photo through `NegativeTrimFrame`'s `trimHidden` branch, which clips at
+    /// `RoundedRectangle(cornerRadius: 6)`. The chrome is supposed to TRACE that picture, so a 14 here cut the
+    /// ring's corners noticeably tighter than the photo's own — the line curving away from the edge it is meant
+    /// to be drawing. Same constant, one value per surface, so neither surface has to guess.
+    static let loupeCornerRadius: CGFloat = 6
 
     /// Diameter of each control button's tap target. 44 is Apple's minimum and this is the floor, not a
     /// preference — these sit on a moving picture and get pressed in a hurry.
@@ -102,6 +110,124 @@ enum RenderProgressChrome {
     static func pictureCanCarryControls(_ picture: CGSize) -> Bool {
         picture.width >= controlDiameter * 3 && picture.height >= controlDiameter * 2.5
     }
+
+    // MARK: - what the tile SAYS while a clip develops (A46 + A47)
+
+    /// THE CAPTION, resolved in one place for both surfaces.
+    ///
+    /// WHAT IT REPLACED AND WHY. The caption used to be one unconditional string, `"Processing N / M frames"`,
+    /// drawn only when a frame count existed. Three different states therefore looked identical, and two of them
+    /// looked broken:
+    ///
+    ///   - A CLIP QUEUED BEHIND ANOTHER is `.rendering` too. Renders are single-flight, so everything recorded
+    ///     during a long render sits there with no progress and no count — an empty ring, no caption, and a pause
+    ///     button. Carl's own trap was a 3758-frame clip that occupied the worker; every clip behind it drew as a
+    ///     render stuck at 0%. It says "Waiting" now (A46).
+    ///   - A PAUSED CLIP said nothing either. Pause was expressed only by the glyph flipping to `play.fill` while
+    ///     the ring froze and the live picture was cleared — which reads as stalled-and-blanked, not as set aside
+    ///     on purpose. It says "Paused" (A46).
+    ///   - THE TWO SWEEPS looked the same. Pass 1 shows the frames RAW (no verdict exists yet, so nobody is
+    ///     blurred); Pass 2 shows the obscured result. Identical grey pictures under an identical caption meant a
+    ///     photographer could not tell Pass 1 from the obscurer failing. The phase is named now (A47).
+    ///
+    /// PAUSE OUTRANKS EVERYTHING because it is the only one of these the user chose; a paused clip that still
+    /// announced a sweep would be reporting work that has stopped. Then waiting, then the sweep itself.
+    ///
+    /// `nil` means SAY NOTHING, and it is a real state rather than a fallback: a clip whose frame count could not
+    /// be estimated emits no progress tick at all (`VideoRenderWorker` fails loud and publishes nothing rather
+    /// than fabricate a fraction), so there is no phase to name and no count to print. The ring carries it alone,
+    /// exactly as it did before.
+    ///
+    /// - Parameters:
+    ///   - isPaused: `LightTableSession.pausedRenders` contains this id.
+    ///   - isInFlight: this id is the worker's `renderInFlightID`.
+    ///   - phase: the last reported sweep, or nil before the first tick.
+    ///   - counts: the last reported frame counts, or nil before the first tick / with no estimate.
+    static func caption(isPaused: Bool,
+                        isInFlight: Bool,
+                        phase: VideoRenderPhase?,
+                        counts: (current: Int, total: Int)?) -> String? {
+        if isPaused { return pausedCaption }
+        // WAITING NEEDS BOTH TERMS. "Not in flight" alone would flash on the sub-frame gap between the worker
+        // clearing its id and the main actor applying the finished render, and on the gap between one clip
+        // finishing and the pump starting the next. A clip that has already reported a count is demonstrably
+        // being worked on, so the absence of a count is what makes "waiting" true rather than merely momentary.
+        if counts == nil, !isInFlight { return waitingCaption }
+        guard let phase else { return nil }
+        guard let counts, counts.total > 0 else { return name(of: phase) }
+        return "\(name(of: phase)) · \(counts.current) / \(counts.total)"
+    }
+
+    /// Carl's words for a clip that has not started. Present tense, no promise about when — the queue is
+    /// single-flight and we do not estimate.
+    static let waitingCaption = "Waiting"
+    /// Set aside on purpose, which is the thing that must not read as broken.
+    static let pausedCaption = "Paused"
+
+    /// The sweep, in the photographer's terms rather than the pipeline's. "Pass 1 / Pass 2" is what the code
+    /// calls them; these are what they are DOING, which is the only version worth putting on a picture.
+    static func name(of phase: VideoRenderPhase) -> String {
+        switch phase {
+        case .findingFaces: return "Finding faces"
+        case .obscuring:    return "Obscuring"
+        }
+    }
+
+    /// The spoken label, shared by both surfaces. It carries the CAPTION as well as the percentage, because
+    /// "Finishing video, 0 percent" is exactly as ambiguous to a VoiceOver user as an empty ring is to a sighted
+    /// one — waiting, paused and working all read as nought.
+    static func accessibilityLabel(fraction: CGFloat,
+                                   counts: (current: Int, total: Int)?,
+                                   caption: String?) -> String {
+        var parts = ["Finishing video, \(Int(fraction * 100)) percent"]
+        if let caption { parts.append(caption) }
+        if let counts, counts.total > 0 { parts.append("frame \(counts.current) of \(counts.total)") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// THE CAPTION, DRAWN — one view for both surfaces (A47).
+///
+/// It exists as a type rather than eight modifiers repeated in two view bodies because `LightTableView` and
+/// `LightTableInspectEditor` are both at the SwiftUI type-checker's ceiling, and because the whole point of the
+/// legibility treatment below is that the two surfaces cannot disagree about it.
+///
+/// THE COLOUR IS BLACK, AND IT REVERSES A RULE SET THE SAME MORNING. On 2026-08-07 the caption was put in the key
+/// blue to complete the desaturated-preview rule: "while a clip develops, everything the APP says is in colour
+/// and the CONTENT is grey". Carl then watched it on a bright clip and the blue disappeared — his words: "change
+/// the copy font to black as the blue is disappearing." The rule he actually meant survives and is restated here:
+/// THE APP'S COPY STAYS LEGIBLE; THE CONTENT GOES GREY. Colour was one way to do the first half and it turned out
+/// not to work on a light picture.
+///
+/// THE HALO IS NOT POLISH, IT IS THE OTHER HALF OF THE INSTRUCTION. Black fails on a dark clip exactly as blue
+/// failed on a light one, and this caption sits over BOTH: a raw Pass-1 frame is whatever the photographer shot,
+/// under a further 22–38% black dim. The band's own labels solve their version of this with a black drop shadow
+/// (`.black.opacity(0.65)`), which is useless behind black text — so this takes the same idea in the other
+/// direction, a WHITE halo. Two passes rather than one: a tight opaque ring that separates the glyphs from the
+/// picture at any size, and a wider soft one that carries the whole word over a busy frame. No y-offset — an
+/// offset light shadow reads as an emboss; a halo has to be centred.
+struct RenderPhaseCaptionLabel: View {
+    let text: String
+    /// The picture's width. The caption is held to 90% of it so a long "Finding faces · 1250 / 3758" tightens
+    /// rather than running to the photo's edges.
+    let pictureWidth: CGFloat
+
+    var body: some View {
+        Text(text)
+            .font(.caption2)
+            .foregroundStyle(.black)
+            .shadow(color: .white.opacity(0.9), radius: 1.5)
+            .shadow(color: .white.opacity(0.55), radius: 3.5)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .allowsTightening(true)
+            .frame(maxWidth: max(0, pictureWidth) * 0.9)
+            // TOP of the picture. It cannot be centred — pause lives there — and it cannot sit low, which is
+            // where it went first: the Lens / Provenance band and the frame counter are drawn over the bottom of
+            // the picture and the caption vanished behind them on build 2347.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, RenderProgressChrome.captionTopInset)
+    }
 }
 
 /// The progress line itself, tracing the edge of the picture.
@@ -149,6 +275,9 @@ struct RenderProgressRingShape: Shape {
 
 struct RenderProgressRing: View {
     let fraction: Double
+    /// The rounding the line follows. Defaults to the strip's, so every existing mount is unchanged; the loupe
+    /// passes `RenderProgressChrome.loupeCornerRadius` because its picture is clipped at a different radius.
+    var cornerRadius: CGFloat = RenderProgressChrome.cornerRadius
 
     var body: some View {
         let drawn = RenderProgressChrome.drawableFraction(fraction)
@@ -162,9 +291,9 @@ struct RenderProgressRing: View {
             // Blue survives a bright frame where white cannot, so the part that carries the information is the
             // part that is now legible. The empty white frame will still fade into a bright picture; that is the
             // state with nothing to say.
-            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
+            RenderProgressRingShape(cornerRadius: cornerRadius)
                 .stroke(.white, lineWidth: RenderProgressChrome.lineWidth)
-            RenderProgressRingShape(cornerRadius: RenderProgressChrome.cornerRadius)
+            RenderProgressRingShape(cornerRadius: cornerRadius)
                 .trim(from: 0, to: drawn)
                 // `Color.accentColor` rather than a fresh literal: this is the same blue every action fill in the
                 // app already resolves, so the progress cannot drift away from the key colour when it is chosen.

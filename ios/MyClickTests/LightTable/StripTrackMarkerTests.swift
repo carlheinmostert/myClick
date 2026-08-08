@@ -15,11 +15,20 @@ import CoreGraphics
 /// assert the wiring seam: that the strip's face set is derived from the PLAYING TIME rather than the poster
 /// set, and that the movie -> poster rescale is applied on the way out.
 ///
-/// THE RESIDUAL GAP, stated plainly: `StripTrackMarkers` is the decision, and these prove the decision. The
-/// last two lines — `plate` passing its driving surface in — are SwiftUI view body, unreachable from a unit
-/// test, and a real Live Photo cannot be produced on a simulator at all. Same honest limit that
-/// `TrackMarkerTapRouterTests` documents for the loupe's tap routing. Reverting the call sites to
-/// `frame.faces` would leave this file green; only a device can close that half.
+/// THE RESIDUAL GAP THIS FILE USED TO RECORD — "reverting the call sites to `frame.faces` would leave this file
+/// green; only a device can close that half" — WAS NOT HYPOTHETICAL, and it cost the strip its face menu. A July
+/// commit repointed the DRAWING at this decision and left both of the plate's hit-tests on `frame.faces`, so
+/// from then on the strip drew one face set and hit-tested another; a tap on a moving clip's marker matched
+/// nothing and fell through to play/pause (A36, device build 2259). This file stayed green throughout.
+///
+/// That half is now closed — not by a device, but structurally. `StripPlateTapTargetTests` reads
+/// `LightTableView.swift` and asserts that `plate` draws `plateFaces` on every picture branch and that the tap
+/// handler hit-tests the same call and never `frame.faces`. It proves the code still says what the fix says; it
+/// does not prove a marker lands on a face on a phone. `StripTrackMarkers` remains the decision, and these
+/// remain the proof of the decision.
+///
+/// What is genuinely still device-only: a real Live Photo cannot be produced on a simulator at all. Same honest
+/// limit `TrackMarkerTapRouterTests` documents for the loupe's tap routing.
 final class StripTrackMarkerTests: XCTestCase {
 
     // MARK: - fixtures

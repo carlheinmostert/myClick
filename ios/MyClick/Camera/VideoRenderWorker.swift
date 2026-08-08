@@ -138,6 +138,26 @@ final class RenderPauseGate: @unchecked Sendable {
 ///
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
+/// WHICH OF THE TWO SWEEPS A PROGRESS TICK CAME FROM (A47, Carl 2026-08-07).
+///
+/// A render is two full passes over the clip and they look completely different on screen. During Pass 1 the live
+/// preview shows the frames RAW — no verdict exists yet, so nobody is blurred (A50). During Pass 2 it shows the
+/// obscured result. Both were captioned "Processing N / M frames", so a photographer watching Pass 1 could not
+/// tell "the app has not decided yet" from "the obscurer is failing" — the one distinction that matters on this
+/// surface.
+///
+/// IT IS REPORTED, NOT DERIVED, AND THAT IS THE WHOLE POINT OF THE TYPE. The obvious shortcut is to read the pass
+/// off the progress fraction (Pass 1 owns 0…0.5), and it is wrong exactly where it would hurt: a RESUME after a
+/// pause and a RE-RENDER after a correction both skip Pass 1 and hand Pass 2 the whole bar, so a resumed clip at
+/// 20% would announce "Finding faces" while it was writing obscured frames. `emitProgress` already knows which
+/// sweep it is in; carrying that one fact is cheaper than a guess that is right most of the time.
+enum VideoRenderPhase: Equatable, Sendable {
+    /// Pass 1 — detect, track, decide. The live preview is UNOBSCURED here.
+    case findingFaces
+    /// Pass 2 — write the obscured movie. The live preview is the finished treatment.
+    case obscuring
+}
+
 final class VideoRenderWorker: @unchecked Sendable {
     /// How often render progress may be PUBLISHED, in seconds. Four times a second.
     ///
@@ -215,11 +235,67 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// next device run documents its own failure into a file that can be pulled off the phone.
     final class RenderDiag {
         let t0 = CFAbsoluteTimeGetCurrent()
+        /// A70 — WHEN THIS RENDER STARTED, in wall clock. The line's leading field.
+        ///
+        /// Every other number here is RELATIVE, so a diag file could not be dated at all: this session's
+        /// forensics had to date its lines from the file's mtime plus which fields happened to be present,
+        /// and that cost an hour. Captured next to `t0` (not at write time) so the stamp names the render's
+        /// start and pairs with `total=` to give its end, and so `diagLine` stays PURE — same diag in, same
+        /// string out, which is what lets a test assert on it.
+        let startedAt = Date()
         var estimatedFrames = 0
         var hasPass1 = false
         var loadWall = 0.0
+        /// A70 — THE SOURCE FRAME'S PIXEL DIMENSIONS, recorded once from the first frame either pass sees.
+        ///
+        /// The single biggest gap in this file until now: every cost it measures is per-pixel, and video
+        /// ships at 1080p or 4K — a 4x swing that made any two runs incomparable. Two clips differing 3x in
+        /// obscure cost with nothing recorded to explain it is exactly the shape a missing resolution makes.
+        var frameWidth = 0, frameHeight = 0
         var p1Wall = 0.0, p1Recognize = 0.0, p1Frames = 0
+        /// A70 — how many Pass-1 frames took the fail-closed branch (`VideoTrackAnalyser.ingest`'s nil): the
+        /// detector could not decide and the WHOLE FRAME went onto a synthetic obscure track. Read against
+        /// `p1Frames`. A whole-frame box is the widest box the obscurer can be handed and the feather radius
+        /// scales with box width, so this is a direct lead on a clip whose Pass 2 is inexplicably expensive.
+        var p1FailClosedFrames = 0
+        /// A70 — the recognition split inside `p1Recognize`, filled from `RecognitionStageTimings` after
+        /// Pass 1. Decides how much of Pass 1 a detection-cadence change could actually recover: detection
+        /// time is recoverable, embed+match is not. `detectTiled` + `detectRotations` DO NOT sum to
+        /// `detectFanOut` — the passes run concurrently. See `RecognitionStageTimings`.
+        var p1DetectFanOut = 0.0, p1DetectTiled = 0.0, p1DetectRotations = 0.0
+        var p1Merge = 0.0, p1EmbedMatch = 0.0
+        /// A67 sizing: how often the detector dropped a track mid-span on THIS clip, and how many
+        /// (track, frame) pairs the fail-closed hold puts a box on as a result. Instrumentation only —
+        /// the hold itself lives in `VideoTrack.obscuringBox` and does not read these.
+        var p1MissedTrackFrames = 0, p1LongestGap = 0, p1HeldTrackFrames = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
+        /// A69 sizing: how many Pass-2 frames the obscurer FAILED on — returned nil — and were therefore written
+        /// into the render in the CLEAR. A privacy fail-open, and the point of the number is that the fix gets
+        /// chosen against a measurement rather than an argument: read it against `p2Frames` to see whether this is
+        /// a once-in-a-clip artefact or a whole-render collapse. See the coalesce site in `renderMovieMeasured`
+        /// for what happens on a nil and why it is unchanged.
+        ///
+        /// Instrumentation only, exactly like the A67 fields above: nothing reads this back, and a non-zero value
+        /// alters no code path in this file.
+        var p2ObscureFailures = 0
+        /// A70 — HOW MANY BOXES PASS 2 WAS ASKED TO HIDE, and how wide the widest one was.
+        ///
+        /// The prime suspect for two clips differing 3x in obscure cost. `SegmentationObscurer.render`
+        /// EARLY-RETURNS on an empty box set, so a frame with no boxes is nearly free — `emptyBoxFrames` is
+        /// therefore the count of frames that skipped the obscurer almost entirely, and `p2Frames` alone
+        /// cannot tell a 400-frame render that obscured nothing from one that obscured everything. The
+        /// feather radius scales with the LARGEST box, driving two full-resolution morphology + Gaussian
+        /// chains, so `maxBoxWidth` is the number that says whether the expensive clip was expensive because
+        /// of one enormous box (a whole-frame fail-closed cover, say) rather than many small ones.
+        ///
+        /// `boxes` is the running total across frames — read it against `p2Frames` for a per-frame mean.
+        var p2Boxes = 0, p2EmptyBoxFrames = 0
+        var p2MaxBoxWidth: CGFloat = 0
+        /// A70 — the obscure split inside `p2Obscure`, filled from `ObscureStageTimings` after Pass 2. 56% of
+        /// the whole render budget and entirely opaque before this. CoreImage is LAZY, so `maskGraph` is
+        /// graph CONSTRUCTION only and is expected near zero while `rasterise` carries what it looks like it
+        /// should cost — that is a finding, not a bug. See `ObscureStageTimings`.
+        var p2Segmentation = 0.0, p2MaskGraph = 0.0, p2Rasterise = 0.0
         var audioSamples = 0
         var finishWall = 0.0
         /// Non-nil when the render threw. Written to the diag line so a failure is self-evidencing.
@@ -343,7 +419,16 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// analyse and render sweeps); `total == 0` when the clip's frame count can't be estimated. Late-bound via
     /// `setOnProgress`. When the clip's frame count can't be estimated the worker FAILS LOUD (an error log) and
     /// emits nothing rather than fabricate a fraction (X46: do not silently fake it).
-    private var _onProgress: (@Sendable (UUID, Double, Int, Int) -> Void)?
+    private var _onProgress: (@Sendable (UUID, VideoRenderPhase, Double, Int, Int) -> Void)?
+    /// A46 — fires whenever the id TURNING OVER changes: the clip that just started, or nil when the worker went
+    /// idle. Late-bound like the rest.
+    ///
+    /// WHY THE UI CANNOT INFER THIS. A queued clip and a just-started one are both `.rendering` with no progress
+    /// tick yet, so the Light Table drew both as an empty ring with no caption — a clip waiting its turn behind a
+    /// half-hour render was indistinguishable from a broken one stuck at 0%. `renderingID` is the only honest
+    /// answer and it already exists; this publishes it rather than making the view guess from progress that has
+    /// not arrived.
+    private var _onRenderingIDChanged: (@Sendable (UUID?) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -480,8 +565,12 @@ final class VideoRenderWorker: @unchecked Sendable {
          AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: pinnedRenderVideoBitrate]]
     }
 
+    /// A70 — THE WORKER'S DEFAULT OBSCURER CARRIES A STAGE-TIMING SINK, and it is the only
+    /// `SegmentationObscurer` in the app that does. The still-capture path, the Light Table and the Stream
+    /// re-mask all keep the nil-sink default, so nothing outside a video render pays for it and no two paths
+    /// can share an accumulator. Instrumentation only — see `ObscureStageTimings`.
     init(store: EncryptedPocketStore,
-         obscurer: ImageObscuring = SegmentationObscurer(),
+         obscurer: ImageObscuring = SegmentationObscurer(stageTimings: ObscureStageTimings()),
          rosterProvider: @escaping @Sendable () -> [EnrolledPerson] = { [] },
          thresholdProvider: @escaping @Sendable () -> Double = { Matcher.defaultThreshold },
          onRendered: (@Sendable (Rendered) -> Void)? = nil) {
@@ -540,8 +629,14 @@ final class VideoRenderWorker: @unchecked Sendable {
         return true
     }
 
-    func setOnProgress(_ handler: @escaping @Sendable (UUID, Double, Int, Int) -> Void) {
+    func setOnProgress(_ handler: @escaping @Sendable (UUID, VideoRenderPhase, Double, Int, Int) -> Void) {
         lock.lock(); _onProgress = handler; lock.unlock()
+    }
+
+    /// A46 — late-bind the in-flight-id hook. Fires with the id when a render starts and with nil when the worker
+    /// goes idle, both off the worker queue; the owner hops to the main actor.
+    func setOnRenderingIDChanged(_ handler: @escaping @Sendable (UUID?) -> Void) {
+        lock.lock(); _onRenderingIDChanged = handler; lock.unlock()
     }
 
     /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
@@ -625,7 +720,11 @@ final class VideoRenderWorker: @unchecked Sendable {
         let next = pending.removeFirst()
         isRendering = true
         renderingID = next
+        let started = _onRenderingIDChanged
         lock.unlock()
+        // OUTSIDE THE LOCK, like every other handler call in this file: the owner hops to the main actor, and a
+        // handler that ever ran anything back into the worker under `lock` would deadlock it.
+        started?(next)
 
         queue.async { [weak self] in
             guard let self else { return }
@@ -668,7 +767,12 @@ final class VideoRenderWorker: @unchecked Sendable {
             self.isRendering = false
             self.renderingID = nil
             self.cancelRequestedID = nil
+            let idle = self._onRenderingIDChanged
             self.lock.unlock()
+            // IDLE FIRST, THEN `kick()`. The pump may start the next clip immediately and fire the handler again
+            // with that id; publishing nil after it would leave the UI believing nothing is running while a render
+            // turns over, and every queued tile would caption itself "Waiting" including the one being worked on.
+            idle?(nil)
             self.kick()
         }
     }
@@ -714,8 +818,8 @@ final class VideoRenderWorker: @unchecked Sendable {
         let engine = RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: threshold))
         // Bind the per-frame progress (fraction + current/total frame counts) to THIS id so the Light Table
         // tile's in-place bar and "Processing N / M frames" label track real work.
-        let onFrameProgress: ((Double, Int, Int) -> Void)? = progress.map { handler in
-            { fraction, current, total in handler(id, fraction, current, total) }
+        let onFrameProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)? = progress.map { handler in
+            { phase, fraction, current, total in handler(id, phase, fraction, current, total) }
         }
 
         // The DECRYPTED UNOBSCURED ORIGINAL is staged on disk (protected + backup-excluded) so AVFoundation
@@ -828,7 +932,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                             style: ObscureStyle = AppSettings.storedObscureStyle(),
                             timelineOverride: VideoTrackTimeline? = nil,
                             shutterStill: CGImage? = nil,
-                            onProgress: ((Double, Int, Int) -> Void)? = nil,
+                            onProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)? = nil,
                             pauseGate: RenderPauseGate? = nil,
                             cancelledRenderID: (() -> UUID?)? = nil,
                             onPass1Complete: ((VideoTrackTimeline) -> Void)? = nil,
@@ -858,19 +962,51 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     /// The render itself. Split out from `renderMovie` only so the diagnostic `defer` above can wrap it and see
     /// the thrown error; everything about the two passes lives here.
-    private static func renderMovieMeasured(at inURL: URL, to outURL: URL,
-                                            engine: RecognitionEngine, obscurer: ImageObscuring,
-                                            roster: [EnrolledPerson],
-                                            style: ObscureStyle,
-                                            timelineOverride: VideoTrackTimeline?,
-                                            shutterStill: CGImage?,
-                                            onProgress: ((Double, Int, Int) -> Void)?,
-                                            pauseGate: RenderPauseGate?,
-                                            cancelledRenderID: (() -> UUID?)?,
-                                            onPass1Complete: ((VideoTrackTimeline) -> Void)?,
-                                            onLatestRenderedFrame: ((CGImage) -> Void)?,
-                                            captureGeometry: CaptureGeometry,
-                                            diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+    ///
+    /// Internal rather than private because it is the only entry point that takes a `RenderDiag` the caller owns,
+    /// and therefore the only one a test can read a counter back out of — `renderMovie` builds its diag, writes it
+    /// to a file, and drops it. Same precedent as `audioPumpDecision` / `posterFramingMatches` / `diagSeconds`:
+    /// production still calls `renderMovie`, and nothing about the render changes by widening this.
+    static func renderMovieMeasured(at inURL: URL, to outURL: URL,
+                                    engine: RecognitionEngine, obscurer: ImageObscuring,
+                                    roster: [EnrolledPerson],
+                                    style: ObscureStyle,
+                                    timelineOverride: VideoTrackTimeline?,
+                                    shutterStill: CGImage?,
+                                    onProgress: ((VideoRenderPhase, Double, Int, Int) -> Void)?,
+                                    pauseGate: RenderPauseGate?,
+                                    cancelledRenderID: (() -> UUID?)?,
+                                    onPass1Complete: ((VideoTrackTimeline) -> Void)?,
+                                    onLatestRenderedFrame: ((CGImage) -> Void)?,
+                                    captureGeometry: CaptureGeometry,
+                                    diag: RenderDiag) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+        // A70 — THE TWO STAGE-TIMING SINKS, RESET UP FRONT AND DRAINED FROM A `defer`.
+        //
+        // The `defer` is the whole point, and it is the same lesson `renderMovie`'s diag `defer` learned: a
+        // render that THROWS is the one somebody actually reads the file for, so its split has to reach the
+        // line too. `reset()` matters because the worker owns ONE obscurer across every clip it renders —
+        // without it a render would report the sum of every clip since launch.
+        //
+        // The recognition sink is made here rather than in the Pass-1 branch for the same reason: a throw
+        // inside Pass 1 must still leave the detect / embed split behind. It is attached to a local COPY of
+        // the engine (`RecognitionEngine` is a struct), so nothing outside this render can see it.
+        //
+        // A nil obscure sink is normal, not a fault: only the video worker's own obscurer carries one, so
+        // the Stream re-mask path and the tests report zeros there and the field says so by being zero.
+        let recogTimings = RecognitionStageTimings()
+        let obscureTimings = obscurer.stageTimings
+        obscureTimings?.reset()
+        defer {
+            diag.p1DetectFanOut = recogTimings.detectFanOut
+            diag.p1DetectTiled = recogTimings.detectTiled
+            diag.p1DetectRotations = recogTimings.detectRotations
+            diag.p1Merge = recogTimings.merge
+            diag.p1EmbedMatch = recogTimings.embedMatch
+            diag.p2Segmentation = obscureTimings?.segmentation ?? 0
+            diag.p2MaskGraph = obscureTimings?.maskGraph ?? 0
+            diag.p2Rasterise = obscureTimings?.rasterise ?? 0
+        }
+
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (sourceNaturalSize, sourceTransform) = try loadTrackGeometry(track)
@@ -940,18 +1076,22 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// Its own clock rather than sharing the progress one: the two are published at the same RATE but are
         /// not the same event, and coupling them would mean a forced pass-boundary tick also shipped an image.
         var lastRenderedFramePublish: CFAbsoluteTime = 0
-        func emitProgress(pass: Int, frameIndex: Int, force: Bool = false) {
+        func emitProgress(pass: VideoRenderPhase, frameIndex: Int, force: Bool = false) {
             guard let onProgress, estimatedFrames > 0 else { return }
             let now = CFAbsoluteTimeGetCurrent()
             guard Self.shouldPublishProgress(now: now, lastPublish: lastProgressEmit, force: force) else { return }
             lastProgressEmit = now
             let within = min(1.0, Double(frameIndex + 1) / Double(estimatedFrames))
-            let overall = hasPass1 ? (pass == 1 ? within * 0.5 : 0.5 + within * 0.5) : within
-            // Frame counts for the tile's "Processing N / M frames" label. Total is the estimated clip length;
-            // current maps the OVERALL (both-pass) progress onto it, so the number tracks the bar exactly and
-            // counts monotonically once from 1 to M across analyse+render — it never resets between the passes.
+            let overall = hasPass1 ? (pass == .findingFaces ? within * 0.5 : 0.5 + within * 0.5) : within
+            // Frame counts for the tile's caption. Total is the estimated clip length; current maps the OVERALL
+            // (both-pass) progress onto it, so the number tracks the bar exactly and counts monotonically once
+            // from 1 to M across analyse+render — it never resets between the passes. A47 names the PASS beside
+            // that count; the count itself is unchanged and has to stay monotonic.
             let currentFrame = min(estimatedFrames, max(0, Int((overall * Double(estimatedFrames)).rounded())))
-            onProgress(min(0.99, max(0, overall)), currentFrame, estimatedFrames)   // reserve 1.0 for the .rendering → .undecided flip
+            // THE PASS IS CARRIED, NOT LEFT TO BE INFERRED FROM `overall`. With `hasPass1` false — a resume after
+            // a pause, or a re-render after a correction — Pass 2 owns the WHOLE bar, so "under 0.5 means Pass 1"
+            // is wrong for exactly the clips a photographer is most likely to be watching. See `VideoRenderPhase`.
+            onProgress(pass, min(0.99, max(0, overall)), currentFrame, estimatedFrames)   // reserve 1.0 for the .rendering → .undecided flip
         }
 
         // --- Pass 1: analyse, track, decide (or reuse a loupe-corrected timeline) ---
@@ -960,10 +1100,21 @@ final class VideoRenderWorker: @unchecked Sendable {
         if let timelineOverride {
             timeline = timelineOverride
         } else {
-            var analyser = VideoTrackAnalyser(engine: engine)
+            // A70 — MEASURE ON A COPY. `RecognitionEngine` is a struct, so attaching the hoisted sink to a
+            // local copy keeps the split entirely inside THIS render: no construction site changes, and the
+            // still-capture path's own engine can never share an accumulator with a video render.
+            var measuredEngine = engine
+            measuredEngine.stageTimings = recogTimings
+            var analyser = VideoTrackAnalyser(engine: measuredEngine)
             let _p1s = CFAbsoluteTimeGetCurrent()
             try streamFrames(asset: asset, track: track, geometry: captureGeometry,
                              pauseGate: pauseGate, cancelledRenderID: cancelledRenderID) { frame, _ in
+                // A70 — the render's pixel size, from the first frame that reaches either pass. Two ints off
+                // a CGImage that is already in hand; nothing is decoded to read them.
+                if diag.frameWidth == 0 {
+                    diag.frameWidth = frame.image.width
+                    diag.frameHeight = frame.image.height
+                }
                 let _r0 = CFAbsoluteTimeGetCurrent()
                 // `VideoTrackAnalyser` recognises at `orientation: .up`, and that stays correct precisely
                 // BECAUSE the geometry is applied before ingest: the frame handed in here is upright and cropped,
@@ -971,7 +1122,10 @@ final class VideoRenderWorker: @unchecked Sendable {
                 analyser.ingest(frame: frame.image, roster: roster)
                 diag.p1Recognize += CFAbsoluteTimeGetCurrent() - _r0
                 diag.p1Frames += 1
-                emitProgress(pass: 1, frameIndex: frame.frameIndex)
+                // A70 — copied out per frame rather than once after the pass, so a Pass 1 that THROWS still
+                // leaves the count behind. One integer store against a ~690 ms/frame recognition.
+                diag.p1FailClosedFrames = analyser.failClosedFrames
+                emitProgress(pass: .findingFaces, frameIndex: frame.frameIndex)
 
                 // SHOW THE WORK DURING PASS 1 TOO (A50). Pass 2 has always been able to hand the tile an
                 // obscured frame; Pass 1 cannot, because the verdicts do not exist yet — the whole reason
@@ -980,7 +1134,11 @@ final class VideoRenderWorker: @unchecked Sendable {
                 // nothing to show and sat black, which on a 1562-frame clip is minutes of blank rectangle:
                 // exactly the "is it stuck?" state the live frame was built to end.
                 //
-                // This publishes the RAW frame, and that is Carl's explicit call (2026-08-06). The argument
+                // These frames are turned the way the finished clip will be (`displayOriented`, applying the
+                // render's own transform) and are otherwise untouched — a no-op on the `.deferred` path, where
+                // `streamFrames` has already put the rotation in the pixels.
+                //
+                // This publishes the UN-OBSCURED frame, and that is Carl's explicit call (2026-08-06). The argument
                 // is not that these pixels are harmless — it is WHO is looking. This image never leaves the
                 // device, never reaches a Click, and never touches the render: it is one CGImage held in
                 // memory for the photographer who was standing there when it was taken. The Mode A promise
@@ -993,7 +1151,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                     let now = CFAbsoluteTimeGetCurrent()
                     if Self.shouldPublishProgress(now: now, lastPublish: lastRenderedFramePublish, force: false) {
                         lastRenderedFramePublish = now
-                        onLatestRenderedFrame(frame.image)
+                        onLatestRenderedFrame(Self.displayOriented(frame.image, transform: transform))
                     }
                 }
             }
@@ -1001,8 +1159,23 @@ final class VideoRenderWorker: @unchecked Sendable {
             // PASS BOUNDARY — forced. Analyse is done and the bar must read half, whatever the coalescer's
             // clock says. Without this a clip whose Pass 1 ends mid-interval shows a stale sub-50% figure for
             // however long Pass 2's first frames take, which reads as a stall at exactly the moment it is not.
-            emitProgress(pass: 1, frameIndex: estimatedFrames - 1, force: true)
+            emitProgress(pass: .findingFaces, frameIndex: estimatedFrames - 1, force: true)
             timeline = analyser.finalize()
+            // A67 sizing. Counted once, off the sealed timeline, so the next real render says on the record
+            // how often the detector dropped a track it was mid-way through following. `missed` is the size
+            // of the defect (frames that used to ship a face in the clear); `held` is the blast radius of
+            // the fix. `longestGap` above maxHeldMisses means some of the defect is still open.
+            let missStats = timeline.missedFrameStats()
+            diag.p1MissedTrackFrames = missStats.missedTrackFrames
+            diag.p1LongestGap = missStats.longestGap
+            diag.p1HeldTrackFrames = missStats.heldTrackFrames
+            Self.log.info("""
+                video render A67: tracks=\(missStats.trackCount, privacy: .public) \
+                frames=\(missStats.frameCount, privacy: .public) \
+                missedTrackFrames=\(missStats.missedTrackFrames, privacy: .public) \
+                longestGap=\(missStats.longestGap, privacy: .public) \
+                heldTrackFrames=\(missStats.heldTrackFrames, privacy: .public)
+                """)
             // PERSIST THE ANALYSIS THE MOMENT IT EXISTS, not at the end of the whole render.
             //
             // This is what makes Pause worth having. Pass 1 runs the recognition engine over every frame and is
@@ -1262,10 +1435,39 @@ final class VideoRenderWorker: @unchecked Sendable {
             // writer for the frame, so the writer never sees video get ahead of an unfed sibling input.
             try pumpAudio(upTo: pts)
 
+            // A70 — Pass 2 records the dimensions too, so a RESUMED render (Pass 1 skipped by a
+            // `timelineOverride`) still says what resolution it worked at.
+            if diag.frameWidth == 0 {
+                diag.frameWidth = frame.image.width
+                diag.frameHeight = frame.image.height
+            }
             let _o0 = CFAbsoluteTimeGetCurrent()
             let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
-            let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
-                ?? frame.image
+            // A70 sizing. One pass over a box list that is already in hand, before the obscurer is called.
+            diag.p2Boxes += blur.count
+            if blur.isEmpty { diag.p2EmptyBoxFrames += 1 }
+            for box in blur where box.width > diag.p2MaxBoxWidth { diag.p2MaxBoxWidth = box.width }
+            // A69 — A KNOWN PRIVACY FAIL-OPEN. THIS IS NOT INTENTIONAL, AND IT IS NOT FIXED HERE.
+            //
+            // A nil back from the obscurer means the mask could not be built for this frame. The `??` below then
+            // writes the CLEAR frame into the render: every face this frame was supposed to hide ships unobscured,
+            // silently, with nothing thrown and nothing logged. Worse, `VideoStreamSharedCopy` builds the Stream
+            // RECIPIENT copy through this same function with a stricter recipient timeline, so the same nil can
+            // publish a sharing-off child in the clear onto other people's devices. Fail-OPEN, in the one place
+            // the product's whole posture is fail-CLOSED.
+            //
+            // IT IS COUNTED RATHER THAN FIXED, DELIBERATELY. The two candidate fixes — throw on the first nil, or
+            // cover the frame completely for up to N frames and then throw — trade a lost render against a black
+            // patch in somebody's clip, and that trade is Carl's call, not this file's. `p2ObscureFailures` exists
+            // so the call is made against a number: the diag line reports it on EVERY render, including one that
+            // throws, so the next device wave says how often this actually happens instead of arguing about it.
+            //
+            // The three lines below are the same coalesce they replaced — same call, same arguments, same `??
+            // frame.image` result. Adding the counter changed no output byte; see
+            // `test_a69_obscureFailure_writesTheClearFrameThrough_exactlyAsBefore`.
+            let masked = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
+            if masked == nil { diag.p2ObscureFailures += 1 }
+            let obscured = masked ?? frame.image
             diag.p2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
             // SHOW THE WORK. The tile has always been a grey placeholder while a clip renders, and on a long clip
@@ -1274,8 +1476,13 @@ final class VideoRenderWorker: @unchecked Sendable {
             //
             // `obscured` is the frame AFTER the obscurer has run — the exact pixels about to be written into the
             // sealed render, so from the pass boundary onward the tile shows the user precisely what they are
-            // getting. Pass 1 publishes the RAW frame instead (see there): it has no verdicts yet, and the tile
-            // is a local surface for the photographer who was present. Neither image is ever written or sent.
+            // getting. Pass 1 publishes the un-obscured frame instead (see there): it has no verdicts yet, and the
+            // tile is a local surface for the photographer who was present. Neither image is ever written or sent.
+            //
+            // TURNED THE WAY THE FINISHED CLIP WILL BE, and only ever turned — `displayOriented` applies the
+            // render's own `transform`, the same one `writerInput` carries, so the tile cannot disagree with the
+            // movie about which way up it is. A no-op on the `.deferred` path, where the rotation is already in
+            // these pixels; see `displayOriented` for why that matters rather than being tidied away.
             //
             // Rate-limited on the SAME clock as the progress tick, so a 3758-frame clip hands out about four
             // images a second rather than 3758. A human reads that as live.
@@ -1283,7 +1490,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                 let now = CFAbsoluteTimeGetCurrent()
                 if Self.shouldPublishProgress(now: now, lastPublish: lastRenderedFramePublish, force: false) {
                     lastRenderedFramePublish = now
-                    onLatestRenderedFrame(obscured)
+                    onLatestRenderedFrame(Self.displayOriented(obscured, transform: transform))
                 }
             }
 
@@ -1411,7 +1618,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             sharedObscurerContext.clearCaches()
             diag.p2Write += CFAbsoluteTimeGetCurrent() - _w0   // TEMP diagnostic (X63): CI render + writer append + clearCaches
             diag.p2Frames += 1
-            emitProgress(pass: 2, frameIndex: frame.frameIndex)
+            emitProgress(pass: .obscuring, frameIndex: frame.frameIndex)
         }
         diag.p2Wall = CFAbsoluteTimeGetCurrent() - _p2s
         writerInput.markAsFinished()
@@ -1612,6 +1819,49 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
     }
 
+    /// THE DEVELOPING PICTURE, TURNED THE WAY THE FINISHED CLIP WILL BE (Carl, 2026-08-07: "turn it the way it
+    /// would look when finished").
+    ///
+    /// The Light Table draws `latestRenderedFrame` on two surfaces — the strip tile (`scaledToFill`) and the loupe
+    /// (aspect-FIT) — and NEITHER applies an orientation of its own: both hand the image straight to
+    /// `Image(decorative:scale:orientation: .up)`. So whatever shape leaves here is the shape the photographer
+    /// sees for the length of the render. Orienting once, HERE, is what makes the two surfaces incapable of
+    /// disagreeing; correcting it in each view is the shape that drifts apart the first time one of them changes.
+    ///
+    /// `transform` is the render's OWN — the same value `writerInput.transform` is about to carry — so the preview
+    /// and the sealed movie are turned by one number, read once, and cannot diverge. Which branch is running
+    /// decides whether there is anything to do:
+    ///
+    ///   * `.deferred` (every clip captured since A24) — `streamFrames` already ran `CaptureGeometry.prepare`, so
+    ///     the rotation is IN THE PIXELS and the transform is `.identity`. This returns the image untouched, and
+    ///     that is not an accident to be tidied away later: rotating here as well would turn every portrait clip
+    ///     on its side, which is precisely the bug this function is named for.
+    ///   * `.legacyPreBaked` (a pre-A24 clip, a Stream recipient re-mask) — the rotation lives on the TRACK, so
+    ///     every streamed frame is in the movie's native, unrotated space while the sealed movie will display
+    ///     turned. That is the only branch where a preview frame can lie about which way up the clip is, and this
+    ///     is where that stops.
+    ///
+    /// DISPLAY-ONLY, AND OUT OF THE RENDER'S WAY. Nothing downstream reads this image: Pass 2 writes `obscured`,
+    /// not this, and the timeline's boxes stay in the render's own space. A rotation applied here therefore cannot
+    /// reach the sealed movie, the poster, or any face geometry. It costs one CIImage pass at most four times a
+    /// second, and on the common path it costs nothing at all.
+    ///
+    /// A frame that will not rasterise comes back unrotated rather than failing the render — the render is the
+    /// load-bearing thing here and a preview tile is not worth throwing it away for.
+    static func displayOriented(_ image: CGImage, transform: CGAffineTransform) -> CGImage {
+        guard !transform.isIdentity else { return image }
+        let rotated = CIImage(cgImage: image).transformed(by: transform)
+        let extent = rotated.extent
+        guard extent.width >= 1, extent.height >= 1,
+              extent.minX.isFinite, extent.minY.isFinite,
+              extent.width.isFinite, extent.height.isFinite else { return image }
+        // A rotation about the origin leaves the extent off in a negative quadrant; move it back so the
+        // rasterised image starts at zero rather than being cropped to whatever happens to overlap it.
+        let normalized = rotated.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        return sharedObscurerContext.createCGImage(normalized,
+                                                   from: CGRect(origin: .zero, size: extent.size)) ?? image
+    }
+
     // MARK: - Synchronous AVFoundation helpers
 
     private static func loadFirstVideoTrack(_ asset: AVURLAsset) throws -> AVAssetTrack {
@@ -1779,9 +2029,13 @@ final class VideoRenderWorker: @unchecked Sendable {
     // `releasedByFinish` probe). See `RenderDiag` for why each one is there.
     //
     // The full current shape of one line, so two device runs can be diffed field-by-field:
-    //   estFrames=<n> hasPass1=<bool> total=<ms>ms load=<ms>ms
+    //   <ISO-8601 wall-clock start, e.g. 2026-08-08T09:41:07Z>
+    //   estFrames=<n> hasPass1=<bool> frame=<w>x<h> total=<ms>ms load=<ms>ms
     //   P1[wall=<ms> recog=<ms> frames=<n> recogPerFrame=<ms>ms]
+    //   A70R[fanOut=<ms> tiled=<ms> rot=<ms> merge=<ms> embed=<ms> failClosedFrames=<n>]
     //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
+    //   A69[obscureFailures=<n>]
+    //   A70O[seg=<ms> graph=<ms> raster=<ms> boxes=<n> boxesPerFrame=<f> maxBoxW=<px> emptyBoxFrames=<n>]
     //   audioSamples=<n> finish=<ms>ms
     //   VTR[start=<s|none|invalid> dur=<s> scale=<n>] ATR[<same, or none>]
     //   AUD[cfg=<settings|passthrough|none> canAdd=<bool|none> firstPTS=<s> lastPTS=<s> pendingPTS=<s|none|invalid>
@@ -1790,6 +2044,40 @@ final class VideoRenderWorker: @unchecked Sendable {
     //                      appended=<n> releasedByFinish=<bool|none>]
     //   OUTCOME=ok | OUTCOME=FAILED error=<description>
     private static func appendVideoRenderDiag(_ diag: RenderDiag) {
+        let line = diagLine(diag)
+        log.error("videorender-diag: \(line, privacy: .public)")
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("videorender-diag.txt")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
+        } else {
+            try? line.data(using: .utf8)?.write(to: url)
+        }
+    }
+
+    /// A70 — the diag line's leading wall-clock stamp. ISO-8601 in UTC with an explicit POSIX locale and a
+    /// fixed format, so the stamp does NOT move with the phone's region settings: two devices in two
+    /// timezones have to produce lines that sort and diff against each other, which is the whole use of this
+    /// file. Built once (a `DateFormatter` is expensive to construct, and this runs on every render).
+    private static let diagTimestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        return f
+    }()
+
+    /// The line itself, split out of the append so a test can read what a render WOULD write without going near
+    /// Application Support. Pure — it formats `diag` and touches nothing else — which is the only reason a field
+    /// like `A69` can be asserted on at all: the append it used to live inside writes to a real file and returns
+    /// nothing, so the one thing worth checking (that the number reaches the line) had no seam to check it from.
+    ///
+    /// The A70 wall-clock stamp KEEPS that purity: it is read from `diag.startedAt`, captured when the diag was
+    /// made, not from the clock at write time — so the same diag still formats to the same string.
+    static func diagLine(_ diag: RenderDiag) -> String {
         func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
         func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
         // A track's range, or the single word `none` when there was no such track (or its properties would not
@@ -1798,8 +2086,31 @@ final class VideoRenderWorker: @unchecked Sendable {
             guard let r else { return "none" }
             return "start=\(diagSeconds(r.start)) dur=\(diagSeconds(r.duration)) scale=\(scale.map { "\($0)" } ?? "-")"
         }
+        func px(_ v: CGFloat) -> String { String(format: "%.0f", v) }
+        func mean(_ total: Int, _ n: Int) -> String { n > 0 ? String(format: "%.2f", Double(total) / Double(n)) : "-" }
         let totalWall = CFAbsoluteTimeGetCurrent() - diag.t0
         let outcome = diag.error.map { " OUTCOME=FAILED error=\($0)" } ?? " OUTCOME=ok"
+        // A70 — THE LINE IS DATED. Everything else here is relative, so a diag file pulled off a phone could
+        // not be placed in time at all: the last investigation dated its lines from the file's mtime plus
+        // which fields happened to be present, and lost an hour to it. ISO-8601 in UTC with a fixed POSIX
+        // locale, so two phones in two timezones produce lines that sort and diff against each other.
+        let stamp = Self.diagTimestampFormatter.string(from: diag.startedAt)
+        // A70R — the recognition split, INSIDE `P1[recog=]`. `tiled` and `rot` are CPU time in slots that run
+        // CONCURRENTLY, so they do not sum to `fanOut` and must not be read as if they did; `fanOut` is the
+        // wall figure. `failClosedFrames` is how many frames the detector could not decide, each of which put
+        // a WHOLE-FRAME box into Pass 2 — read it against `P1[frames=]` and against A70O's `maxBoxW`.
+        let recogSection = "A70R[fanOut=\(ms(diag.p1DetectFanOut)) tiled=\(ms(diag.p1DetectTiled)) "
+            + "rot=\(ms(diag.p1DetectRotations)) merge=\(ms(diag.p1Merge)) "
+            + "embed=\(ms(diag.p1EmbedMatch)) failClosedFrames=\(diag.p1FailClosedFrames)]"
+        // A70O — the obscure split, INSIDE `P2[obscure=]`, plus the box sizing that is the prime suspect for
+        // two clips differing 3x in obscure cost. `graph` near zero with `raster` carrying the cost is the
+        // EXPECTED reading (CoreImage is lazy); `emptyBoxFrames` are frames the obscurer early-returned on
+        // and so are nearly free, and `maxBoxW` drives the feather radius and therefore two full-resolution
+        // morphology + Gaussian chains.
+        let obscureSection = "A70O[seg=\(ms(diag.p2Segmentation)) graph=\(ms(diag.p2MaskGraph)) "
+            + "raster=\(ms(diag.p2Rasterise)) boxes=\(diag.p2Boxes) "
+            + "boxesPerFrame=\(mean(diag.p2Boxes, diag.p2Frames)) maxBoxW=\(px(diag.p2MaxBoxWidth)) "
+            + "emptyBoxFrames=\(diag.p2EmptyBoxFrames)]"
         // VTR / ATR — the two source tracks' time ranges: the origin comparison.
         // AUD — what the audio input was configured as, and what actually went through it.
         // STALL — the state of both inputs at the instant the Pass-2 ready-wait gave up (`none` = no stall).
@@ -1822,23 +2133,25 @@ final class VideoRenderWorker: @unchecked Sendable {
         } else {
             stallSection = "STALL[none]"
         }
-        let line = "estFrames=\(diag.estimatedFrames) hasPass1=\(diag.hasPass1) total=\(ms(totalWall))ms load=\(ms(diag.loadWall))ms "
+        let line = "\(stamp) "
+            + "estFrames=\(diag.estimatedFrames) hasPass1=\(diag.hasPass1) "
+            // A70 — THE RESOLUTION, and the field whose absence made any two runs incomparable. Every cost on
+            // this line is per-pixel and video ships at 1080p or 4K: a 4x swing with nothing recorded.
+            + "frame=\(diag.frameWidth)x\(diag.frameHeight) "
+            + "total=\(ms(totalWall))ms load=\(ms(diag.loadWall))ms "
             + "P1[wall=\(ms(diag.p1Wall)) recog=\(ms(diag.p1Recognize)) frames=\(diag.p1Frames) recogPerFrame=\(per(diag.p1Recognize, diag.p1Frames))ms] "
+            + "\(recogSection) "
+            + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames)] "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
+            // A69 — the fail-open count, in the SAME bracketed shape as A67 above so the two read alike. It sits
+            // next to P2 because that is the pass it happened in: `obscureFailures` against `P2[frames=…]` is the
+            // whole reading, and separating them would make the number mean nothing at a glance.
+            + "A69[obscureFailures=\(diag.p2ObscureFailures)] "
+            + "\(obscureSection) "
             + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms "
             + "VTR[\(range(diag.videoTimeRange, diag.videoTimeScale))] ATR[\(range(diag.audioTimeRange, diag.audioTimeScale))] "
             + "\(audioSection) \(stallSection)\(outcome)\n"
-        log.error("videorender-diag: \(line, privacy: .public)")
-        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("videorender-diag.txt")
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
-        } else {
-            try? line.data(using: .utf8)?.write(to: url)
-        }
+        return line
     }
 }
 

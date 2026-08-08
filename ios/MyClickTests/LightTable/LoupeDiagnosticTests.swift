@@ -231,6 +231,12 @@ final class LoupeDiagnosticTests: XCTestCase {
             frameChipRectRegionLocal: LoupeDiagnostic.r(.zero),
             photoLayerRect: LoupeDiagnostic.r(CGRect(x: 10, y: 20, width: 380, height: 285)),
             photoLayerRectRegionLocal: LoupeDiagnostic.r(CGRect(x: 10, y: 20, width: 380, height: 285)),
+            // A66 — the developing clip's picture and the chrome traced on it. Deliberately DIFFERENT rects here:
+            // equal ones would round-trip identically whether or not the two fields were wired to the same value,
+            // which is exactly the mistake this encode test exists to catch.
+            loupePictureRect: LoupeDiagnostic.r(CGRect(x: 11, y: 21, width: 380, height: 214)),
+            loupeRenderChromeRect: LoupeDiagnostic.r(CGRect(x: 0, y: 0, width: 402, height: 600)),
+            loupeRenderHasLiveFrame: true,
             frameNumber: "1",
             positionLabel: "1 of 1",
             negativeCount: 1,
@@ -251,6 +257,17 @@ final class LoupeDiagnosticTests: XCTestCase {
         XCTAssertEqual(decoded.chrome.bandMinX ?? -1, 40, accuracy: 0.0001)
         XCTAssertEqual(decoded.faces.sx ?? -1, Double(4032.0 / 1440.0), accuracy: 0.0001)
         XCTAssertNil(decoded.faces.keyPhotoBranch)
+
+        // A66 — both rects survive, and survive as DISTINCT values. The two are separately wired at the call site
+        // (`loupePictureRect` is the fitted picture, `loupeRenderChromeRect` is what the ring is actually drawn
+        // against, which is the whole APERTURE until a live frame lands), so a reading has to be able to tell them
+        // apart. Feeding equal rects here would pass even if both fields were sourced from the same one.
+        XCTAssertEqual(decoded.loupePictureRect?["w"] ?? -1, 380, accuracy: 0.0001)
+        XCTAssertEqual(decoded.loupePictureRect?["h"] ?? -1, 214, accuracy: 0.0001)
+        XCTAssertEqual(decoded.loupeRenderChromeRect?["w"] ?? -1, 402, accuracy: 0.0001,
+                       "the chrome rect must round-trip independently of the picture rect")
+        XCTAssertEqual(decoded.loupeRenderChromeRect?["h"] ?? -1, 600, accuracy: 0.0001)
+        XCTAssertEqual(decoded.loupeRenderHasLiveFrame, true)
     }
 }
 #endif

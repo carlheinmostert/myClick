@@ -13,6 +13,13 @@
 // it away from plain video too, so the whole two-row mechanism — the playback-kind resolver, the row height and
 // the seam — is gone rather than left as one-case scaffolding.
 //
+// A45 (Carl 2026-08-07, "restore in band row"): IT DOES CARRY THE SOUND GLYPH, and that is not a C5 reversal.
+// Sound is not transport — it does not seek, scrub, play or pause. It answers "may this thing make noise at
+// me", which belongs to whichever surface is playing, and the STRIP autoplays the centred clip. AN4 Part 2 had
+// mounted the glyph inside the row C5 deleted, so the merge of the two worklines silently left a strip that
+// autoplays sound-bearing clips with no way to mute them. It is back in the EXISTING base row (`sound`), so no
+// height constant, seat or scrim moved; the row that grew the band is still gone.
+//
 // WHAT PLAYS A STRIP MOVIE NOW, none of it chrome:
 //   - plain video: AUTOPLAYS when its plate is centred, and TAPPING THE CENTRED PLATE toggles play/pause
 //     (AN35 / AN-T9 — `StripVideoFocusPlayback`, wired in `LightTableView`). The plate tap is the only way to
@@ -68,24 +75,18 @@
 //     adds no full-width shape, so a face in the bottom 34pt of the picture is still tappable through the empty
 //     middle of the band. DO NOT "fix" that by restoring a band-wide swallow: it would take the bottom strip of
 //     every photo away from face taps and manual masks, which is the whole reason C3 dropped the solid plate.
+//
+// A81 (Carl 2026-08-08, on device build 2369) — THE ROW'S WIDTH LAW, and the end of the state dot. Two rulings:
+//   - THE LENS AND PROVENANCE LABELS NEVER TRUNCATE. They outrank everything else in the row
+//     (`LightTableControlBandLayout.labelLayoutPriority`), which is where the reasoning and the measured
+//     numbers live. X66's opposite rule — chip first, labels give way — is retired, not merely relaxed.
+//   - THE STATUS CHIP HAS NO STATE DOT. It is the media glyph and the counter, nothing else; the plate is
+//     cropped to match and its contents ride right into the space the dot held. The dot could only ever draw
+//     "pending" on either surface that mounts this band, because both address an undecided frame.
 
 import SwiftUI
 
 // MARK: - Pure models (testable without SwiftUI)
-
-/// The band's per-photo state dot. The Light Table (pocket review) has no Stream "seen / heart" read-state —
-/// pocket photos are pre-publish — so the honest local per-photo signal is KEPT vs still PENDING: a filled dot
-/// once the frame is stamped (developed / kept), a hollow ring while it is still rendering. (The Stream's
-/// literal unseen→heart→hidden mnemonic does not apply to pocket items; re-point `resolve` if a richer per-photo
-/// signal is ever plumbed into `LightTableFrame`.)
-enum LightTableStatusDot: Equatable {
-    case kept
-    case pending
-
-    static func resolve(isKept: Bool) -> LightTableStatusDot { isKept ? .kept : .pending }
-
-    var accessibilityName: String { self == .kept ? "kept" : "pending" }
-}
 
 /// Band vertical layout — the row height, the scrim's ramp, and the root-overlay frame seated on the picture's
 /// bottom edge. PURE so the seating law and the scrim are regression-checkable without a device.
@@ -173,9 +174,60 @@ enum LightTableControlBandLayout {
     /// The Status chip's HIT RECT: its drawn plate widened by nothing (the plate already carries its own
     /// padding) and raised to the full row height. The chip opens nothing — its tap is a SWALLOW, so that a tap
     /// on a thing that draws as a control cannot place a mask on the photo underneath it.
+    ///
+    /// A81 shrank the PLATE (the state dot and its 5pt of stack spacing left it, ~11pt), so this returns a
+    /// narrower rect than it used to. The SWALLOW is unchanged and must stay: the target is still the whole row
+    /// height, and the chip still reports it, so a tap on the chip is still a deliberate no-op rather than a
+    /// manual mask on the picture behind it.
     static func chipHitSize(plateSize: CGSize) -> CGSize {
         hitSize(contentSize: plateSize, horizontalSlop: 0)
     }
+
+    // MARK: THE ROW'S WIDTH LAW (A81 — the labels win)
+
+    /// THE LAYOUT PRIORITY THE TWO TAP-TO-POPUP LABELS CARRY, and the whole of A81's first half: the Lens and
+    /// Provenance labels are sized BEFORE anything else in the row, against the row's full width, so they reach
+    /// their ideal width and NEVER TRUNCATE.
+    ///
+    /// THE DEFECT, MEASURED (Carl, device build 2369; reproduced by `LightTableBandNoTruncateTests`). The row
+    /// used to run on X66's rule — the Status chip carried `.layoutPriority(1)` and the two labels, being the
+    /// only flexible elements, were the designated things that gave way. A45 then seated a 34pt speaker in that
+    /// same row, and the labels paid for all of it. At the strip's real band width (305pt) with a two-digit
+    /// counter ("73 / 76") the Lens label rendered at 73.3pt against an ideal of 89.3 — "Lens: As Ta..." — WHILE
+    /// THE ROW'S `Spacer` HELD 13pt. That is the shape of the bug: an `HStack` divides what is left among the
+    /// members of a priority group, and a `Spacer` in that group takes its share instead of leaving it to a
+    /// sibling that is about to truncate. A label must not share a priority group with a spacer.
+    ///
+    /// WHAT YIELDS INSTEAD, in order:
+    ///   1. THE GAP. It is ranked BELOW everything that draws a glyph (`gapLayoutPriority`) and gives back every
+    ///      point it holds before any of them shortens.
+    ///   2. THE COUNTER. The chip sits at the DEFAULT priority and its counter is `lineLimit(1)` but no longer
+    ///      `fixedSize`, so a genuinely impossible row shortens `123 / 456` rather than a label. (X66's real
+    ///      requirement — never TWO LINES — is `lineLimit(1)` and is untouched.)
+    ///   3. Nothing else. The speaker is a 34pt tap target and rigid by design.
+    ///
+    /// THE ONE CASE THIS STILL CANNOT SAVE, stated rather than hidden: an ACTIVE LENS draws the Click's name in
+    /// place of "As Taken" (`LensCornerLabel.value`), and a long one — the repro roster's "Greenfield Primary
+    /// School Marketing", 238pt — is wider than the row's whole content budget. There is no width at which that
+    /// fits beside a counter and a control, so it still truncates; it just does so LAST, after the gap and the
+    /// counter have given everything they have.
+    static let labelLayoutPriority: Double = 1
+
+    /// THE GAP'S RANK: beneath the default, so the row's gap is sized AFTER every element that draws something.
+    /// Promoting the labels alone was not enough — it only moved the victim from the labels to the chip
+    /// (measured: the chip at 60pt against an ideal of 71, at Carl's own width and counter, while the gap held
+    /// ~19pt). A gap must never be able to outbid a glyph. NOTE that this only bites because the gap stopped
+    /// being a `Spacer`: `Spacer` ignores `layoutPriority` entirely.
+    static let gapLayoutPriority: Double = -1
+
+    /// THE GAP'S OWN FLOOR — zero, deliberately. The separation that has to survive is between the Provenance
+    /// LABEL'S TAP TARGET and the speaker's, and that is already guaranteed by the two `labelStackSpacing` gaps
+    /// this sits between (8pt, twice what the two labels get from each other) — those are stack spacing and
+    /// never compress. The gap it used to carry (`Spacer(minLength: 8)`) was the last 8pt standing between
+    /// "Lens: As Taken" and its own glyphs at the narrowest supported band: the row needs 297.3pt there and the
+    /// band is 300.7pt, so an 8pt floor would have overdrawn the budget by 4.6 and made the counter pay for it.
+    /// At any width where there IS room the gap is simply wider than this — nothing on screen moves.
+    static let gapMinWidth: CGFloat = 0
 
     /// THE ROW-HEIGHT LAW, in one place: anything in the band that takes a tap claims the row's FULL vertical
     /// extent, whatever its glyphs measure. Horizontal reach is per-element (`horizontalSlop`) because widening
@@ -316,16 +368,29 @@ enum LightTableBandHitGate {
     }
 }
 
-// MARK: - Status chip (merged counter + media glyph + state dot)
+// MARK: - Status chip (merged counter + media glyph)
 
-/// The RIGHT-hand chip: the media-type shutter glyph, the `index / total` counter, and the per-photo state dot,
-/// merged into ONE chip — the on-photo `NegativeTrimFrame.numberChip` (glyph + counter) plus the state dot,
-/// relocated out of the picture's corner. Subtle chip background so it reads as one control; it sits on the
-/// darkest part of the band's scrim, which is what carries it over a bright photo.
+/// The RIGHT-hand chip: the media-type shutter glyph and the `index / total` counter, merged into ONE chip —
+/// the on-photo `NegativeTrimFrame.numberChip`, relocated out of the picture's corner. Subtle chip background so
+/// it reads as one control; it sits on the darkest part of the band's scrim, which is what carries it over a
+/// bright photo.
+///
+/// A81 (Carl 2026-08-08, on build 2369): IT NO LONGER CARRIES A STATE DOT. The chip used to end in a small
+/// filled/hollow circle reading KEPT vs PENDING, moved here out of the picture's corner where Carl had
+/// specified it. He did not recognise it on device, and the plate is cropped to match — the glyph and the
+/// counter ride RIGHT into the ~11pt the dot and its spacing occupied, because the chip is trailing-anchored in
+/// the band's row. That 11pt is not incidental: it is most of what pays for A81's other half, the labels'
+/// no-truncate rule below.
+///
+/// WHAT THE DOT COST NOTHING TO LOSE. It resolved from `LightTableFrame.isKept` (`state == .stamped`), and the
+/// two surfaces that mount this band both address an UNDECIDED frame — the strip pages `negativeFrames`
+/// (`state == .undecided` by construction) and the loupe opens onto the same paged set. A kept frame LEAVES that
+/// set the instant it is stamped. So the dot could only ever draw its `pending` ring; the `kept` fill was
+/// unreachable in the shipped app. Keep/pending is still visible where it always was — a kept photo is one that
+/// has left the strip.
 struct LightTableStatusChip: View {
     let counter: String
     let mode: CaptureMode
-    let dot: LightTableStatusDot
 
     var body: some View {
         HStack(spacing: 5) {
@@ -334,13 +399,18 @@ struct LightTableStatusChip: View {
             Text(counter)
                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
-                // X66 — the `index / total` counter must never fold onto two lines. Pin it to one line at its
-                // ideal width; the Lens / Provenance labels (already `lineLimit(1)`) truncate instead when the
-                // band is tight (the chip carries `.layoutPriority(1)` in the assembled band).
+                // X66, RESTATED (A81). The rule X66 actually needed is THIS line: the `index / total` counter
+                // must never fold onto two lines. `lineLimit(1)` is what guarantees that, and it is untouched.
+                //
+                // WHAT X66 ALSO DID, AND WHY IT IS GONE. It pinned the counter to its ideal width
+                // (`fixedSize(horizontal:)`) and gave the whole chip `.layoutPriority(1)` in the assembled band,
+                // making the Lens / Provenance labels the designated things that give way. A45 then put a 34pt
+                // speaker in the same row and the labels — the only flexible elements left — paid for all of it:
+                // on device at build 2369, "Lens: As Taken" rendered as "As Ta..." while the row's `Spacer` held
+                // 13pt of measured slack. Carl's ruling is that the LABELS WIN. So the chip is now the row's
+                // designated YIELDER instead: it keeps one line, and it is allowed to shorten.
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
-            stateDot
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
@@ -355,22 +425,10 @@ struct LightTableStatusChip: View {
         .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("lt-band-status-chip")
-        .accessibilityLabel(
-            "\(CaptureMode.lightTableChipAccessibilityLabel(mode: mode, frameNumber: counter)), \(dot.accessibilityName)")
-    }
-
-    /// A small filled dot (kept / stamped) or a hollow ring (pending / rendering). Monochrome — the band is
-    /// single-accent chrome; this is a state read, not a colour code.
-    private var stateDot: some View {
-        Group {
-            switch dot {
-            case .kept:
-                Circle().fill(.white.opacity(0.9))
-            case .pending:
-                Circle().strokeBorder(.white.opacity(0.55), lineWidth: 1.2)
-            }
-        }
-        .frame(width: 6, height: 6)
+        // A81 — the trailing ", kept" / ", pending" is gone with the dot it named. The label is the same
+        // media-and-position sentence the on-photo `numberChip` reads, and nothing else, because nothing else
+        // is drawn here any more.
+        .accessibilityLabel(CaptureMode.lightTableChipAccessibilityLabel(mode: mode, frameNumber: counter))
     }
 }
 
@@ -569,7 +627,6 @@ struct LightTableControlBand: View {
     let provenance: ProvenanceOverlaySummary?
     let statusCounter: String
     let statusMode: CaptureMode
-    let statusDot: LightTableStatusDot
     /// Inset from the band's own left/right edges to its content. The band's WIDTH is the PICTURE's width on
     /// both surfaces (so the scrim's vertical edges land on the photo's edges and are invisible); the text is
     /// inset by this instead. The strip's plate is narrow (10); the loupe is full-glass and breathes wider (22).
@@ -589,6 +646,26 @@ struct LightTableControlBand: View {
     /// the SCREEN's bottom now: on a letterboxed photo the row sits below the picture entirely, and darkening
     /// the frosted backdrop there would be the black bar C3 removed, relocated. See `LightTableBandScrimExtent`.
     var scrim: LightTableBandScrimExtent = .full
+    /// The scrim's DESIGNED ramp height for THIS mount. The strip keeps the shared constant; the LOUPE passes a
+    /// taller ramp (A63) so the gradient reaches past the transport row stacked above the band instead of dying
+    /// 38pt above the band's own top edge, leaving the transport on undarkened picture.
+    ///
+    /// IT IS A PER-MOUNT PARAMETER AND NOT A BUMP TO `LightTableControlBandLayout.scrimHeight`, which the
+    /// FILMSTRIP also reads. Nothing is stacked above the strip's band, so a taller ramp there would simply wash
+    /// 65 more points of every centred photo for no reason. Whatever is passed here must ALSO be handed to
+    /// `LoupeChromeStack.placement(scrimHeight:)`, or the painted extent and the drawn ramp are computed against
+    /// two different ramps and the gradient trims in the wrong place.
+    var scrimRampHeight: CGFloat = LightTableControlBandLayout.scrimHeight
+    /// A45 — THE SOUND GLYPH, and the one control this band carries. `nil` draws nothing.
+    ///
+    /// FED BY THE FILMSTRIP ONLY. Both surfaces mount this same struct, so feeding it from the loupe too would
+    /// put a SECOND sound glyph in the loupe — its transport row already carries one. The loupe passes nil.
+    ///
+    /// WHY A CONTROL IS ALLOWED IN A BAND THAT CARRIES NO TRANSPORT (C5 stands). Sound does not seek, scrub, play
+    /// or pause; it answers "may this thing make noise at me", which belongs to whichever surface is doing the
+    /// playing — and the strip AUTOPLAYS the centred clip. C5 removed the band's playback ROW (a 44pt play +
+    /// scrubber that grew the band's height); this glyph sits in the existing base row and moves no constant.
+    var sound: (state: PlaybackSoundState, onToggle: () -> Void)?
 
     var body: some View {
         // SPACING PAYS FOR SLOP. Each label carries `labelHitSlop` either side so its hit rect is not glyph-
@@ -597,15 +674,63 @@ struct LightTableControlBand: View {
         HStack(spacing: LightTableControlBandLayout.labelStackSpacing) {
             if let lens {
                 LensBandLabel(label: lens.label, context: lens.context)
+                    .layoutPriority(LightTableControlBandLayout.labelLayoutPriority)
             }
             if let provenance {
                 ProvenanceBandLabel(summary: provenance)
+                    .layoutPriority(LightTableControlBandLayout.labelLayoutPriority)
             }
-            Spacer(minLength: 8)
-            // X66 — give the Status chip layout priority so it holds its one-line `index / total` and the
-            // Lens / Provenance labels give way (truncate) when the aperture is narrow.
-            LightTableStatusChip(counter: statusCounter, mode: statusMode, dot: statusDot)
-                .layoutPriority(1)
+            // THE ROW'S ONLY GROWABLE ELEMENT, and — since A81 — the LAST thing sized. It absorbs whatever the
+            // labels, the speaker and the chip do not want, and gives every point of it back before any of them
+            // shortens. What still guarantees the Provenance target clears the speaker's is the two
+            // `labelStackSpacing` gaps either side of this, which are on top of it and never compress.
+            //
+            // WHY THIS IS NOT A `Spacer` ANY MORE. `Spacer` IGNORES `layoutPriority` — measured, not assumed:
+            // ranking one below the row's glyphs changed nothing. An `HStack` divides what is left among the
+            // members of a priority group, and a spacer sitting in a group takes its share of that division
+            // rather than leaving it to a sibling that is about to give up glyphs. That is the entire mechanism
+            // of the defect A81 fixes. Promoting the labels above it only moved the victim: at the strip's real
+            // 305pt band with Carl's own "73 / 76" the CHIP then rendered at 60pt against an ideal of 71, while
+            // the spacer held ~19pt it had no use for. A gap must never be able to outbid a glyph, so it is a
+            // plain flexible `Color.clear` — a view that DOES honour a priority — ranked beneath everything
+            // that draws something.
+            //
+            // AND IT TAKES NO HITS. A `Spacer` is not hit-testable; `Color.clear` is, so the `allowsHitTesting`
+            // is load-bearing, not decoration. The band's C3 law (see the file header) is that the gaps between
+            // its drawn elements stay transparent so a face in the bottom 34pt of the picture is still tappable
+            // through them. Drop that modifier and this view silently takes the whole middle of the row away
+            // from face taps and manual masks.
+            Color.clear
+                .frame(minWidth: LightTableControlBandLayout.gapMinWidth, maxWidth: .infinity)
+                .allowsHitTesting(false)
+                .layoutPriority(LightTableControlBandLayout.gapLayoutPriority)
+            // A45 — THE SOUND GLYPH, immediately left of the Status chip. It is 34pt square, which is exactly
+            // `baseRowHeight`, so it seats in the existing row and the band's height is untouched. It sits on the
+            // RIGHT because that is the control end of the band: the two labels on the left open popovers about
+            // the photo, the chip on the right is a read, and this is the one thing here that changes state.
+            //
+            // A81 — ITS SEAT IS THE SAME, BUT IT NO LONGER COSTS THE LABELS ANYTHING. Adding a 34pt element to
+            // a row whose only flexible members were the two labels is what made "Lens: As Taken" render as
+            // "As Ta..." on build 2369. The labels now outrank this glyph (`labelLayoutPriority`), so it is
+            // sized out of what is left rather than out of their glyphs. It is RIGID at 34 either way — its
+            // width is a tap target, not a preference — so it is never the thing that yields.
+            //
+            // IT ALSO REPORTS ITS RECT, like the three drawn elements around it. Only the loupe reads those
+            // reports (`LightTableBandTargetsKey` → `handleCatcherTap`) and the loupe never mounts this glyph, so
+            // on the strip the report goes nowhere — it is here because the band's row-height law is "every drawn
+            // element claims its rect", and an element that silently opted out is how the near-miss that placed a
+            // manual mask on the photo got in the first time. A `Button` already wins a SwiftUI hit test; the
+            // report is what would ALSO make it win against a window-level observer, if this glyph ever moved.
+            if let sound {
+                PlaybackSoundButton(state: sound.state,
+                                    accessibilityIdentifier: PlaybackSoundControlIdentifier.strip,
+                                    onToggle: sound.onToggle)
+                    .lightTableBandTarget(in: .named(LightTableBandHitGate.targetSpace))
+            }
+            // A81 — THE ROW'S DESIGNATED YIELDER, at the DEFAULT priority. X66 used to give this chip
+            // `.layoutPriority(1)` and state the opposite law: the counter holds its ideal width and the labels
+            // give way. That is reversed. See `labelLayoutPriority` for the measured reason.
+            LightTableStatusChip(counter: statusCounter, mode: statusMode)
         }
         .frame(height: LightTableControlBandLayout.baseRowHeight)
         // ASYMMETRIC, so the hit slop costs the layout nothing: the leading inset gives back the leading
@@ -627,7 +752,9 @@ struct LightTableControlBand: View {
             // picture entirely — see `LightTableBandScrimExtent`.
             if scrim.height > 0 {
                 LightTableBandScrim()
-                    .frame(height: LightTableControlBandLayout.scrimHeight)
+                    // `scrimRampHeight`, NOT the shared constant: the loupe draws a taller ramp than the strip
+                    // (A63), and the same number is what `LoupeChromeStack.placement` measured `scrim` against.
+                    .frame(height: scrimRampHeight)
                     .frame(height: scrim.height, alignment: .top)
                     .clipped()
                     .padding(.bottom, max(0, scrim.bottomInset))

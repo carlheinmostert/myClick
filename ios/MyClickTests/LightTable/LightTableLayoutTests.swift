@@ -1380,6 +1380,110 @@ final class LightTableLayoutTests: XCTestCase {
         }
     }
 
+    // MARK: A63 — the LOUPE's taller ramp, and the transport seated to the picture
+
+    /// THE RAMP IS DERIVED, NOT A NEW MAGIC NUMBER. The band's designed ramp is its own 34pt row plus 38pt of
+    /// fade above it; in the loupe the transport row now sits directly on the band's top edge, so a 72pt ramp
+    /// died 38pt above the band and left the transport on undarkened picture — which is what made a hard black
+    /// capsule feel necessary there. Extending by exactly the transport's height keeps the SAME fade headroom
+    /// above the topmost thing the chrome draws.
+    func test_loupeScrimRamp_extendsTheBandsOwnRampByTheTransportRow() {
+        XCTAssertEqual(LoupeChromeStack.scrimRampHeight,
+                       LightTableControlBandLayout.scrimHeight + LoupeTransportRow.height,
+                       accuracy: 0.0001)
+        // It must clear the whole stack it is drawn behind, with the band's own 38pt of fade left over.
+        let stackHeight = LoupeChromeStack.bandHeight + LoupeTransportRow.height
+        XCTAssertGreaterThan(LoupeChromeStack.scrimRampHeight, stackHeight,
+                             "a ramp shorter than the chrome it backs is the bar C3 removed, upside down")
+        XCTAssertEqual(LoupeChromeStack.scrimRampHeight - stackHeight,
+                       LightTableControlBandLayout.scrimHeight - LoupeChromeStack.bandHeight, accuracy: 0.0001,
+                       "the fade above the top row is exactly the fade the band was tuned with")
+    }
+
+    /// THE SHARED CONSTANT MUST NOT MOVE. The FILMSTRIP reads `LightTableControlBandLayout.scrimHeight` too and
+    /// has nothing stacked above its band, so raising it to get the loupe's ramp would wash 65 more points of
+    /// every centred photo for a row that surface does not have. The loupe's is strictly a per-mount override.
+    func test_theStripsRampIsUntouchedByTheLoupes() {
+        XCTAssertEqual(LightTableControlBandLayout.scrimHeight, 72, accuracy: 0.0001,
+                       "the strip's ramp is the shared constant and A63 did not move it")
+        XCTAssertGreaterThan(LoupeChromeStack.scrimRampHeight, LightTableControlBandLayout.scrimHeight)
+    }
+
+    /// THE GUARANTEE SURVIVES THE TALLER RAMP. `7a888a36`'s rule — the scrim darkens the PICTURE, never the
+    /// frosted backdrop — is a containment property, and a longer ramp is exactly the change most likely to
+    /// break it. Re-run the painted-rect check against the number production now passes in.
+    func test_bandScrim_paintedRect_isStillInsideThePicture_atTheLoupesTallerRamp() {
+        for (label, region, image) in [("portrait/16:9", chromeRegionPortrait, wide16x9),
+                                       ("portrait/9:16", chromeRegionPortrait, tall9x16),
+                                       ("landscape/16:9", chromeRegionLandscape, wide16x9),
+                                       ("landscape/9:16", chromeRegionLandscape, tall9x16)] {
+            let pic = picture(imageSize: image, region: region)
+            let s = LoupeChromeStack.placement(pictureRect: pic, region: region,
+                                               scrimHeight: LoupeChromeStack.scrimRampHeight)
+            guard s.bandScrim.height > 0 else { continue }
+            let painted = CGRect(x: s.bandMinX,
+                                 y: s.bandBottomY - s.bandScrim.bottomInset - s.bandScrim.height,
+                                 width: s.bandWidth,
+                                 height: s.bandScrim.height)
+            XCTAssertTrue(pic.insetBy(dx: -0.0001, dy: -0.0001).contains(painted),
+                          "\(label): painted \(painted) escaped the picture \(pic)")
+        }
+    }
+
+    /// AND IT STILL PAINTS NOTHING WHEN THE ROW MISSES THE PICTURE ALTOGETHER. A 16:9 clip in the portrait loupe
+    /// ends 273pt above the floor — far past even the taller ramp — so the transport there is on bare frosted
+    /// glass and has to carry itself (`LoupeTransportShade`). Raising the ramp does not and must not change that.
+    func test_theTallerRampStillPaintsNothingOverTheBackdrop() {
+        let region = chromeRegionPortrait
+        let pic = picture(imageSize: wide16x9, region: region)
+        let s = LoupeChromeStack.placement(pictureRect: pic, region: region,
+                                           scrimHeight: LoupeChromeStack.scrimRampHeight)
+        XCTAssertGreaterThan(region.maxY - pic.maxY, LoupeChromeStack.scrimRampHeight,
+                             "sanity: this picture ends more than the taller ramp above the floor")
+        XCTAssertEqual(s.bandScrim, .unpainted)
+    }
+
+    /// THE TWO ROWS LINE UP. The band insets its text by `contentInset` from the picture's edge; the transport
+    /// pads itself by `LoupeTransportRow.horizontalPadding` inside the same seat, so its outer pad has to be the
+    /// remainder or its sound glyph sits inboard of the Lens label directly below it.
+    func test_theTransportsGlyphsLandOnTheBandsTextLine() {
+        XCTAssertEqual(LoupeChromeStack.transportOuterInset + LoupeTransportRow.horizontalPadding,
+                       LoupeChromeStack.contentInset, accuracy: 0.0001)
+    }
+
+    /// MUTATION GUARD on that arithmetic's floor: an inner pad wider than the inset must clamp to zero rather
+    /// than produce a negative `.padding`, which SwiftUI reads as an outward bleed.
+    func test_transportOuterInset_neverNegative() {
+        XCTAssertGreaterThanOrEqual(LoupeChromeStack.transportOuterInset, 0)
+    }
+
+    /// A63 — THE TRANSPORT IS SEATED TO THE PICTURE NOW, like the band. It used to be seated SCREEN-wide, which
+    /// was justified entirely by its own capsule bounding its darkening; with the capsule gone it is chrome over
+    /// an unbounded shade, so on a narrow picture a screen-wide seat would put its controls outside the scrim on
+    /// the frosted backdrop — the defect `7a888a36` already fixed once for the band. Both rows read ONE seat.
+    func test_bothBottomRowsAreSeatedAtTheSamePictureEdges() {
+        for (label, region, image) in [("portrait/16:9", chromeRegionPortrait, wide16x9),
+                                       ("portrait/9:16", chromeRegionPortrait, tall9x16),
+                                       ("landscape/16:9", chromeRegionLandscape, wide16x9),
+                                       ("landscape/9:16", chromeRegionLandscape, tall9x16)] {
+            let pic = picture(imageSize: image, region: region)
+            let s = LoupeChromeStack.placement(pictureRect: pic, region: region)
+            // The editor hands BOTH `seatChromeRow` calls `bandMinX` / `bandWidth`; there is no second seat.
+            XCTAssertEqual(s.bandMinX, pic.minX, accuracy: 0.0001, "\(label)")
+            XCTAssertEqual(s.bandWidth, pic.width, accuracy: 0.0001, "\(label)")
+        }
+        // AND THE SHAPE THE DEFECT ACTUALLY LIVES ON. A 16:9 photo in PORTRAIT is width-limited, so the picture
+        // fills the glass and a screen-wide seat happened to be right there; rotate the phone and the same photo
+        // is ~663pt inside an 874pt region. That ~105pt each side is where a screen-wide transport would have
+        // put its sound glyph and its play button — outside the picture, on the frosted backdrop.
+        let landscape = picture(imageSize: wide16x9, region: chromeRegionLandscape)
+        let seat = LoupeChromeStack.placement(pictureRect: landscape, region: chromeRegionLandscape)
+        XCTAssertEqual(seat.bandWidth, 663.111, accuracy: 0.01,
+                       "sanity: the landscape 16:9 fit is height-limited and much narrower than the glass")
+        XCTAssertGreaterThan((chromeRegionLandscape.width - seat.bandWidth) / 2, 100,
+                             "over 100pt of backdrop each side — the margin a screen-wide seat would have used")
+    }
+
     // MARK: the band's tap targets follow the row to the screen floor
 
     /// THE SWALLOW GATE MUST TRACK THE MOVE. `7a888a36` gave the Lens / Provenance labels and the Status chip

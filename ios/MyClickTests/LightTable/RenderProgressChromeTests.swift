@@ -138,4 +138,108 @@ final class RenderProgressChromeTests: XCTestCase {
         XCTAssertEqual(RenderProgressChrome.chromeRect(picture: .zero, aperture: aperture, hasLiveFrame: true),
                        aperture)
     }
+
+    // MARK: - A46 / A47: what the tile SAYS it is doing
+
+    private let counts = (current: 40, total: 100)
+
+    /// THE WORKING CASE, and the whole of A47's first half: the sweep is NAMED and the frame count is kept.
+    /// Both sweeps show a grey picture and used to carry the identical string, so a photographer could not tell
+    /// the raw Pass-1 preview (nobody blurred yet, because no verdict exists) from the obscurer failing.
+    func test_caption_namesTheSweepAndKeepsTheFrameCount() {
+        XCTAssertEqual(RenderProgressChrome.caption(isPaused: false, isInFlight: true,
+                                                    phase: .findingFaces, counts: counts),
+                       "Finding faces · 40 / 100")
+        XCTAssertEqual(RenderProgressChrome.caption(isPaused: false, isInFlight: true,
+                                                    phase: .obscuring, counts: counts),
+                       "Obscuring · 40 / 100")
+    }
+
+    /// The two sweeps must not be captioned the same thing — that is the entire defect.
+    func test_caption_theTwoSweepsAreWordedDifferently() {
+        XCTAssertNotEqual(RenderProgressChrome.name(of: .findingFaces),
+                          RenderProgressChrome.name(of: .obscuring))
+    }
+
+    /// A46 — A CLIP QUEUED BEHIND ANOTHER. Renders are single-flight, so everything recorded during a long
+    /// render is `.rendering` with no ticks: an empty ring, no caption, and a pause button, which is exactly what
+    /// a render broken at 0% looks like. Carl was trapped by a 3758-frame clip doing precisely this.
+    func test_caption_aClipThatHasNotStartedSaysItIsWaiting() {
+        XCTAssertEqual(RenderProgressChrome.caption(isPaused: false, isInFlight: false,
+                                                    phase: nil, counts: nil),
+                       RenderProgressChrome.waitingCaption)
+        XCTAssertEqual(RenderProgressChrome.waitingCaption, "Waiting")
+    }
+
+    /// MUTATION GUARD on the in-flight term: the SAME inputs with the worker actually turning this clip over
+    /// must NOT say "Waiting". Drop `isInFlight` from the rule and the clip being worked on announces that it is
+    /// queued behind itself.
+    func test_caption_theClipInFlightIsNeverWaiting_evenBeforeItsFirstTick() {
+        XCTAssertNil(RenderProgressChrome.caption(isPaused: false, isInFlight: true,
+                                                  phase: nil, counts: nil),
+                     "started but not yet reported: say nothing, exactly as before A46")
+    }
+
+    /// MUTATION GUARD on the counts term. It is what stops "Waiting" flashing in the sub-frame gap between the
+    /// worker clearing its id and the main actor applying the finished render: a clip that has already reported
+    /// a count is demonstrably being worked on.
+    func test_caption_aClipThatHasAlreadyReportedIsNeverWaiting() {
+        XCTAssertEqual(RenderProgressChrome.caption(isPaused: false, isInFlight: false,
+                                                    phase: .obscuring, counts: counts),
+                       "Obscuring · 40 / 100",
+                       "a reported count outranks a momentarily-absent in-flight id")
+    }
+
+    /// A46 — PAUSED. It was expressed only by the glyph flipping to `play.fill` while the ring froze and the
+    /// live picture was cleared, which reads as stalled-and-blanked rather than set aside on purpose.
+    func test_caption_aPausedClipSaysSo() {
+        XCTAssertEqual(RenderProgressChrome.caption(isPaused: true, isInFlight: false,
+                                                    phase: nil, counts: nil),
+                       RenderProgressChrome.pausedCaption)
+        XCTAssertEqual(RenderProgressChrome.pausedCaption, "Paused")
+    }
+
+    /// MUTATION GUARD on the ordering: pause is the only one of these states the USER chose, so it outranks
+    /// both of the others. A paused clip that still announced a sweep would be reporting work that has stopped.
+    func test_caption_pauseOutranksEverythingElse() {
+        for phase in [nil, .findingFaces, .obscuring] as [VideoRenderPhase?] {
+            for inFlight in [true, false] {
+                XCTAssertEqual(RenderProgressChrome.caption(isPaused: true, isInFlight: inFlight,
+                                                            phase: phase, counts: counts),
+                               RenderProgressChrome.pausedCaption,
+                               "paused must win over phase \(String(describing: phase)), inFlight \(inFlight)")
+            }
+        }
+    }
+
+    /// SAYING NOTHING IS A REAL STATE, not a fallback. A clip whose frame count cannot be estimated emits no
+    /// progress tick at all — the worker fails loud and publishes nothing rather than fabricate a fraction — so
+    /// there is no sweep to name and no count to print, and the ring carries it alone as it always did.
+    func test_caption_isNilWhenThereIsGenuinelyNothingToSay() {
+        XCTAssertNil(RenderProgressChrome.caption(isPaused: false, isInFlight: true, phase: nil, counts: nil))
+    }
+
+    /// A tick with a phase but no usable total names the sweep on its own rather than printing "0 / 0".
+    func test_caption_namesTheSweepEvenWithNoUsableFrameCount() {
+        XCTAssertEqual(RenderProgressChrome.caption(isPaused: false, isInFlight: true,
+                                                    phase: .obscuring, counts: nil),
+                       "Obscuring")
+        XCTAssertEqual(RenderProgressChrome.caption(isPaused: false, isInFlight: true,
+                                                    phase: .obscuring, counts: (current: 0, total: 0)),
+                       "Obscuring",
+                       "a zero total is 'could not estimate', not a count worth printing")
+    }
+
+    /// The spoken label carries the caption too. "Finishing video, 0 percent" is exactly as ambiguous to a
+    /// VoiceOver user as an empty ring is to a sighted one — waiting, paused and working all read as nought.
+    func test_accessibilityLabel_speaksTheCaptionAndTheCount() {
+        XCTAssertEqual(RenderProgressChrome.accessibilityLabel(fraction: 0.4, counts: counts,
+                                                               caption: "Obscuring · 40 / 100"),
+                       "Finishing video, 40 percent, Obscuring · 40 / 100, frame 40 of 100")
+        XCTAssertEqual(RenderProgressChrome.accessibilityLabel(fraction: 0, counts: nil,
+                                                               caption: RenderProgressChrome.waitingCaption),
+                       "Finishing video, 0 percent, Waiting")
+        XCTAssertEqual(RenderProgressChrome.accessibilityLabel(fraction: 0, counts: nil, caption: nil),
+                       "Finishing video, 0 percent")
+    }
 }

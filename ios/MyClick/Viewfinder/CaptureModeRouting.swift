@@ -61,6 +61,27 @@ enum CaptureModeRouting {
         raw == "video"
     }
 
+    // A40 LAYER 2 STOOD HERE — `claimsMicrophoneSession(modeRawValue:)`, gating the record-capable audio-session
+    // claim on the capture mode so Photo left the photographer's music alone. IT IS REVERTED (build 2368), and
+    // the reason belongs on this file rather than only in a commit message, because the idea is a good one and
+    // somebody will reach for it again.
+    //
+    // WHAT IT DID TO THE CAMERA. Gating the claim also gated the CAPTURE-GRAPH attach behind it: with Photo
+    // holding `microphoneEnabled == false` at the camera layer, `CameraSession.start()`'s mic attach — which
+    // A24 had deliberately moved to land on a STOPPED session — became a no-op, and the attach instead landed
+    // in `syncAudioCaptureGraph()` on a RUNNING session at every Photo -> Video switch. A24 had measured that
+    // exact operation as the fault-prone one and cut it from 13 occurrences to the single one the photographer
+    // asks for; this reintroduced it on the commonest path in the app.
+    //
+    // WHAT THE PHONE SAID (build 2368, `capture-audio-diag.txt`): three clips in a row after a mode switch,
+    // each `videoArrivals=0 videoDropped=0 previewFrames=0 audioDelivered=0..1 inputBeforeSync=1`. The whole
+    // capture session — video AND audio — stopped delivering sample buffers, with NO
+    // `AVCaptureSessionRuntimeError` posted, and stayed dead until the app was force-quit. `inputBeforeSync=1`
+    // says the attach had already happened at the mode change, so the shutter is not the actor here.
+    //
+    // IF YOU BRING IT BACK, the claim and the graph attach have to be separated: the polite posture may follow
+    // the mode, but the mic INPUT must be attached once, on a stopped session, and left alone.
+
     /// False until CameraSession grows a rolling pre-shutter movie buffer (X11, deliberately excluded here).
     static var livePhotoIncludesMomentBeforeShutter: Bool { false }
 }

@@ -144,7 +144,8 @@ final class LightTableSessionTests: XCTestCase {
         let id = UUID()
         session.appendRenderingVideo(id: id, placeholder: img())
 
-        session.updateRenderProgress(id: id, fraction: 0.4, currentFrame: 40, totalFrames: 100)
+        session.updateRenderProgress(id: id, phase: .findingFaces, fraction: 0.4,
+                                     currentFrame: 40, totalFrames: 100)
         XCTAssertEqual(session.renderRevision(of: id), 0)
         session.markRenderFailed(id: id, reason: "writer failed")
         XCTAssertEqual(session.renderRevision(of: id), 0)

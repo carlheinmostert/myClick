@@ -40,14 +40,68 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// Frame indices where this track was present.
     var frameIndices: Set<Int> { Set(observations.map(\.frameIndex)) }
 
-    /// Whether Pass 2 should blur this track's box on `frameIndex`. Fail-closed whole-clip rule
-    /// (PROTOCOL §8.15): an obscure track blurs every frame; a keep / editorial-reveal track stays clear
-    /// EXCEPT on frames that remain association-ambiguous after backtrack (unresolved crossing spans).
+    /// The verdict for a frame this track was OBSERVED on. Fail-closed whole-clip rule (PROTOCOL §8.15):
+    /// an obscure track blurs every frame; a keep / editorial-reveal track stays clear EXCEPT on frames
+    /// that remain association-ambiguous after backtrack (unresolved crossing spans).
+    ///
+    /// NOT THE BLUR SEAM, AND DELIBERATELY SO (A67). `false` here means EITHER "observed and cleared" OR
+    /// "this track has no observation on that frame", and those two are not the same fact — the second is
+    /// the detector failing to decide, which must fail CLOSED. This method cannot express that difference
+    /// because it has no box to hand back. `obscuringBox(onFrame:)` is the authority on what Pass 2 blurs;
+    /// everything that renders pixels goes through it. This stays a per-observation predicate because that
+    /// is all its callers (`faces(onFrame:)`, the poster's field rules) ever ask it about — they have
+    /// already established there IS an observation before they call.
     func shouldObscure(onFrame frameIndex: Int) -> Bool {
         guard let obs = observations.first(where: { $0.frameIndex == frameIndex }) else { return false }
         if editorialReveal == true { return obs.associationAmbiguous }
         if verdict == .obscure { return true }
         return obs.associationAmbiguous
+    }
+
+    /// How many consecutive un-observed frames this track's last known box is held across (A67).
+    ///
+    /// The same flicker tolerance `FaceStabilizer.maxMisses` uses on the live preview, and the same value
+    /// (2), arrived at independently for the same reason: a one- or two-frame detector drop is the common
+    /// failure, and at 30 fps two frames is ~67 ms, over which a face does not travel far enough to leave
+    /// its own box. The stabiliser itself is NOT reused — that file is live-preview-only and stateful; the
+    /// render lane needs a pure function of a sealed timeline. Only the idea is shared.
+    ///
+    /// The bound is what keeps this a fix and not a new problem. Pass 1 never closes a track, so a person
+    /// seen at frame 0 and again at frame 900 is ONE track with an 899-frame hole; an unbounded hold would
+    /// blur a stale box across all 899. Two frames is the boundary case — the detector blinking — which is
+    /// what A67 is about.
+    static let maxHeldMisses = 2
+
+    /// The box this track contributes to the obscure set on `frameIndex`, or nil when it contributes none.
+    /// THE ONE AUTHORITY ON WHAT GETS BLURRED — both `blurBoxes` overloads are defined in terms of it, so
+    /// the render movie and the Live Photo poster can never disagree about which boxes exist.
+    ///
+    /// A67 — FAIL-CLOSED ON A MISSED FRAME. On a frame this track WAS observed on, the verdict decides, as
+    /// before. On a frame it was NOT, the pipeline did not decide anything: the detector simply did not
+    /// find this face this time. That used to yield no box and therefore no blur, so a frame the detector
+    /// missed shipped the face in the clear — the exact inversion of "if it cannot decide, it obscures".
+    /// The last known box is now held across up to `maxHeldMisses` such frames instead.
+    ///
+    /// STRICTLY MORE OBSCURED, NEVER LESS. The hold only ever ADDS a box where there was none: an observed
+    /// frame takes the unchanged verdict path, and the hold is refused for any track that would not have
+    /// blurred anyway (a keep track, an editorial reveal), so no face that was previously shown clear is
+    /// newly covered and no face that was previously covered is newly shown. It does not resize, reshape or
+    /// grow the box — the held rect is the previous rect verbatim.
+    func obscuringBox(onFrame frameIndex: Int) -> CGRect? {
+        if let obs = observations.first(where: { $0.frameIndex == frameIndex }) {
+            return shouldObscure(onFrame: frameIndex) ? obs.rect : nil
+        }
+        // No observation on this frame. Hold ONLY for a track that is obscured for the whole clip — a keep
+        // track contributes no blur on the frames it IS seen on, so holding it would newly cover a
+        // recognised face, which is a change in the wrong direction even though it obscures more.
+        guard verdict == .obscure, editorialReveal != true else { return nil }
+        // `last(where:)` searches from the end, so the usual case (a gap right after the track's most
+        // recent observation) resolves immediately. Observations are appended in ascending frame order by
+        // `VideoTrackAnalyser`, and every transform applied to them since is order-preserving.
+        guard let held = observations.last(where: { $0.frameIndex < frameIndex }),
+              frameIndex - held.frameIndex <= Self.maxHeldMisses
+        else { return nil }
+        return held.rect
     }
 }
 
@@ -69,18 +123,64 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// correct pairing there and must stay. Anything obscuring an ALREADY-UPRIGHT image (the Live Photo poster)
     /// needs `blurBoxes(onFrame:nativeSize:transform:)` instead — passing these boxes to a rotated image is a
     /// 90-degree mismatch on every portrait clip.
+    /// Includes boxes HELD across a frame the detector missed (A67) — see `VideoTrack.obscuringBox`.
     func blurBoxes(onFrame frameIndex: Int) -> [CGRect] {
-        tracks.compactMap { track in
-            guard track.shouldObscure(onFrame: frameIndex),
-                  let obs = track.observations.first(where: { $0.frameIndex == frameIndex })
-            else { return nil }
-            return obs.rect
-        }
+        tracks.compactMap { $0.obscuringBox(onFrame: frameIndex) }
     }
 
     /// Highest Pass-1 frame index across all tracks (nil when the timeline has no observations).
     var maxFrameIndex: Int? {
         tracks.flatMap(\.observations).map(\.frameIndex).max()
+    }
+
+    /// How often the detector dropped a track it was mid-way through following — the size of the A67
+    /// fail-open, measured rather than assumed. Diagnostic only: nothing renders off these numbers.
+    struct MissedFrameStats: Equatable, Sendable {
+        /// Tracks in the timeline.
+        var trackCount = 0
+        /// Frames Pass 1 saw (`maxFrameIndex + 1`).
+        var frameCount = 0
+        /// (track, frame) pairs strictly INSIDE a track's span with no observation — i.e. the track was
+        /// seen before AND after, so the person was demonstrably there and the detector missed them. The
+        /// honest measure of the defect: every one of these shipped a face in the clear.
+        var missedTrackFrames = 0
+        /// Longest single run of consecutive interior misses on any one track. A run longer than
+        /// `VideoTrack.maxHeldMisses` is only PARTLY closed by the hold, so this says how much is left.
+        var longestGap = 0
+        /// (track, frame) pairs the A67 hold now puts a box on — the blast radius of the fix. Larger than
+        /// `missedTrackFrames` by the frames held just past a track's last observation.
+        var heldTrackFrames = 0
+    }
+
+    /// Walk the sealed timeline and count missed frames. O(tracks x frames) with set lookups.
+    func missedFrameStats() -> MissedFrameStats {
+        guard let maxFrame = maxFrameIndex else { return MissedFrameStats() }
+        var stats = MissedFrameStats(trackCount: tracks.count, frameCount: maxFrame + 1)
+        for track in tracks {
+            let seen = track.frameIndices
+            guard let firstSeen = seen.min(), let lastSeen = seen.max() else { continue }
+            let holds = track.verdict == .obscure && track.editorialReveal != true
+            var lastObserved: Int?
+            var run = 0
+            for frame in 0...maxFrame {
+                if seen.contains(frame) {
+                    lastObserved = frame
+                    run = 0
+                    continue
+                }
+                if frame > firstSeen, frame < lastSeen {
+                    stats.missedTrackFrames += 1
+                    run += 1
+                    stats.longestGap = max(stats.longestGap, run)
+                } else {
+                    run = 0
+                }
+                if holds, let last = lastObserved, frame - last <= VideoTrack.maxHeldMisses {
+                    stats.heldTrackFrames += 1
+                }
+            }
+        }
+        return stats
     }
 
     /// Map a scrub time on the render movie to the nearest Pass-1 frame index.
@@ -100,11 +200,10 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// Same upright mapping as `posterFaces` (preferredTransform + origin normalize). Empty when no track
     /// has an observation on `frameIndex` (honest empty state for "person enters at 2s").
     func faces(onFrame frameIndex: Int, nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
-        let displayRect = CGRect(origin: .zero, size: nativeSize).applying(transform)
-        let normalize = CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
+        let mapping = Self.displayMapping(nativeSize: nativeSize, transform: transform)
         return tracks.compactMap { track -> FaceRecord? in
             guard let obs = track.observations.first(where: { $0.frameIndex == frameIndex }) else { return nil }
-            let mapped = obs.rect.applying(transform).applying(normalize)
+            let mapped = obs.rect.applying(mapping)
             let editorial = track.editorialReveal == true
             let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: frameIndex)
             let identified = kept && !editorial && track.verdict == .keep
@@ -129,14 +228,33 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// and `displaySize(nativeSize:transform:)` speak.
     ///
     /// The overload the Live Photo poster needs. The poster is an already-rotated, already-upright image, so the
-    /// native-space `blurBoxes(onFrame:)` above is 90 degrees wrong against it on any portrait clip. Defined in
-    /// terms of `faces(...)` rather than repeating the mapping, so this type holds exactly ONE implementation of
-    /// the native -> display transform and the two can never drift apart. Callers still scale from this extent
-    /// into their own image's pixels — display space is the movie's, not the poster's.
+    /// native-space `blurBoxes(onFrame:)` above is 90 degrees wrong against it on any portrait clip. Callers
+    /// still scale from this extent into their own image's pixels — display space is the movie's, not the
+    /// poster's.
+    ///
+    /// TWO SHARED IMPLEMENTATIONS, WHICH IS THE POINT. The box SET comes from `VideoTrack.obscuringBox` and the
+    /// native -> display mapping from `displayMapping`, both of which `faces(onFrame:)` and the native
+    /// `blurBoxes` also go through, so no two callers can drift on either question. This used to be written as
+    /// `faces(...).filter(\.isHidden)`, which shared the mapping but tied the box set to the MARKER surface;
+    /// once the render started holding boxes across missed frames (A67) and markers deliberately did not, that
+    /// spelling would have quietly made the poster the one blur path still failing open.
+    ///
+    /// In practice the hold cannot fire here today: the only caller asks for frame 0, and a hold looks strictly
+    /// backwards, so there is never an earlier observation to hold from. This is written to agree with Pass 2
+    /// anyway rather than to rely on that.
     func blurBoxes(onFrame frameIndex: Int, nativeSize: CGSize, transform: CGAffineTransform) -> [CGRect] {
-        faces(onFrame: frameIndex, nativeSize: nativeSize, transform: transform)
-            .filter(\.isHidden)
-            .map(\.rect)
+        let mapping = Self.displayMapping(nativeSize: nativeSize, transform: transform)
+        return tracks.compactMap { $0.obscuringBox(onFrame: frameIndex)?.applying(mapping) }
+    }
+
+    /// The one native -> upright-display mapping this type speaks: `transform`, then the translation that puts
+    /// the rotated extent back on a (0,0) origin. Everything that maps a native observation rect into display
+    /// space goes through this, so `faces(onFrame:)`, `blurBoxes(onFrame:nativeSize:transform:)` and
+    /// `displaySize(nativeSize:transform:)` cannot disagree about where a box lands.
+    static func displayMapping(nativeSize: CGSize, transform: CGAffineTransform) -> CGAffineTransform {
+        let displayRect = CGRect(origin: .zero, size: nativeSize).applying(transform)
+        return transform.concatenating(
+            CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY))
     }
 
     /// Upright pixel extent matching `faces(onFrame:nativeSize:transform:)`. Marker

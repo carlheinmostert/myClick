@@ -4,6 +4,7 @@ title: Navigation and app shell
 wave: 1
 owns:
 - ios/MyClick/*.swift
+- ios/MyClick/Brand/**/*.swift
 - ios/MyClick/Shared/**/*.swift
 - ios/MyClick/Support/**/*.swift
 implemented:
@@ -98,7 +99,8 @@ implemented:
       tests:
       - ios/MyClickTests/RingNavShellVisibilityTests.swift
   - id: orientation-aware-shell
-    statement: Navigation chrome and camera controls adapt to device orientation.
+    statement: Navigation chrome and camera controls adapt to device orientation. Whichever way the phone is
+      held, the floating toolbar keeps clear of the recording countdown rather than resting on top of it.
     load_bearing: true
     roles:
     - photographer
@@ -108,12 +110,18 @@ implemented:
       code:
       - ios/MyClick/OrientationGate.swift
       - ios/MyClick/RingNavShell.swift
+      - ios/MyClick/Viewfinder/RecordingHUDBand.swift
       tests:
       - ios/MyClickTests/CameraOrientationTests.swift
+      - ios/MyClickTests/Viewfinder/RecordingHUDBandTests.swift
   - id: rotation-held-while-recording
     statement: While a video is recording, the app holds the orientation the clip started in — turning the phone
       does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so.
-      Rotation works normally again as soon as the recording stops.
+      Rotation works normally again as soon as the recording stops. Because a clip keeps the orientation it
+      started in for its whole length, the countdown has to stay readable in that orientation, so while a clip
+      records — held upright or sideways — the floating toolbar is kept out of the countdown's band for as
+      long as the clip runs. Expect the toolbar to step down the screen as recording starts and back to where
+      it was when it stops.
     load_bearing: true
     roles:
     - photographer
@@ -124,8 +132,28 @@ implemented:
       - ios/MyClick/OrientationGate.swift
       - ios/MyClick/RingNavShell.swift
       - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      - ios/MyClick/Viewfinder/RecordingHUDBand.swift
       tests:
       - ios/MyClickTests/OrientationHoldDuringRecordingTests.swift
+      - ios/MyClickTests/Viewfinder/RecordingHUDBandTests.swift
+  - id: one-mark-across-the-branded-surfaces
+    statement: The three places the app shows its own name as a mark — the sign-in screen, the What's New header,
+      and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot
+      drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver
+      still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an
+      ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than
+      as branding.
+    load_bearing: false
+    roles:
+    - member
+    screens:
+    - settings
+    - whats-new
+    evidence:
+      code:
+      - ios/MyClick/Brand/MyClickWordmark.swift
+      - ios/MyClick/MyClickApp.swift
+      tests: []
   honest_limits:
   - A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone
     mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than

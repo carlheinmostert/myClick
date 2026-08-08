@@ -39,6 +39,17 @@ struct VideoTrackAnalyser {
     private var openTracks: [MutableTrack] = []
     private var nextFrameIndex = 0
 
+    /// A70 SIZING — how many frames took the fail-closed branch of `ingest`, i.e. the detector returned nil
+    /// and the whole frame was put on a synthetic obscure track. Instrumentation only: nothing reads it back
+    /// and a non-zero value alters no code path.
+    ///
+    /// It is the number that most cheaply distinguishes two clips whose obscure cost differs 3x with nothing
+    /// else to explain it. A whole-frame box is the WIDEST box the obscurer can be handed, and the feather
+    /// radius scales with box width, so a clip that fails closed often is paying for two full-resolution
+    /// morphology + Gaussian chains on nearly every frame while one that never does may not even enter the
+    /// obscurer (`SegmentationObscurer.render` early-returns on an empty box set).
+    private(set) var failClosedFrames = 0
+
     init(recognizer: any VideoFrameRecognizing = RecognitionEngine(
         pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold))) {
         self.recognizer = recognizer
@@ -56,6 +67,7 @@ struct VideoTrackAnalyser {
         nextFrameIndex += 1
 
         guard let recognized = recognizer.recognize(in: frame, against: roster) else {
+            failClosedFrames += 1        // A70 sizing only — the fail-closed behaviour below is unchanged
             var synthetic = MutableTrack(id: UUID())
             synthetic.observations.append(VideoTrackObservation(
                 frameIndex: frameIndex,

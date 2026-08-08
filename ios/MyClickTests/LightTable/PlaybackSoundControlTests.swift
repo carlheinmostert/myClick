@@ -112,9 +112,61 @@ final class PlaybackSoundControlTests: XCTestCase {
     /// device test can tell the loupe's plain-video glyph from the Live scrub's. The strip's third identifier
     /// went with the band's transport row (C5).
     func test_identifiers_areDistinctPerSurface() {
-        let ids = [PlaybackSoundControlIdentifier.loupeVideo,
+        let ids = [PlaybackSoundControlIdentifier.strip,
+                   PlaybackSoundControlIdentifier.loupeVideo,
                    PlaybackSoundControlIdentifier.loupeLive]
         XCTAssertEqual(Set(ids).count, ids.count)
         XCTAssertFalse(ids.contains(where: \.isEmpty))
+    }
+
+    /// A45 — THE FILMSTRIP'S GLYPH IS BACK, and under the name it had before. Two commits four hours apart on
+    /// different worklines took it out between them: one deleted the band's transport row, the other had just
+    /// mounted the glyph inside that row. Nothing in the state machine changed; only its host did.
+    func test_theStripSurfaceHasAnIdentifierAgain() {
+        XCTAssertEqual(PlaybackSoundControlIdentifier.strip, "strip.video.sound",
+                       "the same string it carried before the deletion — device notes naming it still mean this")
+    }
+
+    // MARK: - A45: a probe that belongs to a DIFFERENT clip is not an answer about this one
+
+    /// The strip's player is loaded asynchronously, so between paging onto a clip and its decrypt landing the
+    /// surface still holds the PREVIOUS clip's asset — and its `hasAudioTrack`. Page from a mic-on clip onto a
+    /// silent one and a naive read would say "you muted this" about a clip with no sound at all.
+    func test_resolve_aProbeFromAnotherClipIsDiscarded_notBelieved() {
+        for wantsSound in [true, false] {
+            for probe in [true, false] {
+                XCTAssertEqual(
+                    PlaybackSoundState.resolve(hasAudio: probe, userWantsSound: wantsSound,
+                                               probeBelongsToThisClip: false),
+                    .unknown,
+                    "a stale probe (hasAudio: \(probe)) must yield .unknown, never a claim about this clip")
+            }
+        }
+    }
+
+    /// THE MUTATION GUARD for the flag above: with the probe owned by this clip the overload must be the plain
+    /// `resolve`, term for term. An implementation that ignored `probeBelongsToThisClip` would pass the test
+    /// above only if it always returned `.unknown`, and this is what stops that.
+    func test_resolve_anOwnedProbeBehavesExactlyLikeThePlainResolve() {
+        for hasAudio in [true, false, nil] as [Bool?] {
+            for wantsSound in [true, false] {
+                XCTAssertEqual(
+                    PlaybackSoundState.resolve(hasAudio: hasAudio, userWantsSound: wantsSound,
+                                               probeBelongsToThisClip: true),
+                    PlaybackSoundState.resolve(hasAudio: hasAudio, userWantsSound: wantsSound),
+                    "owned probe (hasAudio: \(String(describing: hasAudio))) must not change the answer")
+            }
+        }
+    }
+
+    /// And the state a discarded probe lands in must be the INERT one. `.unknown` is dimmed and non-interactive
+    /// on purpose — offering an unmute we cannot promise will sound is the fake-transport failure this control
+    /// exists to refuse — and it must NOT borrow `.noAudio`'s shape, which is a positive claim.
+    func test_aDiscardedProbeIsInert_andMakesNoClaimAboutTheClip() {
+        let state = PlaybackSoundState.resolve(hasAudio: true, userWantsSound: true,
+                                               probeBelongsToThisClip: false)
+        XCTAssertFalse(state.isInteractive)
+        XCTAssertNotEqual(state.glyphName, PlaybackSoundState.noAudio.glyphName,
+                          "'not yet known' must never draw as 'this clip has no sound'")
     }
 }

@@ -100,8 +100,25 @@ implemented:
       tests:
       - ios/MyClickTests/Dev/DevAccountSwitcherTests.swift
       - ios/MyClickTests/Settings/TickDisablerTests.swift
+  - id: sign-in-screen-shows-the-mark
+    statement: The sign-in screen presents the app's name as a mark rather than as plain text — my in white and
+      Click in the app's accent colour. It is drawn from one shared mark, so the sign-in screen, the What's New
+      header and the cover the app shows in the app switcher cannot drift apart. Read aloud by VoiceOver it is
+      still one word, myClick.
+    load_bearing: false
+    roles:
+    - member
+    screens:
+    - settings
+    evidence:
+      code:
+      - ios/MyClick/Settings/SignInGateContent.swift
+      - ios/MyClick/Brand/MyClickWordmark.swift
+      tests: []
   honest_limits:
   - Some support information is technical and does not change product behavior.
+  - myClick's signature colour has not been chosen yet. The mark follows whatever accent colour the app is
+    currently using, so the Click half will change colour when the real one is picked.
   - Your own account name is one free-text field. It is not split into a first name and a surname, because
     we will not guess where someone's surname starts in their own name.
   failures: []

@@ -632,6 +632,11 @@ struct LightTableInspectEditor: View {
     /// `editFaces` (the still poster's set) at every other moment. This is what makes a video's face marker
     /// follow its subject instead of sitting frozen at the key-photo position while the baked-in blur moves.
     ///
+    /// "AND HIT-TESTS" IS SUBJECT TO THE MARKERS TOGGLE, on both branches, and neither gate lives here. The
+    /// track branch feeds its router a nil hit when markers are off (A64); the still branch filters through
+    /// `LoupeMarkerHitSet.interactive` (A65). Both mirror what `markerLayer` actually draws — nothing at all
+    /// with markers off, except the manual mask you are actively placing.
+    ///
     /// DISPLAY + HIT-TEST ONLY (the invariant this whole property rests on). `editFaces` remains the sole
     /// mutation target and the sole persistence baseline (`seedFingerprint`). A track face is a per-frame
     /// PROJECTION of the sealed Pass-1 timeline, not an entry in the working copy: it is recomputed on every
@@ -813,9 +818,11 @@ struct LightTableInspectEditor: View {
                                         hasAudio: videoSurface.hasAudioTrack,
                                         userWantsSound: session.playbackSoundOn),
                                     onToggleSound: { togglePlaybackSound(on: videoSurface) })
-                                    .padding(.horizontal, 22)
+                                    .padding(.horizontal, LoupeChromeStack.transportOuterInset)
                                     .modifier(LoupeTransportFrameReporter()),
-                                  bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                                  bottomY: stack.transportBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo)
                         .zIndex(19)
                 }
 
@@ -846,9 +853,11 @@ struct LightTableInspectEditor: View {
                                         currentTimeSeconds: frame.keyPhotoTimeSeconds,
                                         isFullResShutter: frame.keyPhotoIsFullResShutter,
                                         onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) }))
-                                    .padding(.horizontal, 22)
+                                    .padding(.horizontal, LoupeChromeStack.transportOuterInset)
                                     .modifier(LoupeTransportFrameReporter()),
-                                  bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                                  bottomY: stack.transportBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo)
                         .zIndex(19)
 
                     // THE TRANSIENT KEY-PHOTO PROMPT — a POSITIONED SIBLING of the row above, not a child of it.
@@ -1586,6 +1595,12 @@ struct LightTableInspectEditor: View {
                     // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
                     // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
                     // you are actively placing/editing is exempt so you can always see + grab it.
+                    //
+                    // A65 — THIS EXPRESSION IS ALSO THE TAP RULE. `LoupeMarkerHitSet.interactive` is this exact
+                    // predicate, and `handlePhotoTap` filters its still hit-tests through it so the one marker
+                    // still drawn is the one marker still touchable. Change the exemption here and it must
+                    // change there in the same edit, or the loupe goes back to drawing one set and touching
+                    // another — which is the whole shape of the defect A65 closed.
                     let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
                     if session.showMarkers || isActiveManualMask {
                         MarkerShape(face: face,
@@ -1828,29 +1843,29 @@ struct LightTableInspectEditor: View {
                     Color.black.opacity(hasLiveFrame ? 0.22 : 0.38)
                     // The line round the edge rather than a bar across the middle: a bar competes with the
                     // subject, and this surface in particular has already learned that lesson (A-T50).
-                    RenderProgressRing(fraction: clamped)
+                    // ROUNDED LIKE THE PICTURE IT IS TRACING, not like the strip plate. The loupe's photo is
+                    // clipped at `NegativeTrimFrame`'s trimHidden radius; the strip's shared 14 cut this ring's
+                    // corners tighter than the photo's own, so the line curved away from the edge it draws.
+                    RenderProgressRing(fraction: clamped,
+                                       cornerRadius: RenderProgressChrome.loupeCornerRadius)
                         .padding(RenderProgressChrome.lineWidth / 2)
                     // The ring shows how FAR ALONG the work is, never WHERE — and a long clip renders for half an
-                    // hour, so the frame numbers are the only place the actual position appears. In the key blue,
-                    // like the ring: while a clip develops, everything the APP says is in colour.
-                    if let counts, counts.total > 0 {
-                        Text("Processing \(counts.current) / \(counts.total) frames")
-                            .font(.caption2)
-                            .foregroundStyle(Color.accentColor)
-                            .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .allowsTightening(true)
-                            .frame(maxWidth: picture.width * 0.9)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .padding(.top, RenderProgressChrome.captionTopInset)
+                    // hour, so the frame numbers are the only place the actual position appears. Since A46/A47
+                    // the same line also says WHAT is happening (waiting / paused / finding faces / obscuring),
+                    // resolved by `RenderProgressChrome.caption` so this surface and the strip cannot word the
+                    // same state differently.
+                    if let caption = renderCaption(counts: counts, isPaused: isPaused) {
+                        RenderPhaseCaptionLabel(text: caption, pictureWidth: picture.width)
                     }
                 }
                 .frame(width: picture.width, height: picture.height)
-                .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.loupeCornerRadius,
+                                            style: .continuous))
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("loupe.renderProgress")
-                .accessibilityLabel(renderChromeAccessibilityLabel(fraction: clamped, counts: counts))
+                .accessibilityLabel(RenderProgressChrome.accessibilityLabel(
+                    fraction: clamped, counts: counts,
+                    caption: renderCaption(counts: counts, isPaused: isPaused)))
                 .position(x: picture.midX, y: picture.midY)
 
                 // PAUSE, CENTRED ON THE PICTURE like any player's play control (A57). Seated by framing a
@@ -1878,11 +1893,17 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// The render chrome's spoken label, factored out so the builder above stays inside the type-checker budget.
-    private func renderChromeAccessibilityLabel(fraction: CGFloat, counts: (current: Int, total: Int)?) -> String {
-        let base = "Finishing video, \(Int(fraction * 100)) percent"
-        if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
-        return base
+    /// A46 / A47 — what the loupe's render chrome SAYS this clip is doing, or nil for "say nothing". The strip's
+    /// twin is `LightTableView.renderCaption`; both defer to `RenderProgressChrome.caption`, which is where the
+    /// decision lives, so the two surfaces cannot word the same state differently. Hoisted because it is wanted
+    /// twice in the same builder (the drawn caption and the spoken label) and this body is at the type-checker's
+    /// ceiling. (It replaces `renderChromeAccessibilityLabel`, whose whole body moved to
+    /// `RenderProgressChrome.accessibilityLabel` so the strip could stop keeping its own copy.)
+    private func renderCaption(counts: (current: Int, total: Int)?, isPaused: Bool) -> String? {
+        RenderProgressChrome.caption(isPaused: isPaused,
+                                     isInFlight: session.renderInFlightID == frame.id,
+                                     phase: session.renderPhases[frame.id],
+                                     counts: counts)
     }
 
     // MARK: A64 — the loupe's "Who is this?" menu (the same offer the strip's menu reads)
@@ -3198,9 +3219,15 @@ struct LightTableInspectEditor: View {
     /// falls back to the region, so the band spans the region rather than collapsing to a sliver. The rows' own
     /// Ys are already inside the safe inset by construction — the region's floor IS the safe floor — so the
     /// chrome is never placed over the home indicator.
+    ///
+    /// A63 — IT PASSES THE LOUPE'S OWN RAMP HEIGHT. `scrimHeight` here and `scrimRampHeight` on the mounted band
+    /// are the SAME number by construction (`LoupeChromeStack.scrimRampHeight`): this one decides how much of the
+    /// ramp may paint, that one decides how tall the ramp is drawn. Two different values would trim the gradient
+    /// against a ramp it is not made of, and the fade would stop in the wrong place.
     private func chromeStackPlacement(region: CGRect) -> LoupeChromeStack.Placement {
         LoupeChromeStack.placement(pictureRect: loupePictureRect(region: region), region: region,
-                                   transportHeight: effectiveTransportHeight)
+                                   transportHeight: effectiveTransportHeight,
+                                   scrimHeight: LoupeChromeStack.scrimRampHeight)
     }
 
     // MARK: - the Live key-photo prompt
@@ -3325,19 +3352,15 @@ struct LightTableInspectEditor: View {
         withAnimation(.easeOut(duration: 0.18)) { keyPhotoOffer = nil }
     }
 
-    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space, SCREEN-WIDE. Correct for
-    /// the play/scrub transport: it is padded chrome inside its OWN capsule plate (`.background(.black.opacity
-    /// (0.5), in: Capsule())`), so its darkening is bounded by the capsule and can never wash the frosted
-    /// backdrop the way an unbounded gradient would. Nothing about it needs to line up with a photo edge.
+    /// THERE IS NO SCREEN-WIDE OVERLOAD ANY MORE (A63). There used to be one, taken by the play/scrub transport,
+    /// and its whole justification was the capsule: "it is padded chrome inside its OWN capsule plate, so its
+    /// darkening is bounded and can never wash the frosted backdrop the way an unbounded gradient would; nothing
+    /// about it needs to line up with a photo edge." Dropping the capsule inverted every clause of that. The
+    /// transport is now chrome over an unbounded soft shade, and over the band's gradient when one paints — so on
+    /// a narrow picture a screen-wide seat would put its controls outside the scrim, on the frosted backdrop,
+    /// which is the defect `7a888a36` already fixed once for the band (~163pt each side of a 16:9 photo in
+    /// landscape). BOTH rows are seated at the fitted picture now, and there is exactly one way to seat a row.
     ///
-    /// NOT correct for the Lens/Provenance band — its scrim is an UNBOUNDED gradient, so it takes the
-    /// picture-width overload below. Seating the band here (which is what C3 shipped) is what painted its scrim
-    /// across the frosted backdrop either side of an aspect-fit picture.
-    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
-                                        screen: CGSize, geo: GeometryProxy) -> some View {
-        seatChromeRow(row, bottomY: bottomY, minX: 0, width: screen.width, screen: screen, geo: geo)
-    }
-
     /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` and its LEFT edge at `minX`, `width` wide, in
     /// true-glass screen space: a `[0, bottomY]`-tall wrapper pins the row to its own bottom, a leading pad
     /// carries it out to `minX`, then a full screen-sized wrapper pinned TOP-LEADING places that corner exactly.
@@ -3598,12 +3621,25 @@ struct LightTableInspectEditor: View {
             return
         }
 
+        // A65 — X44 PARITY ON THE STILL PATH, AND IT IS THE DRAW RULE, NOT A BLANKET KILL. Both hit-tests below
+        // ran ungated on `session.showMarkers`, so with markers switched off a tap where a face sat still opened
+        // "Who is this?" — the one surface still contradicting the help contract A64 shipped. `markerLayer` does
+        // draw ONE marker while markers are off (the actively-selected manual mask, item E, with its
+        // move/resize/delete row), so killing every hit would leave a visible outline you could not touch AND,
+        // under Blur mode, let a tap on it fall through to `PhotoTapRouter` with an empty region set — where
+        // K31's `placementClearance` has nothing to defer to and drops a SECOND mask over the first.
+        // `LoupeMarkerHitSet` is that draw predicate transcribed, so the two cannot drift.
+        //
+        // `editFaces`, deliberately, and unchanged: the faces below this line feed the MUTATING router (toggle /
+        // place / teach), and only the working copy may reach it. A per-frame track box is never a mutation
+        // target, and the video branch at the top of this method has already returned by the time we get here.
+        let interactiveFaces = LoupeMarkerHitSet.interactive(faces: editFaces,
+                                                             showMarkers: session.showMarkers,
+                                                             selectedID: selectedFaceId)
         // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees), via the shared
-        // forward projection in `onScreenHit` (which carries the full rationale). `editFaces`, deliberately: the
-        // faces below this line feed the MUTATING router (toggle / place / teach), and only the working copy may
-        // reach it. A per-frame track box is never a mutation target, and the video branch at the top of this
-        // method has already returned by the time we get here.
-        let hit = onScreenHit(at: location, among: editFaces, imageSize: imageSize, fit: fit, anchorPt: anchorPt)
+        // forward projection in `onScreenHit` (which carries the full rationale).
+        let hit = onScreenHit(at: location, among: interactiveFaces,
+                              imageSize: imageSize, fit: fit, anchorPt: anchorPt)
         if let hit {
             let action = ManualPlacementGate.resolve(
                 hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
@@ -3621,7 +3657,12 @@ struct LightTableInspectEditor: View {
         // THE ROUTING DECISION is the pure, regression-checked `PhotoTapRouter` (item 33): a tap inside a
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
-        let regions = editFaces.map {
+        // A65 — the SAME set the on-screen pass used. This is the image-space SECOND pass, and leaving it on the
+        // full `editFaces` would have re-opened the identity menu by the back door the moment the first pass
+        // missed by a pixel. It also carries K31's `placementClearance`, which is why the actively-selected
+        // manual mask must stay IN the set while markers are off rather than be filtered out with the rest: a
+        // near-miss on the one marker still drawn has to act on it, not spawn a duplicate beside it.
+        let regions = interactiveFaces.map {
             PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual,
                                   isRemoved: $0.isRemoved)
         }
@@ -4355,6 +4396,13 @@ struct LightTableInspectEditor: View {
         )
         let trigger = diagKeyPhotoBranch ?? LoupeDiagnostic.Trigger.loupeOpen.rawValue
 
+        // A66 — the two rects the developing clip's chrome is built from, hoisted rather than written inline at
+        // the call below. They are only meaningful while a clip renders; on anything else there is no chrome to
+        // describe and a rect here would be a number inviting a wrong conclusion.
+        let renderPicture: CGRect? = frame.isRendering ? loupePictureRect(region: region) : nil
+        let renderChrome: CGRect? = frame.isRendering ? loupeRenderChromeRect(region: region) : nil
+        let renderHasLive: Bool? = frame.isRendering ? (session.latestRenderedFrame[frame.id] != nil) : nil
+
         let snapshot = LoupeDiagnostic.Snapshot(
             capturedAt: isoFmt.string(from: Date()),
             trigger: trigger,
@@ -4378,6 +4426,9 @@ struct LightTableInspectEditor: View {
             frameChipRectRegionLocal: LoupeDiagnostic.r(regionLocal(chipLoupe, region: region)),
             photoLayerRect: LoupeDiagnostic.r(photoLoupe),
             photoLayerRectRegionLocal: LoupeDiagnostic.r(regionLocal(photoLoupe, region: region)),
+            loupePictureRect: renderPicture.map { LoupeDiagnostic.r($0) },
+            loupeRenderChromeRect: renderChrome.map { LoupeDiagnostic.r($0) },
+            loupeRenderHasLiveFrame: renderHasLive,
             frameNumber: frameNumber,
             positionLabel: positionLabel,
             negativeCount: session.negativeFrames.count,
@@ -4390,7 +4441,12 @@ struct LightTableInspectEditor: View {
                 "chromeControlSize": Double(chromeControlSize),
                 "loupeChipGap": Double(loupeChipGap),
                 "loupeChipTopInset": Double(loupeChipTopInset),
-                "chromeTopPadding": Double(safeArea.top + safeEdgeMargin)
+                "chromeTopPadding": Double(safeArea.top + safeEdgeMargin),
+                // A66 — so a reading can check the ring's inset arithmetic without opening the source. The ring
+                // is padded by HALF this, which is what makes an edge-to-edge picture put the stroke's outer half
+                // exactly on the glass edge rather than past it.
+                "renderRingLineWidth": Double(RenderProgressChrome.lineWidth),
+                "renderRingLoupeCornerRadius": Double(RenderProgressChrome.loupeCornerRadius)
             ],
             chrome: chrome,
             faces: faces

@@ -31,6 +31,12 @@ struct SegmentationObscurer: ImageObscuring {
     /// of pixels) — it only ever grows coverage, so the cost is a hair more blur at the silhouette edge.
     var silhouetteDilationSafetyMargin: Double = 2.0
 
+    /// A70 INSTRUMENTATION ONLY. Nil for every construction except the video render worker's, which hands one
+    /// in so its diag line can split the per-frame obscure cost into segmentation / mask graph / rasterise.
+    /// Nothing in the obscure decision reads it: every write below is a `+=` of elapsed seconds through
+    /// `stageTimings?`, and a nil sink makes each one a single optional test. See `ObscureStageTimings`.
+    let stageTimings: ObscureStageTimings?
+
     /// The outward dilation radius (full-res px) applied to the upscaled silhouette so it is a guaranteed
     /// SUPERSET of a full-res segmentation. Sized to the worst-case per-pixel block of the downscale the
     /// segmenter performs: when the still's longest side exceeds `PersonSegmenter.maxSegmentationLongestSide`
@@ -52,11 +58,13 @@ struct SegmentationObscurer: ImageObscuring {
     init(segmenter: PersonSegmenting = PersonSegmenter(),
          fallbackObscurer: ImageObscuring = EllipseObscurer(),
          coverageEllipse: EllipseObscurer = EllipseObscurer(),
-         config: RecognitionConfig = .default) {
+         config: RecognitionConfig = .default,
+         stageTimings: ObscureStageTimings? = nil) {
         self.segmenter = segmenter
         self.fallbackObscurer = fallbackObscurer
         self.coverageEllipse = coverageEllipse
         self.config = config
+        self.stageTimings = stageTimings
     }
 
     func obscure(_ image: CGImage, blurring boxes: [CGRect],
@@ -80,10 +88,31 @@ struct SegmentationObscurer: ImageObscuring {
 
         // Segmentation failed -> fall back (ellipse, which itself never shrinks coverage). The style
         // must survive the fallback chain — a segmentation failure must not silently change the look.
-        guard let rawSilhouette = segmenter.silhouetteMask(for: image) else {
+        //
+        // A70: the segmenter runs a Vision request, so unlike everything below it this is EAGER and the
+        // elapsed time here is real work. Measured on BOTH exits, so a clip whose segmentation keeps failing
+        // still reports what the failing calls cost.
+        let _s0 = CFAbsoluteTimeGetCurrent()
+        let maybeSilhouette = segmenter.silhouetteMask(for: image)
+        stageTimings?.addSegmentation(CFAbsoluteTimeGetCurrent() - _s0)
+        guard let rawSilhouette = maybeSilhouette else {
             return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
         }
 
+        // A70: from here down to `renderObscured` is CoreImage GRAPH CONSTRUCTION, which is LAZY — almost
+        // nothing executes until the rasterise below. That is the point of splitting it out: if this number
+        // is near zero and `rasterise` carries the whole cost, the split says so instead of leaving a 1178
+        // ms/frame obscure as one opaque figure.
+        //
+        // `graphFallback` exists so the four fallback exits below stop this clock BEFORE the ellipse
+        // obscurer runs — otherwise the fallback's own real work would be misattributed to graph building.
+        // It is the same call with the same arguments those `return`s always made; only the timing line is
+        // new. See `test_a70_obscureSplit_changesNoPixel`.
+        let _g0 = CFAbsoluteTimeGetCurrent()
+        func graphFallback() -> CGImage? {
+            stageTimings?.addMaskGraph(CFAbsoluteTimeGetCurrent() - _g0)
+            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
+        }
         let width = image.width, height = image.height
         let extent = CGRect(x: 0, y: 0, width: width, height: height)
         let h = CGFloat(height)
@@ -107,7 +136,7 @@ struct SegmentationObscurer: ImageObscuring {
 
         // Union of head-region rectangles (box grown upward for hair, slightly wider).
         guard var headRegions = MaskCanvas.black(extent: extent) else {
-            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
+            return graphFallback()
         }
         let whiteFill = CIImage(color: .white)
         for box in boxes {
@@ -128,7 +157,7 @@ struct SegmentationObscurer: ImageObscuring {
 
         // Coverage safety: union with the feathered ellipse mask so faces are always fully covered.
         guard let ellipseMask = coverageEllipse.featheredEllipseMask(for: boxes, imageHeight: h, extent: extent) else {
-            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
+            return graphFallback()
         }
         let union = segMask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: ellipseMask])
 
@@ -139,14 +168,14 @@ struct SegmentationObscurer: ImageObscuring {
         // head silhouette — the opaque core stays a hard 1.0 so no face pixels leak through a
         // translucent edge (see featherOutward). Fall back to the ellipse path if feathering fails.
         guard let mask = featherOutward(union, radius: radii.feather, config: config, extent: extent) else {
-            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
+            return graphFallback()
         }
 
         // THE PLUGGABLE FILL (Obscure Styles v2): the style renders the layer the mask blends in;
         // the silhouette / head-region / union / outward-feather machinery above is unchanged.
         guard let fill = StyleFill.fillLayer(style: style, quality: quality, base: base,
                                              extent: extent, boxes: boxes, config: config) else {
-            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
+            return graphFallback()
         }
 
         var composited = fill.applyingFilter("CIBlendWithMask", parameters: [
@@ -165,7 +194,14 @@ struct SegmentationObscurer: ImageObscuring {
         }
         // Heap-backed (not GPU/IOSurface-backed) so the render frees per photo instead of piling up across a
         // save burst — the burst-memory root-cause fix. See `renderObscured` in ObscurerSupport.
-        return renderObscured(composited, from: extent)
+        //
+        // A70: the graph clock stops HERE, and the rasterise clock starts — this call is where every lazy
+        // filter above actually runs, plus the heap-backed copy.
+        stageTimings?.addMaskGraph(CFAbsoluteTimeGetCurrent() - _g0)
+        let _r0 = CFAbsoluteTimeGetCurrent()
+        let rendered = renderObscured(composited, from: extent)
+        stageTimings?.addRasterise(CFAbsoluteTimeGetCurrent() - _r0)
+        return rendered
     }
 
     #if DEBUG

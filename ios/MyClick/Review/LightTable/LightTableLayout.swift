@@ -633,8 +633,16 @@ enum LoupeTransportRow {
     /// seated against — chasing the rounding would buy nothing visible.
     /// `LoupeKeyPhotoPromptTests` measures the real row and records both numbers.
     static let captionRowHeight: CGFloat = 13
-    /// The capsule's `.padding(.vertical, _)`, applied top and bottom.
+    /// The row's `.padding(.vertical, _)`, applied top and bottom.
     static let verticalPadding: CGFloat = 6
+    /// The row's own `.padding(.horizontal, _)` — the gap between the row's seat and its first/last glyph.
+    ///
+    /// NAMED SINCE A63 because something now has to reason about it. The row is seated at the PICTURE's edges
+    /// (it used to be seated screen-wide and padded in by 22), and the band below it insets its text by
+    /// `LoupeChromeStack.contentInset` from those same edges. For the sound glyph to sit over the Lens label
+    /// rather than 12pt inboard of it, the row's OUTER pad has to be the difference — see
+    /// `LoupeChromeStack.transportOuterInset`. A literal here made that arithmetic unstatable.
+    static let horizontalPadding: CGFloat = 12
 
     /// The row's total height. Must equal `LoupeChromeStack.transportHeight` — that is the invariant.
     static var height: CGFloat {
@@ -679,6 +687,35 @@ enum LoupeChromeStack {
     /// height, which is what keeps the two review surfaces reading as one band even though they now hang off
     /// different anchors.
     static let bandHeight: CGFloat = LightTableControlBandLayout.baseRowHeight
+
+    /// How far the loupe's bottom chrome holds its CONTENT off the picture's edges. The band takes this as its
+    /// `contentInset` (its own width is the picture's — C3), and since A63 the transport row lines its glyphs up
+    /// on the same line. The strip is narrower (10, the band's own default) because a plate is narrower than the
+    /// glass; this is the loupe's, and it is one number so the two rows cannot drift apart.
+    static let contentInset: CGFloat = 22
+
+    /// What the transport row is padded by OUTSIDE its seat, so its first glyph lands at `contentInset` from the
+    /// picture edge. The row already pads itself by `LoupeTransportRow.horizontalPadding`; this is the remainder.
+    /// Floored at zero so a future inner pad wider than the inset cannot produce a negative padding.
+    static var transportOuterInset: CGFloat {
+        max(0, contentInset - LoupeTransportRow.horizontalPadding)
+    }
+
+    /// THE LOUPE'S SCRIM RAMP (A63) — taller than the strip's, and only the loupe's.
+    ///
+    /// The shared `LightTableControlBandLayout.scrimHeight` is 72: the band's own 34pt row plus 38pt of fade
+    /// above it. That is the whole story on the FILMSTRIP, where nothing is stacked above the band. In the loupe
+    /// the transport row now sits directly on the band's top edge, so a 72pt ramp died 38pt above the band and
+    /// left the transport on undarkened picture — which is what made a capsule feel necessary there. Extending
+    /// the ramp by exactly the transport's height keeps the SAME 38pt of fade above the topmost thing the chrome
+    /// draws, which is the legibility judgement the stops were tuned to. (There is no gap term: the placement
+    /// seats `transportBottomY == bandTop`, so the two rows touch.)
+    ///
+    /// NEVER RAISE THE SHARED CONSTANT TO GET THIS. The filmstrip reads it too, and a 137pt ramp there would wash
+    /// 65 more points of every centred photo to protect a row that surface does not have.
+    static var scrimRampHeight: CGFloat {
+        LightTableControlBandLayout.scrimHeight + LoupeTransportRow.height
+    }
 
     /// Seat height for the transport slot: the composed floor, or the mounted row's measured height when it is
     /// taller. Never shrinks below the floor (a missing/zero measure must not collapse the seat).
@@ -1307,8 +1344,13 @@ enum LoupeTapSafety {
 ///
 /// WHY THIS IS A NAMESPACE AND NOT A VIEW METHOD. It is the same reason `TrackMarkerTapRouter` exists: the
 /// surface this governs is a REAL Live Photo / render movie playing on a plate, which a simulator cannot
-/// produce. Lifting the decision out of the SwiftUI body is what makes it provable at all off-device — the
-/// residual view wiring is two call sites that pass the driving surface in.
+/// produce. Lifting the decision out of the SwiftUI body is what makes it provable at all off-device.
+///
+/// THE RESIDUAL VIEW WIRING IS ONE CALL SITE NOW, and that is A36's doing. It used to be several — each picture
+/// branch picked its own surface, and the plate's TAP handler picked `frame.faces` instead — so the drawn set
+/// and the hit-tested set could be, and were, edited apart. `LightTableView.plateFaces` is the sole caller;
+/// `StripPlateTapTarget` states the branch law it uses, and `StripPlateTapTargetTests` pins the call sites
+/// structurally, because a SwiftUI body cannot be invoked from a unit test.
 ///
 /// TWO PIXEL SPACES, MEASURED — NEVER ASSUMED EQUAL. This is the whole subtlety, and getting it wrong LOOKS
 /// fixed on a plain video. `timeline.faces(onFrame:)` returns boxes in the MOVIE's upright extent
@@ -1402,6 +1444,158 @@ enum StripTrackMarkers {
         let trackIDs = Set(timeline.tracks.map(\.id))
         let extras = posterFaces.filter { $0.id.map { !trackIDs.contains($0) } ?? true }
         return tracked + extras
+    }
+}
+
+// MARK: - the FILM STRIP plate's tap: hit-test THE SET THE PLATE DREW (A36)
+
+/// WHAT A TAP ON A FILM-STRIP PLATE LANDS ON — and the whole point is the SET it is resolved against.
+///
+/// THE DEFECT THIS CLOSES, device build 2259: "tapping a face on the film strip starts the clip playing instead
+/// of opening the menu". The strip DREW one face set and HIT-TESTED a different one. `plate` drew
+/// `stripFaces(drivenBy: stripVideoSurface)` — the CURRENT playback frame's track boxes, rescaled into poster
+/// space — while the tap handler searched `frame.faces`, the STATIC poster set (`VideoTrackTimeline.posterFaces`
+/// is `faces(onFrame: firstObserved)`). The two agree exactly while the clip is PAUSED ON ITS POSTER FRAME, and
+/// diverge the moment the subject moves; AN35 autoplays a focused clip, so the movie had already drifted before
+/// a finger could land. A tap on the marker you could SEE therefore matched nothing, fell past the score-caption
+/// band, and reached `StripVideoFocusPlayback.shouldToggleOnPlateTap` — which is the play/pause the user got.
+///
+/// THE GEOMETRY WAS NEVER THE BUG. `StripFaceProjection.imagePoint` is an exact inverse of `projectedRect`
+/// against the same image size and the same aperture; only the face SET was wrong. So this namespace does not
+/// touch the projection — it names the SET as the parameter, and the parameter is called `drawnFaces` because
+/// that is the only thing it may ever be handed.
+///
+/// WHY A NAMESPACE AND NOT TWO INLINE `first(where:)` CALLS. The inline spelling is precisely what drifted: a
+/// July commit repointed the DRAWING at the tracking set and left both hit-tests reading `frame.faces`, and the
+/// comment above them went on claiming the two matched "exactly what the `StripMarkerLayer` drew" for weeks.
+/// Lifted here the choice is one call each, on a signature that cannot accept a set without saying it is the
+/// drawn one — and `StripPlateTapWiringTests` pins the call sites, which is the half a unit test could not
+/// otherwise reach in a SwiftUI body.
+enum StripPlateTapTarget {
+
+    /// Is the EMBEDDED RENDER MOVIE painting this plate's picture right now (as opposed to the static poster)?
+    ///
+    /// THE ONE ANSWER BOTH HALVES CONSULT. `plate` picks its picture branch from these same three terms, and
+    /// `LightTableView.plateFaces` picks the face set from this call — so the drawn set and the hit-tested set
+    /// are chosen by one condition rather than by two that can be edited apart.
+    static func isMovieDriven(showsStripVideo: Bool, motionPlaybackAllowed: Bool, hasPlayer: Bool) -> Bool {
+        showsStripVideo && motionPlaybackAllowed && hasPlayer
+    }
+
+    /// The DETECTED face under a FULL-RES IMAGE-SPACE tap, or nil for a miss.
+    ///
+    /// - Parameters:
+    ///   - point: the tap, un-projected into the drawn image's pixel space by `StripFaceProjection.imagePoint`.
+    ///   - drawnFaces: `LightTableView.plateFaces` — THE SET THE PLATE DREW. Never `frame.faces` on its own;
+    ///     that is the divergence this type exists to prevent.
+    ///   - showMarkers: X44 — a HIDDEN marker is a NON-INTERACTIVE one. The strip draws no marker layer with the
+    ///     Face Markers toggle off, so a tap where a face happens to sit must not hit an invisible box.
+    ///
+    /// Erased faces are skipped: their rect still marks an inpainted hole, but it must not offer "Who is this?"
+    /// (device build 1616). Manual masks are skipped too — this is the DETECTED-face menu; a manual mask on the
+    /// strip is not a person to name.
+    static func detectedFace(atImagePoint point: CGPoint,
+                             among drawnFaces: [FaceRecord],
+                             showMarkers: Bool) -> FaceRecord? {
+        guard showMarkers else { return nil }
+        return drawnFaces.first {
+            $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(point)
+        }
+    }
+
+    /// The RECOGNISED face whose SCORE-CAPTION band contains a PICTURE-SPACE tap (AI4), or nil for a miss.
+    ///
+    /// Runs after `detectedFace` at the call site, so identifying a person is never intercepted by the pill
+    /// underneath the box. Same `drawnFaces` rule, for the same reason: the caption is drawn by
+    /// `StripMarkerLayer` off the drawn set, offset under the drawn box, so its hit band must be measured
+    /// against the drawn rect or it sits where the face USED to be.
+    static func scoredFace(atPicturePoint point: CGPoint,
+                           among drawnFaces: [FaceRecord],
+                           imageSize: CGSize,
+                           picture: CGSize,
+                           showMarkers: Bool) -> FaceRecord? {
+        guard showMarkers else { return nil }
+        return drawnFaces.first { face in
+            guard face.source == "detected", face.isRemoved != true,
+                  face.isMatch, !(face.name ?? "").isEmpty, face.similarity != nil else { return false }
+            return StripScoreCaptionBand.band(forFace: face.rect, imageSize: imageSize,
+                                              picture: picture).contains(point)
+        }
+    }
+}
+
+/// WHICH COPY OF THE TAPPED FACE THE STRIP'S "Who is this?" MENU IS DESCRIBED BY (A36).
+///
+/// The strip now HIT-TESTS the drawn set, which mid-clip is a per-frame projection of the sealed Pass-1
+/// timeline. That is the right thing to point a finger at and the WRONG thing to word a menu from, and the
+/// difference is not cosmetic: `VideoTrackTimeline.faces(onFrame:)` computes `isHidden` as
+/// `!((verdict == .keep || editorialReveal) && !shouldObscure(onFrame:))`, and `shouldObscure(onFrame:)`
+/// carries the per-frame `associationAmbiguous` term. So on a single frame where the tracker was unsure, an
+/// ALREADY-REVEALED person reports `isHidden == true` — and the menu would offer to "show them in this clip"
+/// about someone who is already showing. That is exactly the defect `LoupeFaceMenuTarget` was written for on the
+/// loupe, arriving on the strip by a different road.
+///
+/// The POSTER entry is the whole-track answer: `LightTableSession.refreshedPosterFaces` restates it on every
+/// reveal / re-blur against the poster frame, so it is both LIVE and frame-independent — which is what a
+/// whole-track menu should be worded from. The ids line up for free: `posterFaces` and `faces(onFrame:)` both
+/// mint `FaceRecord(id: track.id)`.
+///
+/// THE RECT TRAVELS WITH THE STATE, deliberately. `LightTableSession.setDetectedFaceHidden` routes a VIDEO by
+/// `faceID` alone and a STILL by rect equality; on a still the drawn set IS the poster set (a nil surface makes
+/// `StripTrackMarkers.faces` return `posterFaces` verbatim), so the resolved rect is the poster rect either way.
+enum StripFaceMenuState {
+    /// - Parameters:
+    ///   - hit: the DRAWN face the finger landed on.
+    ///   - posterFaces: `frame.faces`, the session's live whole-track answer.
+    /// - Returns: the poster entry sharing the hit's id, else the hit itself.
+    ///
+    /// FALLS BACK TO THE HIT, NEVER TO A GUESS, in the three honest gaps: a legacy nil-id face (an id of nil
+    /// must never match another nil id — they are unrelated faces, not the same one), a track first observed
+    /// MID-CLIP (never on the poster at all; its menu still acts on the timeline by track id), and a poster
+    /// entry that has been ERASED. That last one is unreachable today — person removal is stills-only, and on a
+    /// still the two sets are the same values — but a menu described by an inpainted hole is the one outcome
+    /// worth refusing outright rather than discovering later.
+    static func resolve(hit: FaceRecord, posterFaces: [FaceRecord]) -> FaceRecord {
+        guard let id = hit.id,
+              let poster = posterFaces.first(where: { $0.id == id }),
+              poster.isRemoved != true
+        else { return hit }
+        return poster
+    }
+}
+
+// MARK: - the LOUPE's markers-off tap set (A65)
+
+/// WHICH LOUPE MARKERS A TAP CAN REACH WHILE FACE MARKERS ARE SWITCHED OFF — pinned to the DRAW rule, so what
+/// you see stays what you touch.
+///
+/// THE DEFECT THIS CLOSES: the loupe's STILL tap path had TWO ungated hit-tests. `onScreenHit(among: editFaces)`
+/// (the K16 on-screen pass) and the `editFaces.map(PhotoTapRouter.Region.init)` image-space second pass both ran
+/// regardless of `session.showMarkers`, so with markers off a tap where a face sat still opened "Who is this?".
+/// Only the score caption gated. The strip has gated since X44 and A64 gated the loupe's TRACK path; the still
+/// path was the one left. The help contract A64 shipped already promises the fixed behaviour.
+///
+/// A BLANKET KILL WOULD HAVE BEEN WRONG, AND WORSE THAN THE BUG. `markerLayer` draws ONE marker while markers
+/// are off — the actively-selected manual mask (`session.showMarkers || isActiveManualMask`, item E: the mask
+/// you have just placed must be visible so you can grab it), and `MarkerHandles` mounts its move/resize/delete
+/// row on that same selection with no `showMarkers` term at all. Killing every hit would leave a visible dashed
+/// outline, with visible buttons, that the tap router could not see — and under Blur mode a tap on it would fall
+/// through to `PhotoTapRouter` with an EMPTY region set, where K31's `placementClearance` has nothing to defer
+/// to, and drop a SECOND mask on top of the first.
+///
+/// So the rule is the DRAW rule, transcribed: this predicate is literally `markerLayer`'s `isActiveManualMask`,
+/// lifted here so the two cannot drift apart. Both loupe hit-tests read it.
+enum LoupeMarkerHitSet {
+    /// - Parameters:
+    ///   - faces: the loupe's working copy (`editFaces`) — the still path's mutation target.
+    ///   - showMarkers: the Face Markers toggle.
+    ///   - selectedID: `selectedFaceId`, or nil when nothing is selected.
+    /// - Returns: `faces` unchanged while markers are ON; while OFF, only the actively-selected manual mask —
+    ///   the single marker that is still drawn — which is an empty set whenever nothing manual is selected.
+    static func interactive(faces: [ReviewFace], showMarkers: Bool, selectedID: UUID?) -> [ReviewFace] {
+        guard !showMarkers else { return faces }
+        guard let selectedID else { return [] }
+        return faces.filter { $0.source == .manual && $0.id == selectedID }
     }
 }
 

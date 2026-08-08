@@ -61,6 +61,10 @@ final class CaptureModeRoutingTests: XCTestCase {
         XCTAssertFalse(CaptureModeRouting.playsRecordingCues(modeRawValue: "photo"))
     }
 
+    // A40 Layer 2's `claimsMicrophoneSession` map was asserted here, and it is GONE with the predicate
+    // (build 2368 — it wedged the capture session; see `CaptureModeRouting`). What replaced it is pinned in
+    // `MicSessionClaimTests`: the microphone claim does not read the capture mode at all.
+
     func test_livePhoto_doesNotIncludeMomentBeforeShutter_withoutPreRoll() {
         XCTAssertFalse(CaptureModeRouting.livePhotoIncludesMomentBeforeShutter)
     }

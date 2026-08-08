@@ -85,7 +85,8 @@ enum PillChromeBuilders {
         }
         let miscPrefix = "pill.surface.viewfinder.l1.misc"
         // AS6 — the microphone no longer lives under Misc (nor is it promoted to L1). Misc keeps only its
-        // Settings route; the mic now sits under Format's Audio section (built below), gated to video / live.
+        // Settings route; the mic now sits under Format's Audio section (built below). A40 removed that
+        // section's video / live visibility gate — it renders in every capture mode, Photo included.
         let misc = PillNode(
             id: miscPrefix,
             kind: .branch,
@@ -103,12 +104,25 @@ enum PillChromeBuilders {
             locked: formatLocked,
             onFormatChanged: onFormatChanged
         )
-        // AS6 — the microphone as a Format entry. It sits in its own one-entry "Audio" section (so the
-        // Format sheet renders it under a clean section header rather than an empty one), and carries a
-        // visibility gate: hidden by default, shown only in video / live. The Format render path
-        // (`FloatingToolPill.chromeL2` → `drilledChildren` → `visible`) applies that gate, so photo-mode
-        // Format shows only Aspect + Quality while video / live also show Audio. The Audio section renders
-        // the mic with its glyph + On/Muted state (see `PillL2Row.formatCloudsBody`), not a label-only chip.
+        // AS6 / A40 — the microphone as a Format entry. It sits in its own one-entry "Audio" section (so the
+        // Format sheet renders it under a clean section header rather than an empty one). The Audio section
+        // renders the mic with its glyph + On/Muted state (see `PillL2Row.formatCloudsBody`), not a
+        // label-only chip.
+        //
+        // A40 — THE VISIBILITY GATE IS GONE, AND THE COMMENT THAT ASSERTED IT AS INTENDED WENT WITH IT. AS6
+        // hid this section outside video / live (`PillVisibility(default: .hidden, when: [... mode: ["video",
+        // "live"]])`), which left the camera surface with NO microphone control at all in Photo mode — the
+        // only mic control on the surface is this one. The photographer could neither see the mic state nor
+        // change it before switching modes, and the state they could not see was the one deciding whether
+        // their music kept playing.
+        //
+        // WHAT THE TILE MEANS IN PHOTO MODE, since it is a fair question: exactly what it says. A40 Layer 2
+        // briefly made it mean something narrower — the claim was gated on the capture mode, so a tile reading
+        // "On" in Photo was a promise about the next video rather than about right now — and Layer 2 is
+        // reverted (build 2368; the evidence is in `CaptureModeRouting`). With it gone the mic is claimed
+        // whenever it reads On and the camera is open, in every mode, so the tile and the hardware agree
+        // again. Layer 1 — this section being visible in Photo at all — stands: it is the only mic control on
+        // the surface, and it is how the photographer gets their music back.
         let audioSection = PillNode(
             id: "pill.surface.viewfinder.l1.format.audio",
             kind: .branch,
@@ -116,10 +130,6 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .none,
             l2Chrome: .formatClouds,
-            visibility: PillVisibility(
-                default: .hidden,
-                when: [PillEnvPredicate(surface: .viewfinder, mode: ["video", "live"])]
-            ),
             children: [
                 PillNode(
                     id: "pill.surface.viewfinder.l1.format.audio.mic",

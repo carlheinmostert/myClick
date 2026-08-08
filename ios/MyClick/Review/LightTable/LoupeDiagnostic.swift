@@ -170,6 +170,32 @@ enum LoupeDiagnostic {
         let photoLayerRect: [String: Double]
         let photoLayerRectRegionLocal: [String: Double]
 
+        // A66 — THE DEVELOPING CLIP'S PICTURE AGAINST THE CHROME DRAWN ON IT, both as the loupe COMPUTES them
+        // (not as they measure after layout), so a device reading can say which of the two is wrong.
+        //
+        // THE SYMPTOM: on a clip that is still rendering, the picture sits flush with the screen's RIGHT edge and
+        // clips the white frame and part of the blue ring, while the LEFT edge is clean. Two things were already
+        // ruled out by reading — the ring is inset by half its stroke on both surfaces, and the geometry path
+        // traces symmetric — so the next move is a measurement rather than another guess.
+        //
+        // WHAT TO READ. `loupePictureRect` is the aspect-fit picture; `loupeRenderChromeRect` is what the ring is
+        // actually drawn against (`RenderProgressChrome.chromeRect`, which deliberately returns the APERTURE until
+        // the first live frame lands, and the picture thereafter). Three questions the pair answers that neither
+        // answers alone:
+        //   1. Is the picture itself off-centre in the aperture? — compare `loupePictureRect.midX` against
+        //      `aperture.midX`. A right-shifted picture is a fit-rect bug, not a chrome bug.
+        //   2. Is the chrome tracing something WIDER than the picture? — compare the two `w` values. Equal widths
+        //      with a clipped right edge means neither rect is at fault and the clip is happening further out.
+        //   3. Does either exceed the glass? — compare `x + w` against `resolvedScreen.w`. This is the one the
+        //      item-22 device coordinate lie would show: a nested GeometryReader reporting 583.5x892 against a
+        //      real 402x874 makes every derived rect too wide, and only on device.
+        // `null` for both on a clip that is not rendering — there is no chrome to describe.
+        let loupePictureRect: [String: Double]?
+        let loupeRenderChromeRect: [String: Double]?
+        /// Whether a live render frame had arrived when this was captured — i.e. whether `loupeRenderChromeRect`
+        /// is the picture or the fallback aperture. Without it the two rects being equal is ambiguous.
+        let loupeRenderHasLiveFrame: Bool?
+
         // Misc context to disambiguate which frame / how many.
         let frameNumber: String
         let positionLabel: String
