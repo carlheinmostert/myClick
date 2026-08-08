@@ -42,10 +42,11 @@ final class AuthSessionModel: ObservableObject {
     ///
     /// Published because it changes what the user must be TOLD. Every Click looks orphaned on a
     /// secondary device, which otherwise trips the ADR-0019 Option D banner — and that banner's
-    /// advice ("re-join, or have an admin re-admit you") is the SEQUENTIAL remedy. Following it on
-    /// a second device accomplishes nothing: the registered device's next cold launch re-wraps and
-    /// undoes it. Sending a user round that loop is worse than saying nothing, so the copy has to
-    /// branch on this. See `ViewfinderModel.secondaryDeviceBanner`.
+    /// advice ("ask an admin of that Click to re-send your key") is the SEQUENTIAL remedy.
+    /// Following it on a second device accomplishes nothing: the admin re-wraps to the ACCOUNT's
+    /// registered identity key, which is the other device's, so this one still cannot open it.
+    /// Sending a user round that loop is worse than saying nothing, so the copy has to branch on
+    /// this. See `ViewfinderModel.secondaryDeviceBanner`.
     ///
     /// A separate flag rather than a new `ProvisioningState` case, deliberately: this is orthogonal
     /// to whether provisioning succeeded (it did), and adding a case would force every exhaustive

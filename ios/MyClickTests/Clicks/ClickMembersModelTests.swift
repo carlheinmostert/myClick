@@ -5,6 +5,13 @@ import XCTest
 /// list → decrypt → admin-toggle behaviour and that a failure leaves the flag unchanged.
 private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     var members: Result<[ClickMemberRow], Error> = .success([])
+    /// What `listClickMembers` returns from its SECOND call onwards, when set. The photographer-role
+    /// writes reconcile by re-reading after the write (they cannot trust a void — the RPCs are
+    /// state-stamped conditional UPDATEs that decline silently), so a test that wants to model "the
+    /// server says something different after the write" — the stale-row race, or a refused ask —
+    /// needs the list to be able to change between the arrange `load()` and the reconcile.
+    var membersAfterWrite: Result<[ClickMemberRow], Error>?
+    private(set) var listCalls = 0
     var setAdminResult: Result<Void, Error> = .success(())
     var removeResult: Result<Void, Error> = .success(())
     var setScopeResult: Result<Void, Error> = .success(())
@@ -27,7 +34,11 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     /// Monotonic op log so a test can assert the flip → rotate ORDERING across the two seams.
     private(set) var ops: [String] = []
 
-    func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] { try members.get() }
+    func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow] {
+        listCalls += 1
+        if listCalls > 1, let after = membersAfterWrite { return try after.get() }
+        return try members.get()
+    }
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {
         setAdminCalls.append((accountID, isAdmin)); try setAdminResult.get()
     }
@@ -133,6 +144,17 @@ final class ClickMembersModelTests: XCTestCase {
                        memberNameCiphertextBase64: Data("Carl".utf8).base64EncodedString(),
                        memberNameVersion: 1,
                        captureRequestState: .requested)
+    }
+
+    /// A member row at an EXACT `(canCapture, captureRequestState)` pair. The reconcile tests below are
+    /// all about what the SERVER holds after a write, and that is precisely this pair — including the
+    /// two shapes migration 0099 swept server-side but which a client screen loaded before the sweep
+    /// (or a device one migration behind, decoding an unknown stamp to `.none`) can still be holding.
+    private func stampedRow(id: UUID, canCapture: Bool, stamp: CaptureRequestState) -> ClickMemberRow {
+        ClickMemberRow(accountID: id, isAdmin: false, canCapture: canCapture,
+                       memberNameCiphertextBase64: Data("Carl".utf8).base64EncodedString(),
+                       memberNameVersion: 1,
+                       captureRequestState: stamp)
     }
 
     /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
@@ -478,6 +500,118 @@ final class ClickMembersModelTests: XCTestCase {
                        "an unknown state must not throw — that would blank the whole members list")
     }
 
+    // MARK: - Ask to be a photographer (the reconcile — never trust the void)
+
+    /// THE HAPPY PATH, and the shape of the reconcile. `request_capture` lands, the server holds an
+    /// outstanding request, the screen says so, and nothing is surfaced.
+    func test_requestCapture_whenTheAskLands_settlesOnAwaitingAndSaysNothing() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([stampedRow(id: selfID, canCapture: false, stamp: .none)])
+        api.membersAfterWrite = .success([stampedRow(id: selfID, canCapture: false, stamp: .requested)])
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.requestCapture()
+
+        XCTAssertEqual(api.requestedRole.count, 1)
+        XCTAssertEqual(m.viewerMember?.captureRequestState, .requested)
+        XCTAssertNil(m.requestFailure)
+        XCTAssertNil(m.requestNotice)
+    }
+
+    /// THE DEFECT, CLOSED. A membership carrying a stamp that already asserts a grant is one
+    /// `request_capture` cannot move: its UPDATE goes out of `none`/`declined` only, so before the
+    /// server was made to raise it matched zero rows, notified no admin, and returned void — and the
+    /// client then rendered "Waiting for an admin", disabled the toggle and offered "Cancel request",
+    /// every word of it fiction. The server now raises AND the client reconciles, so the row shown is
+    /// the row the server holds and the member is told why the ask could not go in.
+    func test_requestCapture_onAnOutOfDateGrantedStamp_saysWhyAndDoesNotClaimARequest() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        let wedged = stampedRow(id: selfID, canCapture: false, stamp: .approved)
+        api.members = .success([wedged])
+        api.membersAfterWrite = .success([wedged])          // the server did not move
+        api.requestRoleResult = .failure(URLError(.badServerResponse))   // stands in for the new raise
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.requestCapture()
+
+        XCTAssertEqual(m.viewerMember?.captureRequestState, .approved,
+                       "the optimistic `.requested` is gone — the reload is authoritative")
+        XCTAssertEqual(ClickMembersModel.photographyState(canCapture: false, requestState: .approved),
+                       .off,
+                       "and it still renders as an ENABLED off toggle, so the member can tap and be told")
+        XCTAssertNotNil(m.requestFailure, "no silent fallback — the ask did not go in and it says so")
+        // AND THE COPY COMES FROM THE SETTLED STAMP, NOT FROM THE THROW. Keying on "did the call
+        // throw" would print "try again in a moment" here — advice that can never work, because
+        // retrying re-enters exactly the state the server just refused. The stamp is what knows.
+        XCTAssertTrue(m.requestFailure?.contains("out-of-date photographer record") == true,
+                      "expected the out-of-date-record copy, got: \(m.requestFailure ?? "<nil>")")
+        XCTAssertFalse(m.requestFailure?.contains("Try again in a moment") == true,
+                       "retrying can never clear a granted stamp — telling them to is a fresh untruth")
+        XCTAssertNil(m.requestNotice)
+    }
+
+    /// THE STALE-SCREEN RACE, which no client-side pair check could ever have caught. Two devices on one
+    /// account (or one screen left open): device A asked, an admin approved, the server holds
+    /// `(true, approved)` — but this screen's loaded row still reads `(false, none)`, a perfectly
+    /// legitimate shape, so its toggle is enabled. Tapping it used to render "Waiting for an admin" over
+    /// a biometric-processing capability the member ALREADY HOLDS, concealing the grant.
+    func test_requestCapture_whenTheScreenWasStale_saysTheyAlreadyHoldIt() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([stampedRow(id: selfID, canCapture: false, stamp: .none)])
+        api.membersAfterWrite = .success([stampedRow(id: selfID, canCapture: true, stamp: .approved)])
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.requestCapture()
+
+        XCTAssertNotNil(m.requestNotice,
+                        "the toggle is about to snap ON; a silent flip would read as \"my tap granted it\"")
+        XCTAssertNil(m.requestFailure, "not a failure — the answer was already yes")
+        XCTAssertEqual(m.viewerMember?.canCapture, true)
+    }
+
+    /// WHEN WE CANNOT TELL, WE SAY WE CANNOT TELL. If the re-read itself fails the model genuinely does
+    /// not know whether the ask landed, so it must not offer the confident "try again in a moment" copy
+    /// — that would be a guess dressed as a fact, which is the same class of untruth as the original bug.
+    func test_requestCapture_whenTheReReadFails_refusesToGuess() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([stampedRow(id: selfID, canCapture: false, stamp: .none)])
+        api.membersAfterWrite = .failure(URLError(.notConnectedToInternet))
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.requestCapture()
+
+        XCTAssertNotNil(m.requestFailure)
+        XCTAssertTrue(m.requestFailure?.contains("Couldn't check") == true,
+                      "expected the can't-check copy, got: \(m.requestFailure ?? "<nil>")")
+        XCTAssertFalse(m.requestFailure?.contains("Try again in a moment") == true,
+                       "\"try again in a moment\" claims we know the ask failed; we do not")
+    }
+
+    /// THE REGRESSION PIN. Two list calls: one for the arrange `load()`, one for the reconcile. This is
+    /// the assertion that stops a later refactor quietly deleting the re-read and putting the surface
+    /// back to trusting a void from a state-stamped conditional UPDATE.
+    func test_requestCapture_reReadsAfterTheWrite() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([stampedRow(id: selfID, canCapture: false, stamp: .none)])
+        api.membersAfterWrite = .success([stampedRow(id: selfID, canCapture: false, stamp: .requested)])
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+        XCTAssertEqual(api.listCalls, 1, "arrange")
+
+        await m.requestCapture()
+
+        XCTAssertEqual(api.listCalls, 2, "the write is followed by an authoritative re-read")
+    }
+
     // MARK: - Relinquish (the member withdraws their OWN role)
 
     /// The self-scoped withdrawal: `can_capture` off and the request state back to `.none` (NOT
@@ -557,6 +691,9 @@ final class ClickMembersModelTests: XCTestCase {
         let api = FakeMembersApi()
         let selfID = UUID()
         api.members = .success([requestedRow(id: selfID)])
+        // The cancel RECONCILES by re-reading, so the fake has to model the server actually having
+        // cleared the stamp. Trusting the void is the bug this reconcile exists to close.
+        api.membersAfterWrite = .success([stampedRow(id: selfID, canCapture: false, stamp: .none)])
         let m = model(selfID: selfID, api: api)
         await m.load()
 
@@ -579,6 +716,7 @@ final class ClickMembersModelTests: XCTestCase {
         let api = FakeMembersApi()
         let selfID = UUID()
         api.members = .success([requestedRow(id: selfID, canCapture: true)])
+        api.membersAfterWrite = .success([stampedRow(id: selfID, canCapture: true, stamp: .none)])
         let m = model(selfID: selfID, api: api)
         await m.load()
 
@@ -588,6 +726,13 @@ final class ClickMembersModelTests: XCTestCase {
                        "the grant they already hold survives — giving THAT up is relinquish, not cancel")
         XCTAssertEqual(m.viewerMember?.captureRequestState, CaptureRequestState.none,
                        "only the request is withdrawn")
+        // AND THE RECONCILE MUST NOT MISREPORT IT. This is the grandfathered `(true, .requested)`
+        // holder, and their cancel SUCCEEDED. Keying the reconcile on `photographyState` — which
+        // collapses every `canCapture == true` row to `.on` — would have popped "an admin said yes
+        // while you were cancelling" at someone no admin touched. The reconcile keys on the STAMP,
+        // which is the thing cancel actually changes.
+        XCTAssertNil(m.requestNotice, "no admin decided anything here — the member simply cancelled")
+        XCTAssertNil(m.requestFailure)
     }
 
     /// FAIL LOUD: a failed write reverts the state and says so. Leaving the row reading "not waiting"
@@ -625,12 +770,35 @@ final class ClickMembersModelTests: XCTestCase {
         let api = FakeMembersApi()
         let selfID = UUID()
         api.members = .success([requestedRow(id: selfID)])
+        api.membersAfterWrite = .success([stampedRow(id: selfID, canCapture: false, stamp: .none)])
         let m = model(selfID: selfID, viewerIsAdmin: false, api: api)
         await m.load()
 
         await m.cancelCaptureRequest()
 
         XCTAssertEqual(api.cancelledRequests.count, 1, "no admin gate stands between a member and the exit")
+    }
+
+    /// THE RACE ON THE CANCEL. `cancel_capture_request` is state-stamped on `requested`, so if an admin
+    /// approves while the member is tapping Cancel it matches zero rows, grants nothing, changes nothing
+    /// — and returns void without erroring. The old optimistic flip then wrote `.none` locally over a
+    /// server holding `approved`: a screen reading "never asked" over a live biometric-processing
+    /// capability. The reconcile catches it, and SAYS so, because the toggle is about to snap ON in the
+    /// opposite direction from what the viewer just asked for.
+    func test_cancelCaptureRequest_whenAnAdminApprovedMidTap_saysSoAndIsNotAFailure() async {
+        let api = FakeMembersApi()
+        let selfID = UUID()
+        api.members = .success([requestedRow(id: selfID)])
+        api.membersAfterWrite = .success([stampedRow(id: selfID, canCapture: true, stamp: .approved)])
+        let m = model(selfID: selfID, api: api)
+        await m.load()
+
+        await m.cancelCaptureRequest()
+
+        XCTAssertNotNil(m.requestNotice, "the viewer is told an admin decided while they were cancelling")
+        XCTAssertNil(m.requestFailure, "this is not a failure — nothing went wrong, the answer changed")
+        XCTAssertEqual(m.viewerMember?.canCapture, true, "the reload shows what the server actually holds")
+        XCTAssertEqual(m.viewerMember?.captureRequestState, .approved)
     }
 
     /// THE APPROVE SCREEN MUST NOT CLAIM A GRANT THE SERVER DIDN'T MAKE. `approve_capture` grants only on

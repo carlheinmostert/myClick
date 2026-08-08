@@ -29,6 +29,8 @@ import RecognitionKit
 //   TN = GT stranger AND not matched at t
 // (When a GT-recognised face carries no expected_person — older records — the person check is
 //  skipped and only "matched at t" is required, matching CIReporter's `let want = ...` guard.)
+// (The person comparison is CASE-INSENSITIVE — `rosterNamesMatch` — because the recorded name is a
+//  snapshot of a renameable display name, not a stable identifier.)
 //
 // precision = TP / (TP + FP)   — of the faces we called "yours", how many really were
 // recall    = TP / (TP + FN)   — of the faces that really were "yours", how many we caught
@@ -129,7 +131,10 @@ enum ThresholdSweep {
                 // Person check: only enforced when GT actually names a person (mirror CIReporter).
                 let personOK: Bool = {
                     guard let want = f.expectedPerson else { return true }
-                    return matchedPerson == want
+                    // Case-insensitive for the same reason CIReporter is: a device rename must not
+                    // silently move faces from TP to FN and re-shape the precision/recall curve the
+                    // threshold is chosen from (see rosterNamesMatch).
+                    return rosterNamesMatch(matchedPerson, want)
                 }()
 
                 if f.expectedDecision == "recognised" {

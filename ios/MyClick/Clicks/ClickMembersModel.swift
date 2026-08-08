@@ -227,13 +227,97 @@ final class ClickMembersModel: ObservableObject {
     /// backend. Mirrors `changingScope`.
     @Published private(set) var changingPhotographerRole: Bool = false
     /// A failed photographer-role write fails loud here — surfaced as an alert by the view, cleared on
-    /// dismiss. The optimistic local flip is reverted before this is set.
+    /// dismiss. The optimistic local flip is reverted before this is set. Write it through
+    /// `showRequestFailure`, never directly: it and `requestNotice` share ONE alert on screen.
     @Published var requestFailure: String?
+    /// A photographer-role write that did NOT fail but did not do what the viewer asked either —
+    /// they already held the role, or an admin decided while they were tapping. Distinct from
+    /// `requestFailure` because the alert title matters: "Couldn't do that" over "you already have
+    /// it" would be a third untruth on a surface that has had enough of them. Write it through
+    /// `showRequestNotice`, never directly.
+    @Published var requestNotice: String?
     /// The account whose photographer request is currently being approved/declined (its row shows a
     /// spinner + disables its buttons), or `nil` when no decision is in flight. One at a time.
     @Published private(set) var decidingRequest: UUID?
+
+    /// True while ANY write on this model is in flight. The background poll skips a tick on this.
+    ///
+    /// Not politeness — correctness. `approveRequest` drops the approved row from `captureRequests`
+    /// locally and THEN re-reads; a poll landing between those two reads the server before the grant is
+    /// visible and re-adds the row the admin just cleared, which then vanishes again a moment later. To
+    /// the admin that reads as an approval that failed and un-failed. `removeMember` (a full key
+    /// rotation) and `changingPhotographerRole` (itself a `list_click_members` read) are in here for the
+    /// cheaper reason: there is no sense stacking a poll on top of either.
+    var isBusy: Bool {
+        changing != nil || removing != nil || reKeying != nil || decidingRequest != nil
+            || changingPhotographerRole || changingScope || changingNotifications
+    }
     /// A failed approve/decline fails loud here — surfaced as an alert by the view, cleared on dismiss.
     @Published var decisionFailure: String?
+
+    /// The ONE thing the Photography section has to say back after a photographer-role write.
+    ///
+    /// **Why this exists as a single value.** `requestFailure` and `requestNotice` used to drive two
+    /// `.alert(isPresented:)` modifiers stacked on the same view. SwiftUI presents at most one of
+    /// those, and the loser's binding is never touched — so the loser stayed non-nil with no
+    /// dismissal path, and every later alert on that view was suppressed by a stuck flag nothing on
+    /// screen could clear. Deriving one value from the two, and clearing through one entry point,
+    /// makes the double-present unrepresentable rather than merely unlikely.
+    enum RoleAlert: Equatable {
+        /// The write did not do what the viewer asked, and that is a failure. Title: "Couldn't do that".
+        case failure(String)
+        /// The write found a truth instead — they already hold the role, or an admin decided mid-tap.
+        /// NOT a failure, so it must not wear a failure's title.
+        case notice(String)
+
+        var title: String {
+            switch self {
+            case .failure: return "Couldn't do that"
+            case .notice:  return "You're already a photographer here"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .failure(let message), .notice(let message): return message
+            }
+        }
+    }
+
+    /// The alert the Photography section presents, or `nil` for none. Failure outranks notice, which
+    /// is a tie-break that cannot fire: `showRequestFailure` / `showRequestNotice` / `clearRequestAlerts`
+    /// are the only writers and each leaves at most one of the two set. The ordering is here so the
+    /// derivation stays total if a future writer forgets.
+    var roleAlert: RoleAlert? {
+        if let requestFailure { return .failure(requestFailure) }
+        if let requestNotice { return .notice(requestNotice) }
+        return nil
+    }
+
+    /// Dismiss whichever role alert is showing. One entry point, so a dismissal can never leave the
+    /// other flag armed — the exact failure the two stacked alerts had.
+    func dismissRoleAlert() { clearRequestAlerts() }
+
+    /// Arm the FAILURE alert, disarming any notice. Symmetric with `showRequestNotice` on purpose:
+    /// clearing only one side is how a stale flag survives a later, unrelated write.
+    private func showRequestFailure(_ message: String) {
+        requestNotice = nil
+        requestFailure = message
+    }
+
+    /// Arm the NOTICE alert, disarming any failure.
+    private func showRequestNotice(_ message: String) {
+        requestFailure = nil
+        requestNotice = message
+    }
+
+    /// Nothing to say — used on the success edges, which must clear BOTH. Clearing only `requestFailure`
+    /// (as the awaiting edge used to) left a notice from an earlier tap showing over a write that had
+    /// just succeeded.
+    private func clearRequestAlerts() {
+        requestFailure = nil
+        requestNotice = nil
+    }
 
     private let clickID: UUID
     /// The viewer's own account id — drives the "(you)" marker and suppresses a self-revoke control.
@@ -451,7 +535,7 @@ final class ClickMembersModel: ObservableObject {
         guard accountID != selfAccountID else { return }
         guard reKeying == nil else { return }            // one at a time
         do {
-            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "restore a member's access")
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "re-send a member's key")
         } catch {
             reKeyFailure = error.localizedDescription
             return
@@ -464,7 +548,7 @@ final class ClickMembersModel: ObservableObject {
             // Fail loud and plainly. The commonest real cause is the member never having published an
             // identity key from their new install — they have to open the app once before an admin can
             // key them — and that is worth saying rather than hiding behind "try again".
-            reKeyFailure = "Couldn't restore their access. If they've just reinstalled, ask them to open myClick once and sign in, then try again."
+            reKeyFailure = "Couldn't send their key. If they've just reinstalled, ask them to open myClick once and sign in, then try again."
             return
         }
         reKeyDone = "Done. They'll see this Click's people again next time their app refreshes."
@@ -512,11 +596,109 @@ final class ClickMembersModel: ObservableObject {
 
     // MARK: - Photographer role request-and-approve (migration 0058 / ADR-0025)
 
+    /// Re-read the authoritative membership rows after one of the viewer's OWN photographer-role
+    /// writes and merge them into the ALREADY-LOADED list. Returns `false` when the read failed, in
+    /// which case `state` is left exactly as it was.
+    ///
+    /// **The reconcile-after-write is right and stays.** `request_capture` and
+    /// `cancel_capture_request` are state-stamped conditional UPDATEs that return void whether or not
+    /// they moved anything, so the write landing has never been evidence. What was wrong was this
+    /// reconcile's COST and its BLAST RADIUS, both inherited from calling `load()`:
+    ///
+    ///   * `load()` sets `state = .loading`, so the Photography section dropped to a spinner on every
+    ///     toggle tap — a full-screen transition to check one row;
+    ///   * it re-runs `ProfileNameModel.reconcileMemberName`, a crypto write with nothing to do with
+    ///     this tap;
+    ///   * it decrypts EVERY member name. On an 800-member school Click that is a re-list plus N
+    ///     Secure-Enclave-backed opens per tap;
+    ///   * and a FAILED reload sent the whole section to `.failed`, so one dropped packet while
+    ///     checking the viewer's own row blanked the members list for everybody on screen.
+    ///
+    /// **Why a merge and not a single-row fetch.** There is no single-membership read RPC —
+    /// `list_click_members` is the only authoritative read this surface has — so "reconcile only the
+    /// viewer's own row" cannot be a narrower network call. It can be a narrower DECRYPT: the flags
+    /// (`is_admin`, `can_capture`, the stamp, the two preferences) arrive in plaintext and are free,
+    /// and the only expensive column is the name, so we take the fresh flags for every row and reuse
+    /// the name we already opened for every account we already had. The common case — nobody joined
+    /// or left between the load and the tap — costs ZERO decrypts. A member who renamed themselves
+    /// keeps their old name here until the next `load()`, which is exactly what arriving on this
+    /// screen already does; a name is not what this reconcile is asking about.
+    /// Also the PUBLIC non-destructive re-read, used by pull-to-refresh and by the return-to-foreground
+    /// reload. Those want exactly what the post-write reconcile wants — current flags, no spinner, no
+    /// crypto write, no blanking the list when the network hiccups — so they share one implementation
+    /// rather than growing a second, subtly different one. `load()` stays the arrival path: it is the
+    /// only one that should ever show "Loading…" or reconcile the viewer's own member name.
+    @discardableResult
+    func refresh() async -> Bool { await reconcileViewerRow() }
+
+    private func reconcileViewerRow() async -> Bool {
+        guard case .loaded(let known) = state else {
+            // Nothing loaded to merge into (the write raced a reload). Fall back to the full read —
+            // the expensive path is the correct one when there is no cheaper one.
+            await load()
+            if case .loaded = state { return true }
+            return false
+        }
+        let rows: [ClickMemberRow]
+        do {
+            rows = try await api.listClickMembers(clickID: clickID)
+        } catch {
+            // Leave `state` untouched. The caller reverts its own optimistic flip and says plainly
+            // that it could not check — losing the whole list to `.failed` would be a far bigger lie
+            // than the one this reconcile exists to stop.
+            return false
+        }
+        // `String??`: the outer optional is "did we already have this account", the inner is the
+        // fail-closed "could we open their name". Both readings matter — an account we had before
+        // whose name would not open must not be re-decrypted on every tap.
+        var knownNames: [UUID: String?] = [:]
+        for member in known { knownNames[member.accountID] = member.name }
+        var members: [Member] = []
+        for row in rows {
+            let name: String?
+            if let alreadyOpened = knownNames[row.accountID] { name = alreadyOpened }
+            else { name = await decryptName(row) }
+            members.append(Member(accountID: row.accountID,
+                                  isAdmin: row.isAdmin,
+                                  canCapture: row.canCapture,
+                                  name: name,
+                                  isSelf: row.accountID == selfAccountID,
+                                  captureRequestState: row.captureRequestState,
+                                  receiveScope: row.receiveScope,
+                                  streamNotificationsEnabled: row.streamNotificationsEnabled))
+        }
+        state = .loaded(Self.sorted(members))
+        return true
+    }
+
+    /// Put the viewer's own request stamp back to what the server last confirmed. Used when the
+    /// post-write reconcile could not read the server: the optimistic flip is a claim we can no
+    /// longer support, and leaving it on screen beside "we couldn't check" would have the section
+    /// contradicting its own alert. (`load()` used to do this implicitly by re-reading everything;
+    /// the cheap reconcile has to do it explicitly.)
+    private func revertViewerCaptureRequestState(to prior: CaptureRequestState) {
+        guard let selfAccountID, case .loaded(var members) = state,
+              let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
+        members[idx].captureRequestState = prior
+        state = .loaded(members)
+    }
+
     /// The VIEWER asks to become a photographer in this Click (`request_capture`). Self-scoped:
     /// it targets the viewer's own membership. Does NOT flip `can_capture` — only an admin's approval
     /// does — so on success we move the viewer's own row to `requested` (the "waiting for an admin" note),
-    /// not to photographer. Optimistic local flip + fail-loud revert, mirroring `setReceiveScope`. One at
-    /// a time.
+    /// not to photographer. Optimistic local flip, then a **reconcile**. One at a time.
+    ///
+    /// **Re-reads instead of trusting the void**, for the same reason `approveRequest` does.
+    /// `request_capture` is a state-stamped conditional UPDATE that moves out of `none`/`declined`
+    /// only, so a stamp it cannot move out of matched zero rows and it returned void anyway — the
+    /// write landing was never evidence the ask was recorded, and the screen then read "Waiting for an
+    /// admin" over a request no admin had ever been told about. The server now raises on a stamp that
+    /// asserts a grant; the re-read is what makes that legible and what covers the two cases a raise
+    /// cannot reach — a row that moved under an already-loaded screen, and a future stamp value this
+    /// build's lenient decoder maps to `.none`. A re-read alone would not be enough either: snapping
+    /// the toggle back with no explanation is itself the silent degrade. Re-read **and** say what
+    /// happened. The re-read is `reconcileViewerRow()`, not `load()` — see that method for why the
+    /// full-screen reload was the wrong instrument for checking one row.
     func requestCapture() async {
         guard let selfAccountID else { return }                        // no self row → nothing to request
         guard changingPhotographerRole == false else { return }        // one role write at a time
@@ -530,17 +712,70 @@ final class ClickMembersModel: ObservableObject {
         // Optimistic local flip so the row reads "waiting for an admin" at once.
         members[idx].captureRequestState = .requested
         state = .loaded(members)
+        // RECONCILE — NEVER TRUST THE VOID. request_capture is a state-stamped conditional UPDATE:
+        // it declines to act on a stamp it cannot move out of and returns void either way, so the
+        // call LANDING is not evidence the ask was recorded. It is now the SERVER's job to raise on
+        // a granted stamp, but this reconcile is what makes any refusal legible and what covers the
+        // cases a raise cannot reach — a stale row that moved under this screen, and (ApiTypes.swift,
+        // `CaptureRequestState.init(from:)`) a future stamp value this build decodes leniently to
+        // `.none`. Same argument, same remedy, as `approveRequest` below.
+        //
+        // We do NOT branch on the thrown error (house rule: no exception-driven control flow), and we
+        // do not branch on WHETHER it threw either. `request_capture` raises on an out-of-date granted
+        // stamp now, so a throw no longer distinguishes "the network dropped" from "this can never
+        // work" — both arrive as a thrown error, and a client that keyed on the throw would tell a
+        // permanently-stuck member to "try again in a moment" forever. The SETTLED STATE picks the
+        // copy, so the message describes what is true rather than what we guessed from an error.
         do {
             try await api.requestCapture(clickID: clickID)
-            Haptics.tap()
         } catch {
-            // Revert and say so (never a silent fallback).
-            if case .loaded(var reverted) = state,
-               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
-                reverted[ridx].captureRequestState = prior
-                state = .loaded(reverted)
-            }
-            requestFailure = "Couldn't ask to be a photographer right now. Try again in a moment."
+            // Swallowed ON PURPOSE, and this is the one place in this file where that is right: the
+            // reconcile below is the verdict, and it is strictly better informed than the error is.
+        }
+        // The reconcile re-reads and by definition undoes the optimistic flip on every path it
+        // completes, so the only revert to keep in sync with it is the one below, for the path where
+        // it could not read at all.
+        let reconciled = await reconcileViewerRow()
+        guard reconciled, let settled = viewerMember else {
+            // The re-read itself failed (or the viewer's row vanished under it), so we genuinely do
+            // not know. Say that rather than guess — and put the row back to what the server last
+            // confirmed, because the optimistic `.requested` is a claim nothing now supports.
+            revertViewerCaptureRequestState(to: prior)
+            showRequestFailure("Couldn't check whether your request went through, so we'd rather not guess. Nothing here has changed — have another look when you're back online.")
+            return
+        }
+        switch Self.photographyState(canCapture: settled.canCapture,
+                                     requestState: settled.captureRequestState) {
+        case .awaiting:
+            // The ask is on the server. A throw that nevertheless landed is not a failure to report.
+            clearRequestAlerts()
+            Haptics.tap()
+        case .on:
+            // They already hold the role — this screen was stale. Said out loud, because the toggle
+            // is about to snap ON and a silent flip would read as "my tap granted it".
+            showRequestNotice("This screen was showing stale information. You already hold the role here, so there was nothing to ask for — we've refreshed it to match.")
+        case .off:
+            // Two very different reasons land here, and the STAMP tells them apart. A stamp that
+            // ASSERTS a grant is the one shape request_capture cannot move out of, so retrying will
+            // never work and saying "try again" would be a fresh untruth; any other stamp is one the
+            // server WOULD have moved, so not moving is transient.
+            //
+            // WHAT CAN ACTUALLY CLEAR A GRANTED STAMP, stated accurately because the copy below is
+            // built on it. Migration 0099 made BOTH membership exits reset the stamp in the same
+            // statement that clears the grant: `leave_click` (the member's own exit) and
+            // `remove_member` (an admin's). The photographer RPCs cannot — request/cancel/approve/
+            // decline/revoke/relinquish each either no-op or refuse on this pair, and
+            // `self_grant_capture` is admin-gated and self-scoped. `remove_member` also clears the
+            // stamp since 0099, but it is NOT an alternative route and the copy deliberately does not
+            // offer it: removal lands the membership on `'removed'`, and nothing on the server moves
+            // it out again (every state-writing RPC predicates on `'pending'`/`'active'`, and
+            // `join_click` promotes only `'left'`). Leaving is the one recoverable exit, and it still
+            // is not a two-tap fix — hence copy that names the cost rather than implying a button.
+            let assertsAGrant = settled.captureRequestState == .approved
+                             || settled.captureRequestState == .selfGranted
+            showRequestFailure(assertsAGrant
+                ? "Couldn't ask to be a photographer here. Your membership is carrying an out-of-date photographer record, and the request can't go in while it's there. Nothing has changed. Clearing it means leaving this Click and joining again — and that isn't free: you'd need a fresh invite, an admin has to let you back in, and everyone's key here changes. Talk to an admin first."
+                : "Couldn't ask to be a photographer right now. Try again in a moment.")
         }
     }
 
@@ -577,7 +812,7 @@ final class ClickMembersModel: ObservableObject {
                 reverted[ridx].captureRequestState = priorState
                 state = .loaded(Self.sorted(reverted))
             }
-            requestFailure = "Couldn't stop being a photographer right now. You still are — try again in a moment."
+            showRequestFailure("Couldn't stop being a photographer right now. You still are — try again in a moment.")
         }
     }
 
@@ -593,7 +828,13 @@ final class ClickMembersModel: ObservableObject {
     /// grant the member still holds. That also means the sort order cannot move — `Self.sorted` keys on
     /// `canCapture`, which is unchanged — so this is the one photographer write that does not re-sort.
     ///
-    /// Optimistic local flip + fail-loud revert, mirroring `relinquish()`. One at a time.
+    /// Optimistic local flip, then a **reconcile**, mirroring `requestCapture()`. One at a time.
+    /// `cancel_capture_request` is state-stamped on `requested` and returns void when it declines, so
+    /// the write landing proves nothing here either — and unlike `request_capture` this one is
+    /// deliberately NOT made to raise, because every state it declines in is a state where the
+    /// caller's goal (no outstanding request) is already met. The re-read is for the race an admin can
+    /// win: they may approve while the member is tapping Cancel. It goes through
+    /// `reconcileViewerRow()` rather than `load()`, for the reasons set out there.
     func cancelCaptureRequest() async {
         guard let selfAccountID else { return }                        // no self row → nothing to cancel
         guard changingPhotographerRole == false else { return }        // one role write at a time
@@ -606,19 +847,59 @@ final class ClickMembersModel: ObservableObject {
         // Optimistic local flip so the waiting line clears at once.
         members[idx].captureRequestState = .none
         state = .loaded(members)
-        do {
-            try await api.cancelCaptureRequest(clickID: clickID)
+        var writeThrew = false
+        do { try await api.cancelCaptureRequest(clickID: clickID) } catch { writeThrew = true }
+        // Same reason as requestCapture: cancel_capture_request is state-stamped on 'requested' and
+        // returns void when it declines, so the write landing proves nothing. Unlike request_capture
+        // this one is NOT made to raise — every state it declines in is a state where the caller's
+        // goal (no outstanding request) is already met, which is where the silent no-op is correct.
+        // The reconcile is still needed for the race: an admin can decide while the member taps.
+        // The reconcile re-reads and by definition undoes the optimistic flip on every path it
+        // completes; the only revert to keep in sync with it is the one below, for the path where it
+        // could not read at all.
+        let reconciled = await reconcileViewerRow()
+        guard reconciled else {
+            revertViewerCaptureRequestState(to: priorState)
+            showRequestFailure("Couldn't check whether your request was cancelled, so we'd rather not guess. It may still be waiting for an admin — have another look when you're back online.")
+            return
+        }
+        // KEYED ON THE REQUEST STAMP, NOT ON `photographyState`. Cancelling is orthogonal to the
+        // grant — `cancel_capture_request` deliberately keeps `can_capture` out of its SET list,
+        // because a membership can hold a genuine grant AND a later outstanding request at once. So
+        // `photographyState` is the wrong lens here: it collapses every `canCapture == true` row to
+        // `.on`, which would report the grandfathered `(true, .requested)` holder's perfectly
+        // successful cancel as "an admin said yes while you were cancelling" — a fresh untruth on the
+        // surface this whole change exists to stop lying on. The stamp is what the caller asked to
+        // change, so the stamp is what decides the copy.
+        guard let settledStamp = viewerMember?.captureRequestState else {
+            // The read succeeded but the viewer's row is gone — they were removed from the Click
+            // mid-tap. Nothing to report about a request on a membership that no longer exists.
+            showRequestFailure("Couldn't check whether your request was cancelled, so we'd rather not guess. Have another look when you're back online.")
+            return
+        }
+        switch settledStamp {
+        case .requested:
+            // Still outstanding. Leaving the row reading "not waiting" after a failed write would
+            // tell the viewer their request was gone when an admin can still see and approve it.
+            showRequestFailure(writeThrew
+                ? "Couldn't cancel your request right now. It's still waiting for an admin — try again in a moment."
+                : "Couldn't cancel your request. It's still waiting for an admin — try again in a moment.")
+        case .approved, .selfGranted:
+            // THE RACE: an admin decided while the member was tapping Cancel. Said out loud, because
+            // the toggle is about to snap ON — the opposite of what they just asked for — and a silent
+            // flip would read as "my Cancel made me a photographer".
+            // "switch it off above" named a control a MEMBER no longer has — their row is an action
+            // row now, not a toggle. The replacement is the phrase already used in the on-state footer
+            // and in the last-photographer dialog, so the three read as one voice.
+            showRequestNotice("An admin said yes while you were cancelling, so you're a photographer here now. We've refreshed this screen — you can stop being a photographer whenever you like.")
+        case .none, .declined:
+            // The goal is met: nothing is outstanding. `.declined` counts — an admin turned it down
+            // while the member was withdrawing it, and the caption underneath the toggle already says
+            // exactly that, so an alert would be noise on top of an outcome they wanted anyway.
+            // (`.none` here is the ENUM case: the guard above already unwrapped the optional, so
+            // `Optional.none` cannot shadow it.)
+            clearRequestAlerts()
             Haptics.tap()
-        } catch {
-            // Revert and say so (never a silent fallback) — leaving the row reading "not waiting" after a
-            // failed write would tell the viewer their request was gone when an admin can still see and
-            // approve it.
-            if case .loaded(var reverted) = state,
-               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
-                reverted[ridx].captureRequestState = priorState
-                state = .loaded(reverted)
-            }
-            requestFailure = "Couldn't cancel your request right now. It's still waiting — try again in a moment."
         }
     }
 
@@ -656,7 +937,7 @@ final class ClickMembersModel: ObservableObject {
                 reverted[ridx].captureRequestState = priorState
                 state = .loaded(Self.sorted(reverted))
             }
-            requestFailure = "Couldn't make you a photographer right now. Try again in a moment."
+            showRequestFailure("Couldn't make you a photographer right now. Try again in a moment.")
         }
     }
 
@@ -677,12 +958,30 @@ final class ClickMembersModel: ObservableObject {
     /// Derive the toggle state from the two authoritative fields. **Total by construction**: `off` is the
     /// fall-through, deliberately NOT an enumeration of `{none, declined}`.
     ///
-    /// That matters because `!canCapture && state == .approved` is REACHABLE in real data:
-    /// `remove_member` (migration 0064) clears `can_capture` **without** resetting `capture_request_state`,
-    /// so a member who was removed and later rejoined carries `approved` with no grant. An enumeration
-    /// would leave that member unmapped and the section would render nothing — a member who simply cannot
-    /// find the control, with no error to explain why. `.selfGranted` would fall in the same hole. Any
-    /// future sixth value lands on `off`, which is the fail-closed reading.
+    /// That matters because `!canCapture && state == .approved` WAS reachable in real data, and the
+    /// total derivation is what stopped it rendering nothing. Until migration 0099, `leave_click` and
+    /// `remove_member` cleared `can_capture` **without** resetting `capture_request_state`, so a member
+    /// who left or was removed and later rejoined carried `approved` with no grant. 0099 closed that at
+    /// the source — both exit RPCs now reset the stamp in the same statement — and backfilled the rows
+    /// already written, so the combination is no longer MINTABLE.
+    ///
+    /// The fall-through nevertheless stays total, for two reasons that outlive the fix. First, a row can
+    /// still legitimately sit at `!canCapture` with a stamp that is neither `.requested` nor `.none`:
+    /// `.declined` is the ordinary case, and 0099's own NOT-SWEPT block records that a `.declined` stamp
+    /// carried through an exit before the fix is deliberately left standing rather than erased, because
+    /// it is a real admin decision. Second, an enumeration would leave any future sixth value unmapped
+    /// and the section would render nothing — a member who simply cannot find the control, with no error
+    /// to explain why. `off` is the fail-closed reading for both.
+    ///
+    /// **Rendering it `off` was never the whole answer, and no fourth case is the fix.** `off` leaves the
+    /// toggle enabled, and the write it routes to (`request_capture`) is a state-stamped conditional
+    /// UPDATE that can refuse SILENTLY — so the member tapped, the call landed, and the screen claimed a
+    /// request that was never recorded. A `.wedged` case would render a shape the schema can no longer
+    /// mint AND still miss the two instances that survive 0099: a row that moved to `(true, .approved)`
+    /// under an already-loaded screen derives to a perfectly legitimate `off`, and an unrecognised future
+    /// stamp decodes to `.none` and derives to `off` too. The mechanism that catches all three lives in
+    /// `requestCapture()`: re-read after the write and say what actually happened. This derivation stays
+    /// exactly as total, and exactly as small, as it is.
     static func photographyState(canCapture: Bool,
                                  requestState: CaptureRequestState) -> PhotographyState {
         if canCapture { return .on }
@@ -718,7 +1017,12 @@ final class ClickMembersModel: ObservableObject {
                 let name = await decryptRequestName(row)
                 requests.append(CaptureRequest(accountID: row.accountID, name: name))
             }
-            captureRequests = requests
+            // CHANGE-GUARDED because this now runs on a timer while an admin sits on the screen. An
+            // unconditional assignment publishes `objectWillChange` every tick and re-evaluates the whole
+            // subscreen body — including its frosted backdrop — for a queue that is almost always
+            // identical to the one already on screen. `CaptureRequest` is `Equatable` precisely so this
+            // comparison is cheap.
+            if captureRequests != requests { captureRequests = requests }
             requestsLoadFailure = nil
         } catch {
             // Do NOT discard a last-known-good queue on a transient failure — leave whatever loaded before in

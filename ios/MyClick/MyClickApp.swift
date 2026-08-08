@@ -617,6 +617,24 @@ struct MyClickApp: App {
                         // flips it to the loud tap-to-retry state on a restore failure). This is the
                         // ONLY place the gate is opened; a later sign-in from Settings (gate already
                         // dismissed) never re-raises it.
+                        #if DEBUG
+                        // A-B automated-testing rig (DEBUG builds only): sign in from the minted token hash BEFORE the
+                        // launch gate reads the session, so the gate opens as `.restoring` and provisioning dismisses it
+                        // the real way.
+                        //
+                        // DEBUG, not simulator-only (ADR-0053, amended). The rig exists to make DEVICE verification cheap,
+                        // and a simulator cannot settle the questions that most need a device: recognition MATCH scores
+                        // (the sim has no Neural Engine, so Vision's landmarks pass fails and face embeddings fall back to
+                        // the unaligned square-margin crop) and hardware-attested Secure-Enclave keys. Gating the rig to
+                        // the simulator therefore locked it out of the exact verification it was built for. The boundary
+                        // that actually protects a shipped app is the `#if DEBUG` wrap on this call site AND on every
+                        // `Debug/ABRig/` source — none of it compiles into a Release/App Store binary. A rig launch still
+                        // requires BOTH `-ABTestAccount` and a `-ABTestTokenHash` minted by a service-role helper against
+                        // a `is_test_rig`-flagged account, so an ordinary debug launch is unaffected.
+                        if let abConfig = ABTestConfig.fromLaunchArguments() {
+                            await ABTestEntry.signInIfPresent(abConfig)
+                        }
+                        #endif
                         await session.beginLaunchGate()
                         // Offline hub resilience: paint from persisted snapshot before network provisioning
                         // completes so a cold launch without signal still shows Clicks + capture context.
@@ -633,6 +651,14 @@ struct MyClickApp: App {
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
+                        #if DEBUG
+                        // A-B rig (DEBUG builds only, device included — see the sign-in call site above): the account is
+                        // provisioned + crypto bootstrapped + roster refreshed; now do the role's on-device world build
+                        // and/or the fixture import through the real pipelines.
+                        if let abConfig = ABTestConfig.fromLaunchArguments() {
+                            await ABTestEntry.runPostProvision(abConfig, viewfinder: viewfinder, session: session)
+                        }
+                        #endif
                         // AN6: pin this deployment's world once at cold launch (post-provision, so the
                         // `get_world_id` principal exists) — Stream seal/open bind it synchronously
                         // thereafter. Staging-only; no-op on Release; idempotent across launches.
@@ -895,10 +921,12 @@ struct MyClickApp: App {
                 // (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`.
                 StreamGlyphRig()
             } else if PhotographyRig.isActive {
-                // The photographer three-state rig (ADR-0025 §6): mounts the REAL
-                // `ClickDetailPhotographySection` over four seeded memberships — on, awaiting,
-                // off-declined, off-never-asked — so every state of the toggle can be screenshotted and
-                // judged side by side on the camera-less sim. Gated by `-PhotographyRig`.
+                // The photographer-control rig (ADR-0025 §6): mounts the REAL
+                // `ClickDetailPhotographySection` over eight seeded memberships — five MEMBER shapes
+                // (on, awaiting, declined, never-asked, stale-granted-stamp) rendering the action row,
+                // and three ADMIN shapes (on, off, awaiting) rendering the unchanged toggle — so both
+                // branches can be screenshotted and judged side by side on the camera-less sim.
+                // Gated by `-PhotographyRig`.
                 PhotographyRig()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
