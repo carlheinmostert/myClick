@@ -17,9 +17,15 @@
 -- Because the unique index is partial on ('pending','sending'), sent and failed
 -- history is retained and never blocks a genuinely new later notice.
 --
--- NEVER STORES AN ADDRESS. The row keys on target_account_id; auth.users is the
--- only holder of an email address, and resolving it is the deferred claim RPC's
--- job (see 0072 / 0081 for the posture this preserves).
+-- THIS TABLE never stores an address. The row keys on target_account_id;
+-- auth.users remains the only holder of a LIVE address, and resolving it is the
+-- deferred claim RPC's job (see 0072 / 0081 for the posture this preserves).
+--
+-- That is a statement about account_notice_delivery, not about the schema.
+-- ADR-0057 records a SNAPSHOT address on organisation_membership. That is a
+-- different fact for a different purpose and it is NOT a source for delivery —
+-- the address is still resolved from auth.users at claim time, so a queued notice
+-- cannot be sent to an address a closed account no longer holds.
 --
 -- Internal: revoked from every client role, granted to nobody.
 -- ---------------------------------------------------------------------------

@@ -20,7 +20,10 @@
 --   1. IT RESOLVES AN ADDRESS. account_notice_delivery deliberately stores no
 --      email address (0108): auth.users is the only holder (0072 / 0081), so
 --      the address is resolved HERE, at claim time, and handed to the sender.
---      Nothing is persisted. This is the same posture 0081 already carved.
+--      Nothing is persisted BY THIS DRAIN, and this table holds no address. That
+--      is the same posture 0081 carved, narrowed to what is still true of it:
+--      ADR-0057 is a named exception elsewhere in the schema, and this drain
+--      deliberately does not read it.
 --
 --   2. IT NEVER NAMES A PERSON (ADR-0056). actor_account_id is on the row and is
 --      deliberately NOT returned. A staff member's display name is E2EE and

@@ -71,6 +71,12 @@ begin
             p_account_id, p_organisation_id;
     end if;
 
+    -- ADR-0057 — THE CONTACT COLUMNS ARE DELIBERATELY UNTOUCHED HERE. Removal does
+    -- not erase the recorded address (ADR-0057 §6), so there is nothing to put
+    -- back, and re-reading one off the account on readmission would be a fresh,
+    -- unasked-for collection that also silently replaced a dated record with a
+    -- newer value. The write-once ratchet would refuse it anyway; not writing is
+    -- the honest version of the same rule.
     update public.organisation_membership
        set state      = 'active',
            removed_at = null,

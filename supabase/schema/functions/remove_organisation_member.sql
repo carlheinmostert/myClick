@@ -108,8 +108,20 @@ begin
         raise exception 'remove_organisation_member: refusing to remove the last active admin';
     end if;
 
+    -- ADR-0057 §6 — THE RECORDED ADDRESS IS NOT ERASED HERE, and that was a
+    -- deliberate reversal. Erasing it left a removed member reading exactly like
+    -- one who never had an address: a raw UUID beside "No address on record",
+    -- which is false, and this is the row an admin uses to work out who they just
+    -- ejected. It was not a privacy control either -- reinstatement re-read the
+    -- address straight back off the account, so the erasure was one click deep
+    -- against the only party it constrained.
+    --
+    -- The address is a historical fact about a relationship, exactly like the
+    -- membership row it sits on, and the two end together: close_account erases
+    -- both this and every other Organisation's copy.
     update public.organisation_membership
-       set state = 'removed', removed_at = now()
+       set state      = 'removed',
+           removed_at = now()
      where organisation_id = p_organisation_id
        and account_id = p_account_id
        and state <> 'removed';

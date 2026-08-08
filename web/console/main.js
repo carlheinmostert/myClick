@@ -24,6 +24,7 @@ import {
   renderConfirm,
   renderFlowGauge,
   renderNotice,
+  recordedAddress,
   seatLabel,
   roleLabel,
 } from "./views.js";
@@ -167,6 +168,9 @@ function paintSeats() {
   el("seat-rows").innerHTML = renderSeatRows(current.seats ?? [], viewer.id, {
     canAdmin: true,
     assigneeOptions: options,
+    // The roster is how a seat holder gets a name: list_organisation_seats returns
+    // an assignee_id and nothing else.
+    members: current.members,
   });
 }
 
@@ -407,10 +411,14 @@ function seatFor(licenceId) {
 // Never "You" for somebody else and never a bare null. A seat whose holder we
 // cannot name says so rather than rendering the word "null" into a sentence about
 // taking something away from them.
+//
+// Lower-case "you" because this lands mid-sentence -- accountLabel's "You" is a
+// table cell, not prose -- and everything after the self case is the same one
+// decision every table makes.
 function labelFor(accountId) {
   if (!accountId) return "nobody";
   if (viewer.id && accountId === viewer.id) return "you";
-  return accountId;
+  return recordedAddress(accountId, current.members) ?? accountId;
 }
 
 function chosenAssignee(button) {

@@ -96,6 +96,11 @@ export function makeApi(client) {
     // here, deliberately, because the removed rows are what the reinstate control
     // acts on. Admin-gated inside the function, so a plain member gets an empty
     // list rather than an error.
+    //
+    // Since ADR-0057 each row also carries contact_email, its provenance, its date
+    // and contact_email_status. Nothing had to change here for that: unwrap hands
+    // the raw row array back with no field allowlist, so the four new columns
+    // arrive for free.
     async listOrganisationMembers(organisationId) {
       return unwrap(
         await client.rpc("list_organisation_members", { p_organisation_id: organisationId }),
