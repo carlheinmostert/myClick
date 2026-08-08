@@ -3514,7 +3514,8 @@
             {
               "id": "A-T81",
               "text": "YOUR MUSIC SURVIVES OPENING THE CAMERA. Play music in another app, then open myClick in PHOTO mode. PASS: the music keeps playing. Then open Format > Audio - the microphone control is THERE in Photo mode now, which it never was before. This is the one you asked for by name: Photo mode cannot record audio anyway, so it no longer claims the audio channel at all. Then switch to Video with the mic ON and record immediately - the clip must still have sound. That last step is the regression guard and the half no test on this machine could prove. [A40]",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "build 2368. REGRESSION on the third part. Switching to Video with the mic ON and recording immediately gives the alert 'Capture failed - That video couldn't be saved. Recording captured no video frames.' ZERO VIDEO FRAMES, not an audio fault - so this is worse than the A19 audio window the build flagged as its own main risk. Introduced by A40 LAYER 2, which defers the audio session claim until the capture mode actually needs it and re-applies on mode change; attaching the mic input reconfigures the AVCaptureSession, and the shutter appears to fire while that reconfiguration is still in flight, producing a recording with no video output. Layer 1 (the mic control visible in Photo mode) is independent and not implicated. REVERTING LAYER 2 IS A KNOWN-GOOD FALLBACK - 2361 did not have this - and Layer 1 alone still gives the user a way to stop the music. Under investigation, root cause before fix."
             },
             {
               "id": "A-T82",
@@ -4302,7 +4303,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8285a212",
+      "tip": "9a07c888",
       "deviceBuild": null
     }
   ],
