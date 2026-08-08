@@ -69,6 +69,24 @@ implemented:
       - ios/MyClick/Camera/VideoTrackTimeline.swift
       tests:
       - ios/MyClickTests/Video/VideoTrackTimelineHoldTests.swift
+  - id: a-clip-that-cannot-be-blurred-is-not-finished
+    statement: If myClick cannot blur a frame while it works through a clip, it stops there and says so instead
+      of finishing the clip with that frame in the open. The tile reads Couldn't finish this video, tells you
+      nothing was saved to Photos, and offers Retry. Your recording is untouched underneath, so the retry is a
+      real second attempt, and you can still throw the clip away instead. The alternative was to write that
+      frame through exactly as it was, which would have put faces the clip was meant to cover into your Photos
+      and into any copy published to a Click.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
   - id: camera-comes-back-once-and-says-so
     statement: If the camera stops working part-way through, myClick starts it again for you and tells you it
       did. The message is headed Camera restarted rather than Capture failed, because nothing you had already
@@ -98,7 +116,10 @@ implemented:
     message.
   - Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera
     stopped; there is no way to pick it up again from there.
-  failures: []
+  failures:
+  - A clip whose frames cannot be blurred does not finish. It stays on the Light Table with a message and a
+    Retry rather than reaching Photos, and the recording it was made from is kept so the retry has something to
+    work from.
 planned:
   status: none
   references: []

@@ -197,6 +197,26 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// raise it used to `return`, DROPPING the frame with no log and no throw. A render that silently
         /// skipped frames still sealed and still developed; it just came out shorter than what was shot.
         case pixelBufferUnavailable(String)
+        /// A69 — Pass 2 asked the obscurer for a masked frame and got `nil` back. The mask could not be built,
+        /// so the ONLY thing this render could write for that frame is the CLEAR frame — every face it was
+        /// meant to hide, in the open.
+        ///
+        /// ITS OWN CASE, FOR THE SAME REASON `pixelBufferUnavailable` HAS ONE. That docstring is already the
+        /// whole argument: the two `guard`s that raise it used to `return`, dropping the frame silently, and a
+        /// render that silently skipped frames still sealed and still developed. This is the same shape with a
+        /// worse payload — the old `?? frame.image` did not drop the frame, it published it unobscured, and
+        /// `VideoStreamSharedCopy` builds the Stream RECIPIENT copy through this same function, so the nil could
+        /// put a sharing-off child in the clear onto somebody else's device.
+        ///
+        /// THE STILL TWIN ALREADY THROWS ON EXACTLY THIS NIL (`StreamSharedCopy.StreamSharedCopyError
+        /// .obscureFailed` — "fail loud rather than publish an un-blurred copy"). Video now matches it.
+        ///
+        /// Carries the frame index and how many boxes that frame was asked to hide, because those two say
+        /// whether this was one bad frame or a whole render collapsing, and a bare "obscure failed" says
+        /// neither. Nothing is sealed: `renderOne` only reaches `setVideoRender` on success, and its `defer`
+        /// removes both temps on every exit including a throw. The user gets the A13 failure tile ("Couldn't
+        /// finish this video / Nothing was saved to Photos. Your clip is still here.") with a Retry.
+        case obscureFailed(frameIndex: Int, boxCount: Int)
         /// A VIDEO pocket item carries no `captureGeometry` stamp (A24). Since capture stopped baking the upright
         /// + aspect crop + quality scale into the recorded pixels, that stamp is the ONLY statement of how the
         /// clip should be framed — there is no second source to fall back on, and guessing would silently
@@ -220,6 +240,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
             case .noFramesProduced:    return "the movie produced no frames"
             case .pixelBufferUnavailable(let s): return "no render pixel buffer: \(s)"
+            case .obscureFailed(let frameIndex, let boxCount):
+                return "the obscurer could not mask frame \(frameIndex) (\(boxCount) box(es)) — refusing to write "
+                    + "it in the clear"
             case .captureGeometryMissing(let id):
                 return "video item \(id) carries no capture geometry — refusing to render rather than guess its framing"
             case .cancelled(let id):
@@ -269,14 +292,15 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// the hold itself lives in `VideoTrack.obscuringBox` and does not read these.
         var p1MissedTrackFrames = 0, p1LongestGap = 0, p1HeldTrackFrames = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
-        /// A69 sizing: how many Pass-2 frames the obscurer FAILED on — returned nil — and were therefore written
-        /// into the render in the CLEAR. A privacy fail-open, and the point of the number is that the fix gets
-        /// chosen against a measurement rather than an argument: read it against `p2Frames` to see whether this is
-        /// a once-in-a-clip artefact or a whole-render collapse. See the coalesce site in `renderMovieMeasured`
-        /// for what happens on a nil and why it is unchanged.
+        /// A69: how many Pass-2 frames the obscurer FAILED on — returned nil. This sized the fail-open that
+        /// used to write those frames into the render in the CLEAR; the render now THROWS on the first nil
+        /// (`VideoRenderError.obscureFailed`), so the value is 0 or 1 and nothing is ever published unobscured
+        /// because of it.
         ///
-        /// Instrumentation only, exactly like the A67 fields above: nothing reads this back, and a non-zero value
-        /// alters no code path in this file.
+        /// STILL WORTH A FIELD AT 0-OR-1. Read against `error`, it is the one thing that tells a render that
+        /// died at the obscurer apart from one that died at the writer, and read across a device wave's worth
+        /// of lines it says how often the obscurer actually fails — which is the number that would justify a
+        /// future cover-the-frame-instead-of-throwing variant. See the guard in `renderMovieMeasured`.
         var p2ObscureFailures = 0
         /// A70 — HOW MANY BOXES PASS 2 WAS ASKED TO HIDE, and how wide the widest one was.
         ///
@@ -1447,27 +1471,35 @@ final class VideoRenderWorker: @unchecked Sendable {
             diag.p2Boxes += blur.count
             if blur.isEmpty { diag.p2EmptyBoxFrames += 1 }
             for box in blur where box.width > diag.p2MaxBoxWidth { diag.p2MaxBoxWidth = box.width }
-            // A69 — A KNOWN PRIVACY FAIL-OPEN. THIS IS NOT INTENTIONAL, AND IT IS NOT FIXED HERE.
+            // A69 — THROW RATHER THAN WRITE THE CLEAR FRAME. Carl's call, taken against the measurement below.
             //
-            // A nil back from the obscurer means the mask could not be built for this frame. The `??` below then
-            // writes the CLEAR frame into the render: every face this frame was supposed to hide ships unobscured,
-            // silently, with nothing thrown and nothing logged. Worse, `VideoStreamSharedCopy` builds the Stream
-            // RECIPIENT copy through this same function with a stricter recipient timeline, so the same nil can
-            // publish a sharing-off child in the clear onto other people's devices. Fail-OPEN, in the one place
-            // the product's whole posture is fail-CLOSED.
+            // A nil back from the obscurer means the mask could not be built for this frame. This used to
+            // coalesce (`?? frame.image`) and write the CLEAR frame into the render: every face the frame was
+            // supposed to hide shipped unobscured, silently, with nothing thrown and nothing logged. Worse,
+            // `VideoStreamSharedCopy` builds the Stream RECIPIENT copy through this same function with a
+            // stricter recipient timeline, so the same nil could publish a sharing-off child in the clear onto
+            // other people's devices. Fail-OPEN, in the one place the product's whole posture is fail-CLOSED.
             //
-            // IT IS COUNTED RATHER THAN FIXED, DELIBERATELY. The two candidate fixes — throw on the first nil, or
-            // cover the frame completely for up to N frames and then throw — trade a lost render against a black
-            // patch in somebody's clip, and that trade is Carl's call, not this file's. `p2ObscureFailures` exists
-            // so the call is made against a number: the diag line reports it on EVERY render, including one that
-            // throws, so the next device wave says how often this actually happens instead of arguing about it.
+            // THE STILL TWIN ALREADY THREW ON EXACTLY THIS NIL — `StreamSharedCopy` guards the same call and
+            // raises `StreamSharedCopyError.obscureFailed` rather than "publish an un-blurred copy". The two
+            // paths now hold the identical posture.
             //
-            // The three lines below are the same coalesce they replaced — same call, same arguments, same `??
-            // frame.image` result. Adding the counter changed no output byte; see
-            // `test_a69_obscureFailure_writesTheClearFrameThrough_exactlyAsBefore`.
-            let masked = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
-            if masked == nil { diag.p2ObscureFailures += 1 }
-            let obscured = masked ?? frame.image
+            // A LOST RENDER IS RECOVERABLE AND A LEAKED FACE IS NOT, which is the whole trade. Nothing is
+            // sealed by a throw here: `renderOne` reaches `setVideoRender` only on success and its `defer`
+            // removes both temps on every exit, so the clip keeps its intact sealed original. The throw lands in
+            // `kick()`'s catch -> `_onRenderFailed` -> `LightTableSession.markRenderFailed`, which raises the
+            // A13 tile ("Couldn't finish this video / Nothing was saved to Photos. Your clip is still here.")
+            // with a Retry. The clip is not trapped: Retry re-enqueues it, and the swipe-up cut still destroys
+            // it (a failed frame is still `.rendering`, so `finishCut` runs `stopRenderForCut`).
+            //
+            // `p2ObscureFailures` STAYS, and now reads 0 or 1 per render rather than a per-frame tally — the
+            // throw ends the render on the first nil. Zero on a render that failed some other way, one on a
+            // render this raised: which is exactly the question the diag line is read for.
+            guard let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
+            else {
+                diag.p2ObscureFailures += 1
+                throw VideoRenderError.obscureFailed(frameIndex: frame.frameIndex, boxCount: blur.count)
+            }
             diag.p2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
             // SHOW THE WORK. The tile has always been a grey placeholder while a clip renders, and on a long clip
@@ -2143,9 +2175,10 @@ final class VideoRenderWorker: @unchecked Sendable {
             + "\(recogSection) "
             + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames)] "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
-            // A69 — the fail-open count, in the SAME bracketed shape as A67 above so the two read alike. It sits
-            // next to P2 because that is the pass it happened in: `obscureFailures` against `P2[frames=…]` is the
-            // whole reading, and separating them would make the number mean nothing at a glance.
+            // A69 — the obscure-failure count, in the SAME bracketed shape as A67 above so the two read alike.
+            // It sits next to P2 because that is the pass it happened in. Now that the render THROWS on the
+            // first nil it reads 0 or 1: a 1 beside `OUTCOME=FAILED` names the obscurer as the cause of that
+            // failure, which is what separates it from a writer stall on the same line.
             + "A69[obscureFailures=\(diag.p2ObscureFailures)] "
             + "\(obscureSection) "
             + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms "
