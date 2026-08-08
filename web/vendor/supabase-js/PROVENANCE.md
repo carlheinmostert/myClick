@@ -44,9 +44,14 @@ publishes a security advisory, and read the diff rather than trusting the tag.
       "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"
     shasum -a 256 web/vendor/supabase-js/supabase.js
     curl -fsSI "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" | grep -i '^x-jsd-version'
-    node --test tests/console/
+    node --test tests/console/*.test.mjs
 
 Update the version, checksum, size and date above in the same commit.
+
+**Use the glob, not the bare directory.** `node --test tests/console/` fails on
+Node 24 with `Cannot find module .../tests/console` and reports `fail 1` — which
+reads exactly like a broken suite rather than a mistyped command, and is how
+somebody concludes the console tests are red when they are green.
 
 `tests/console/vendored-sdk.test.mjs` asserts the four methods the console
 depends on are still present, so a re-vendor that changes the surface fails

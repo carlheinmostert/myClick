@@ -12,6 +12,10 @@ import {
   renderConfirm,
   renderFlowGauge,
   renderNotice,
+  renderAddressControls,
+  accountLabel,
+  recordedAddress,
+  contactNote,
   invitationState,
   seatLabel,
   roleLabel,
@@ -370,6 +374,123 @@ test("a hostile account id cannot break out of the People table", () => {
   assert.ok(html.includes("&quot;"));
 });
 
+// ---------------------------------------------------------------------------
+// People: the address on record (ADR-0057)
+// ---------------------------------------------------------------------------
+
+const ON_RECORD = {
+  account_id: "acc-1",
+  role: "member",
+  state: "active",
+  joined_at: "2026-07-01T00:00:00Z",
+  contact_email: "parent@greenfield.test",
+  contact_email_provenance: "snapshot",
+  contact_email_recorded_at: "2026-08-08T09:00:00Z",
+  contact_email_status: "on_record",
+};
+
+test("a member with an address on record reads as the address, says where it came from, and still carries the id", () => {
+  const html = renderMemberRows([ON_RECORD], null, { canAdmin: true });
+  assert.ok(html.includes("parent@greenfield.test"), "the address is the primary label");
+  assert.ok(html.includes("Recorded from the account 2026-08-08"), "the provenance is stated in words");
+  // The id has to stay reachable: the seat table and the audit trail speak in ids,
+  // and the shipped copy tells an admin to cross the two.
+  assert.ok(html.includes(`title="acc-1"`), "the account id was dropped from the row entirely");
+});
+
+test("a member with NO address falls back to the id and says why, rather than rendering a blank cell", () => {
+  // escapeHtml(null) is "", so a naive interpolation would leave a silently empty
+  // PII cell -- which reads as a rendering fault rather than as the truth.
+  const html = renderMemberRows(
+    [{ account_id: "acc-2", role: "member", state: "active", joined_at: "2026-07-01", contact_email_status: "none_recorded" }],
+    null,
+    { canAdmin: true },
+  );
+  assert.ok(html.includes("acc-2"));
+  assert.ok(html.includes("No address on record"));
+});
+
+test("a member who asked us to forget their address says so, and a closed account says so", () => {
+  const html = renderMemberRows(
+    [
+      { account_id: "acc-3", role: "member", state: "active", joined_at: "2026-07-01", contact_email_status: "forgotten_at_member_request" },
+      { account_id: "acc-4", role: "member", state: "active", joined_at: "2026-07-01", contact_email_status: "account_closed" },
+    ],
+    null,
+    { canAdmin: true },
+  );
+  assert.ok(html.includes("They asked us to forget it"));
+  assert.ok(html.includes("This account has been closed"));
+  assert.ok(!html.includes("No address on record"), "the member's own objection must not read as an oversight");
+});
+
+test("an address CONFIRMED by invitation is not described as one we merely read off the account", () => {
+  const html = renderMemberRows(
+    [{ ...ON_RECORD, contact_email_provenance: "confirmed" }],
+    null,
+    { canAdmin: true },
+  );
+  assert.ok(html.includes("Confirmed by invitation"));
+  assert.ok(!html.includes("Recorded from the account"), "the two provenances rendered identically");
+});
+
+test("an unrecognised status renders verbatim rather than blank, so a server-side addition looks odd not invisible", () => {
+  assert.equal(contactNote({ contact_email_status: "some_future_state" }), "some_future_state");
+});
+
+test("your own row still reads You, and carries your recorded address so drift is visible", () => {
+  // The session bar shows the LIVE address; this shows the SNAPSHOT. When they
+  // disagree, this row is the only place anybody can discover it.
+  const html = renderMemberRows([{ ...ON_RECORD, account_id: "acc-me" }], "acc-me", { canAdmin: true });
+  assert.ok(html.includes(">You<"), "your own row must still read You");
+  assert.ok(html.includes("parent@greenfield.test"), "your own recorded address is not shown anywhere");
+  assert.ok(!html.includes("acc-me<"), "the caller's own id was rendered as the label");
+});
+
+test("a seat holder is named from the roster, and falls back to the id when the roster could not be read", () => {
+  const seats = [{ licence_id: "l1", product: "photographer", assignee_id: "acc-1" }];
+  const named = renderSeatRows(seats, null, { members: [ON_RECORD] });
+  assert.ok(named.includes("parent@greenfield.test"), "the seat table still prints a UUID where People prints an address");
+  assert.ok(named.includes(`title="acc-1"`), "the id must stay reachable on the seat row too");
+
+  const degraded = renderSeatRows(seats, null, { members: null });
+  assert.ok(degraded.includes("acc-1"), "a failed roster read must degrade to the id, not blank the holder");
+});
+
+test("the assignee menu names people by their address, not by their account id", () => {
+  const html = renderAssigneeOptions([ON_RECORD], null);
+  assert.ok(html.includes("parent@greenfield.test"));
+});
+
+test("accountLabel prefers you, then the address, then the id -- and never labels an empty seat You", () => {
+  assert.equal(accountLabel("acc-1", "acc-1", []), "You");
+  assert.equal(accountLabel("acc-1", null, [ON_RECORD]), "parent@greenfield.test");
+  assert.equal(accountLabel("acc-1", null, []), "acc-1");
+  assert.equal(accountLabel(null, null, []), null);
+  assert.equal(recordedAddress(null, [ON_RECORD]), null);
+});
+
+test("a hostile contact_email cannot break out of the People table, in the cell OR in the title", () => {
+  // With invite-by-email an admin types this value, so it really is data the
+  // reader does not control -- and an unescaped quote in title="" is an attribute
+  // break, not a text break.
+  const html = renderMemberRows(
+    [{ ...ON_RECORD, account_id: HOSTILE, contact_email: HOSTILE }],
+    null,
+    { canAdmin: true },
+  );
+  assert.ok(!html.includes(`onclick="alert(1)"`));
+  assert.ok(html.includes("&quot;"));
+});
+
+test("the address controls are offered to every member, and promise an undo only they can perform", () => {
+  const html = renderAddressControls("Greenfield <School>");
+  assert.ok(html.includes(`data-act="forget-my-email"`));
+  assert.ok(html.includes(`data-act="record-my-email"`));
+  assert.ok(html.includes("only you can"), "the copy must say who can undo it");
+  assert.ok(!html.includes("<School>"), "the Organisation name is operator-supplied text and must be escaped");
+});
+
 test("a role arriving as markup is escaped, not rendered", () => {
   const html = renderMemberRows(
     [{ account_id: "a1", role: "<b>admin</b>", state: "active", joined_at: "2026-07-01" }],
@@ -481,6 +602,12 @@ test("an unknown role passes through rather than rendering blank", () => {
   assert.equal(roleLabel(null), "");
 });
 
+// The regex below is />\s*admin\s*</i, so an address whose local part is "admin"
+// -- >admin@school.org< -- does NOT trip it, because the '@' sits between "admin"
+// and the '<'. That is LUCK, not design. It is safe only because nothing derives a
+// display name from an address's local part, and nothing may start: the day a
+// screen renders "admin" out of admin@school.org, this test goes quiet about a
+// role label it was written to police.
 test("no screen renders the bare word Admin for the role", () => {
   const picker = renderOrganisationList([
     { organisation_id: "o1", name: "Greenfield", role: "admin", member_count: 2 },

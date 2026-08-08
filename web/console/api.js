@@ -96,6 +96,11 @@ export function makeApi(client) {
     // here, deliberately, because the removed rows are what the reinstate control
     // acts on. Admin-gated inside the function, so a plain member gets an empty
     // list rather than an error.
+    //
+    // Since ADR-0057 each row also carries contact_email, its provenance, its date
+    // and contact_email_status. Nothing had to change here for that: unwrap hands
+    // the raw row array back with no field allowlist, so the four new columns
+    // arrive for free.
     async listOrganisationMembers(organisationId) {
       return unwrap(
         await client.rpc("list_organisation_members", { p_organisation_id: organisationId }),
@@ -242,6 +247,29 @@ export function makeApi(client) {
           p_role: role,
         }),
         "set_organisation_role",
+      );
+    },
+
+    // ---- Writes: your own address ---------------------------------------
+
+    // The only two writes on this console that a member issues about themselves,
+    // and the only two an ordinary member can reach at all.
+    //
+    // Both return the number of Organisations changed, so these are NOT void
+    // writes -- unwrap is correct here and unwrapVoid would throw away the count.
+    // A zero-row result is a legitimate answer ("nothing to do"), and unwrap will
+    // not misread it as a failure: 0 is neither null nor undefined.
+    async forgetMyEmail(organisationId) {
+      return unwrap(
+        await client.rpc("forget_my_organisation_email", { p_organisation_id: organisationId }),
+        "forget_my_organisation_email",
+      );
+    },
+
+    async recordMyEmail(organisationId) {
+      return unwrap(
+        await client.rpc("record_my_organisation_email", { p_organisation_id: organisationId }),
+        "record_my_organisation_email",
       );
     },
   };

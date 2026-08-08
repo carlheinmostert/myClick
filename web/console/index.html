@@ -79,6 +79,12 @@
            written as one. -->
       <div id="org-state"></div>
 
+      <!-- Every member's own address, admin or not. The erasure right this feature
+           leans on must be reachable by the people it is for, and everything below
+           this point is admin-only. -->
+      <div id="address-notice"></div>
+      <div id="address-region"></div>
+
       <!-- Everything below is admin-only, and it is admin-only in the DATABASE
            first: every read in here returns an empty result to a non-admin and
            every write raises. Hiding it is honesty about that, not a second
@@ -103,16 +109,20 @@
 
         <h2>People</h2>
         <p class="hint">
-          Names and email addresses are not available yet. An Organisation membership
-          carries no name, and no email address is reachable from an Organisation, so
-          everybody except you shows as an account id. That is ugly and it is the truth;
-          a made-up label would be worse. Match an id against the seat list above, or ask
-          the person to read theirs out of the app.
+          A person shows as the email address on record for them here. That address is a
+          snapshot: it is what their account held when this Organisation recorded it, and
+          it does not follow a later change on their side. "Confirmed by invitation" means
+          they proved they hold it by redeeming an invitation sent to that address.
+          "Recorded from the account" means we read it off their account and nobody proved
+          anything to you. Where there is no address, the row shows the account id and says
+          why - ask them to read theirs out of the app, or match it against the seat list
+          above. Anybody here can tell us to forget their address, and if they do, only
+          they can put it back.
         </p>
         <div id="people-notice"></div>
         <div id="people-region">
           <table>
-            <thead><tr><th>Account</th><th>Role</th><th>Standing</th><th>Joined</th><th>Change</th></tr></thead>
+            <thead><tr><th>Person</th><th>Role</th><th>Standing</th><th>Joined</th><th>Change</th></tr></thead>
             <tbody id="member-rows"></tbody>
           </table>
         </div>

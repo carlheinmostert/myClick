@@ -135,6 +135,17 @@
   td.id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
   td.spare { color: var(--muted); }
 
+  /* An address is data an administrator reads, not an opaque handle: normal face,
+     normal size. td.id stays monospace-muted for the id it still is.
+     NO dashed or dotted underline anywhere here -- in this project that affordance
+     means "tap to edit inline" and would promise an editor that does not exist. */
+  td.email { color: var(--fg); word-break: break-all; }
+  td .sub { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+  .addressbar { display: flex; gap: 20px; align-items: flex-start; justify-content: space-between;
+                border: 1px solid var(--line); padding: 16px; margin: 0 0 28px; }
+  .addressbar p { margin: 5px 0 0; color: var(--muted); font-size: 13px; max-width: 60ch; }
+  .addressbar-buttons { display: flex; flex-direction: column; gap: 8px; white-space: nowrap; }
+
   .gauge { margin-top: 6px; }
   .gauge .track { height: 8px; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
   .gauge .fill { height: 100%; background: var(--fill); width: 24%; }

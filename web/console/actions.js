@@ -256,6 +256,36 @@ export function makeActions({ api, confirm, reload }) {
       });
     },
 
+    // ---- Your own address ------------------------------------------------
+
+    // Both are the member acting on their own row, so the confirmation says what
+    // changes for THEM rather than what an admin is doing to somebody else. Forget
+    // is reversible -- by them and only by them -- and the copy says so, because a
+    // promise of an undo that does not exist is the worst thing this screen could
+    // do.
+    async myAddress({ forget, organisationId, organisationName, repaintPeople }) {
+      return perform({
+        confirmWith: forget
+          ? {
+              title: `Ask ${organisationName} to forget your email address?`,
+              body: "They will see an account number instead of your address, and they will not be able to record it again. You can undo this yourself from this page at any time.",
+              confirmLabel: "Forget it",
+            }
+          : {
+              title: `Let ${organisationName} see your email address?`,
+              body: "They will see the address on your myClick account instead of an account number. Nobody outside this Organisation sees it.",
+              confirmLabel: "Let them see it",
+            },
+        call: () =>
+          forget ? api.forgetMyEmail(organisationId) : api.recordMyEmail(organisationId),
+        // A plain member's People read returns empty and the reload would set
+        // current.members to null, which two other call sites read as "unknown, not
+        // none". So only an admin repaints it.
+        regions: repaintPeople ? [REGION.PEOPLE] : [],
+        action: forget ? "forget your address" : "share your address",
+      });
+    },
+
     // ---- Joining ---------------------------------------------------------
 
     // The only write a non-admin issues. No confirmation: somebody who has typed

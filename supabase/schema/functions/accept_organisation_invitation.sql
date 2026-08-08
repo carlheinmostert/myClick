@@ -54,6 +54,27 @@
 -- Idempotent: an already-active member re-presenting a token is a no-op that
 -- returns the same organisation id, does not re-count the redemption, and does
 -- not touch the membership row.
+--
+-- THE ADDRESS IS RECORDED HERE, AND THIS IS WHERE INVITE-BY-EMAIL LANDS
+-- (ADR-0057, register §6.1). Today every join is by BEARER CODE: the invitation
+-- names nobody, the address never enters the transaction, so what is recorded is a
+-- SNAPSHOT — what the account held at the instant the Organisation recorded it.
+-- An honest, weaker fact, and the enum says so.
+--
+-- When the addressed invitation ships, the only change is the two `case`
+-- expressions at the BIND: when the invitation carries an addressee and the caller
+-- proved control of it, write that address with provenance 'confirmed'; otherwise
+-- fall through to exactly what is written today, because the unaddressed COHORT
+-- LINK REMAINS for the forwarding case. No migration, no second column, no
+-- backfill. Do not add a parallel write path.
+--
+-- AND THE ACTIVE-MEMBER SHORT-CIRCUIT ABOVE IS WHY THE EXISTING SEVEN NEEDED A
+-- BACKFILL. An already-active member re-presenting a token returns before every
+-- liveness guard and touches nothing, so re-inviting somebody who is already in
+-- cannot record an address for them, however the token is addressed. That is
+-- correct today and must not be quietly relaxed. Upgrading an existing active
+-- member's 'snapshot' to 'confirmed' on an addressed redemption is a NAMED
+-- exception to this no-op and belongs in the invite-by-email ADR, not here.
 -- ---------------------------------------------------------------------------
 create or replace function public.accept_organisation_invitation(p_invitation_token text)
 returns uuid
@@ -67,6 +88,7 @@ declare
     v_org_state   public.organisation_state;
     v_prior_state public.organisation_member_state;
     v_inserted    boolean;
+    v_contact     text;
 begin
     if v_account is null then
         raise exception 'accept_organisation_invitation: no authenticated principal';
@@ -131,6 +153,11 @@ begin
             v_invitation.organisation_id;
     end if;
 
+    -- ADR-0057 — resolved once, AFTER every liveness guard, so a refused accept
+    -- reads no address at all. NULL for an unconfirmed address; the member joins
+    -- with no address and still lists (exclude the value, not the member).
+    v_contact := public._organisation_contact_email(v_account);
+
     -- THE BIND. Reached only when there is no membership row at all: 'active'
     -- returned above and 'removed' raised above, and those are the only two enum
     -- values. So this is always a fresh join taking the offered role, and an
@@ -141,9 +168,14 @@ begin
     -- emits a row only for a genuine insert, so v_inserted is TRUE on a real join
     -- and NULL when the concurrent insert won.
     insert into public.organisation_membership
-        (organisation_id, account_id, role, state, joined_at)
+        (organisation_id, account_id, role, state, joined_at,
+         contact_email, contact_email_provenance, contact_email_recorded_at)
     values
-        (v_invitation.organisation_id, v_account, v_invitation.role, 'active', now())
+        (v_invitation.organisation_id, v_account, v_invitation.role, 'active', now(),
+         v_contact,
+         case when v_contact is null then null
+              else 'snapshot'::public.organisation_contact_provenance end,
+         case when v_contact is null then null else now() end)
     on conflict (organisation_id, account_id) do nothing
     returning (xmax = 0) into v_inserted;
 
@@ -155,6 +187,9 @@ begin
            set used_count = used_count + 1
          where id = v_invitation.id;
 
+        -- The payload deliberately does NOT carry the address. audit_log is not
+        -- erasable through any RPC, so a copy there would outlive every erasure
+        -- ADR-0057 promises.
         perform public._audit_append(
             null, 'organisation.member_joined', 'organisation', v_invitation.organisation_id,
             jsonb_build_object('account_id', v_account, 'role', v_invitation.role)

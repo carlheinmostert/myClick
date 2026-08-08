@@ -13,6 +13,8 @@ const WRITES = [
   "removeOrganisationMember",
   "reinstateOrganisationMember",
   "setOrganisationRole",
+  "forgetMyEmail",
+  "recordMyEmail",
 ];
 
 // answer may be a boolean or a function, so a test can inspect the world at the
@@ -515,4 +517,72 @@ test("every confirmation carries a button label that says what will happen", asy
     assert.ok(spec.confirmLabel && spec.confirmLabel.length > 0);
     assert.ok(!/^ok$/i.test(spec.confirmLabel), "a bare OK does not name the consequence");
   }
+});
+
+// ---------------------------------------------------------------------------
+// Your own address (ADR-0057)
+// ---------------------------------------------------------------------------
+
+test("forgetting your address stops for a confirmation, and that confirmation promises the undo", async () => {
+  const h = harness({ returns: { forgetMyEmail: 1 } });
+  const result = await h.actions.myAddress({
+    forget: true,
+    organisationId: "org-1",
+    organisationName: "Greenfield Preparatory",
+    repaintPeople: true,
+  });
+  assert.equal(h.confirms.length, 1);
+  assert.ok(/forget your email address/i.test(h.confirms[0].title));
+  // The whole privacy argument rests on this undo existing and being reachable
+  // ONLY by them. Promising an undo that did not exist would be the worst thing
+  // this screen could do.
+  assert.ok(/undo this yourself/i.test(h.confirms[0].body));
+  assert.equal(h.calls[0].name, "forgetMyEmail");
+  assert.equal(result.ok, true);
+});
+
+test("a cancelled address change never reaches the database", async () => {
+  const h = harness({ answer: false });
+  const result = await h.actions.myAddress({
+    forget: true,
+    organisationId: "org-1",
+    organisationName: "G",
+    repaintPeople: true,
+  });
+  assert.equal(result.cancelled, true);
+  assert.equal(h.calls.length, 0);
+});
+
+test("letting them see it calls the OTHER RPC, and says nobody outside the Organisation sees it", async () => {
+  const h = harness({ returns: { recordMyEmail: 1 } });
+  await h.actions.myAddress({
+    forget: false,
+    organisationId: "org-1",
+    organisationName: "Greenfield Preparatory",
+    repaintPeople: false,
+  });
+  assert.equal(h.calls[0].name, "recordMyEmail");
+  assert.ok(/Nobody outside this Organisation/i.test(h.confirms[0].body));
+});
+
+test("a plain member's address write repaints NOTHING, because their People read comes back empty", async () => {
+  // reload([REGION.PEOPLE]) as a non-admin would set current.members = null in
+  // main.js, and two other call sites read null as "unknown, not none".
+  const member = harness({ returns: { forgetMyEmail: 1 } });
+  await member.actions.myAddress({
+    forget: true,
+    organisationId: "org-1",
+    organisationName: "G",
+    repaintPeople: false,
+  });
+  assert.deepEqual(member.reloads, [[]]);
+
+  const admin = harness({ returns: { forgetMyEmail: 1 } });
+  await admin.actions.myAddress({
+    forget: true,
+    organisationId: "org-1",
+    organisationName: "G",
+    repaintPeople: true,
+  });
+  assert.deepEqual(admin.reloads, [[REGION.PEOPLE]]);
 });

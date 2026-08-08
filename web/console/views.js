@@ -76,15 +76,66 @@ function asDate(value) {
   return String(value).slice(0, 10);
 }
 
-// The label an administrator sees for an account that is not them. There is no
-// name and no email reachable from an Organisation context, so it is the id.
-// Ugly and honest; a placeholder would be worse.
-function holderLabel(accountId, viewerAccountId) {
+// The address this Organisation has on record for an account, or null. ONE lookup,
+// so no screen decides for itself what "we know who this is" means.
+//
+// members may be null: a failed People read leaves it null in main.js, and every
+// caller falls back to the id there rather than blanking a cell.
+export function recordedAddress(accountId, members) {
+  if (!accountId) return null;
+  const member = (members ?? []).find((m) => m.account_id === accountId);
+  return member?.contact_email || null;
+}
+
+// THE ONE PLACE A PERSON IS NAMED. Three screens used to make this decision
+// separately -- the People table, the Seats table and the assignee menu -- and
+// main.js made a fourth copy for the confirmation dialogs.
+//
+// Order: yourself, then the address on record, then the account id. The id is now
+// the LAST resort rather than the default, and it appears only where nothing was
+// recorded -- which is a real and permanent state, not a loading one.
+export function accountLabel(accountId, viewerAccountId, members) {
   // Guarded on viewerAccountId being truthy as well as equal: an unassigned seat
-  // has a null assignee, and a signed-out or unknown viewer has a null id, so a
-  // bare equality check would label an EMPTY seat "You".
+  // has a null assignee and a signed-out viewer has a null id, so a bare equality
+  // check would label an EMPTY seat "You".
   if (viewerAccountId && accountId === viewerAccountId) return "You";
-  return accountId;
+  return recordedAddress(accountId, members) ?? accountId;
+}
+
+// WHERE THE ADDRESS CAME FROM, IN WORDS, ON EVERY ROW.
+//
+// "Confirmed by invitation" means this person proved they hold the address by
+// redeeming an invitation sent to it. "Recorded from the account" means we read it
+// off their account and nobody proved anything to this Organisation. Both are
+// addresses their own account confirmed -- the difference is who verified it for
+// whom, and this is the screen where somebody acts on it.
+//
+// NEVER A BLANK. escapeHtml(null) returns "", so a naive interpolation would
+// render an empty cell -- which reads as a rendering fault rather than as the
+// truth, and is exactly the "a made-up label would be worse" failure the shipped
+// copy warns against. Every state says something.
+//
+// An UNRECOGNISED status renders verbatim rather than blank, the same instinct
+// renderSeatRows applies to an unknown product: something added server-side should
+// look odd, not invisible.
+const CONTACT_STATUS_NOTES = {
+  none_recorded: "No address on record",
+  forgotten_at_member_request: "They asked us to forget it",
+  account_closed: "This account has been closed",
+};
+
+export function contactNote(member) {
+  const status =
+    member.contact_email_status ?? (member.contact_email ? "on_record" : "none_recorded");
+  if (status === "on_record") {
+    const how =
+      member.contact_email_provenance === "confirmed"
+        ? "Confirmed by invitation"
+        : "Recorded from the account";
+    const when = asDate(member.contact_email_recorded_at);
+    return when ? `${how} ${when}` : how;
+  }
+  return CONTACT_STATUS_NOTES[status] ?? status;
 }
 
 export function seatLabel(index) {
@@ -92,16 +143,19 @@ export function seatLabel(index) {
 }
 
 // viewerAccountId lets the caller's own seat read "You" instead of a raw id. It
-// discloses nothing -- the browser already knows who it is signed in as. Every
-// OTHER holder still shows as an id, because an Organisation has no readable
-// name for its members and no email is reachable from an Organisation context.
-// That gap closes when the member-email read ships, not here.
+// discloses nothing -- the browser already knows who it is signed in as.
+//
+// options.members is the People list, and it is how a seat holder gets a name:
+// list_organisation_seats returns only an assignee_id, so the address is resolved
+// client-side against the roster the console already holds. main.js reads People
+// BEFORE Seats for exactly this reason. When that read failed, members is null and
+// holders fall back to ids -- degraded, and visibly so.
 //
 // options.canAdmin adds the action column. A plain member sees the same table
 // with no controls rather than a different table, so what they are looking at is
 // the same thing their admin is.
 export function renderSeatRows(seats, viewerAccountId, options = {}) {
-  const { canAdmin = false, assigneeOptions = "" } = options;
+  const { canAdmin = false, assigneeOptions = "", members = [] } = options;
   return seats
     .map((s, i) => {
       // An unrecognised product shows its raw label rather than a blank cell --
@@ -113,7 +167,12 @@ export function renderSeatRows(seats, viewerAccountId, options = {}) {
       } else if (viewerAccountId && s.assignee_id === viewerAccountId) {
         held = `<td class="you">You</td>`;
       } else {
-        held = `<td class="id">${escapeHtml(s.assignee_id)}</td>`;
+        // An address must not land in the monospace id style, so the class travels
+        // with the decision rather than being chosen once for both.
+        const address = recordedAddress(s.assignee_id, members);
+        held = address
+          ? `<td class="email" title="${escapeHtml(s.assignee_id)}">${escapeHtml(address)}</td>`
+          : `<td class="id">${escapeHtml(s.assignee_id)}</td>`;
       }
       const actions = canAdmin
         ? `<td class="actions">${seatActions(s, i, assigneeOptions)}</td>`
@@ -176,16 +235,27 @@ export function renderAssigneeOptions(members, viewerAccountId) {
     .map(
       (m) =>
         `<option value="${escapeHtml(m.account_id)}">${escapeHtml(
-          holderLabel(m.account_id, viewerAccountId),
+          accountLabel(m.account_id, viewerAccountId, members),
         )}</option>`,
     )
     .join("");
 }
 
-// The People table. Members other than the signed-in admin render as ids: an
-// Organisation membership carries no name column, encrypted or otherwise, and no
-// email is reachable from an Organisation context. The screen says so in copy
-// rather than inventing a placeholder.
+// The People table. A member reads as the address this Organisation has on record
+// for them; where there is none, as an account id, which is where every row used to
+// be. The id stays reachable on EVERY row as a title attribute, because the seat
+// table and the audit trail speak in ids and an admin has to be able to cross the
+// two -- and because the shipped copy's instruction to match an id against the seat
+// list must stay executable.
+//
+// EVERY ROW SAYS WHERE ITS ADDRESS CAME FROM, or why there is none. See
+// contactNote: the two provenances are different facts, and an empty cell must
+// explain itself rather than look broken.
+//
+// YOUR OWN ROW CARRIES YOUR ADDRESS TOO. The session bar above shows the LIVE
+// address from the session; this shows the SNAPSHOT. If you changed your address
+// those two strings disagree on one screen -- and that disagreement IS the design,
+// not a bug. This is the only place anybody can ever discover it happened.
 //
 // A REMOVED row is shown, not filtered out, because reinstatement is the only way
 // back and this is the only place it can be reached from.
@@ -201,9 +271,17 @@ export function renderMemberRows(members, viewerAccountId, options = {}) {
   return members
     .map((m) => {
       const isYou = Boolean(viewerAccountId) && m.account_id === viewerAccountId;
-      const who = isYou
-        ? `<td class="you">You</td>`
-        : `<td class="id">${escapeHtml(m.account_id)}</td>`;
+      const address = m.contact_email || null;
+      const primary = isYou ? "You" : address || m.account_id;
+      const whoClass = isYou ? "you" : address ? "email" : "id";
+      // On YOUR OWN row the primary slot is taken by "You", so the recorded address
+      // moves into the sub-line. Without that it would appear nowhere, and the one
+      // drift case this console can detect would be the one case it refuses to
+      // show.
+      const note = isYou && address ? `${address} - ${contactNote(m)}` : contactNote(m);
+      const who = `<td class="${whoClass}" title="${escapeHtml(m.account_id)}">${escapeHtml(
+        primary,
+      )}<span class="sub">${escapeHtml(note)}</span></td>`;
       const removed = m.state === "removed";
       const state = removed
         ? `<td class="spare when">Removed ${escapeHtml(asDate(m.removed_at))}</td>`
@@ -318,6 +396,32 @@ export function renderFlowGauge(pool) {
       <span>${escapeHtml(pool.consumed_gb)} GB used of ${escapeHtml(pool.allowance_gb)} GB</span>
       <span>${escapeHtml(pool.period_start)} to ${escapeHtml(pool.period_end)}</span>
     </div>`;
+}
+
+// YOUR OWN ADDRESS, AND IT IS NOT ADMIN-ONLY. A plain member's screen otherwise
+// says "there is nothing here for you to manage", and the erasure right this
+// feature leans on for its whole privacy argument would be unreachable by exactly
+// the people it is for. So this block sits OUTSIDE the admin region.
+//
+// It carries no state read from the server: forget and record are both idempotent
+// and both return how many Organisations changed, so the write reports the truth
+// and there is nothing to read first. Pressing Forget when nothing is recorded is
+// the valuable case -- it stamps the objection BEFORE anyone records anything.
+export function renderAddressControls(organisationName) {
+  const org = escapeHtml(organisationName);
+  return `<div class="addressbar">
+    <div>
+      <strong>Your email address here</strong>
+      <p>${org} sees the email address on your myClick account, so their screen names a
+      person instead of an account number. Only they see it. It is not attached to any
+      photo, any Click, or any child. If you tell us to forget it, they cannot record it
+      again - only you can.</p>
+    </div>
+    <div class="addressbar-buttons">
+      <button type="button" class="btn small quiet" data-act="forget-my-email">Forget my address here</button>
+      <button type="button" class="btn small quiet" data-act="record-my-email">Let them have my address</button>
+    </div>
+  </div>`;
 }
 
 export function renderNotice({ title, body }) {

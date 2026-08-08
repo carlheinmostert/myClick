@@ -7,12 +7,20 @@
 --
 --   psql "$LOCAL_DB_URL" -f supabase/tests/0089_no_public_anon_execute.test.sql
 --
--- NOTE ON WHEN THIS ACTUALLY RUNS: CI does NOT currently execute supabase/tests/
--- at all. A workflow to do so exists on the unmerged branch chore/ci-run-sql-tests.
--- Until that branch merges, this file is a guard you can run by hand and nothing
--- more -- it will not block a PR, and it will not catch the fifth instance of
--- this defect on its own. Merging that workflow is what turns this into a real
--- gate. Do not assume this file is protecting you until then.
+-- NOTE ON WHEN THIS ACTUALLY RUNS: this note used to say CI never executed
+-- supabase/tests/ and that this file could not block a PR. That is STALE, and the
+-- correction matters. .github/workflows/supabase-sql-tests.yml has since merged:
+-- it runs on every `pull_request` with NO path filter, replays the migration chain
+-- from zero, re-applies supabase/schema/functions/ (ADR-0050), then globs
+-- supabase/tests/*.test.sql and refuses to report success on an empty glob. So
+-- THIS FILE IS A LIVE GATE and a grant regression fails the PR.
+--
+-- That matters beyond tidiness. Migration 0112 drops and recreates
+-- list_organisation_members to widen its return type, which resets the ACL to the
+-- PostgreSQL default -- the exact 0018 shape that left create_account executable
+-- by public and anon until 0032 repaired it. 0112 restates the revoke/grant in the
+-- same statement block and asserts the outcome inline; this file is the standing
+-- second brace against that shape recurring anywhere else.
 --
 -- ---------------------------------------------------------------------------
 -- WHY THIS TEST IS SHAPED THIS WAY -- effective privilege, not pattern matching
