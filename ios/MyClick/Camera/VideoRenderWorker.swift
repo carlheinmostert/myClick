@@ -314,7 +314,16 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// A67 sizing: how often the detector dropped a track mid-span on THIS clip, and how many
         /// (track, frame) pairs the fail-closed hold puts a box on as a result. Instrumentation only —
         /// the hold itself lives in `VideoTrack.obscuringBox` and does not read these.
+        ///
+        /// `p1LongestGap` IS CAPPED BY `VideoTrackAnalyser.trackExpiryFrames` by construction — a gap longer
+        /// than the horizon is no longer one track — so it can no longer report a gap the horizon refused to
+        /// bridge. `p1ExpiredTracks` below is the number to read for that.
         var p1MissedTrackFrames = 0, p1LongestGap = 0, p1HeldTrackFrames = 0
+        /// A67: how many tracks the expiry horizon closed on this clip. The tuning signal for
+        /// `VideoTrackAnalyser.trackExpiryFrames`, and it exists because `p1LongestGap` stopped being able to
+        /// say. High against `P1[frames=]` means people are being dropped and re-acquired rather than
+        /// followed, which is the reading that would argue for a longer horizon.
+        var p1ExpiredTracks = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
         /// A69: how many Pass-2 frames the obscurer FAILED on — returned nil. This sized the fail-open that
         /// used to write those frames into the render in the CLEAR; the render now THROWS on the first nil
@@ -1283,17 +1292,20 @@ final class VideoRenderWorker: @unchecked Sendable {
             // A67 sizing. Counted once, off the sealed timeline, so the next real render says on the record
             // how often the detector dropped a track it was mid-way through following. `missed` is the size
             // of the defect (frames that used to ship a face in the clear); `held` is the blast radius of
-            // the fix. `longestGap` above maxHeldMisses means some of the defect is still open.
+            // the fix, and every interior miss is now inside it. `longestGap` cannot exceed the expiry
+            // horizon any more, so `expiredTracks` is the field that says whether the horizon is biting.
             let missStats = timeline.missedFrameStats()
             diag.p1MissedTrackFrames = missStats.missedTrackFrames
             diag.p1LongestGap = missStats.longestGap
             diag.p1HeldTrackFrames = missStats.heldTrackFrames
+            diag.p1ExpiredTracks = analyser.expiredTrackCount
             Self.log.info("""
                 video render A67: tracks=\(missStats.trackCount, privacy: .public) \
                 frames=\(missStats.frameCount, privacy: .public) \
                 missedTrackFrames=\(missStats.missedTrackFrames, privacy: .public) \
                 longestGap=\(missStats.longestGap, privacy: .public) \
-                heldTrackFrames=\(missStats.heldTrackFrames, privacy: .public)
+                heldTrackFrames=\(missStats.heldTrackFrames, privacy: .public) \
+                expiredTracks=\(analyser.expiredTrackCount, privacy: .public)
                 """)
             // PERSIST THE ANALYSIS THE MOMENT IT EXISTS, not at the end of the whole render.
             //
@@ -2160,6 +2172,7 @@ final class VideoRenderWorker: @unchecked Sendable {
     //   estFrames=<n> hasPass1=<bool> frame=<w>x<h> total=<ms>ms load=<ms>ms
     //   P1[wall=<ms> recog=<ms> frames=<n> recogPerFrame=<ms>ms]
     //   A70R[fanOut=<ms> tiled=<ms> rot=<ms> merge=<ms> embed=<ms> failClosedFrames=<n>]
+    //   A67[missedTrackFrames=<n> longestGap=<n> heldTrackFrames=<n> expiredTracks=<n>]
     //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
     //   A69[obscureFailures=<n>]
     //   A70O[seg=<ms> graph=<ms> raster=<ms> boxes=<n> boxesPerFrame=<f> maxBoxW=<px> emptyBoxFrames=<n>]
@@ -2268,7 +2281,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             + "total=\(ms(totalWall))ms load=\(ms(diag.loadWall))ms "
             + "P1[wall=\(ms(diag.p1Wall)) recog=\(ms(diag.p1Recognize)) frames=\(diag.p1Frames) recogPerFrame=\(per(diag.p1Recognize, diag.p1Frames))ms] "
             + "\(recogSection) "
-            + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames)] "
+            // A67 — `longestGap` is capped by `VideoTrackAnalyser.trackExpiryFrames` by construction, so
+            // `expiredTracks` is the field that says whether that horizon is biting. Read them together.
+            + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames) expiredTracks=\(diag.p1ExpiredTracks)] "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
             // A69 — the obscure-failure count, in the SAME bracketed shape as A67 above so the two read alike.
             // It sits next to P2 because that is the pass it happened in. Now that the render THROWS on the

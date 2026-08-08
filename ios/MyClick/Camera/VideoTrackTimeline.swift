@@ -58,7 +58,7 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
         return obs.associationAmbiguous
     }
 
-    /// How many consecutive un-observed frames this track's last known box is held across (A67).
+    /// How many un-observed frames this track's last known box is held across AFTER its last sighting (A67).
     ///
     /// The same flicker tolerance `FaceStabilizer.maxMisses` uses on the live preview, and the same value
     /// (2), arrived at independently for the same reason: a one- or two-frame detector drop is the common
@@ -66,10 +66,12 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// its own box. The stabiliser itself is NOT reused — that file is live-preview-only and stateful; the
     /// render lane needs a pure function of a sealed timeline. Only the idea is shared.
     ///
-    /// The bound is what keeps this a fix and not a new problem. Pass 1 never closes a track, so a person
-    /// seen at frame 0 and again at frame 900 is ONE track with an 899-frame hole; an unbounded hold would
-    /// blur a stale box across all 899. Two frames is the boundary case — the detector blinking — which is
-    /// what A67 is about.
+    /// IT NOW GOVERNS THE TRAILING EDGE ONLY, and that is deliberate. A gap INSIDE a track's span is held
+    /// however long it is (see `obscuringBox`); this bounds only the frames past the last sighting, where
+    /// there is no evidence the person is still in shot at all. Leaving it at 2 there is what keeps the
+    /// fail-closed synthetic whole-frame track — one observation, no span — from covering the whole picture
+    /// for a second and a half over a single detector hiccup, and what keeps the trailing edge exactly as it
+    /// has always behaved.
     static let maxHeldMisses = 2
 
     /// The box this track contributes to the obscure set on `frameIndex`, or nil when it contributes none.
@@ -80,7 +82,22 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// before. On a frame it was NOT, the pipeline did not decide anything: the detector simply did not
     /// find this face this time. That used to yield no box and therefore no blur, so a frame the detector
     /// missed shipped the face in the clear — the exact inversion of "if it cannot decide, it obscures".
-    /// The last known box is now held across up to `maxHeldMisses` such frames instead.
+    ///
+    /// TWO KINDS OF MISSED FRAME, AND THEY ARE NOT THE SAME FACT.
+    ///
+    ///   * INSIDE THE SPAN — a frame with observations both before AND after it. The person is demonstrably
+    ///     in shot: the detector found them earlier and finds them again later, so the only thing that
+    ///     happened here is that it lost them for a moment. The box is held for the WHOLE gap, however long,
+    ///     which is what PROTOCOL §8.15 asks for — "stays obscured for the entire span it is present".
+    ///     Carl's own footage had a 19-frame gap against a bound of 2, so about a fifth of a clip shipped a
+    ///     person the system HAD found, in the clear.
+    ///   * PAST THE LAST SIGHTING — nothing says they are still there. Bounded at `maxHeldMisses`, unchanged.
+    ///
+    /// "HOWEVER LONG" IS BOUNDED BY THE ANALYSER, NOT BY THIS FUNCTION, and the two only work together.
+    /// `VideoTrackAnalyser.trackExpiryFrames` closes a track the detector has not seen for a while, so a
+    /// person seen at frame 0 and again at frame 900 is no longer ONE track with an 899-frame hole — it is
+    /// two tracks, and neither has an interior gap longer than the horizon. Without the expiry this hold
+    /// would blur a stale box across those 899 frames.
     ///
     /// STRICTLY MORE OBSCURED, NEVER LESS. The hold only ever ADDS a box where there was none: an observed
     /// frame takes the unchanged verdict path, and the hold is refused for any track that would not have
@@ -98,10 +115,12 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
         // `last(where:)` searches from the end, so the usual case (a gap right after the track's most
         // recent observation) resolves immediately. Observations are appended in ascending frame order by
         // `VideoTrackAnalyser`, and every transform applied to them since is order-preserving.
-        guard let held = observations.last(where: { $0.frameIndex < frameIndex }),
-              frameIndex - held.frameIndex <= Self.maxHeldMisses
-        else { return nil }
-        return held.rect
+        guard let held = observations.last(where: { $0.frameIndex < frameIndex }) else { return nil }
+        // INSIDE THE SPAN — observations both sides, so the person was there and the detector blinked.
+        // `observations.last` is the highest frame index for the same ascending-order reason.
+        if let lastSeen = observations.last?.frameIndex, frameIndex < lastSeen { return held.rect }
+        // PAST THE LAST SIGHTING — the trailing bound, exactly as before.
+        return frameIndex - held.frameIndex <= Self.maxHeldMisses ? held.rect : nil
     }
 }
 
@@ -144,10 +163,14 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         /// seen before AND after, so the person was demonstrably there and the detector missed them. The
         /// honest measure of the defect: every one of these shipped a face in the clear.
         var missedTrackFrames = 0
-        /// Longest single run of consecutive interior misses on any one track. A run longer than
-        /// `VideoTrack.maxHeldMisses` is only PARTLY closed by the hold, so this says how much is left.
+        /// Longest single run of consecutive interior misses on any one track.
+        ///
+        /// EVERY INTERIOR RUN IS NOW FULLY COVERED, so this no longer says "how much is left" — it says how
+        /// hard the detector had to be carried. It is also CAPPED by `VideoTrackAnalyser.trackExpiryFrames`
+        /// by construction: a longer gap is no longer one track. Read `expiredTrackCount` on the analyser
+        /// when the question is whether that horizon is biting.
         var longestGap = 0
-        /// (track, frame) pairs the A67 hold now puts a box on — the blast radius of the fix. Larger than
+        /// (track, frame) pairs the A67 hold puts a box on — the blast radius of the fix. Larger than
         /// `missedTrackFrames` by the frames held just past a track's last observation.
         var heldTrackFrames = 0
     }
@@ -175,7 +198,12 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 } else {
                     run = 0
                 }
-                if holds, let last = lastObserved, frame - last <= VideoTrack.maxHeldMisses {
+                // MIRRORS `VideoTrack.obscuringBox` EXACTLY, and is spelled out rather than delegated to it
+                // so this stays O(1) per frame — `obscuringBox` scans a track's observations, and calling it
+                // here would turn an O(tracks x frames) diagnostic into O(tracks x frames x observations).
+                // Interior: held for the whole gap. Past the last sighting: the trailing bound.
+                if holds, let last = lastObserved,
+                   frame < lastSeen || frame - last <= VideoTrack.maxHeldMisses {
                     stats.heldTrackFrames += 1
                 }
             }

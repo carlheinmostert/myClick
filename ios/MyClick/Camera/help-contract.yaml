@@ -55,9 +55,11 @@ implemented:
       tests:
       - ios/MyClickTests/Video/VideoRenderWorkerThresholdParityTests.swift
   - id: video-blur-holds-through-a-missed-frame
-    statement: Someone the clip blurs stays blurred on the frames where face detection loses them for a moment.
-      The blur holds their last known position across a brief drop instead of blinking off for a frame, because
-      a frame the app could not read is a frame it covers rather than guesses at.
+    statement: Someone the clip blurs stays blurred on the frames where face detection loses them. If the app
+      found them before a stretch of frames and finds them again after it, they were plainly there the whole
+      time, so the blur holds their last known position across the whole stretch instead of blinking off. A
+      frame the app could not read is a frame it covers rather than guesses at. It used to hold for only two
+      frames, which on a real clip left about a fifth of it showing someone the app had already found.
     load_bearing: true
     roles:
     - photographer
@@ -67,8 +69,27 @@ implemented:
     evidence:
       code:
       - ios/MyClick/Camera/VideoTrackTimeline.swift
+      - ios/MyClick/Camera/VideoTrackAnalyser.swift
       tests:
       - ios/MyClickTests/Video/VideoTrackTimelineHoldTests.swift
+      - ios/MyClickTests/Video/VideoTrackAnalyserTests.swift
+  - id: a-face-that-comes-back-much-later-is-treated-as-someone-new
+    statement: myClick stops following a face once it has not seen it for about a second and a half. A face that
+      turns up after that, even in the same spot, is treated as somebody new and judged on its own. This is why
+      a decision the app made about one person cannot quietly carry over to whoever stands there next — without
+      it, a stranger who walked out of shot and a recognised person who walked into the same spot a minute later
+      would be followed as one person, and recognising the second one would have uncovered the first.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoTrackAnalyser.swift
+      tests:
+      - ios/MyClickTests/Video/VideoTrackAnalyserTests.swift
   - id: a-clip-that-cannot-be-blurred-is-not-finished
     statement: If myClick cannot blur a frame while it works through a clip, it stops there and says so instead
       of finishing the clip with that frame in the open. The tile reads Couldn't finish this video, tells you
@@ -128,8 +149,12 @@ implemented:
   honest_limits:
   - Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only
     path.
-  - The blur holds through a brief detection drop, not a long one. If face detection loses someone for a sustained
-    stretch in the middle of a clip, the frames past the hold can still show them uncovered.
+  - The blur holds across a gap the app can see both ends of. If face detection loses someone for longer than
+    about a second and a half, the face that comes back is treated as somebody new, so the last part of a long
+    gap can still show them uncovered and a decision made before the gap does not carry across it.
+  - The blur also holds for a moment past the last time the app saw someone, but only a moment. Once a person
+    has left the picture there is nothing to say they are still there, and covering the spot they used to
+    occupy for a second and a half would blank out most of a clip.
   - Leaving myClick for more than a short while with a clip still finishing will still stop that clip. The extra
     time is a grace window iOS grants, not an open-ended one, and myClick does not carry on working in the
     background past it.

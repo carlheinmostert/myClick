@@ -3,13 +3,19 @@ import CoreGraphics
 import RecognitionKit
 @testable import MyClick
 
-/// A67 — the fail-open on a frame the detector missed, and the bounded hold that closes it.
+/// A67 — the fail-open on a frame the detector missed, and the hold that closes it.
 ///
 /// THE DEFECT. A track carries observations only for frames a face was actually detected on. Pass 2 asked
 /// the timeline for boxes frame by frame, and on a frame with no observation it got none — so a frame the
 /// detector blinked on shipped that face unblurred, in a clip whose whole-clip verdict was OBSCURE. That
 /// inverts the project's fail-closed rule: a frame the pipeline could not decide is exactly the frame that
 /// must obscure.
+///
+/// THE HOLD HAS TWO HALVES, and they are different questions. A gap INSIDE a track's span is covered for its
+/// whole length: the person was found before it and found again after it, so they were demonstrably there.
+/// Frames past a track's LAST sighting stay bounded at `VideoTrack.maxHeldMisses`, where nothing says the
+/// person is still in shot. "Whole length" is made finite by `VideoTrackAnalyser.trackExpiryFrames`, which is
+/// tested in `VideoTrackAnalyserTests` — the two only work together.
 ///
 /// THE DIRECTION CONSTRAINT is what most of this file is about. The hold is only allowed to make output MORE
 /// obscured. `test_keepTrack_*`, `test_editorialReveal_*` and `test_observedFrames_*` are the tests that fail
@@ -72,19 +78,42 @@ final class VideoTrackTimelineHoldTests: XCTestCase {
         XCTAssertEqual(VideoTrackTimeline(tracks: [track]).blurBoxes(onFrame: 1), [whole])
     }
 
-    // MARK: - The bound
+    // MARK: - The bound: unbounded INSIDE the span, still bounded past the last sighting
 
-    /// The hold is bounded. Pass 1 never closes a track, so an unbounded hold would blur a stale box across
-    /// an arbitrarily long hole. Two frames covers the detector blink; frame 3 of a gap is clear again.
-    func test_holdIsBounded_byMaxHeldMisses() {
-        XCTAssertEqual(VideoTrack.maxHeldMisses, 2, "the bound this test is written against")
-        let timeline = VideoTrackTimeline(tracks: [obscureTrack(frames: [0, 10])])
+    /// **THE A67 FIX ITSELF.** A gap INSIDE a track's span is covered for its whole length, not for two frames.
+    ///
+    /// Carl's own footage measured `longestGap=19` against a bound of 2, so about a fifth of a 92-frame clip
+    /// shipped a person the system HAD found — found before the gap and found again after it — in the clear.
+    /// A bound of any kind fails this from frame 3 on, which is the mutation check.
+    func test_interiorGap_isHeldForItsWholeLength_pastTheOldBoundOfTwo() {
+        let timeline = VideoTrackTimeline(tracks: [obscureTrack(frames: [0, 20])])
 
-        XCTAssertEqual(timeline.blurBoxes(onFrame: 1), [box(0)], "miss 1 of the gap holds")
-        XCTAssertEqual(timeline.blurBoxes(onFrame: 2), [box(0)], "miss 2 of the gap holds")
-        XCTAssertTrue(timeline.blurBoxes(onFrame: 3).isEmpty, "past the bound the hold stops")
-        XCTAssertTrue(timeline.blurBoxes(onFrame: 9).isEmpty)
-        XCTAssertEqual(timeline.blurBoxes(onFrame: 10), [box(10)], "the real observation resumes")
+        // GUARD AGAINST A VACUOUS PASS: the gap has to be genuinely longer than the trailing bound, or this
+        // test passes under the very behaviour it exists to reject.
+        XCTAssertGreaterThan(19, VideoTrack.maxHeldMisses,
+                             "the fixture's gap must exceed the trailing bound for this to mean anything")
+
+        for frame in 1...19 {
+            XCTAssertEqual(timeline.blurBoxes(onFrame: frame), [box(0)],
+                           "frame \(frame) is inside the track's span — the person was found before it and "
+                           + "found again after it, so it must not ship them in the clear")
+        }
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 20), [box(20)], "the real observation resumes")
+        XCTAssertEqual(timeline.missedFrameStats().heldTrackFrames, 19,
+                       "every interior miss must be inside the hold's blast radius now")
+    }
+
+    /// PAST THE LAST SIGHTING, THE OLD BOUND IS UNCHANGED. Nothing says the person is still in shot after a
+    /// track's final observation, and holding there for the full expiry horizon is what would cover the whole
+    /// picture for a second and a half every time one fail-closed frame minted a whole-frame track.
+    func test_holdPastTheLastSighting_isStillBoundedByMaxHeldMisses() {
+        XCTAssertEqual(VideoTrack.maxHeldMisses, 2, "the trailing bound this test is written against")
+        let timeline = VideoTrackTimeline(tracks: [obscureTrack(frames: [0])])
+
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 1), [box(0)], "miss 1 past the last sighting holds")
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 2), [box(0)], "miss 2 past the last sighting holds")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 3).isEmpty, "past the bound the trailing hold stops")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 99).isEmpty)
     }
 
     /// A hold looks strictly BACKWARDS, so frame 0 can never hold — there is no earlier observation. This is
@@ -190,7 +219,7 @@ final class VideoTrackTimelineHoldTests: XCTestCase {
     // MARK: - Sizing
 
     func test_missedFrameStats_countsInteriorGapsAndBlastRadius() {
-        // Seen at 0,1 then 6 — a five-frame interior hole (2,3,4,5).
+        // Seen at 0,1 then 6 — a four-frame interior hole (2,3,4,5).
         let timeline = VideoTrackTimeline(tracks: [obscureTrack(frames: [0, 1, 6])])
         let stats = timeline.missedFrameStats()
 
@@ -198,7 +227,30 @@ final class VideoTrackTimelineHoldTests: XCTestCase {
         XCTAssertEqual(stats.frameCount, 7)
         XCTAssertEqual(stats.missedTrackFrames, 4, "frames 2,3,4,5 were missed inside the span")
         XCTAssertEqual(stats.longestGap, 4)
-        XCTAssertEqual(stats.heldTrackFrames, 2, "the bound closes 2 of those 4")
+        XCTAssertEqual(stats.heldTrackFrames, 4,
+                       "the interior hold closes ALL four — it used to close 2 and leave the rest open")
+    }
+
+    /// THE SIZING MUST AGREE WITH THE RENDER, frame for frame. `missedFrameStats` re-derives the hold rule
+    /// rather than calling `obscuringBox` (which would make an O(tracks x frames) diagnostic quadratic in
+    /// observations), and two spellings of one rule is exactly how a diagnostic starts describing a render it
+    /// no longer matches. This pins them together over a track with an interior gap AND a trailing tail.
+    func test_missedFrameStats_heldCount_agreesWithTheBoxesPassTwoWouldDraw() {
+        let track = obscureTrack(frames: [1, 9])
+        let timeline = VideoTrackTimeline(tracks: [track])
+        let stats = timeline.missedFrameStats()
+
+        // Frames 0...(maxFrameIndex) is the window the stats walk; count the frames the render would blur on
+        // that have no observation of their own.
+        let heldByTheRender = (0...9).filter { frame in
+            track.observations.first(where: { $0.frameIndex == frame }) == nil
+                && track.obscuringBox(onFrame: frame) != nil
+        }
+        XCTAssertEqual(stats.heldTrackFrames, heldByTheRender.count,
+                       "the diagnostic and the render disagree about which frames are held: the render holds "
+                       + "\(heldByTheRender)")
+        XCTAssertEqual(heldByTheRender, [2, 3, 4, 5, 6, 7, 8],
+                       "the interior gap is held whole and frame 0 cannot hold — nothing precedes it")
     }
 
     func test_missedFrameStats_emptyTimeline() {

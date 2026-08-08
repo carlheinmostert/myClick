@@ -26,6 +26,10 @@ extension RecognitionEngine: VideoFrameRecognizing {
 /// near-tie IoU is marked `associationAmbiguous` and stays provisionally obscured until a later
 /// confident match on the same track re-establishes identity; `finalize` then backtrack-corrects
 /// earlier ambiguous frames so the whole-clip keep verdict applies.
+///
+/// A track stops being a candidate once the detector has not seen it for `trackExpiryFrames` (A67). That
+/// horizon is what keeps a track from spanning a whole clip — and what lets `VideoTrack.obscuringBox` hold a
+/// box across a gap of ANY length inside a track's span without holding a stale one for minutes.
 struct VideoTrackAnalyser {
     /// Minimum IoU to continue an existing track. Same ballpark as enrolment's subject-track gate
     /// (`EnrolmentModel.subjectTrackIoU = 0.3`); tune on device / bench if needed.
@@ -35,9 +39,57 @@ struct VideoTrackAnalyser {
     /// frames stay provisionally obscured until identity re-establishes.
     static let ambiguityMargin: Double = 0.08
 
+    /// **A67 — HOW LONG A TRACK STAYS A CANDIDATE AFTER THE DETECTOR LAST SAW IT, in source frames.**
+    /// The one number to tune when a bench exists. It is a FRAME count, not a duration: `ingest` is handed no
+    /// timestamps, and threading PTS through Pass 1 to make it a duration is a bigger change than this is.
+    /// Capture pins 30 fps for Good and Best and 60 for Better, so 45 frames is 1.5 s on the usual clip and
+    /// 0.75 s on a 60 fps one.
+    ///
+    /// WHY A TRACK MUST EXPIRE AT ALL. `openTracks` was never pruned and IoU runs against `observations.last`,
+    /// so a track last seen at frame 0 was still a live candidate at frame 900. A DIFFERENT person standing
+    /// where the first one stood inherited their track — and with it their whole-clip verdict. The worst
+    /// direction is the quiet one: if the newcomer is RECOGNISED, `finalize` gives the merged track a `keep`
+    /// verdict, and the earlier stranger's frames come out CLEAR. Expiry is what stops one track spanning a
+    /// clip. It is also what makes the unbounded in-span hold below safe: with no expiry, a track observed at
+    /// frames 0 and 900 would hold a stale box across all 899 frames between them.
+    ///
+    /// WHY 45. Carl's own footage measured `A67[missedTrackFrames=33 longestGap=19 heldTrackFrames=14]` on a
+    /// 92-frame clip: the longest run of frames the detector lost somebody it was mid-way through following
+    /// was 19. 45 sits at 2.4x that, so the gaps this is meant to bridge are bridged with margin, while the
+    /// window in which a stranger can inherit somebody's identity is 1.5 s rather than the whole clip. The
+    /// upper bound is the one that is reasoned rather than measured: a walker covers roughly two metres in
+    /// 1.5 s, which at ordinary framing is most of the frame width, so a DIFFERENT face landing inside the
+    /// same box (IoU >= `continueIoU`) that soon means two people swapped places almost exactly — far rarer
+    /// than the head-turn this bridges. **Confidence: moderate on the lower bound (one measured clip, one
+    /// scene, one photographer) and low on the upper (reasoned, not measured).** Both want a bench run.
+    ///
+    /// THE TRADE, PLAINLY. Raise it and more real gaps stay covered, at the cost of a longer window for a
+    /// wrong association. Lower it and associations get safer, at the cost of gaps past the horizon splitting
+    /// into two tracks — the frames past the trailing hold in such a gap ship uncovered.
+    ///
+    /// IT ALSO CAPS A DIAGNOSTIC. `VideoTrackTimeline.MissedFrameStats.longestGap` can no longer exceed this
+    /// by construction, because a longer gap is no longer one track. `expiredTrackCount` is the number to read
+    /// instead when asking whether this value is biting.
+    static let trackExpiryFrames = 45
+
     private let recognizer: any VideoFrameRecognizing
+    /// Tracks still eligible to continue — the ONLY ones a new detection is matched against.
     private var openTracks: [MutableTrack] = []
+    /// Tracks the horizon above has closed. They keep every observation they gathered (Pass 2 needs them) and
+    /// are re-merged in creation order by `finalize`; they simply stop being candidates.
+    private var expiredTracks: [MutableTrack] = []
+    /// Creation order, so splitting the list in two cannot reorder the timeline `finalize` emits — the box
+    /// arrays `blurBoxes` returns are in track order, and so are the poster's markers.
+    private var nextTrackSequence = 0
     private var nextFrameIndex = 0
+
+    /// A67 SIZING — how many tracks the expiry horizon closed on this clip. Instrumentation only.
+    ///
+    /// The number that says whether `trackExpiryFrames` is biting, and the reason it is needed is that the
+    /// obvious diagnostic stopped being able to say: `longestGap` is now bounded by the horizon by
+    /// construction, so it can never again report a gap the horizon refused to bridge. A high count against a
+    /// low track count means people are being dropped and re-acquired rather than followed.
+    private(set) var expiredTrackCount = 0
 
     /// A70 SIZING — how many frames took the fail-closed branch of `ingest`, i.e. the detector returned nil
     /// and the whole frame was put on a synthetic obscure track. Instrumentation only: nothing reads it back
@@ -66,9 +118,16 @@ struct VideoTrackAnalyser {
         let frameIndex = nextFrameIndex
         nextFrameIndex += 1
 
+        // A67 — EXPIRE FIRST, BEFORE ANYTHING IS MATCHED. A track the detector has not seen for
+        // `trackExpiryFrames` stops being a candidate, so a new detection standing where somebody used to
+        // stand starts its own track instead of inheriting theirs. Runs on the fail-closed path too (it is
+        // ahead of that branch's early return), so a clip that fails closed for a long stretch still ages its
+        // real tracks out rather than leaving them live behind the synthetic ones.
+        expireStaleTracks(atFrame: frameIndex)
+
         guard let recognized = recognizer.recognize(in: frame, against: roster) else {
             failClosedFrames += 1        // A70 sizing only — the fail-closed behaviour below is unchanged
-            var synthetic = MutableTrack(id: UUID())
+            var synthetic = MutableTrack(id: UUID(), sequence: takeSequence())
             synthetic.observations.append(VideoTrackObservation(
                 frameIndex: frameIndex,
                 rect: CGRect(x: 0, y: 0, width: frame.width, height: frame.height),
@@ -116,7 +175,7 @@ struct VideoTrackAnalyser {
         }
 
         for (di, face) in recognized.enumerated() where !detectionTaken.contains(di) {
-            var track = MutableTrack(id: UUID())
+            var track = MutableTrack(id: UUID(), sequence: takeSequence())
             if face.isMatch {
                 track.personID = face.personID
                 track.personName = face.personName
@@ -135,7 +194,10 @@ struct VideoTrackAnalyser {
     /// whole-clip verdict applies to every frame the track appears in. A never-resolved track stays
     /// obscure for its entire span.
     mutating func finalize(rosterVersionStamp: String? = nil) -> VideoTrackTimeline {
-        let tracks: [VideoTrack] = openTracks.map { mutable in
+        // A67 — the two lists rejoined in the order Pass 1 first saw each track, so expiring a track cannot
+        // reorder the timeline. Track order is the order of `blurBoxes`' array and of the poster's markers.
+        let merged = (expiredTracks + openTracks).sorted { $0.sequence < $1.sequence }
+        let tracks: [VideoTrack] = merged.map { mutable in
             let keep = mutable.personID != nil
             var observations = mutable.observations
             if keep {
@@ -159,14 +221,45 @@ struct VideoTrackAnalyser {
                 verdict: keep ? .keep : .obscure)
         }
         openTracks = []
+        expiredTracks = []
+        nextTrackSequence = 0
         nextFrameIndex = 0
         return VideoTrackTimeline(tracks: tracks, rosterVersionStamp: rosterVersionStamp)
     }
 
     // MARK: - Internals
 
+    /// A67 — move every track whose last sighting is older than `trackExpiryFrames` off the candidate list.
+    ///
+    /// The comparison is against the track's LAST observation, which is the same rect IoU association reads,
+    /// so "still a candidate" and "still matchable" are the same fact rather than two that can drift. A track
+    /// with no observations cannot exist (every construction site appends one immediately), and the
+    /// `guard let` treats one as expired rather than immortal — the fail-closed way round for a candidate list.
+    private mutating func expireStaleTracks(atFrame frameIndex: Int) {
+        guard !openTracks.isEmpty else { return }
+        var stillOpen: [MutableTrack] = []
+        stillOpen.reserveCapacity(openTracks.count)
+        for track in openTracks {
+            guard let last = track.observations.last,
+                  frameIndex - last.frameIndex <= Self.trackExpiryFrames else {
+                expiredTracks.append(track)
+                expiredTrackCount += 1
+                continue
+            }
+            stillOpen.append(track)
+        }
+        openTracks = stillOpen
+    }
+
+    private mutating func takeSequence() -> Int {
+        defer { nextTrackSequence += 1 }
+        return nextTrackSequence
+    }
+
     private struct MutableTrack {
         let id: UUID
+        /// Creation order across BOTH lists — see `finalize`.
+        let sequence: Int
         var observations: [VideoTrackObservation] = []
         var personID: UUID?
         var personName: String?
