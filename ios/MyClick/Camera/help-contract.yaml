@@ -87,6 +87,25 @@ implemented:
       - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:
       - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+  - id: leaving-the-app-mid-clip-does-not-cut-it-off-instantly
+    statement: Switching away from myClick while a clip is still finishing no longer stops the work the moment
+      you leave. myClick asks iOS for a short stretch of time to carry on, so a quick glance at another app
+      usually lets the clip finish. How long that stretch is is iOS's decision and it is not long. If it runs
+      out, myClick stops the clip cleanly between frames and tells you, rather than going quiet part-way through
+      a frame. You get the same message and the same Retry as any other clip that could not be finished, and
+      your recording is still there to try again from.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/RenderBackgroundTask.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
   - id: camera-comes-back-once-and-says-so
     statement: If the camera stops working part-way through, myClick starts it again for you and tells you it
       did. The message is headed Camera restarted rather than Capture failed, because nothing you had already
@@ -111,6 +130,9 @@ implemented:
     path.
   - The blur holds through a brief detection drop, not a long one. If face detection loses someone for a sustained
     stretch in the middle of a clip, the frames past the hold can still show them uncovered.
+  - Leaving myClick for more than a short while with a clip still finishing will still stop that clip. The extra
+    time is a grace window iOS grants, not an open-ended one, and myClick does not carry on working in the
+    background past it.
   - The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a
     different fault and this does not fire for it, so not every camera problem ends in a Camera restarted
     message.

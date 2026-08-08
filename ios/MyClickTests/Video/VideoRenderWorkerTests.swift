@@ -1065,6 +1065,89 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertEqual(VideoRenderWorker.diagSeconds(.zero), "0.000")
     }
 
+    // MARK: - A72: an in-flight render holds background execution, and ends visibly when it runs out
+    //
+    // WHAT A72 IS. `VideoRenderWorker` had no `UIApplication` reference and no scene-phase awareness, and the app
+    // declares only `remote-notification` under `UIBackgroundModes`. A render turning over when the photographer
+    // switched apps was SUSPENDED mid-frame and left `.rendering`, and the launch drain re-enqueues every
+    // `.rendering` frame on EVERY cold start — so a clip that keeps being interrupted burns a fresh full Pass-1
+    // sweep each launch. The assertion buys a grace window; when the OS takes it back the render stops at a frame
+    // boundary and says so, instead of going quiet.
+
+    /// EVERY RENDER TAKES AN ASSERTION, AND GIVES IT BACK. A leaked assertion is not a neutral bug: the OS
+    /// reclaims an overstayed one by killing the process, which would cost the photographer the clip AND the app.
+    func test_a72_render_holdsABackgroundAssertion_andReleasesItWhenTheClipFinishes() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 4)
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let background = FakeRenderBackgroundTask()
+        let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer(), backgroundTask: background)
+        let rendered = DispatchSemaphore(value: 0)
+        worker.setOnRendered { _ in rendered.signal() }
+        worker.enqueue(id)
+        XCTAssertEqual(rendered.wait(timeout: .now() + 180), .success, "the render must actually finish")
+
+        XCTAssertEqual(background.begins, 1,
+                       "the render ran without asking iOS for background execution — a backgrounding would "
+                       + "suspend it mid-frame, which is the whole defect")
+        // POLLED, NOT READ ONCE. The release runs from a `defer` declared ahead of the work, so it fires after
+        // the completion handler and after the pump's tail. Reading immediately would be racing the worker
+        // queue's unwind rather than asserting on it.
+        let deadline = Date().addingTimeInterval(10)
+        while background.ends == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertEqual(background.ends, 1,
+                       "the assertion outlived the render — iOS reclaims an overstayed one by killing the app")
+    }
+
+    /// WHEN THE OS TAKES THE TIME BACK, THE CLIP ENDS WHERE THE PHOTOGRAPHER CAN SEE IT.
+    ///
+    /// The expiry is fired through the closure THE WORKER PASSED to `begin`, so this exercises the real wiring
+    /// rather than the test's own idea of what should happen. It fires the instant the assertion is taken, which
+    /// lands the stop before the render's first frame boundary — deterministic, and not dependent on a progress
+    /// tick arriving at a particular moment.
+    ///
+    /// The half that matters is WHICH handler fires. The render loop raises one error for a stop whoever asked
+    /// for it, so an expiry reported as a cancel would leave a clip that simply went quiet with no tile, no
+    /// message and no Retry — the silent suspension this change exists to end, now with extra steps.
+    func test_a72_backgroundTimeExpiring_failsTheRenderVisibly_notAsAUserCancel() throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 6)
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let background = FakeRenderBackgroundTask(expireOnBegin: true)
+        let worker = VideoRenderWorker(store: store, obscurer: RecordingObscurer(), backgroundTask: background)
+
+        let failed = DispatchSemaphore(value: 0)
+        let reasonBox = FailureReasonBox()
+        let cancelledInstead = FlagBox()
+        worker.setOnRenderFailed { failedID, reason in
+            guard failedID == id else { return }
+            reasonBox.set(reason)
+            failed.signal()
+        }
+        worker.setOnRenderCancelled { _ in cancelledInstead.set() }
+        worker.enqueue(id)
+
+        XCTAssertEqual(failed.wait(timeout: .now() + 120), .success,
+                       "an expired background window must reach the failure handler, which is what raises the "
+                       + "A13 tile with its Retry")
+        XCTAssertFalse(cancelledInstead.value,
+                       "the expiry was reported as a user-asked stop — that route shows no tile, so the clip "
+                       + "would go quiet exactly as a suspension does")
+        XCTAssertTrue(reasonBox.value.contains("background execution time"),
+                      "the reason must name background time rather than a Discard nobody pressed; got: "
+                      + reasonBox.value)
+        XCTAssertEqual(background.begins, 1, "the expiry has to have come from a real assertion")
+
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertEqual(item.state, .rendering, "an interrupted render must stay retryable, not flip")
+        XCTAssertThrowsError(try store.decryptRenderVideo(id),
+                             "a render stopped part-way must seal no render movie")
+        XCTAssertEqual(try store.decryptOriginalVideo(id), clip,
+                       "the sealed original is untouched, which is what makes the Retry a real second attempt")
+    }
+
     // MARK: - A69: the Pass-2 obscure failure — THROW, never a clear frame
     //
     // WHAT A69 WAS. In Pass 2 the render asked the obscurer for a masked frame and, on nil, coalesced to
@@ -1903,6 +1986,44 @@ private final class FailingObscurer: ImageObscuring {
         callCount += 1
         return nil
     }
+}
+
+/// A72 — a `RenderBackgroundTasking` a test can drive. Counts assertions taken and released, and keeps the
+/// EXPIRATION CLOSURE THE WORKER PASSED, so firing it exercises the real wiring rather than the test's own idea
+/// of what should happen. `expireOnBegin` fires it the instant the assertion is taken, which lands the stop
+/// before the render's first frame boundary — deterministic, and not dependent on a progress tick arriving.
+private final class FakeRenderBackgroundTask: RenderBackgroundTasking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _begins = 0
+    private var _ends = 0
+    private var _expiration: (@Sendable () -> Void)?
+    private let expireOnBegin: Bool
+
+    init(expireOnBegin: Bool = false) { self.expireOnBegin = expireOnBegin }
+
+    var begins: Int { lock.lock(); defer { lock.unlock() }; return _begins }
+    var ends: Int { lock.lock(); defer { lock.unlock() }; return _ends }
+
+    func begin(name: String, expiration: @escaping @Sendable () -> Void) {
+        lock.lock(); _begins += 1; _expiration = expiration; lock.unlock()
+        if expireOnBegin { expiration() }
+    }
+
+    func end() { lock.lock(); _ends += 1; _expiration = nil; lock.unlock() }
+
+    /// Fire the handler iOS would have fired. No-op when no assertion is held.
+    func fireExpiration() {
+        lock.lock(); let handler = _expiration; lock.unlock()
+        handler?()
+    }
+}
+
+/// A lock-guarded one-way flag, so a `@Sendable` callback can tell the test body it fired at all.
+private final class FlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return stored }
+    func set() { lock.lock(); stored = true; lock.unlock() }
 }
 
 /// A lock-guarded box so the `@Sendable` failure callback can hand its reason back to the test body.

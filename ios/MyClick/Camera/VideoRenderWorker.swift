@@ -136,6 +136,12 @@ final class RenderPauseGate: @unchecked Sendable {
 /// capture pipeline for the whole clip. Full thermal / charging / memory governance (D13) is a marked TODO in
 /// `kick()`.
 ///
+/// BACKGROUND EXECUTION (A72). Every in-flight render holds a `RenderBackgroundTasking` assertion, taken in
+/// `kick()` and released from a `defer` there. It is a grace window, not a licence to render forever: when iOS
+/// takes the time back, `stopForExpiredBackgroundTime()` stops the render at its next frame boundary and the
+/// catch reports `backgroundTimeExpired`, so the clip ends on the A13 failure tile with a Retry rather than
+/// silently suspended mid-frame and re-run from scratch on every cold start after.
+///
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
 /// WHICH OF THE TWO SWEEPS A PROGRESS TICK CAME FROM (A47, Carl 2026-08-07).
@@ -224,6 +230,21 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// `.legacyPreBaked`, so after the first launch this is unreachable in normal operation: it is an
         /// assertion, and it fires BEFORE any cleartext original is staged to disk.
         case captureGeometryMissing(UUID)
+        /// A72 — the OS took our background execution time back while this clip was rendering, so the render
+        /// stopped at its next frame boundary rather than being suspended mid-frame.
+        ///
+        /// NOT THROWN FROM THE RENDER LOOP, AND THAT IS DELIBERATE. `streamFrames` has exactly ONE stop
+        /// checkpoint and it raises exactly one error (`cancelled`); a second checkpoint would be a second place
+        /// for a half-written frame to hide. The expiry instead marks WHY the stop was asked for
+        /// (`backgroundExpiredID`) and `kick()`'s catch turns that stop into this value — so the reason the tile
+        /// shows names background time rather than a Discard the photographer never pressed.
+        ///
+        /// IT ROUTES TO `_onRenderFailed`, NOT `_onRenderCancelled`, for the same reason. A cancel is somebody
+        /// asking; this is the render being interrupted, and the photographer needs the A13 tile with its Retry
+        /// rather than a clip that silently went quiet. Nothing is sealed and the original is intact, so the
+        /// Retry is a real second attempt — and within the same app run it skips Pass 1, because the analysis
+        /// was checkpointed to the sidecar before the stop (`resumableFromPass1`).
+        case backgroundTimeExpired(UUID)
         /// The user asked for this render to stop — a Discard or a Pause, never automatic. Its own case so the
         /// catch in `kick()` can tell an ASKED-FOR stop from a failure: a failure raises the A13 failure tile
         /// with a Retry, and doing that to somebody who just pressed Discard would be nonsense. Carries the id
@@ -245,6 +266,9 @@ final class VideoRenderWorker: @unchecked Sendable {
                     + "it in the clear"
             case .captureGeometryMissing(let id):
                 return "video item \(id) carries no capture geometry — refusing to render rather than guess its framing"
+            case .backgroundTimeExpired(let id):
+                return "video item \(id) render stopped — iOS took its background execution time back before the "
+                    + "clip finished"
             case .cancelled(let id):
                 return "video item \(id) render stopped at the user's request"
             }
@@ -463,6 +487,14 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Set by `cancel(_:)` when the in-flight render is the one being stopped. The render loop reads it at its
     /// frame boundary and throws. Cleared once that render has unwound, so the NEXT clip does not inherit it.
     private var cancelRequestedID: UUID?
+    /// A72 — set when the stop above was asked for by the BACKGROUND-TIME EXPIRY rather than by the user, so
+    /// `kick()`'s catch can tell the two apart. Same lifetime as `cancelRequestedID` and cleared beside it.
+    ///
+    /// WHY A SECOND FIELD RATHER THAN A REASON ON THE FIRST. The render loop must keep exactly one stop
+    /// checkpoint and one stop error; widening what it throws would mean a second place a half-written frame
+    /// could hide. The cause is a scheduling fact, so it lives with the scheduler and is read once, at the
+    /// catch, where the outcome is decided.
+    private var backgroundExpiredID: UUID?
     /// Clips whose Pass-1 timeline was persisted before a stop, so a resume can skip re-recognising the whole
     /// clip. Kept EXPLICITLY rather than inferred: `kick()`'s existing override branch also demands a decryptable
     /// RENDER movie, which is how it tells a re-render-after-correction from a first-ever render — and a paused
@@ -476,6 +508,8 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// halves of the same question. Its own `NSCondition` — never taken while `lock` is held, and `lock` is never
     /// taken while a thread is parked on it.
     private let pauseGate = RenderPauseGate()
+    /// A72 — background execution for the length of one render. See `RenderBackgroundTasking`.
+    private let backgroundTask: RenderBackgroundTasking
 
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
 
@@ -593,15 +627,21 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// `SegmentationObscurer` in the app that does. The still-capture path, the Light Table and the Stream
     /// re-mask all keep the nil-sink default, so nothing outside a video render pays for it and no two paths
     /// can share an accumulator. Instrumentation only — see `ObscureStageTimings`.
+    ///
+    /// `backgroundTask` (A72) defaults to the REAL `UIApplication` assertion, so production gets it by
+    /// construction and nothing has to remember to wire it — the mistake `setOnRenderFailed` made, sitting
+    /// unbound for the whole life of the X63 stall guard. Tests substitute a fake to drive the expiry.
     init(store: EncryptedPocketStore,
          obscurer: ImageObscuring = SegmentationObscurer(stageTimings: ObscureStageTimings()),
          rosterProvider: @escaping @Sendable () -> [EnrolledPerson] = { [] },
          thresholdProvider: @escaping @Sendable () -> Double = { Matcher.defaultThreshold },
+         backgroundTask: RenderBackgroundTasking = UIApplicationRenderBackgroundTask(),
          onRendered: (@Sendable (Rendered) -> Void)? = nil) {
         self.store = store
         self.obscurer = obscurer
         self._rosterProvider = rosterProvider
         self._thresholdProvider = thresholdProvider
+        self.backgroundTask = backgroundTask
         self._onRendered = onRendered
     }
 
@@ -647,10 +687,32 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         guard renderingID == id else { lock.unlock(); return false }
         cancelRequestedID = id
+        // A72 — AN EXPLICIT USER STOP ALWAYS WINS THE OUTCOME. If the background-time expiry had already asked
+        // for this same stop, clearing its mark here is what stops the catch raising a failure tile with a Retry
+        // at somebody who just pressed Discard.
+        backgroundExpiredID = nil
         lock.unlock()
         Self.log.info("video render: stopping the IN-FLIGHT clip at the user's request")
         pauseGate.cancel()
         return true
+    }
+
+    /// A72 — stop the IN-FLIGHT render because iOS is about to take our background execution time back.
+    ///
+    /// Reuses the ONE stop mechanism the worker already has — mark the id, broadcast the gate, let the render
+    /// throw at its next frame boundary — so a render parked for a recording wakes and finds it, and nothing is
+    /// half-written. What it adds is the CAUSE, which is what stops the outcome being reported as a Discard.
+    ///
+    /// A user-asked stop already in flight is left alone: whoever asked first owns the outcome, and the
+    /// photographer's own request is the one that must never be relabelled.
+    private func stopForExpiredBackgroundTime() {
+        lock.lock()
+        guard let id = renderingID, cancelRequestedID == nil else { lock.unlock(); return }
+        cancelRequestedID = id
+        backgroundExpiredID = id
+        lock.unlock()
+        Self.log.error("video render: background time expired — stopping the in-flight clip at its next frame boundary so it ends where the photographer can see it rather than being suspended mid-frame")
+        pauseGate.cancel()
     }
 
     func setOnProgress(_ handler: @escaping @Sendable (UUID, VideoRenderPhase, Double, Int, Int) -> Void) {
@@ -752,6 +814,21 @@ final class VideoRenderWorker: @unchecked Sendable {
 
         queue.async { [weak self] in
             guard let self else { return }
+            // A72 — HOLD BACKGROUND EXECUTION FOR THE LENGTH OF THIS RENDER, and release it on every way out.
+            //
+            // Without it, a render turning over when the photographer switched apps was suspended MID-FRAME and
+            // left `.rendering`, and the launch drain re-enqueued it on every cold start to re-run a full Pass 1.
+            // The assertion does not make the render unbounded — iOS grants tens of seconds and kills anything
+            // that overstays — it buys the render a window to finish, or to stop at a frame boundary of its own
+            // choosing with Pass 1 already checkpointed.
+            //
+            // The `defer` is declared BEFORE the work and so runs last, after the `kick()` at the tail. That
+            // ordering is load-bearing: `queue` is serial, so the next render's `begin` cannot run until this
+            // block returns, and it therefore cannot land before this `end`.
+            self.backgroundTask.begin(name: "VideoRender") { [weak self] in
+                self?.stopForExpiredBackgroundTime()
+            }
+            defer { self.backgroundTask.end() }
             do {
                 // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
                 // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
@@ -772,12 +849,27 @@ final class VideoRenderWorker: @unchecked Sendable {
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
             } catch VideoRenderError.cancelled(let cancelledID) {
-                // AN ASKED-FOR STOP IS NOT A FAILURE. Routing it to `_onRenderFailed` would raise the A13
-                // "Couldn't finish this video" tile with a Retry at somebody who just pressed Discard. The owner
-                // gets its own signal and decides: shred it, or put it back for a Pause.
-                Self.log.info("video render: stopped at the user's request")
-                self.lock.lock(); let cancelHandler = self._onRenderCancelled; self.lock.unlock()
-                cancelHandler?(cancelledID)
+                // A72 — WHO ASKED FOR THE STOP DECIDES WHAT THE PHOTOGRAPHER SEES. The render loop raises one
+                // error for both, because it has one stop checkpoint; the cause was recorded when the stop was
+                // requested. An EXPIRY is not somebody asking — it is the render being interrupted — so it takes
+                // the failure route and raises the A13 tile with its Retry. Reporting it as a cancel would leave
+                // a clip that simply went quiet, which is the silent suspension this whole change exists to end.
+                self.lock.lock()
+                let expired = self.backgroundExpiredID == cancelledID
+                let cancelHandler = self._onRenderCancelled
+                let expiryHandler = self._onRenderFailed
+                self.lock.unlock()
+                if expired {
+                    let outcome = VideoRenderError.backgroundTimeExpired(cancelledID)
+                    Self.log.error("video render: stopped because background time expired — \(String(describing: outcome), privacy: .public)")
+                    expiryHandler?(cancelledID, String(describing: outcome))
+                } else {
+                    // AN ASKED-FOR STOP IS NOT A FAILURE. Routing it to `_onRenderFailed` would raise the A13
+                    // "Couldn't finish this video" tile with a Retry at somebody who just pressed Discard. The
+                    // owner gets its own signal and decides: shred it, or put it back for a Pause.
+                    Self.log.info("video render: stopped at the user's request")
+                    cancelHandler?(cancelledID)
+                }
             } catch {
                 Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
                 self.lock.lock(); let failureHandler = self._onRenderFailed; self.lock.unlock()
@@ -791,6 +883,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             self.isRendering = false
             self.renderingID = nil
             self.cancelRequestedID = nil
+            // A72 — and the CAUSE of that stop, for the same reason: a mark left armed would make the next
+            // clip's ordinary Discard report itself as an expired background window.
+            self.backgroundExpiredID = nil
             let idle = self._onRenderingIDChanged
             self.lock.unlock()
             // IDLE FIRST, THEN `kick()`. The pump may start the next clip immediately and fire the handler again
