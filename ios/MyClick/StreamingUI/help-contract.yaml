@@ -137,6 +137,47 @@ implemented:
       tests:
       - ios/MyClickTests/Stream/StreamUserStateStoreTests.swift
       - ios/MyClickTests/Stream/StreamHideTests.swift
+  - id: sound-control-in-the-stream
+    statement: The speaker has three answers, not two — sound is on, you've turned it off, or this clip never
+      had any. That third one earns its place. A silent clip and a muted clip look identical otherwise; you'd
+      tap the speaker, hear nothing, and have no way to know whether you'd muted it or there was never
+      anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest
+      answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a
+      clip has sound it says that rather than guessing either way. This is the same behaviour the film strip
+      already has — the Stream was the surface that hadn't caught up. One difference stays on purpose. In the
+      Stream the choice is per clip and every clip opens quiet, so paging through the feed never starts sound
+      at you.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Stream/StreamView.swift
+      - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      - ios/MyClick/Review/LightTable/PlaybackSoundControl.swift
+      tests:
+      - ios/MyClickTests/LightTable/PlaybackSoundControlTests.swift
+      - ios/MyClickTests/Stream/StreamVideoWireTests.swift
+  - id: refusal-names-the-real-reason
+    statement: A publish refused because you are not one of that Click's photographers now says so, and names
+      the Click. It no longer tells you that you are not a member of a Click you are still in. Not being a
+      member and not being one of a Click's photographers are different things, and the message says which
+      one it is.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Api/SupabaseStreamRelayApiClient.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
   - id: unseen-holds-what-arrived
     statement: With the Unseen filter on, a photo that arrives while you are watching stays put once you have
       looked at it, instead of disappearing under your eyes the moment it counts as seen. Pull to refresh to

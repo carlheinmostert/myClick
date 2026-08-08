@@ -77,7 +77,16 @@ implemented:
   failures: []
 planned:
   status: none
-  references: []
+  references:
+  - 'Internal record, AN4 A24 (commit 63475e89) — the pocket changed and nobody sees it. A video item''s
+    sealed sidecar now also carries the framing its develop still owes it, the upright orientation, the
+    capture aspect and the quality ceiling; and the crash-safe sweep the pocket already ran stamps every clip
+    recorded before the change as already-framed, once, the first time it runs. There is no screen that shows
+    this, offers it or lets it be changed. The field rides inside the per-item encryption that was already
+    there, holds no name, no face and no key, and never leaves the phone, so nothing this contract promises
+    about what the pocket protects, when it shreds, or what a person sees is different. The user-visible half
+    of the change is what a developed clip looks like, which belongs to the capture and Light Table
+    contracts, not to this one. No user-visible behavior here, so no claim is recorded above.'
 help:
   atoms:
   - finished-photo-and-originals
