@@ -949,15 +949,27 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     /// Request a pre-signed R2 upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
     /// The device PUTs the ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
-    /// Supabase). The edge fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
-    /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so this transport layer
-    /// throws a generic `.forbidden` and the publish model (`LightTablePublishModel.failurePresentation`)
-    /// resolves the honest cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is
-    /// an auth failure (no valid session) → `.notAMember` keeps the existing fail-loud surface.
+    /// Supabase). The gate answers ELIGIBILITY with a single boolean that does NOT distinguish
+    /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so those throw a generic
+    /// `.forbidden` and the publish model (`LightTablePublishModel.failurePresentation`) resolves the honest
+    /// cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is an auth failure (no
+    /// valid session) → `.notAMember` keeps the existing fail-loud surface.
     ///
-    /// THIS IS THE GATE A REVOKED PHOTOGRAPHER ACTUALLY HITS. It runs inside `sealAndUpload`, i.e. BEFORE the
-    /// `publish_stream_blob` RPC, so on the real byte path it is this `.forbidden` — not `publishErrorMap`'s
-    /// classification of the publish RPC — that reaches the failure sheet.
+    /// THE ONE EXCEPTION IS A LAPSED LICENCE (ADR-0012 §3 / ADR-0042), and reading it here is the whole point
+    /// of this method's error arm. `authorize_stream_upload` RAISES 42501 for that case rather than returning
+    /// false, the edge fn maps a raised 42501 to a 403 carrying the raised message, and the stable
+    /// `licence_lapsed` token travels inside that message — so we look for it in the response BODY, which is
+    /// the `Data` in `FunctionsError.httpError(code:data:)`. That body used to be discarded here (`_`), which
+    /// is exactly why the honest sentence never reached a user: this gate runs inside `sealAndUpload`, i.e.
+    /// BEFORE the `publish_stream_blob` RPC, so on the real byte path it is this branch — not
+    /// `publishErrorMap`'s classification of the publish RPC — that decides what the failure sheet says, and a
+    /// lapsed photographer was shown the generic "not allowed to publish" instead of "your free trial ended".
+    ///
+    /// Matched on the TOKEN, never the sentence, for the same reason `classifyPublishError` does: the sentence
+    /// is copy and will be rewritten; `licence_lapsed` is the contract. Matched in the raw body rather than a
+    /// decoded field because the edge fn's 403 shape is `{ error, detail }` and the token is inside `detail`'s
+    /// text — a substring test over the whole body needs no second wire contract to keep in sync. Every other
+    /// status code keeps its existing behaviour exactly.
     private func requestUploadSlot(clickID: ClickID) async throws -> UploadSlot {
         do {
             let resp: StreamUploadResponse = try await client.functions.invoke(
@@ -966,13 +978,26 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     method: .post,
                     body: StreamUploadRequest(path: "upload", click_id: clickID.uuidString)))
             return UploadSlot(storagePath: resp.storagePath, uploadURL: resp.uploadURL)
-        } catch let FunctionsError.httpError(code, _) {
+        } catch let FunctionsError.httpError(code, data) {
             switch code {
             case 401: throw StreamRelayError.notAMember
-            case 403: throw StreamRelayError.forbidden
+            case 403:
+                throw Self.uploadSlotForbiddenError(body: data)
             default: throw StreamRelayError.staleGroupKeyVersion
             }
         }
+    }
+
+    /// Classify the edge fn's 403 on the upload arm from its response body. `.licenceLapsed` when the body
+    /// carries the gate's stable `licence_lapsed` token, `.forbidden` otherwise (including an unreadable or
+    /// empty body — fail to the generic case, never to a claim about the user's wallet we cannot support).
+    ///
+    /// Pure and `static` so the token match is unit-testable without standing up a live client, matching
+    /// `classifyPublishError`. Decoded as UTF-8 rather than JSON: the 403 body is `{ error, detail }` and the
+    /// token lives in `detail`'s prose, so a substring test over the raw bytes needs no second wire contract.
+    static func uploadSlotForbiddenError(body: Data) -> StreamRelayError {
+        guard let text = String(data: body, encoding: .utf8) else { return .forbidden }
+        return text.contains("licence_lapsed") ? .licenceLapsed : .forbidden
     }
 
     /// PUT the AES-256-GCM ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
@@ -1145,7 +1170,10 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// The order, most specific first:
     ///   1. **lapsed licence** — FIRST, and it must beat every arm below. The generic insufficient-privilege
     ///      arm would otherwise classify a lapsed licence as `.notAMember` and tell a paying-ready photographer
-    ///      they are "no longer a photographer for X". They still are; only sending stopped.
+    ///      they are "no longer a photographer for X". They still are; only sending stopped. NOTE that on the
+    ///      real byte path this arm is the BACKSTOP, not the usual route: `authorize_stream_upload` raises the
+    ///      same token one step earlier and `requestUploadSlot` reads it off the edge fn's 403 body. This arm
+    ///      covers the metadata-only stub path and the race where the trial ends between slot and publish.
     ///
     ///      WHY A MESSAGE TOKEN AND NOT THE DETAIL FIELD. The RPC raises `detail = 'licence_lapsed'`, which is
     ///      the structurally correct place for a machine key — but it is not readable from here. PostgREST
@@ -1164,8 +1192,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     ///      user they had been removed from a Click they are still in. `.forbidden` is the case whose copy
     ///      resolves the honest cause per Click from `ClickNameCache` ("Not authorized to capture"), which is
     ///      exactly the same surface the sibling upload gate already lands on: `authorize_stream_upload`
-    ///      returns a bare boolean, the edge fn maps false to a 403, and `requestUploadSlot` throws
-    ///      `.forbidden`. Since the upload slot is requested BEFORE this RPC on the real byte path, that is
+    ///      answers this refusal with a bare boolean, the edge fn maps false to a 403, and
+    ///      `requestUploadSlot` throws `.forbidden`. Since the upload slot is requested BEFORE this RPC on the real byte path, that is
     ///      the branch a revoked photographer normally hits; this one covers the metadata-only stub path and
     ///      the narrow race where the right is revoked between the slot grant and the publish.
     ///   4. **`streaming is not enabled`** → `.forbidden`, for the same reason and by the same symmetry: the
