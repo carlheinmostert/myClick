@@ -62,7 +62,22 @@ implemented:
   failures: []
 planned:
   status: none
-  references: []
+  references:
+  - 'Internal record, A70 (commit 41469263) — the obscure path was measured and nobody sees it.
+    ObscurerSupport.swift gained an optional stage-timing sink on the ImageObscuring protocol, nil by default,
+    and SegmentationObscurer.swift now adds elapsed seconds into that sink around three stages of a render it
+    was already performing: the segmentation call, the mask-graph construction, and the rasterise. The sink is
+    nil at every construction site in the app except the video render worker''s own obscurer, so the live
+    viewfinder, still capture, Light Table, publish and Mode B build the obscurer exactly as before and
+    measure nothing. Nothing in the obscure decision reads a timing. The four fallback exits still call the
+    same fallback obscurer with the same arguments; they now go through a small local function whose only
+    extra act is to stop the graph clock before the fallback runs. What is hidden, how it is hidden, and which
+    faces are covered are unchanged, and that is tested rather than asserted:
+    `test_a70_obscureSplit_changesNoPixel` obscures the same image with and without a sink and compares the
+    pixels, and the video side''s fail-closed frame counter is pinned the same way by
+    `test_a70_failClosedCounter_changesNoTimeline`, which shows the tracks, verdicts and whole-frame cover
+    identical either way. The diagnostic line these numbers feed belongs to the capture contract, not this
+    one. No user-visible behavior here, so no claim is recorded above.'
 help:
   atoms:
   - recognition-plain-english
