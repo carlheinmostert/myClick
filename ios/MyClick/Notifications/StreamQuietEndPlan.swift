@@ -49,4 +49,25 @@ enum StreamQuietEndPlan {
         // pinned to the Lock Screen for as long as the bogus stamp says.
         return .wait(min(remaining, max(0, gap)))
     }
+
+    /// A73 (repair) — DECIDE ON THE LATEST EVIDENCE, NOT ON ONE SOURCE.
+    ///
+    /// There are two records of when a tile last heard from its Click, and they can disagree. The FILE is what
+    /// the last process wrote down; `inProcessDeadline` is what THIS run has armed since — and this run may
+    /// have armed it because a poke just landed, which is the strongest evidence there is that the tile is
+    /// alive. Reading the file alone could therefore retire a tile that is receiving photos right now.
+    ///
+    /// THAT WAS REACHABLE ON THE ORDINARY PATH. `handleStreamPoke` adopted running tiles BEFORE pushing the gap
+    /// out, so on the first poke of a process the adopt ran against the PREVIOUS run's deadline. A tile the app
+    /// had not touched for longer than a gap — while the server kept feeding it by push, which needs no app at
+    /// all — was retired by the very poke that was about to update it. The arm now happens first, and this rule
+    /// is what makes that an invariant rather than a line order somebody could move back.
+    ///
+    /// LATER WINS, and it is the only defensible combination: a deadline is a statement that the tile was alive
+    /// at least until then, so two statements of that shape combine by taking the further one.
+    static func decide(storedDeadline: Date?, inProcessDeadline: Date?,
+                       now: Date, gap: TimeInterval) -> StreamQuietEndDecision {
+        let latest = [storedDeadline, inProcessDeadline].compactMap { $0 }.max()
+        return decide(deadline: latest, now: now, gap: gap)
+    }
 }

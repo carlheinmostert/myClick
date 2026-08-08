@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Per-Click Live Activity quiet-end DEADLINES, in the App Group (ADR-0029).
 ///
@@ -70,6 +71,24 @@ public struct LiveActivityQuietEndFile: Codable, Equatable, Sendable {
 }
 
 public enum LiveActivityQuietEndCache {
+    /// A73 (repair) — THIS FILE FAILS LOUD.
+    ///
+    /// Every mutation here returns a `Bool` and every caller discards it, which is house style across all three
+    /// Live Activity caches. That is defensible for the callers — there is nothing useful a poke handler can do
+    /// about a failed App Group write — but it was NOT defensible for this file to say nothing at all, because
+    /// the failures are not equivalent:
+    ///
+    ///   * A failed `setDeadline` costs the next launch one extra gap. Recoverable.
+    ///   * A failed `remove` leaves a deadline outliving the tile it describes — and that stored instant is then
+    ///     read back against a LATER tile for the same Click and retires it on sight. That is precisely the
+    ///     failure A73 exists to close, silently reopened.
+    ///   * A file that EXISTS but will not decode reads as "nothing was ever recorded", which restores the old
+    ///     always-a-fresh-gap behaviour: the tile is never retired and nothing anywhere says why.
+    ///
+    /// Under this project's no-silent-fallbacks rule a load-bearing write that fails has to say so. There is no
+    /// user surface for any of this — the honest loud is the log.
+    private static let log = Logger(subsystem: "notifications.myclick", category: "live-activity-quiet-end")
+
     private static let writeProtection: Data.WritingOptions = [
         .atomic,
         .completeFileProtectionUntilFirstUserAuthentication,
@@ -81,10 +100,19 @@ public enum LiveActivityQuietEndCache {
     }
 
     public static func read() -> LiveActivityQuietEndFile {
-        guard let url = fileURL(),
-              FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let file = try? JSONDecoder().decode(LiveActivityQuietEndFile.self, from: data) else {
+        guard let url = fileURL(), FileManager.default.fileExists(atPath: url.path) else {
+            // No file yet is the ordinary state on a fresh install and the first run after an update. Silent.
+            return LiveActivityQuietEndFile()
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            // A file that exists and cannot be READ is a real fault — most likely file protection while the
+            // device is locked, which is exactly when a poke arrives. Reading it as "nothing recorded" hands
+            // every tile a fresh gap and retires none of them, in silence.
+            log.error("quiet-end cache exists but could not be read — every tile will be given a fresh gap and none will be retired early")
+            return LiveActivityQuietEndFile()
+        }
+        guard let file = try? JSONDecoder().decode(LiveActivityQuietEndFile.self, from: data) else {
+            log.error("quiet-end cache could not be decoded (\(data.count, privacy: .public) bytes) — it reads as 'nothing was ever recorded', which restores the always-a-fresh-gap behaviour A73 removed")
             return LiveActivityQuietEndFile()
         }
         return file
@@ -99,7 +127,7 @@ public enum LiveActivityQuietEndCache {
     public static func setDeadline(_ deadline: Date, for clickID: UUID) -> Bool {
         var file = read()
         file.setDeadline(deadline, for: clickID)
-        return write(file)
+        return write(file, operation: "set the quiet-end deadline — the next launch will give this tile a fresh gap instead of reconciling it")
     }
 
     @discardableResult
@@ -107,7 +135,9 @@ public enum LiveActivityQuietEndCache {
         var file = read()
         guard file.deadline(for: clickID) != nil else { return true }
         file.removeDeadline(for: clickID)
-        return write(file)
+        // THE WORST OF THE THREE. A deadline left behind when its tile ends is read back against the NEXT tile
+        // for the same Click and retires it on sight — the bug A73 was written to close.
+        return write(file, operation: "clear the quiet-end deadline of a tile that has ended — it can now retire a LATER tile for the same Click on sight")
     }
 
     /// Prune to the Clicks that still have a live tile. See `LiveActivityQuietEndFile.retain(only:)`.
@@ -117,19 +147,28 @@ public enum LiveActivityQuietEndCache {
         let before = file.deadlinesByClick
         file.retain(only: clickIDs)
         guard file.deadlinesByClick != before else { return true }
-        return write(file)
+        return write(file, operation: "prune quiet-end deadlines for tiles that no longer exist")
     }
 
+    /// `operation` names, in the caller's terms, what is now NOT true — so a device log says which of the three
+    /// failures happened and what it costs, rather than "write failed".
     @discardableResult
-    private static func write(_ file: LiveActivityQuietEndFile) -> Bool {
-        guard let url = fileURL() else { return false }
-        guard let data = try? JSONEncoder().encode(file) else { return false }
+    private static func write(_ file: LiveActivityQuietEndFile, operation: String) -> Bool {
+        guard let url = fileURL() else {
+            log.error("could not \(operation, privacy: .public): no App Group container")
+            return false
+        }
+        guard let data = try? JSONEncoder().encode(file) else {
+            log.error("could not \(operation, privacy: .public): the file would not encode")
+            return false
+        }
         do {
             let directory = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: url, options: writeProtection)
             return true
         } catch {
+            log.error("could not \(operation, privacy: .public): \(String(describing: error), privacy: .public)")
             return false
         }
     }

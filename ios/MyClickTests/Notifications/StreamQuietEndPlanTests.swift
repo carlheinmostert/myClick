@@ -178,6 +178,61 @@ final class StreamQuietEndPlanTests: XCTestCase {
         XCTAssertTrue(file.deadlinesByClick.isEmpty)
     }
 
+    // MARK: - A73 (repair): a poke is evidence the tile is ALIVE
+
+    /// A TILE THAT IS RECEIVING PHOTOS MUST NOT BE RETIRED BY A RECORD OF AN OLDER SILENCE.
+    ///
+    /// `handleStreamPoke` adopted running tiles BEFORE pushing the gap out, so on the first poke of a process
+    /// the adopt ran against the PREVIOUS run's deadline. The server can keep feeding a tile by Live Activity
+    /// push with no app running at all, so that stored deadline can be hours stale while the tile is perfectly
+    /// current — and the poke that was about to add a photo to it retired it instead. The arm now runs first;
+    /// this rule is what makes that an invariant rather than a line order somebody could move back.
+    func test_anExpiredStoredDeadline_doesNotRetireATileThisRunHasJustArmed() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let longDead = now.addingTimeInterval(-3 * 3600)
+        let justArmed = now.addingTimeInterval(900)
+
+        XCTAssertEqual(StreamQuietEndPlan.decide(deadline: longDead, now: now, gap: 900), .endNow,
+                       "precondition: on the file alone this tile reads as long expired")
+        XCTAssertEqual(StreamQuietEndPlan.decide(storedDeadline: longDead, inProcessDeadline: justArmed,
+                                                 now: now, gap: 900),
+                       .wait(900),
+                       "a poke that landed moments ago is the strongest evidence there is that the tile is "
+                       + "alive; retiring it against an older record kills the tile the user is looking at")
+    }
+
+    /// MUTATION GUARD in the other direction: the in-process record must not RESCUE a tile that is genuinely
+    /// stale. Take the LATER of the two and this holds; take the in-process one unconditionally and a tile
+    /// armed early in a long-running session is never retired at all.
+    func test_aStaleInProcessDeadline_doesNotRescueATileTheFileSaysIsDone() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(StreamQuietEndPlan.decide(storedDeadline: now.addingTimeInterval(-60),
+                                                 inProcessDeadline: now.addingTimeInterval(-3600),
+                                                 now: now, gap: 900),
+                       .endNow,
+                       "both records are expired, so the tile is expired")
+    }
+
+    /// With nothing armed in this run the two-source rule must behave exactly as the one-source rule did —
+    /// otherwise it is a new policy rather than a widening of the evidence.
+    func test_withNothingArmedThisRun_theRuleIsUnchanged() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for stored in [nil, now.addingTimeInterval(-1), now.addingTimeInterval(300)] as [Date?] {
+            XCTAssertEqual(StreamQuietEndPlan.decide(storedDeadline: stored, inProcessDeadline: nil,
+                                                     now: now, gap: 900),
+                           StreamQuietEndPlan.decide(deadline: stored, now: now, gap: 900),
+                           "stored \(String(describing: stored))")
+        }
+    }
+
+    /// And with nothing recorded ANYWHERE it still refuses to end a tile it knows nothing about — retiring
+    /// those would clear live tiles on a fresh install, which is worse than one extra gap.
+    func test_withNoEvidenceAtAll_itWaitsAFullGap() {
+        XCTAssertEqual(StreamQuietEndPlan.decide(storedDeadline: nil, inProcessDeadline: nil,
+                                                 now: Date(timeIntervalSince1970: 1_800_000_000), gap: 900),
+                       .wait(900))
+    }
+
     /// The two App Group filenames must not collide, or one Live Activity cache would overwrite another's
     /// file wholesale.
     func test_theQuietEndFileHasItsOwnAppGroupName() {

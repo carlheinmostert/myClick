@@ -56,6 +56,18 @@ final class StreamLiveActivityManager {
             return
         }
 
+        // A73 (repair) — PUSH THE GAP OUT FIRST, BEFORE ANYTHING CAN DECIDE THIS TILE IS STALE.
+        //
+        // This poke IS the evidence that the Click is live. The arm used to sit below the adopt, so on the first
+        // poke of a process the adopt ran against the PREVIOUS run's deadline — and a tile the app had not
+        // touched for longer than a gap, while the server kept feeding it by Live Activity push (which needs no
+        // app at all), was retired by the very poke that was about to update it. The tile the user was looking
+        // at vanished at the moment a new photo arrived on it.
+        //
+        // Arming here also starts the gap from when the poke ARRIVED rather than from after the thumbnail
+        // decrypt below, which is the more honest of the two anyway.
+        let deadline = armQuietEnd(for: poke.clickID)
+
         // Push-to-start may have created the tile while we were backgrounded; adopt it before update/start.
         await resumeExistingActivities()
 
@@ -73,10 +85,6 @@ final class StreamLiveActivityManager {
             photoCount: poke.count,
             clickName: clickName,
             clickID: poke.clickID)
-
-        // A73 — the poke pushes the quiet gap out again, and the new deadline is written down BEFORE it is
-        // used, so the tile and the durable record agree even if this process dies on the next line.
-        let deadline = armQuietEnd(for: poke.clickID)
 
         if var tracked = trackedByClick[poke.clickID] {
             tracked.quietEndDeadline = deadline
@@ -395,7 +403,13 @@ final class StreamLiveActivityManager {
     /// the user opened the app, and opening the app was the one thing that could have cleared it.
     private func resumeQuietEnd(for clickID: UUID) async {
         let stored = LiveActivityQuietEndCache.deadline(for: clickID)
-        switch StreamQuietEndPlan.decide(deadline: stored, now: Date(),
+        // A73 (repair) — THE FILE IS NOT THE ONLY EVIDENCE. Whatever this run has already armed for this Click
+        // — most importantly a poke that landed moments ago — is newer than anything a previous process wrote
+        // down, and retiring a tile against a stale record while a fresh photo is arriving on it is the exact
+        // thing this path must never do. Later wins; see `StreamQuietEndPlan.decide(storedDeadline:...)`.
+        switch StreamQuietEndPlan.decide(storedDeadline: stored,
+                                         inProcessDeadline: trackedByClick[clickID]?.quietEndDeadline,
+                                         now: Date(),
                                          gap: StreamLiveActivityConstants.quietGapSeconds) {
         case .endNow:
             Self.log.notice(
