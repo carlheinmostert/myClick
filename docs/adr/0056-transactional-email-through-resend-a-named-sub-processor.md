@@ -1,6 +1,16 @@
 # ADR 0056 — myClick sends transactional email through Resend, a named sub-processor
 
 *Status: **Accepted** (2026-07-29) — **Carl signed off; this ADR is the sign-off artifact.**
+**Amended 2026-08-08 by [ADR-0057](0057-organisation-records-a-members-contact-address.md) — §2.2,
+§3 and §5 no longer hold as written. "No contact PII is stored in the app schema... No column, no
+table, no roster" and "Retention: none in the app schema" are stated below WITHOUT QUALIFICATION and
+are now false: `organisation_membership.contact_email` stores a natural person's contact address.
+Everything this ADR decides about RESEND and about the OUTBOX is unchanged and still exactly true —
+`account_notice_delivery` still holds no address, the drain still resolves one at claim time and
+still writes nothing back, and it deliberately does not read ADR-0057's column, so a queued notice
+cannot outlive the erasure of the record that caused it. Note that §2.2 carries the claim in prose
+OUTSIDE §3, so a search for the §3 sentence alone misses it. See the numbered Amendment section at
+the end of this document.**
 myClick has never sent an email. There is no SMTP configuration anywhere in the repo, and the
 passkey flow deliberately generates a magic-link token and consumes its hash programmatically so
 that nothing is ever delivered — `passkey-login-finish` says so in as many words. That posture ends
@@ -48,6 +58,7 @@ contact-PII posture).*
 6. [Consequences](#6-consequences)
 7. [Alternatives considered](#7-alternatives-considered)
 8. [Relates to](#8-relates-to)
+9. [Amendment, 2026-08-08 — the app schema now stores a contact address](#9-amendment-2026-08-08--the-app-schema-now-stores-a-contact-address)
 
 ## 1. Context — the notice has no channel
 
@@ -407,3 +418,56 @@ sub-processor is not, and must be added.
   which deliberately hold no address.
 - `docs/design/what-we-store-and-help-atom-812.md` — records that no standalone "what we store" page
   exists yet, and that `PROTOCOL.md` §5.1 is its live equivalent.
+- **[ADR-0057](0057-organisation-records-a-members-contact-address.md)** — amends §2.2, §3 and §5;
+  see below.
+
+## 9. Amendment, 2026-08-08 — the app schema now stores a contact address
+
+[ADR-0057](0057-organisation-records-a-members-contact-address.md) records an Organisation member's
+contact address on `organisation_membership`. **Every decision this ADR makes about Resend stands
+unchanged**: the sub-processor relationship, the separate account, `myclick.camera` in `eu-west-1`,
+tracking off, the unconfirmed-and-closed refusal, and the notice naming the Organisation and never a
+person. What changes is three places where this document asserts something about the **whole app
+schema** while describing the outbox.
+
+1. **§2.2, "The stored row still holds no address, and that is unchanged by this ADR... The address
+   is resolved at claim time, used once, and not written back. This preserves the ADR-0046 §2.3
+   posture exactly: no email column enters the app schema, no roster is built, retention in the app
+   database stays zero because there is no write."** The first half is **still exactly true and is
+   the point**: `account_notice_delivery` holds no address, `_enqueue_account_notice` writes none,
+   and `claim_account_notice_deliveries` resolves one from `auth.users` at claim time and persists
+   nothing. The generalisation in the second half is what breaks. An email column HAS now entered
+   the app schema — `organisation_membership.contact_email` — and schema-wide retention is no longer
+   zero.
+
+   **The drain deliberately does not read it.** Resolving from `auth.users` at claim time, rather
+   than from the recorded snapshot, is now a deliberate choice rather than the only option: it means
+   a queued notice cannot outlive the erasure of the record that caused it, and it keeps the
+   delivery path and the roster path from disagreeing about which address is current. That reasoning
+   is written into `claim_account_notice_deliveries`' own header.
+
+2. **§3, "Not cracked — 'no contact PII is stored in the app schema.' Still true, unqualified. The
+   outbox row holds an account id; the address is read at claim time and not written back. No
+   column, no table, no roster."** The claim about the OUTBOX ROW is unchanged and remains true. The
+   schema-wide claim is **false as of migration 0112**, and it was already imprecise when written:
+   `public.organisation.billing_email` has been `text not null` since 0104. The narrower claim that
+   actually held — no **natural person's** contact address is stored — is the one ADR-0057 is the
+   first to break.
+
+3. **§5, "Retention: none in the app schema — the address is resolved at claim time and not written
+   back."** True of this path. Schema-wide, retention is now the lifetime of the membership row, and
+   shorter in three cases that each erase in the same transaction as the event: admin removal,
+   account closure, and the member's own objection. ADR-0057 §5 is the current statement.
+
+4. **§5, "Data-subject rights: unaffected in myClick... nothing extra is stored here to erase or
+   export."** True of this path; superseded schema-wide. `forget_my_organisation_email` is the
+   erasure and objection mechanism, and it binds: while a member's objection stands no
+   Organisation-side writer may record an address.
+
+**One consequence lands directly on this ADR's owed work.** ADR-0057 §8 specifies a disclosure
+notice of kind `organisation-address-recorded`, and records the landmine: it needs **two**
+allow-lists widened, not one — the guard inside `_enqueue_account_notice` **and**
+`account_notice_delivery_kind_check check (kind in ('sponsorship-withdrawn'))` at
+`supabase/migrations/0108_organisation_sponsored_receive.sql:110`. Widening only the function raises
+**23514 at insert time, inside the transaction recording the address**, so the record itself would
+fail.

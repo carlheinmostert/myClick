@@ -1,6 +1,17 @@
 # ADR 0046 — A school Click's admin may read its members' verified account emails
 
 *Status: **Accepted** (2026-07-16) — **Carl signed off; this ADR is the sign-off artifact.**
+**Amended 2026-08-08 by [ADR-0057](0057-organisation-records-a-members-contact-address.md) — §2.3,
+§3, §5 and §7 no longer hold as written. THE APP SCHEMA NOW STORES A NATURAL PERSON'S CONTACT
+ADDRESS: `organisation_membership.contact_email`, a dated snapshot carrying a provenance and an
+erasure path. "No column, no table, no roster" and "retention is none, because there is no write"
+remain true of THIS RPC — it persists nothing and is unchanged by ADR-0057 — but they are stated
+below as facts about the SCHEMA, and at that scope they are now false. §7's rejections of "unique
+per-recipient invite links" and "in-app delivery of invites to a contact" are also REVERSED in their
+storage half; the sender half of the second was already reversed on 2026-07-29 by
+[ADR-0056](0056-transactional-email-through-resend-a-named-sub-processor.md). §2.2's verified-only
+rule is not weakened — ADR-0057 applies the same rule to a write. See the numbered Amendment section
+at the end of this document.**
 Records a deliberate, named exception to myClick's "we hold no contact PII" posture: the admin of a
 **school** Click may read each member's **verified account email** (read on demand from the auth
 layer), alongside the children that member guards in that Click, so the school can match those
@@ -42,6 +53,7 @@ rule.*
 6. [Consequences](#6-consequences)
 7. [Alternatives considered](#7-alternatives-considered)
 8. [Relates to](#8-relates-to)
+9. [Amendment, 2026-08-08 — ADR-0057 stores what this ADR only read](#9-amendment-2026-08-08--adr-0057-stores-what-this-adr-only-read)
 
 ## 1. Context — the binding needs a verified half
 
@@ -299,3 +311,62 @@ Flagged for the DPIA; the school workflow is already in its scope.
   [#819](https://github.com/carlheinmostert/myClick/issues/819) (the match UI),
   [#813](https://github.com/carlheinmostert/myClick/issues/813) (structured surnames — the match UI's
   soft dependency).
+
+## 9. Amendment, 2026-08-08 — ADR-0057 stores what this ADR only read
+
+[ADR-0057](0057-organisation-records-a-members-contact-address.md) records an Organisation member's
+contact address on `organisation_membership`. **Nothing about `get_click_member_verified_emails`
+changes** — same gates, same school-only scope, same verified-only rule, still persists nothing. What
+changes is that several sentences below describe the **schema** rather than this RPC, and at that
+scope they have stopped being true.
+
+1. **§2.3, "Nothing is added to the app schema: no column, no table, no roster, no index."** Correct
+   about this RPC; **no longer correct about the schema**. Migration 0112 adds four columns to
+   `public.organisation_membership` — `contact_email`, `contact_email_provenance`,
+   `contact_email_recorded_at`, `contact_email_forgotten_at`. There is deliberately still **no
+   index** on the address and no unique constraint: an index would be a "which Organisations hold
+   this address?" surface, and nothing asks that question.
+
+2. **§2.3, "Retention in the app database is zero, because there is no write."** Correct about this
+   RPC. Schema-wide, retention is now the lifetime of the membership row — and shorter in three
+   cases, each erasing in the same transaction as the event: admin removal, account closure, and the
+   member's own objection (`forget_my_organisation_email`). See ADR-0057 §5.
+
+3. **§2.3, "The invite and join primitives are untouched — no unique per-recipient links, no in-app
+   delivery, no send path."** Still true of the **Click** invite and join primitives, which ADR-0057
+   does not touch. It is not true of the **Organisation** invitation, which is a different primitive:
+   addressed invitations are the scoped follow-on work (requirements register §6.1), and
+   `contact_email_provenance = 'confirmed'` exists in the schema today waiting for them.
+
+4. **§3, "Not cracked — 'no contact PII is stored in the app schema.' Still true, unqualified."**
+   **This is the sentence ADR-0057 falsifies**, and it was already imprecise when written:
+   `public.organisation.billing_email` has been `text not null` since migration 0104. The claim that
+   actually held, and that ADR-0057 is the first to break, is the narrower one — *no natural
+   person's* contact address was stored. A business address on a commercial record is not a person's.
+
+5. **§5, "Retention: none."** Superseded schema-wide, as in point 2. This RPC's own retention is
+   still none.
+
+6. **§5, "Data-subject rights: unaffected... since nothing is stored, there is nothing additional to
+   erase, rectify, or export."** Superseded. There is now something to erase, and the mechanism is
+   `forget_my_organisation_email` — the member's own act, immediate, and **binding**: while their
+   objection stands no Organisation-side writer may record an address, and only their own
+   `record_my_organisation_email` clears it. That right is why ADR-0057 can defensibly ship without
+   the in-app consent ceremony Carl ruled out.
+
+7. **§7, "Unique per-recipient invite links — rejected... it would mean STORING contacts, not
+   reading one. Strictly worse on both evidence and posture."** and **"In-app delivery of invites to
+   a contact — rejected — same storage problem, plus it makes myClick a sender, which we are not."**
+   **Both reversed in their storage half.** The sender half of the second was already reversed on
+   2026-07-29 by [ADR-0056](0056-transactional-email-through-resend-a-named-sub-processor.md), which
+   made myClick a sender through a named sub-processor. The storage objection is answered rather than
+   waved away: what makes storing defensible now, and did not exist when this was written, is the
+   dated provenance plus the binding erasure right. ADR-0057 §7 records why a live read was
+   nevertheless rejected for the Organisation surface.
+
+**What is NOT amended.** §2.1's school-category scope, §2.2's verified-only rule, §2.4's mandatory
+disclosure and §2.5's gate order all stand. ADR-0057 inherits §2.2 verbatim — an unconfirmed address
+resolves to NULL and is never recorded — and honours §2.4 as an owed, manual founder act for the
+seven rows its backfill wrote. §7's rejection of "return a member's email to any member" is
+**reinforced**: the Organisation roster read stays hard-gated to admins, and a plain member gets zero
+rows.

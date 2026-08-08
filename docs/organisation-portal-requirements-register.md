@@ -382,10 +382,42 @@ scoped to school Clicks rather than Organisations. So the ADR is not a formality
 recorded rejections and corrects a claim in a third document. Per the house rule, those updates
 ship **with** this feature, not after it.
 
+**CORRECTION AND STATUS, 2026-08-08.** That ADR is written and the storage half has SHIPPED:
+[ADR-0057](adr/0057-organisation-records-a-members-contact-address.md), migration `0112`. The
+column, its provenance, its date and the member's erasure right exist; **the addressed invitation
+does not yet**, and this item stays open for it. Three corrections to the plan above:
+
+- **The "re-invited at it" mechanism above is NOT implementable** against the shipped
+  `accept_organisation_invitation`. It resolves the caller's prior membership before every liveness
+  guard and returns at `if v_prior_state = 'active' then return v_invitation.organisation_id;` — so
+  an already-active member re-presenting a token touches nothing, however the token is addressed.
+  That short-circuit is correct and deliberate (it is what makes the documented idempotent re-accept
+  true even on a spent single-use token) and it must not be quietly relaxed.
+- **A BACKFILL is what stops the console showing UUIDs**, not re-invitation. Migration 0112 wrote
+  the seven existing rows as provenance `'snapshot'` — the address the account held when the
+  Organisation recorded it, which proves nothing about the member's intent, because joining is by
+  bearer code and the address was never part of forming the relationship. The enum says so, so
+  nobody later mistakes those rows for addresses somebody proved.
+- **Re-invitation remains how an address becomes `'confirmed'`** — for somebody joining *fresh* on
+  an addressed invitation. Upgrading an EXISTING ACTIVE member's `'snapshot'` to `'confirmed'` needs
+  a **named exception** to the documented no-op above, and that exception belongs to the
+  invite-by-email ADR, not to ADR-0057. It is flagged in the function's own header rather than
+  smuggled in.
+
+So the two mechanisms were never in competition: one exists (the snapshot) and one does not yet (the
+addressed invitation), and **both write the same column**. When the addressed invitation ships, the
+only change at the bind is two `case` expressions — write the proved address with provenance
+`'confirmed'`, otherwise fall through to exactly what is written today, because the unaddressed
+cohort link remains for the forwarding case. No migration, no second column, no backfill, and no
+parallel write path.
+
 **Nothing in this item touches iOS.**
 
 **Size.** Medium — a week or so for the web path, the email, the redemption proof and the account
-bootstrap. The ADR is a day. The cron URL fix is an hour.
+bootstrap. The ADR is a day. The cron URL fix is an hour. **Reduced by ADR-0057:** the column, the
+constraints, the write-once ratchet, the erasure right and the console rendering are done; what
+remains is the addressed invitation itself, the email, the redemption proof, and the
+`create_account` web bootstrap.
 
 ### 6.2 The honest refusal message
 
