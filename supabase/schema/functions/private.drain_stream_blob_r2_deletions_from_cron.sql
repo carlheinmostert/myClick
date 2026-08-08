@@ -57,7 +57,11 @@ begin
     update public.stream_blob_r2_deletion
        set attempts = attempts + 1,
            last_request_id = net.http_post(
-             url := 'https://gjwsgizrruxhviuffhqj.supabase.co/functions/v1/stream-blob-shred',
+             -- Resolved at runtime from the database this is running in, never
+             -- baked in. See private.edge_function_url: it raises rather than
+             -- defaulting. A wrong project here would post shred requests at
+             -- another project's bucket and mark our keys deleted on its 2xx.
+             url := private.edge_function_url('stream-blob-shred'),
              body := jsonb_build_object('storage_path', v_row.storage_path),
              params := '{}'::jsonb,
              headers := jsonb_build_object(

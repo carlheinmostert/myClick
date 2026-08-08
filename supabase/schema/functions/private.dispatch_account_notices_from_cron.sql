@@ -56,7 +56,11 @@ begin
     end if;
 
     select net.http_post(
-             url := 'https://gjwsgizrruxhviuffhqj.supabase.co/functions/v1/send-account-notices',
+             -- Resolved at runtime from the database this is running in, never
+             -- baked in: a literal project ref here means production's cron posts
+             -- to staging's edge functions, with no error and no notices. See
+             -- private.edge_function_url, which raises rather than defaulting.
+             url := private.edge_function_url('send-account-notices'),
              body := jsonb_build_object('limit', 50),
              params := '{}'::jsonb,
              headers := jsonb_build_object(

@@ -14,12 +14,18 @@
 --    Fires the send-approval-notifications edge function on a pg_cron tick. Reads the dispatch
 --    secret from Vault and fails loud if it is missing, rather than silently not notifying.
 --    Body preserved verbatim from live, including its single-line shape -- see PROVENANCE above.
+--    ONE deliberate departure from verbatim: the `url` argument was a literal
+--    'https://<staging-ref>.supabase.co/functions/v1/send-approval-notifications'. Applied to
+--    production that made production's cron post to STAGING's edge function, silently and with
+--    healthy 2xx responses. It now resolves at runtime through private.edge_function_url, which
+--    raises when the project's base URL is not in Vault rather than defaulting to a project. The
+--    single-line shape is otherwise untouched so the diff shows exactly the one thing that moved.
 create or replace function private.dispatch_approval_notifications_from_cron()
  returns bigint
  language plpgsql
  security definer
  set search_path to ''
-as $function$ declare v_secret text; v_request_id bigint; begin select ds.decrypted_secret into v_secret from vault.decrypted_secrets ds where ds.name = 'APP_NOTIFICATION_DISPATCH_SECRET' limit 1; if v_secret is null or length(btrim(v_secret)) = 0 then raise exception 'APP_NOTIFICATION_DISPATCH_SECRET is missing from Vault'; end if; select net.http_post(url := 'https://gjwsgizrruxhviuffhqj.supabase.co/functions/v1/send-approval-notifications', body := jsonb_build_object('limit', 50), params := '{}'::jsonb, headers := jsonb_build_object('Content-Type', 'application/json', 'x-dispatch-secret', v_secret), timeout_milliseconds := 10000) into v_request_id; return v_request_id; end; $function$;
+as $function$ declare v_secret text; v_request_id bigint; begin select ds.decrypted_secret into v_secret from vault.decrypted_secrets ds where ds.name = 'APP_NOTIFICATION_DISPATCH_SECRET' limit 1; if v_secret is null or length(btrim(v_secret)) = 0 then raise exception 'APP_NOTIFICATION_DISPATCH_SECRET is missing from Vault'; end if; select net.http_post(url := private.edge_function_url('send-approval-notifications'), body := jsonb_build_object('limit', 50), params := '{}'::jsonb, headers := jsonb_build_object('Content-Type', 'application/json', 'x-dispatch-secret', v_secret), timeout_milliseconds := 10000) into v_request_id; return v_request_id; end; $function$;
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- 4. EXECUTE posture for the one function this file creates. Never widen these.

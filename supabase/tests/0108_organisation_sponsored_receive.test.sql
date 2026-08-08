@@ -35,8 +35,10 @@
 --   J. The same three halves for assign_licence.
 --   K. propose_capture REFUSES a streaming seat as the offered licence, and
 --      leaves the seat unassigned. Today it assigns it silently.
---   L. propose_capture still assigns a PHOTOGRAPHER seat, re-points it, and does
---      NOT lapse a sponsored receive entitlement that a DIFFERENT seat funds —
+--   L. propose_capture still assigns an UNASSIGNED photographer seat and does NOT
+--      lapse a sponsored receive entitlement that a DIFFERENT seat funds; it now
+--      REFUSES to re-point that seat to a second member (founder decision,
+--      2026-08-06 — the occupied slot wins), leaving the first holder in place —
 --      plus a structural check that the release call is actually in the shipped
 --      definition. See the note above case L for why that half is structural.
 --   M. The owed-notice outbox is deny-all and its enqueue helper is ungranted.
@@ -676,18 +678,50 @@ begin
     select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
     assert v_status = 'active', 'L: assigning a photographer seat lapsed a streaming sponsorship';
 
-    -- Re-point it to somebody else. v_other joins the same Click on the reusable
-    -- invite from case G. The OLD assignee's sponsorship is funded by v_seat, a
-    -- different seat, and must survive.
+    -- Offering the SAME seat again to the SAME member stays an idempotent no-op.
+    -- accept_capture's two-sided flow and every retrying client depend on that, so
+    -- the refusal below must not be reached by a replay.
+    perform public.propose_capture(v_click, v_par, v_photo);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
+    assert v_assg = v_par, 'L: re-offering the same seat to the same member stopped being idempotent';
+
+    -- THE OCCUPIED SLOT WINS (founder decision, 2026-08-06). This used to re-point
+    -- the seat silently, which is the bug: two admins offering the same seat to two
+    -- different members both got `void` back and only one was telling the truth.
+    -- The offer must now RAISE and leave the first holder in place. v_other joins
+    -- the same Click on the reusable invite from case G so that membership, not the
+    -- Click gate, is what this case is exercising.
+    --
+    -- WHY THIS IS ASSERTED HERE AND NOT ONLY ON assign_licence: leaving
+    -- propose_capture unguarded would make the assign_licence guard cosmetic, since
+    -- an admin wanting to clobber an occupied seat could simply offer it through
+    -- this RPC instead. Break the guard in propose_capture.sql and this assertion
+    -- fails on the FIRST line — v_raised stays false — rather than on the seat.
     perform pg_temp.become(v_other);
     perform public.join_click(v_ctok);
     perform pg_temp.become(v_admin);
-    perform public.propose_capture(v_click, v_other, v_photo);
+    v_raised := false;
+    begin
+        perform public.propose_capture(v_click, v_other, v_photo);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'L: propose_capture re-pointed a seat another account already held';
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
-    assert v_assg = v_other, 'L: propose_capture did not re-point the photographer seat';
+    assert v_assg = v_par, 'L: the refused offer still moved the photographer seat away from its holder';
     select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
     assert v_status = 'active',
-        'L: re-pointing a photographer seat lapsed an entitlement a different seat funds';
+        'L: the refused offer lapsed an entitlement a different seat funds';
+
+    -- Moving the seat deliberately is still possible, through the function whose
+    -- job that is. This is the escape hatch the refusal points at, so it is asserted
+    -- rather than assumed: if transfer_licence ever gained the same guard there
+    -- would be no way to move an occupied seat at all.
+    perform public.transfer_licence(v_photo, v_other);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
+    assert v_assg = v_other, 'L: transfer_licence could not move the seat the offer refused to move';
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active',
+        'L: moving a photographer seat lapsed an entitlement a different seat funds';
 
     assert pg_get_functiondef(to_regprocedure('public.propose_capture(uuid, uuid, uuid)'))
              like '%_release_sponsored_receive%',
@@ -788,11 +822,22 @@ begin
     --    seat has organisation_id null, so the membership guard cannot fire and the
     --    behaviour is exactly what it is today. create_account mints one
     --    free_personal seat per account, which is the seat used here.
+    --
+    --    THE SEAT IS FREED FIRST, AND THAT IS NOT PADDING. create_account mints the
+    --    signup seat ALREADY ASSIGNED to its owner, so since the 2026-08-06
+    --    occupied-slot decision handing it straight to somebody else is refused —
+    --    correctly, and by the new guard rather than by D8. Freeing it first is what
+    --    keeps this case testing the thing it names: that a PERSONAL seat's
+    --    assignment is not subject to the ORGANISATION membership guard. revoke is
+    --    the owner's own call and needs no organisation at all.
     select l.id into v_pers from public.licence l
       where l.owner_id = v_other and l.organisation_id is null
       order by l.created_at, l.id limit 1;
     assert v_pers is not null, 'O: precondition — v_other has no personal seat to assign';
     perform pg_temp.become(v_other);
+    perform public.revoke_licence(v_pers);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_pers;
+    assert v_assg is null, 'O: precondition — the personal seat was not freed';
     perform public.assign_licence(v_pers, v_par);
     select l.assignee_id into v_assg from public.licence l where l.id = v_pers;
     assert v_assg = v_par,
@@ -820,9 +865,18 @@ begin
 
     --    Every write refuses. Each call is one that would otherwise SUCCEED: the
     --    seat is unassigned and v_par is an active member, v_photo2 is a
-    --    photographer seat held by a reinstated member, v_seat8 is genuinely
-    --    sponsored, and the reconcile asks for exactly the counts it already has.
-    --    So the only thing refusing any of them is the organisation's state.
+    --    photographer seat held by a reinstated member and is re-assigned TO THAT
+    --    SAME MEMBER, v_seat8 is genuinely sponsored, and the reconcile asks for
+    --    exactly the counts it already has. So the only thing refusing any of them
+    --    is the organisation's state.
+    --
+    --    THE ASSIGN PROBE TARGETS v_staff, NOT v_par, AND THAT IS DELIBERATE — the
+    --    same care that gives case Q its own never-assigned v_seat9. Since the
+    --    2026-08-06 occupied-slot decision, assigning v_photo2 to a DIFFERENT
+    --    account raises on its own, so a probe written that way would go green with
+    --    D7 deleted and this case would silently stop testing anything. Assigning it
+    --    to the member who already holds it is an idempotent no-op that succeeds on
+    --    an active organisation, so a refusal here can only be the suspension.
     v_raised := false;
     begin
         perform public.sponsor_stream_seat(v_seat9, v_par);
@@ -832,7 +886,7 @@ begin
 
     v_raised := false;
     begin
-        perform public.assign_licence(v_photo2, v_par);
+        perform public.assign_licence(v_photo2, v_staff);
     exception when others then v_raised := true;
     end;
     assert v_raised, 'Q: a suspended organisation still handed out a seat';
