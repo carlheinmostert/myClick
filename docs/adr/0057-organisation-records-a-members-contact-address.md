@@ -9,13 +9,17 @@ a historical fact about one relationship, carrying a date and a provenance. Only
 admins can read it; a plain member of the same Organisation gets an empty result. It is not a
 delivery source — transactional mail still resolves the recipient from the auth layer at claim time.
 Removal from the Organisation does **not** erase it; closing the account does, immediately.
-A member-facing erasure right is **owed and not shipped** — see [§8](#8-what-is-owed-the-members-own-erasure-right).
+**Neither a member-facing view of the recorded address nor a member-facing erasure right is shipped;
+both are owed** — see [§8](#8-what-is-owed-the-members-own-view-of-it-and-their-erasure-right).
 Implemented by migration `0112`. Amends
 [PROTOCOL.md §5.1/§5.9](https://github.com/carlheinmostert/myclick-protocol/blob/main/PROTOCOL.md)
 (separate repo), [ADR-0046](0046-school-admin-verified-email-exception.md),
-[ADR-0056](0056-transactional-email-through-resend-a-named-sub-processor.md) and the
-[#818 DPIA note](../legal/DPIA-note-818-admin-verified-emails.md), all of which carried an
-unqualified "no contact PII is stored in the app schema".*
+[ADR-0056](0056-transactional-email-through-resend-a-named-sub-processor.md), the
+[#818 DPIA note](../legal/DPIA-note-818-admin-verified-emails.md),
+[data-model.md](../data-model.md), [guardian-binding-spec.md](../design/guardian-binding-spec.md)
+and [organisation-portal-console-design.md](../organisation-portal-console-design.md) — seven
+carriers of an unqualified "no contact PII is stored in the app schema", enumerated in
+[§10](#10-consequences).*
 
 ## Table of contents
 
@@ -26,7 +30,7 @@ unqualified "no contact PII is stored in the app schema".*
 5. [Write-once, enforced on the table](#5-write-once-enforced-on-the-table)
 6. [Removal keeps the address; closing the account erases it](#6-removal-keeps-the-address-closing-the-account-erases-it)
 7. [No consent ceremony](#7-no-consent-ceremony)
-8. [What is owed: the member's own erasure right](#8-what-is-owed-the-members-own-erasure-right)
+8. [What is owed: the member's own view of it, and their erasure right](#8-what-is-owed-the-members-own-view-of-it-and-their-erasure-right)
 9. [Alternatives considered and rejected](#9-alternatives-considered-and-rejected)
 10. [Consequences](#10-consequences)
 11. [Relates to](#11-relates-to)
@@ -136,13 +140,25 @@ makes every empty cell explain itself.
 ## 5. Write-once, enforced on the table
 
 A `BEFORE UPDATE` trigger permits exactly two transitions on the record: nothing to something, and
-something to nothing. A recorded address and its provenance are never edited in place.
+something to nothing. **All three columns are covered** — the address, its provenance and its date
+are one record and none of the three is editable in place.
 
 The rule lives on the **table**, not inside any one function, so the next writer inherits it without
 having read anything. It exists because an in-place edit produces a row whose `recorded_at` describes
 a value that came from somewhere else, and because a silently rewritten provenance would make the
 marker worthless — `confirmed` would stop meaning anybody proved anything. Erasure is never refused;
 if it were, `close_account` could not close.
+
+> **Corrected 2026-08-08, before this ever ran in CI.** The guard as first written compared only the
+> address and the provenance, so an `UPDATE` touching **only** `contact_email_recorded_at` on a row
+> already holding an address cleared the all-three early-out, cleared both null branches, and reached
+> the final test with nothing to compare — and was accepted. Verified against a real database: the
+> date moved to 2029 with no error. That is a third transition this section said did not exist, and
+> it landed on the one column the console asks an admin to **trust** (the shipped copy tells them to
+> check the date before acting on the address), so a stale snapshot could be silently re-aged into a
+> fresh-looking one. The guard now tests `recorded_at` alongside the other two, in both the migration
+> and the canonical file, and
+> `supabase/tests/0112_organisation_member_contact_email.test.sql` case K asserts the refusal.
 
 When invite-by-email needs to upgrade a `snapshot` to `confirmed` in place, that is a **named
 exception** and belongs in its own ADR, not in a quiet loosening of this trigger.
@@ -178,19 +194,49 @@ There is no in-app approval prompt before an Organisation records a member's add
 address for email and for account operations does not need an approval ceremony, and a prompt nobody
 can meaningfully refuse is theatre.
 
-What replaces it is **transparency plus a date**: the address appears on the member's own row in the
-console, with where it came from and when. The member's session bar shows their live address; the
-People row shows the snapshot. When those two strings disagree, that disagreement is the design, and
-that row is the only place anybody can discover it happened.
+What replaces it is meant to be **transparency plus a date**. **In this change it is neither, for a
+plain member, and that must be said plainly rather than assumed.**
 
-The strength a consent gate would have provided is meant to come from a member-facing erasure right.
-That right is not in this change — see §8 — and until it ships, this section is weaker than it should
-be. Recorded as such rather than glossed.
+What actually ships: the address appears on a member's row in the People table **of the admin
+console**, with where it came from and when — and `list_organisation_members` is gated on
+`is_organisation_admin`, so **only an admin ever reads that table at all**. A plain member of the
+Organisation gets zero rows, not a redacted row
+(`supabase/tests/0112_organisation_member_contact_email.test.sql` case F asserts exactly that), and
+the console hides the entire `#admin-region` on the member surface (`web/console/main.js`;
+`tests/console/member-surface.test.mjs` guards the structure). So:
 
-## 8. What is owed: the member's own erasure right
+- **An admin** — who is also a member — does see their own row, with the snapshot in the sub-line
+  while the session bar above shows their live address. When those two strings disagree, that
+  disagreement is the design, and that row is the only place **an admin** can discover it happened.
+- **A plain member has no surface at all.** They cannot see the address their Organisation holds for
+  them, where it came from, or when it was taken. There is nowhere in the product they can be told.
 
-**Storing a natural person's contact address incurs an erasure right (POPIA s.24 / GDPR Art 16–17,
-21). This change does not ship one. That is a deferral, not a rejection, and it is a debt.**
+**So the transparency this section names as the replacement for a consent ceremony is, for the
+majority of the people it concerns, not yet built.** That is a second debt alongside §8's erasure
+right, arising from the same missing surface, and it is recorded here as **owed** — not as satisfied
+by the admin console. It is tracked with the erasure right in §8, because whatever screen carries one
+must carry the other: a member cannot exercise a right to erase an address they were never shown.
+
+The strength a consent gate would have provided was meant to come from a member-facing erasure right.
+That right is not in this change either — see §8 — so until both ship, this section is substantially
+weaker than it reads. Recorded as such rather than glossed.
+
+## 8. What is owed: the member's own view of it, and their erasure right
+
+**Storing a natural person's contact address incurs two obligations toward that person — to show them
+what is held, and to let them erase it (POPIA s.23–24 / GDPR Art 15–17, 21). This change ships
+neither to a plain member. Both are deferrals, not rejections, and both are debts.**
+
+**Owed (1) — the member cannot see it.** §7 names transparency as what stands in for a consent
+ceremony, but the only surface that renders a recorded address is the admin console's People table,
+and `list_organisation_members` is admin-gated, so a plain member reads zero rows. There is nowhere
+in the product a member is told their Organisation holds their address, where it came from, or when
+it was taken. Until that surface exists, §7's replacement for consent is doing its work for admins
+only. **This debt is the cheaper of the two and should ship first** — it is a read, it needs no new
+write path, no objection state and no fourth status value, and the erasure right in the rest of this
+section is meaningless without it: a member cannot ask to erase an address they were never shown.
+
+**Owed (2) — the member cannot erase it.**
 
 An implementation was written and cut. It had a member-facing "forget my address here" control and a
 "let them have it again" restore path. The restore path did not work: recording again while the
@@ -243,9 +289,32 @@ therefore a deliberate act that starts by reading this.
 
 ## 10. Consequences
 
-- **The "no contact PII in the app schema" claim is now qualified rather than absolute**, in
-  PROTOCOL.md §5.1 and §5.9, ADR-0046, ADR-0056 and the #818 DPIA note. All four are amended in the
-  same wave, per the house rule that the triggering feature ships its own protocol and brand updates.
+- **The "no contact PII in the app schema" claim is now qualified rather than absolute.** It is
+  carried, in one wording or another, in **seven** places, all amended in the same wave per the house
+  rule that the triggering feature ships its own protocol and brand updates:
+
+  | Carrier | The wording it carried |
+  |---|---|
+  | `PROTOCOL.md` §5.1 and §5.9 (separate `myclick-protocol` repo) | "no contact PII is stored in the app schema" |
+  | [ADR-0046](0046-school-admin-verified-email-exception.md) §2.3 / §3 / §5 | "no column, no table, no roster" |
+  | [ADR-0056](0056-transactional-email-through-resend-a-named-sub-processor.md) §2.2 / §3 / §5 | "no email column enters the app schema" |
+  | [#818 DPIA note](../legal/DPIA-note-818-admin-verified-emails.md) §9 / §12 | "no table, no column, no roster, no cache, no log" |
+  | [data-model.md](../data-model.md) — the `get_click_member_verified_emails` row | "'no contact PII in the app schema' is unbroken" |
+  | [guardian-binding-spec.md](../design/guardian-binding-spec.md) — "Where we are today" | "no email or phone is stored in the app schema … myClick deliberately holds no contact PII" |
+  | [organisation-portal-console-design.md](../organisation-portal-console-design.md) — the console gap list | "there is no email column in the app schema" |
+
+  **The first four were this ADR's original enumeration, and it asserted a completeness it had not
+  earned.** A sweep of `main` for the claim's several wordings (`no contact PII`, `no email column`,
+  `no roster`, `no contact store`) found the last three, which the first pass missed — including one
+  in this feature's *own* console design doc, describing the very gap this change closes. The finding
+  is the enumeration itself: a claim repeated across seven documents is not tracked by memory, and the
+  next posture-cracking change should start from the sweep rather than from a remembered list.
+
+  Left alone, deliberately: ADR-0046's "**this RPC** adds nothing to the app schema" and ADR-0056's
+  "no email column enters the app schema *because of email sending*" are scoped to their own path and
+  remain true as written, as does the hedged "almost no contact PII" in
+  [controller-evidence-view-spec.md](../design/controller-evidence-view-spec.md). Every other `no roster`
+  hit on `main` refers to the **recognition** roster, which this change does not touch.
 - **Retention for this data is the lifetime of the account**, not zero and not the lifetime of the
   membership. A removed member's address persists until they close their account. That is a
   deliberate choice (§6) and it is the strongest reason §8 is owed rather than optional.

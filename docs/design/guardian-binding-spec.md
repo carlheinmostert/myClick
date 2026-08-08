@@ -46,6 +46,8 @@ The bar is deliberately **school-attested, not KYC**: myClick does not build ide
 - **Guardianship is self-asserted.** Whoever enrols a child (`enrol_person`, 0036) becomes their primary guardian; co-guardians confirm each other through two-sided handshakes (`propose_guardian`/`accept_guardian`, 0030; `request_guardianship`/`accept_guardianship_request`, 0034). No external verification — the standing "attestation" is the biometric floor (you physically had the child's face to enrol).
 - **The account is already email-anchored and verified.** Every account authenticates against a real, confirmed email (GoTrue; passkey-primary, email the durable spine — ADR-0017). But that email lives only in the auth layer; **no email or phone is stored in the app schema**, and the RPC surface does not read it. myClick deliberately holds no contact PII, no roster, and has no way to send an invite *to* a contact.
 
+  > **Amended 2026-08-08.** The two sentences above were written at **schema scope** and are no longer true at that scope. Two later changes crack them, neither on this path: [ADR-0046](../adr/0046-school-admin-verified-email-exception.md) made one enumerated RPC **read** a verified address out of the auth layer, and [ADR-0057](../adr/0057-organisation-records-a-members-contact-address.md) / migration `0112` made `organisation_membership` **store** an Organisation member's contact address on the membership row. Read as a statement about the **Click** surface and the invite/join primitives — which is what this section is about — they still hold: no Click-side table stores a contact, and there is still no server-side delivery path to one.
+
 So today there is nothing tying a consent to the specific guardian the school holds on record.
 
 ## The model

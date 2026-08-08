@@ -112,6 +112,15 @@ a non-admin.
   is reachable either: there is no email column in the app schema, and the one function
   that returns verified emails is gated to *Click* admins of school-category Clicks, which
   an Organisation explicitly is not.
+
+  > **Superseded 2026-08-08 — this is exactly the gap that was closed.** The clause "there
+  > is no email column in the app schema" was a standing schema claim and is no longer
+  > true. [ADR-0057](adr/0057-organisation-records-a-members-contact-address.md) and
+  > migration `0112` add `contact_email`, `contact_email_provenance` and
+  > `contact_email_recorded_at` to `organisation_membership`, and
+  > `list_organisation_members` returns them to an Organisation's **admins**, so a member
+  > renders as an address rather than a raw account id. The **name** half of this
+  > paragraph still stands: `organisation_membership` still has no name column.
 - **No subscription read**, no sponsorship listing, no notice read, no commission read,
   and Organisation audit rows are written with a null `click_id` which the Click-scoped
   audit reader filters out — so they are unreachable.
