@@ -4,6 +4,8 @@ title: Recognition and obscuring
 wave: 2
 owns:
 - ios/MyClick/Recognition/**/*.swift
+- ios/RecognitionKit/Sources/**/*.swift
+- ios/RecognitionKit/Sources/**/*.mlmodel
 implemented:
   since_build: current
   purpose: Keep recognised people visible and obscure every other detected face.
@@ -57,12 +59,104 @@ implemented:
       - ios/MyClick/Store/FileProtection.swift
       tests:
       - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
+  - id: one-bar-decides-every-picture
+    statement: One number decides whether a face counts as somebody myClick knows, and every surface reads
+      the same one. The live viewfinder, a photo you take, every frame of a clip, and a batch you import all
+      hold a face to that same bar, so recognition is never quietly kinder on one screen than on another.
+      Move that number and you move who stays visible everywhere at once, because there is only one of it.
+      This is the dial that decides who counts as a stranger, and a stranger is what gets obscured.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/RecognitionKit/Sources/RecognitionKit/Matcher.swift
+      - ios/MyClick/Review/AppSettings.swift
+      tests:
+      - ios/MyClickTests/RecognitionConfigTests.swift
+      - ios/MyClickTests/Video/VideoRenderWorkerThresholdParityTests.swift
+      - ios/RecognitionKit/Tests/RecognitionKitTests/MatcherTests.swift
+  - id: a-harder-enrolment-photo-is-held-to-a-harder-bar
+    statement: A photo of somebody enrolled wearing sunglasses, or one added afterwards to correct a miss, is
+      held to a stricter bar than an ordinary one, and never a looser one. Sunglasses cover the eyes, which is
+      the part of a face that tells people apart best, and a correction is usually a harder angle. Both are
+      exactly where a stranger is most likely to be taken for somebody you know. So adding either kind of
+      photo can only ever make myClick more careful about that person, never less, and ordinary photos are
+      judged exactly as they were before either kind existed.
+    load_bearing: true
+    roles:
+    - photographer
+    - guardian
+    screens:
+    - enrolment
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/RecognitionKit/Sources/RecognitionKit/Matcher.swift
+      - ios/RecognitionKit/Sources/RecognitionKit/QualityCapture.swift
+      tests:
+      - ios/RecognitionKit/Tests/RecognitionKitTests/MatcherTests.swift
+  - id: a-face-myclick-cannot-read-stays-covered
+    statement: A face myClick cannot read is covered rather than guessed at. If the crop or the comparison
+      fails for one face, that face is treated as a stranger and stays obscured. If face-finding itself fails
+      on a picture, then no face in that picture has been judged at all, so nothing is shown rather than a
+      picture that was never checked. Only a face positively matched to somebody on the roster is left clear;
+      every other outcome, including every kind of failure, ends up obscured.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/RecognitionKit/Sources/RecognitionKit/RecognitionEngine.swift
+      - ios/MyClick/Recognition/FrameProcessor.swift
+      tests:
+      - ios/MyClickTests/FrameProcessorTests.swift
+      - ios/MyClickTests/CaptureProcessorTests.swift
   honest_limits:
   - Recognition can make mistakes; review remains part of the workflow.
-  failures: []
+  - The bar only decides what happens to faces that were found. Finding the face comes first, and a face
+    myClick never detects is neither judged nor covered — it is simply not in the picture as far as the app is
+    concerned. This is why detection runs several passes over a photo rather than one.
+  - The same comparison runs on your phone for every kind of picture, so a clip is judged frame by frame with
+    the same bar a single photo gets. Nothing about the comparison happens on a server.
+  failures:
+  - A failure to find faces at all covers the whole picture. It is never treated as a picture with no faces in
+    it.
 planned:
-  status: none
+  status: accepted-not-shipped
   references:
+  - 'Internal record, A78 — ios/RecognitionKit went onto the inventory under this contract, so this contract
+    now owns twenty-four source files and the CoreML model that had never been considered by the help-contract
+    system at all. Three of them carry claims, recorded above. The rest are the machinery those claims are made
+    of and assert nothing on their own: the geometry helpers (VisionGeometry, RotatedBoxMapping, BoxMerging,
+    ImageRotation, ImageMirror, FaceBox), the value types (Embedding, MatchResult, EnrolledPerson,
+    QualityCapture, RecognitionKit), the detector and crop stages behind the found-face limit already recorded
+    in honest_limits (FaceDetector, TiledFaceDetector, FaceAlignment, RecognitionKitConstants), the embedder
+    and its seams (MobileFaceNetEmbedder, FaceEmbedder, RecognitionPipeline) and the enrolment-quality
+    instruments (CaptureQualityScorer, SetQuality). None of them is excluded and none of them is developer-only
+    — they ship, they are owned, and a change to any of them is a change to who ends up obscured, which is the
+    whole reason the glob is here rather than an exclusion.'
+  - 'ADR-0045 / issue #814 — BiometricVerifier.swift sits in ios/RecognitionKit and is therefore owned here,
+    but nothing in the product starts a verification and no surface shows a result. Its shipped-state record
+    lives on the clicks-membership-premises contract, which already carries it as accepted-not-shipped together
+    with the note that its bar is a bench-gated placeholder rather than a calibrated number. Noted here only so
+    this contract cannot be read as shipping a verification decision.'
+  - 'Internal record, A70 (commit 41469263) — the RecognitionKit half of the same measurement, which this
+    contract only began to own at A78. RecognitionEngine.swift gained RecognitionStageTimings, a lock-guarded
+    counter, and an optional stageTimings property that is nil at every construction site except the video
+    render worker''s own copy of the engine. Elapsed seconds are added around work the engine was already
+    doing — the detect fan-out, the tiled pass, the rotation passes, the box merge, and the embed-and-match
+    kernel — and nothing in the recognition decision reads a timing. The live viewfinder, still capture and the
+    bench attach no sink and measure nothing. No user-visible behavior, so no claim is recorded above.'
   - 'Internal record, A70 (commit 41469263) — the obscure path was measured and nobody sees it.
     ObscurerSupport.swift gained an optional stage-timing sink on the ImageObscuring protocol, nil by default,
     and SegmentationObscurer.swift now adds elapsed seconds into that sink around three stages of a render it
