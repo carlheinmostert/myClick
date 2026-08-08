@@ -6,7 +6,8 @@ owns:
 - ios/MyClick/Review/**/*.swift
 implemented:
   since_build: current
-  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish captures.
+  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish the photos and
+    clips you have taken.
   mental_model: Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.
   why_it_works_this_way: Separating protected working state from destination output preserves undo and limits accidental
     disclosure.
@@ -156,8 +157,12 @@ implemented:
       voices, so whatever was audible in the recording is audible to everyone the clip reaches. When the clip
       you are publishing carries sound, myClick says so at the moment you send it — that a clip has sound,
       that faces are obscured, and that voices are not. It says it every time you publish such a clip, not
-      once, because being told months ago is not the same as knowing now. A clip recorded with the microphone
-      muted carries no sound and says nothing, and neither does a photo.
+      once, because being told months ago is not the same as knowing now, and it says it on a retry of a
+      publish that failed as well, because that sends the same clip with the same sound. If myClick has not
+      managed to check a clip for sound by the time you send it, it says that instead — it never claims sound a
+      clip may not have, and it never lets a clip go without saying something. A clip recorded with the
+      microphone muted carries no sound and says nothing, and neither does a photo. The line stands on its own
+      and is not cut short by the message confirming the clip was delivered.
     load_bearing: true
     roles:
     - photographer

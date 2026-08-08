@@ -162,6 +162,19 @@ final class LightTablePublishModel: ObservableObject {
     /// A transient fail-loud / confirmation caption (the view shows it as a banner, then it auto-clears).
     @Published var status: String?
 
+    /// A80 (repair) — the publish-time SOUND honesty line, in a slot of its own.
+    ///
+    /// It used to share `status`, and `flash` is cancel-and-replace: the delivery confirmation of the very same
+    /// publish overwrote it, on a fixed 2.25-second timer for My Photos (inside the 2.4-second dwell, every
+    /// time) and on the server's ack with no floor at all for a Click. So the line most likely to be cut short
+    /// was the one about other people's voices leaving the phone. Two different statements about the same
+    /// moment need two slots; there is nothing to arbitrate.
+    @Published var soundNotice: String?
+
+    /// How long the sound line stays up. Longer than `flash`'s 2.4 seconds on purpose: it is a longer sentence
+    /// and the only one on this surface a reader cannot afford to half-read.
+    static let soundNoticeDwell: TimeInterval = 6
+
     /// The failure sheet currently presented for a frozen publish glyph (tap the red badge to open). nil at rest.
     @Published var presentedFailure: LightTablePublishFailureDetail?
 
@@ -335,6 +348,10 @@ final class LightTablePublishModel: ObservableObject {
 
     private var flashTask: Task<Void, Never>?
 
+    /// A80 (repair) — the sound line's own dwell task. Separate from `flashTask` so a delivery confirmation
+    /// cannot cancel the sound line's countdown along with its own.
+    private var soundNoticeTask: Task<Void, Never>?
+
     /// Build 898: the running teleport drive (the `p:0→1` ticker). Cancelled + replaced when a new armed flick
     /// teleports in, so two flicks never fight over `teleport`.
     private var teleportTask: Task<Void, Never>?
@@ -388,11 +405,34 @@ final class LightTablePublishModel: ObservableObject {
 
     /// A80 — say, at the moment of publishing, that this clip's sound is going with it.
     ///
-    /// Fired from EVERY publish start, so the honest-gate's "publish the first N seconds" carries it as well as
-    /// the flick. Per clip, per publish — never once per lifetime (see `PublishSoundNotice`).
+    /// Fired from EVERY publish start, so the honest gate's "publish the first N seconds" AND a retry of a
+    /// failed publish carry it as well as the flick — all three send the same bytes with the same audio, and a
+    /// fact that is only true on one route is not a fact. Per clip, per publish — never once per lifetime (see
+    /// `PublishSoundNotice`).
+    ///
+    /// IT DOES NOT USE `flash`, AND THAT IS THE REPAIR. `flash` owns a single 2.4-second slot that every later
+    /// message CANCELS AND REPLACES — and the messages that arrive next are the delivery confirmations of this
+    /// very publish. "Saved to My Photos" lands on a fixed 2.25-second timer, so it cut this line short on every
+    /// single My Photos publish; a stream confirmation lands on the server's ack with no floor at all, so on a
+    /// fast link it could cut it to almost nothing. The sentence most likely to be truncated was the one
+    /// standing between a parent and voices they did not think they were sending.
     private func announceSoundIfCarried(_ frame: LightTableFrame) {
-        guard let message = PublishSoundNotice.message(hasAudio: clipHasAudio(frame)) else { return }
-        flash(message)
+        guard let message = PublishSoundNotice.message(hasAudio: clipHasAudio(frame),
+                                                       isVideo: frame.isVideo) else { return }
+        raiseSoundNotice(message)
+    }
+
+    /// A80 (repair) — the sound line's OWN dwell, in its own slot. Cancel-and-replace like `flash`, so a second
+    /// publish re-states it rather than queueing behind the first, but nothing else on the surface can take the
+    /// slot away from it.
+    private func raiseSoundNotice(_ text: String) {
+        soundNotice = text
+        soundNoticeTask?.cancel()
+        soundNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.soundNoticeDwell * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { self?.soundNotice = nil }
+        }
     }
 
     // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
@@ -1254,6 +1294,11 @@ final class LightTablePublishModel: ObservableObject {
         // inserted the id into the host's `consumingFrameIDs`; the failure evicted it. Without this re-arm the
         // retry's success outcome is dropped by the host guard and the frame is never consumed/shredded.
         onRetryArmed(frame.id)
+        // A80 (repair) — AND SAY IT AGAIN HERE. A retry re-dispatches the same sealed bytes with the same audio
+        // track, so it is a publish in every sense that matters to the person whose voices are in it. The
+        // contract says the line comes up EVERY time such a clip is published; leaving this route out made that
+        // sentence false on the one path a photographer reaches by pressing something twice.
+        announceSoundIfCarried(frame)
         if detail.isMyPhotos {
             retryMyPhotosSave(frame: frame)
         } else {

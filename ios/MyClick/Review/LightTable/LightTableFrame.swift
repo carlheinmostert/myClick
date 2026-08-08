@@ -90,8 +90,13 @@ struct LightTableFrame: Identifiable {
     #if DEBUG
     /// DEV-ONLY memberwise init for the camera-less sim rigs (e.g. `-TeleportSimDemo`), which need a frame with
     /// a known thumbnail + contributing Clicks WITHOUT a backing `PocketItem`. Never used by production.
+    ///
+    /// `isVideo` is settable (defaulted false — a rig frame is a still unless it says so) because the
+    /// publish-time sound line is gated on it (A80): a photo carries no sound and must say nothing, which is
+    /// the only thing separating "there is nothing to check" from "we could not check".
     init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], mode: String? = nil,
-         styleToken: String? = nil, faces: [FaceRecord] = [], createdAt: Date = Date()) {
+         styleToken: String? = nil, faces: [FaceRecord] = [], createdAt: Date = Date(),
+         isVideo: Bool = false) {
         self.id = id; self.thumbnail = thumbnail; self.render = nil; self.state = .undecided
         self.createdAt = createdAt; self.faces = faces; self.displayOrder = 0
         self.contributingClickIDs = contributingClickIDs
@@ -99,7 +104,7 @@ struct LightTableFrame: Identifiable {
         self.styleToken = styleToken
         self.dofApplied = false
         self.editOps = []
-        self.isVideo = false
+        self.isVideo = isVideo
         self.isLivePhoto = false
         self.keyPhotoTimeSeconds = nil
         self.keyPhotoIsFullResShutter = true

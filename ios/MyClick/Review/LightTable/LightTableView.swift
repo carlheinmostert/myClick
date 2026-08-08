@@ -2454,6 +2454,17 @@ var body: some View {
             if tableOwnsNotice, let message = session.lastError {
                 errorBanner(message, glassWidth: glassWidth, onDismiss: { session.dismissNotice() })
             }
+            // A80 (repair) — THE SOUND LINE HAS ITS OWN SLOT, ABOVE THE DELIVERY CONFIRMATION.
+            //
+            // It used to share `status`, and `flash` is cancel-and-replace — so the confirmation of the very
+            // same publish overwrote it: "Saved to My Photos" on a fixed 2.25-second timer, inside the
+            // 2.4-second dwell, every time. The line that says other people's voices are going with this clip
+            // was the one most likely to be cut short. Same reasoning C49 used to separate the refusal from the
+            // Publish flash, applied to the second pair of messages that were fighting over one slot.
+            if let soundNotice = publishHost.model?.soundNotice {
+                errorBanner(soundNotice, glassWidth: glassWidth,
+                            onDismiss: { publishHost.model?.soundNotice = nil })
+            }
             if let publishStatus = publishHost.model?.status {
                 errorBanner(publishStatus, glassWidth: glassWidth, onDismiss: { publishHost.model?.status = nil })
             }

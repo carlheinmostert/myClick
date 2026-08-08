@@ -12,8 +12,8 @@ implemented:
     ciphertext locally.
   facts:
   - id: premises-scoped-union
-    statement: Recognition uses the union of active can-capture Clicks whose premises apply at the device's current
-      location.
+    statement: Recognition uses everyone recognised by the Clicks you are an active photographer in, taken
+      together, and only those Clicks whose places cover where you are standing.
     load_bearing: true
     roles:
     - photographer
