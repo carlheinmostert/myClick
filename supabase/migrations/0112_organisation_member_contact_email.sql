@@ -169,9 +169,13 @@ end $$;
 --     THIS IS NOT LEFTOVER SCAFFOLDING FROM THE ERASURE RIGHT. It enforces the
 --     one property the snapshot cannot do without: a recorded address, its
 --     provenance and its date are written together, once, and thereafter the only
---     permitted move is erasing all three. An in-place edit would produce a row
---     whose recorded_at describes a value that came from somewhere else, and a
---     silently rewritten provenance would make the marker worthless.
+--     permitted move is erasing all three. An in-place edit of the address would
+--     produce a row whose recorded_at describes a value that came from somewhere
+--     else; a silently rewritten provenance would make the marker worthless; and a
+--     date moved under an unchanged address is the first of those reached from the
+--     other direction, re-ageing a stale snapshot into a fresh-looking one. All
+--     three raise. ALL THREE COLUMNS ARE COMPARED, which the guard originally did
+--     not do -- see the note on the final IF below.
 --
 --     Function body defined HERE (0078 precedent) because the trigger binding is
 --     a migration object and CREATE TRIGGER resolves the function at creation.
