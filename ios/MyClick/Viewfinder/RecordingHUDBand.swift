@@ -10,27 +10,42 @@
 // not gated on recording, so it parks on top of the countdown for the whole clip and the photographer cannot
 // see how long they have been rolling. That is what `reservedTopInset` fixes.
 //
-// PORTRAIT IS ALSO BROKEN, AND THIS FILE DELIBERATELY DOES NOT FIX IT. Measured live on an iPhone 17 Pro
-// simulator (402 x 874 pt, build 2361) with a clip rolling in portrait:
+// A68 — PORTRAIT IS RESERVED TOO NOW. IT USED TO BE THE KNOWN, UNFIXED HALF OF THIS FILE. Measured live on
+// an iPhone 17 Pro simulator (402 x 874 pt, build 2361, re-measured identically on build 2372) with a clip
+// rolling in PORTRAIT, BEFORE this change:
 //
 //     viewfinder.recording.timer   y 129.00, h 32.33   ->  129.00 .. 161.33
 //     floating toolbar (46pt)      y 109.33, h 46.00   ->  109.33 .. 155.33     OVERLAP 26.33pt
 //
-// The countdown sits BEHIND the toolbar there too — only the bottom edge of its capsule shows. The scope of
-// this change was set to landscape-only on the understanding that portrait already cleared. It does not.
-// Portrait is left alone rather than quietly widened, because moving the toolbar in portrait changes where
-// it rests for every photographer on every clip, and that is a call to be made rather than assumed. DO NOT
-// remove the landscape gate without that call.
+// Only the bottom lip of the capsule showed. The countdown and the start-of-clip haptic are the only two
+// signals that a clip is rolling, so in the NORMAL shooting orientation the photographer had neither once
+// the shutter had fired. The original A38 scoping — "landscape only, portrait already clears by ~6pt" —
+// rested on arithmetic the device disproved; it is recorded here as wrong rather than repeated. Carl's call
+// (2026-08-08) is to reserve in portrait as well and accept the toolbar stepping down for the length of a
+// clip. He considered and REJECTED moving the countdown down beside the record button: a bigger visual
+// change that breaks the convention every camera app follows.
 //
 // WHY PORTRAIT MISSES BY SO MUCH — it is not the same 9%-of-the-frame arithmetic. The HUD's `.overlay` hangs
 // on a view that RESPECTS the safe area, so its top edge already starts at the layout safe inset, and the
 // `.padding(.top,)` then adds `max(deviceSafeArea.top, 12) + 8` ON TOP of that. In portrait the HUD is
 // therefore inset by the Island TWICE (129 = 62 + 67), which drives it down into the toolbar. In landscape
-// both insets are 0, the two agree, and the numbers here are exact.
+// both insets are 0, the two agree, and the single-inset arithmetic was exact.
 //
-// SO: `band` below is measured FROM THE TOP OF THE GLASS, and equals the HUD's true position only where the
-// layout's top safe inset is zero. That is landscape — the only case `reservedTopInset` gates on. Anywhere
-// else it UNDER-reports, so it must not be reused as a general "where is the HUD" answer.
+// SO `band` MODELS THE DOUBLE INSET: `topSafeInset + topPadding + capsuleHeight`. In landscape the inset is
+// 0 and that reduces, term for term, to the shipped and device-verified landscape number (54) — the
+// landscape path is not disturbed by a single point. In portrait it returns 160 against a device-measured
+// HUD bottom of 161.33.
+//
+// THE 1.33pt IS A KNOWN, BOUNDED MODELLING ERROR, AND IT IS STATED RATHER THAN HIDDEN. The two insets in
+// that sum are not the same number on the device: `deviceSafeArea.top` reads 59 (it is captured from a root
+// GeometryReader that `.ignoresSafeArea()`s), while the layout inset the HUD's own container respects reads
+// 62. We model both with the one value we actually hold, so the band under-reports the true HUD bottom by
+// (layoutInset - deviceInset) - (capsuleHeight - measuredCapsule) = 3 - 1.67 = 1.33pt. It is safe in both
+// directions that matter: the toolbar rests 9% INTO the reserved frame (~64pt of slack at the default rest,
+// measured at 201.33 against a HUD bottom of 161.33), and even a rest dragged hard to the top clamps to
+// band + dropMargin = 164, still below the countdown. `RecordingHUDBandTests` pins both cases against the
+// DEVICE-MEASURED band, not against the model, so a future drift shows up as a test failure rather than as
+// a toolbar back on the countdown.
 //
 // WHY A SEPARATE, PURE TYPE. The bug is arithmetic, and arithmetic is exactly what a unit test can hold
 // still — a screenshot can only show that today's numbers happen to work. Following `PillFloat` /
@@ -76,31 +91,42 @@ enum RecordingHUDBand {
     /// The strip of glass the HUD owns while it is drawn, measured FROM THE TOP OF THE GLASS: down to the
     /// bottom of the countdown capsule.
     ///
-    /// TRUE ONLY WHERE THE LAYOUT'S TOP SAFE INSET IS ZERO — i.e. landscape, the only case
-    /// `reservedTopInset` acts on. In portrait the HUD's overlay already starts at the layout safe inset and
-    /// this pad is added on top of it, so the real band sits ~62pt lower than this returns (see the file
-    /// header's measurements). Do not reuse this as a general answer to "where is the HUD".
+    /// THE INSET IS COUNTED TWICE ON PURPOSE (A68). The HUD's overlay hangs on a view that RESPECTS the safe
+    /// area, so it starts at the layout safe inset, and `topPadding` — which contains the inset again — is
+    /// then added on top of that. Modelling only one of the two is what made this file claim, wrongly, that
+    /// portrait cleared. In LANDSCAPE the inset is 0 and the first term vanishes, so this returns exactly the
+    /// shipped, device-verified landscape band (54) and that path is unchanged.
+    ///
+    /// Accurate to ~1.33pt in portrait against the device (returns 160, measured 161.33) — see the file
+    /// header for where that comes from and why it is safe. It is a RESERVE, not a hit-test: the toolbar
+    /// rests well inside the frame this leaves.
     static func band(topSafeInset: CGFloat) -> CGFloat {
-        topPadding(topSafeInset: topSafeInset) + capsuleHeight
+        topSafeInset + topPadding(topSafeInset: topSafeInset) + capsuleHeight
     }
 
     /// THE TOP INSET THE FLOATING TOOLBAR'S SAFE FRAME MUST CARRY.
     ///
     /// Normally that is just the device-true top safe inset — unchanged, so nothing about the toolbar's
-    /// resting place moves in the overwhelmingly common case. While a VIDEO clip is rolling IN LANDSCAPE it
-    /// is instead the HUD's whole band, so `PillFloat.resolveFrame` / `clampCentre` push the bar below the
-    /// countdown by themselves — for the default anchor and for a dragged one alike, since the clamp is what
-    /// both go through.
+    /// resting place moves outside a rolling clip. While a VIDEO clip is rolling it is instead the HUD's
+    /// whole band, so `PillFloat.resolveFrame` / `clampCentre` push the bar below the countdown by
+    /// themselves — for the default anchor and for a dragged one alike, since the clamp is what both go
+    /// through.
     ///
-    /// LANDSCAPE ONLY — a SCOPE decision, not a claim that portrait is fine. Portrait overlaps too (the file
-    /// header has the measurements), and it is left untouched here because reserving there moves the
-    /// toolbar's resting place for every photographer on every clip, which is a decision to be taken rather
-    /// than assumed. The original scoping rationale — "portrait already clears, don't make the pill jump" —
-    /// was based on arithmetic that the device disproved, and it is recorded here as wrong rather than
-    /// repeated.
+    /// BOTH ORIENTATIONS (A68). It was landscape-only when it shipped, on the stated ground that portrait
+    /// already cleared; the device disproved that, and portrait is the normal shooting orientation, so it is
+    /// the case that mattered most. THE `orientation` PARAMETER IS GONE rather than left inert: an argument
+    /// that no longer changes the answer is exactly the kind of claim-without-effect this file exists to
+    /// stop. `band` carries the orientation difference on its own, through the top safe inset — 0 in
+    /// landscape, the Island's inset in portrait.
     ///
-    /// `max` rather than `+`, because `band` already contains the safe inset: adding would double-count it,
-    /// and `max` also guarantees this can only ever push the toolbar DOWN, never up into the Island.
+    /// THE TOOLBAR VISIBLY STEPS DOWN when a clip starts in portrait and back when it stops (default rest
+    /// 109.33 -> 201.33 on an iPhone 17 Pro). That is accepted, not overlooked: it happens at the one moment
+    /// nobody is reaching for the toolbar, and the alternative is a countdown nobody can read for the length
+    /// of the clip.
+    ///
+    /// `max` rather than `+`, because `band` already contains the safe inset: adding would double-count it
+    /// a third time, and `max` also guarantees this can only ever push the toolbar DOWN, never up into the
+    /// Island.
     ///
     /// - Parameters:
     ///   - topSafeInset: the device-true top safe-area inset (0 in landscape on an Island phone).
@@ -108,13 +134,10 @@ enum RecordingHUDBand {
     ///   - showsElapsedTimer: this capture mode draws the countdown at all — Video does, Live does not
     ///     (`CaptureModeRouting.showsRecordingElapsedTimer`). Gated on the SAME flag that decides whether
     ///     the HUD is mounted, so we can never reserve a band for a HUD that is not there.
-    ///   - orientation: derived from the glass, via `PillOrientation.from(safeFrame:)` — never
-    ///     `UIDevice.orientation`, which lies during transitions and face-up.
     static func reservedTopInset(topSafeInset: CGFloat,
                                  isRecording: Bool,
-                                 showsElapsedTimer: Bool,
-                                 orientation: PillOrientation) -> CGFloat {
-        guard isRecording, showsElapsedTimer, orientation == .landscape else { return topSafeInset }
+                                 showsElapsedTimer: Bool) -> CGFloat {
+        guard isRecording, showsElapsedTimer else { return topSafeInset }
         return max(topSafeInset, band(topSafeInset: topSafeInset))
     }
 }

@@ -928,18 +928,23 @@ struct ViewfinderView: View {
         )
     }
 
-    /// A38 — the top inset is the device-true safe inset, EXCEPT while a Video clip is rolling in landscape,
-    /// where it becomes the recording HUD's whole band so the bar cannot park on the countdown. The whole
-    /// decision lives in `RecordingHUDBand` (pure, tested); this is the thin call into it. The orientation is
-    /// derived from the glass the same way the pill derives its own (`PillOrientation.from(safeFrame:)`) —
-    /// never `UIDevice.orientation`.
+    /// A38 / A68 — the top inset is the device-true safe inset, EXCEPT while a Video clip is rolling, where it
+    /// becomes the recording HUD's whole band so the bar cannot park on the countdown. The whole decision
+    /// lives in `RecordingHUDBand` (pure, tested); this is the thin call into it.
+    ///
+    /// IN BOTH ORIENTATIONS since A68. It was landscape-only, and portrait — the orientation people actually
+    /// shoot in — overlapped the countdown by 26.33pt with only its bottom lip showing. The orientation
+    /// argument is gone with the gate: `RecordingHUDBand.band` carries the difference through the top safe
+    /// inset itself, which is 0 in landscape and the Island's inset in portrait.
+    ///
+    /// Expect the toolbar to STEP DOWN as recording starts and back as it stops. That is the accepted cost of
+    /// a readable countdown; see `RecordingHUDBand`.
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
         let top = RecordingHUDBand.reservedTopInset(
             topSafeInset: deviceSafeArea.top,
             isRecording: model.isRecordingVideo,
             showsElapsedTimer: CaptureModeRouting.showsRecordingElapsedTimer(
-                modeRawValue: model.captureMode.rawValue),
-            orientation: PillOrientation.from(safeFrame: CGRect(origin: .zero, size: proxy.size)))
+                modeRawValue: model.captureMode.rawValue))
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 

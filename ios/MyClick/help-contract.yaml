@@ -99,8 +99,8 @@ implemented:
       tests:
       - ios/MyClickTests/RingNavShellVisibilityTests.swift
   - id: orientation-aware-shell
-    statement: Navigation chrome and camera controls adapt to device orientation. Held sideways, the floating
-      toolbar keeps clear of the recording countdown rather than resting on top of it.
+    statement: Navigation chrome and camera controls adapt to device orientation. Whichever way the phone is
+      held, the floating toolbar keeps clear of the recording countdown rather than resting on top of it.
     load_bearing: true
     roles:
     - photographer
@@ -117,9 +117,11 @@ implemented:
   - id: rotation-held-while-recording
     statement: While a video is recording, the app holds the orientation the clip started in — turning the phone
       does not rotate the camera chrome or the live preview, and a short line on the recording HUD says so.
-      Rotation works normally again as soon as the recording stops. Because a clip started sideways stays
-      sideways for its whole length, the countdown has to stay readable there, so while a clip records in
-      landscape the floating toolbar is kept out of the countdown's band for as long as the clip runs.
+      Rotation works normally again as soon as the recording stops. Because a clip keeps the orientation it
+      started in for its whole length, the countdown has to stay readable in that orientation, so while a clip
+      records — held upright or sideways — the floating toolbar is kept out of the countdown's band for as
+      long as the clip runs. Expect the toolbar to step down the screen as recording starts and back to where
+      it was when it stops.
     load_bearing: true
     roles:
     - photographer
