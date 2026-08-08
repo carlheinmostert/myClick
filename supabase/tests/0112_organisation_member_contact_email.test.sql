@@ -74,6 +74,12 @@ declare
     v_count   integer;
     v_raised  boolean;
     v_err     text;
+    -- A date that is deliberately NOT now(). See the anchoring note in case G:
+    -- now() is frozen for the whole transaction, so a recorded_at captured before
+    -- an operation is byte-identical to the one a re-record would stamp, and
+    -- comparing the two proves nothing at all. Anchoring the row to a value no
+    -- writer would produce is what gives the G and H date assertions teeth.
+    v_anchor  timestamptz := now() - interval '90 days';
 begin
     -- Confirmed accounts. email_confirmed_at is what _organisation_contact_email
     -- gates on, so an unset one (v_unconf) is a genuinely different account, not a
@@ -227,11 +233,31 @@ begin
     perform public.accept_organisation_invitation(v_token);
 
     -- SAME TRICK AS B, FOR THE SAME REASON. Move the account's address before the
-    -- removal, so a writer that erased and re-recorded is caught by the VALUE. A
-    -- recorded_at comparison cannot catch it: now() is frozen for the transaction,
-    -- so the re-record stamps the identical timestamp and the assertion guards
-    -- nothing. This was found by a negative control that stayed green.
+    -- removal, so a writer that erased and re-recorded is caught by the VALUE.
     update auth.users set email = 'c-gone-moved@test.local' where id = v_gone;
+
+    -- ...AND THE SAME TRICK AGAIN, FOR THE DATE. `v_rec is not null` cannot tell a
+    -- preserved date from a re-stamped one, and neither can a plain before/after
+    -- comparison: now() is frozen for the whole transaction, so a writer that
+    -- erased and re-recorded would stamp a byte-identical timestamp and the
+    -- assertion would stay green over a broken writer. That is the same blindness
+    -- the address assertions above were fixed for, left behind on the date.
+    --
+    -- Fix it the same way — give the row a value the operation under test could not
+    -- possibly produce. Erase the triple and record it again anchored 90 days back
+    -- (erase-then-record is the permitted way to change a recorded address; case K
+    -- asserts both halves). Any writer that re-stamps now() lands 90 days away and
+    -- is caught by the comparison.
+    update public.organisation_membership
+       set contact_email             = null,
+           contact_email_provenance  = null,
+           contact_email_recorded_at = null
+     where organisation_id = v_org and account_id = v_gone;
+    update public.organisation_membership
+       set contact_email             = 'c-gone@test.local',
+           contact_email_provenance  = 'snapshot',
+           contact_email_recorded_at = v_anchor
+     where organisation_id = v_org and account_id = v_gone;
 
     perform pg_temp.become(v_admin);
     perform public.remove_organisation_member(v_org, v_gone);
@@ -247,8 +273,14 @@ begin
     assert v_email = 'c-gone@test.local',
         'G: removal erased the address -- a removed member now reads exactly like one whose address was never held, got '
         || coalesce(v_email, '<null>');
-    assert v_prov = 'snapshot' and v_rec is not null,
-        'G: removal disturbed the provenance or the date of a record it should not have touched';
+    assert v_prov = 'snapshot',
+        'G: removal rewrote the provenance of a record it should not have touched, got '
+        || coalesce(v_prov::text, '<null>');
+    assert v_rec = v_anchor,
+        'G: removal MOVED the recorded date of a record it should not have touched -- expected the '
+        || 'anchored ' || v_anchor::text || ', got ' || coalesce(v_rec::text, '<null>')
+        || '. A re-stamped date re-ages a stale snapshot into a fresh-looking one, and the console '
+        || 'tells an admin to check that date before acting on the address.';
 
     select r.contact_email_status, r.contact_email into v_status, v_email
       from public.list_organisation_members(v_org) r where r.account_id = v_gone;
@@ -268,7 +300,13 @@ begin
         'H: reinstatement re-read the address off the account -- the record is older than the removal and must '
         || 'survive it unchanged, got ' || coalesce(v_email, '<null>');
     assert v_prov = 'snapshot', 'H: reinstatement rewrote the provenance';
-    assert v_rec is not null, 'H: reinstatement dropped the recorded date';
+    -- "no new date" is the third clause of this case's own header, and until now it
+    -- was the one clause never asserted. Anchored, so a re-stamp cannot hide behind
+    -- a frozen now().
+    assert v_rec = v_anchor,
+        'H: reinstatement stamped a NEW recorded date -- expected the anchored ' || v_anchor::text
+        || ', got ' || coalesce(v_rec::text, '<null>')
+        || '. The record is older than the removal and must survive it unchanged, date included.';
     -- Put it back before the closer's scenario reasons about addresses.
     update auth.users set email = 'c-gone@test.local' where id = v_gone;
 
@@ -383,6 +421,32 @@ begin
     assert v_raised, 'K: a recorded provenance was rewritten in place -- ''confirmed'' no longer means anybody proved anything';
     assert v_err like '%written once%',
         'K: the provenance rewrite was refused for the WRONG reason: ' || coalesce(v_err, '');
+
+    -- MOVING THE DATE UNDER AN UNCHANGED ADDRESS IS THE THIRD FORM OF THE SAME
+    -- DEFECT, and the guard did not cover it until this was written. An UPDATE
+    -- touching only recorded_at cleared the all-three early-out, cleared both null
+    -- branches, and reached the final IF with the two compared columns unchanged --
+    -- so it was ACCEPTED, and the date could be moved to any value at all on a row
+    -- already holding an address. Verified on staging before the fix: it moved to
+    -- 2029 with no error.
+    --
+    -- It matters most on exactly the column the console asks an admin to trust. The
+    -- shipped copy tells them to check the date before acting on the address, so a
+    -- date that can be re-aged under a fixed address makes the one judgement the UI
+    -- requests worthless. Erase-and-record-again remains the permitted route, and
+    -- the two writes below assert it still works.
+    v_raised := false; v_err := null;
+    begin
+        update public.organisation_membership
+           set contact_email_recorded_at = now() + interval '1000 days'
+         where organisation_id = v_org and account_id = v_gone;
+    exception when others then v_raised := true; v_err := sqlerrm;
+    end;
+    assert v_raised,
+        'K: the recorded date was MOVED under an unchanged address -- a stale snapshot can be re-aged '
+        || 'into a fresh-looking one, and the console tells the admin to trust that date';
+    assert v_err like '%written once%',
+        'K: the date move was refused for the WRONG reason: ' || coalesce(v_err, '');
 
     -- Erasure ALWAYS passes. If this raises, close_account cannot close.
     update public.organisation_membership

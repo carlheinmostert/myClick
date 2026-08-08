@@ -213,9 +213,23 @@ begin
     -- When invite-by-email needs to upgrade a 'snapshot' to 'confirmed' in place,
     -- that is a NAMED exception and belongs in its own ADR, not in a quiet
     -- loosening here.
-    if old.contact_email            is distinct from new.contact_email
-    or old.contact_email_provenance is distinct from new.contact_email_provenance then
-        raise exception 'organisation_membership: a recorded address and its provenance are written once; erase them and record again, never edit in place'
+    --
+    -- ALL THREE COLUMNS, NOT TWO. recorded_at is guarded on the same line as the
+    -- other two because it is the column the console asks an admin to TRUST: the
+    -- shipped copy tells them to check the date before acting on the address. A
+    -- guard over the address and the provenance alone let an UPDATE that touched
+    -- only recorded_at through -- it cleared the all-three early-out, cleared both
+    -- null branches, and then arrived here with nothing to compare. The date could
+    -- be moved to any value at all on a row already holding an address, which
+    -- silently re-ages a stale snapshot into a fresh-looking one and makes the
+    -- staleness judgement the copy asks for worthless. A recorded_at that can move
+    -- under a fixed address is exactly the "recorded_at describes a value that came
+    -- from somewhere else" defect this trigger exists to prevent, arrived at from
+    -- the other direction.
+    if old.contact_email             is distinct from new.contact_email
+    or old.contact_email_provenance  is distinct from new.contact_email_provenance
+    or old.contact_email_recorded_at is distinct from new.contact_email_recorded_at then
+        raise exception 'organisation_membership: a recorded address, its provenance and its date are written once; erase them and record again, never edit in place'
             using errcode = 'insufficient_privilege';
     end if;
 
@@ -224,7 +238,7 @@ end;
 $$;
 
 comment on function public.organisation_membership_contact_email_ratchet() is
-    'ADR-0057 — the write-once ratchet on organisation_membership''s recorded address, enforced on the TABLE so no function can forget it. A recorded address and its provenance are written once; erasure always passes; an in-place edit of either raises.';
+    'ADR-0057 — the write-once ratchet on organisation_membership''s recorded address, enforced on the TABLE so no function can forget it. A recorded address, its provenance and its date are written once; erasure always passes; an in-place edit of ANY of the three raises — including a date moved under an unchanged address, which would silently re-age a stale snapshot.';
 
 revoke execute on function public.organisation_membership_contact_email_ratchet() from public, anon;
 
@@ -330,6 +344,45 @@ update public.organisation_membership m
 --     which is both a no-silent-fallback violation and exactly the "a made-up
 --     label would be worse" failure the shipped copy warns against. A closed
 --     vocabulary makes every empty cell explain itself.
+--
+--     THE ADMIN GATE IS INLINED HERE, AND ONLY HERE. The canonical file calls
+--     public.is_organisation_admin(p_organisation_id); this copy spells the same
+--     predicate out. That is not duplication for its own sake — the migration
+--     CANNOT call the helper:
+--
+--       * is_organisation_admin is homed ONLY in
+--         supabase/schema/functions/is_organisation_admin.sql. No migration
+--         creates it (`git grep is_organisation_admin -- supabase/migrations`
+--         finds nothing but this file).
+--       * CI and the staging deploy both apply migrations FIRST and the canonical
+--         function set SECOND — the same ordering the backfill note above cites.
+--       * check_function_bodies is `on` (verified on staging 2026-08-08), so
+--         Postgres parse-analyses a `language sql` body at CREATE time and
+--         resolves every function it calls. It does not defer that to first
+--         execution the way a plpgsql body would.
+--
+--     So the committed-as-called version aborts a from-zero replay right here
+--     with `42883 function public.is_organisation_admin(uuid) does not exist`,
+--     taking the whole chain — and therefore every SQL test — with it. Verified
+--     directly: with the helper dropped inside a rolled-back transaction, the
+--     calling body raises 42883 and this inlined body creates cleanly.
+--
+--     THE INLINE IS SEMANTICALLY IDENTICAL to is_organisation_admin.sql, the
+--     organisation-state leg included. Dropping `o.state = 'active'` would leave
+--     a window between the migration apply and the canonical apply in which a
+--     suspended Organisation's admins could still read the roster — a quieter
+--     gate, which is exactly the failure mode founder decision D7 exists to
+--     prevent.
+--
+--     THE ALTERNATIVE WAS REJECTED: homing is_organisation_admin in a migration
+--     that sorts before 0112 means either inserting a new ordinal below 0104 or
+--     editing 0104 in place, and 0104 is already applied on staging and
+--     production. Both rewrite applied history, which this repo treats as a
+--     founder call rather than a fix a feature branch makes in passing (#757,
+--     and the same note in .github/workflows/supabase-sql-tests.yml). The
+--     canonical apply CREATE-OR-REPLACEs this body moments later in both CI and
+--     deploy, so the live end state is identical either way — only the
+--     replayability differs, and only this way replays.
 -- ===========================================================================
 drop function if exists public.list_organisation_members(uuid);
 
@@ -366,7 +419,20 @@ as $$
       from public.organisation_membership m
       left join public.account a on a.id = m.account_id
      where m.organisation_id = p_organisation_id
-       and public.is_organisation_admin(p_organisation_id)
+       -- public.is_organisation_admin(p_organisation_id), spelled out: the helper
+       -- is canonical-only and does not exist yet at migration-apply time. See the
+       -- header block above. The canonical file restores the call.
+       and exists (
+             select 1
+               from public.organisation_membership me
+               join public.organisation o
+                 on o.id = me.organisation_id
+              where me.organisation_id = p_organisation_id
+                and me.account_id = auth.uid()
+                and me.role  = 'admin'
+                and me.state = 'active'
+                and o.state  = 'active'
+           )
      order by m.joined_at;
 $$;
 

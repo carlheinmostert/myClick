@@ -256,7 +256,20 @@ export function renderAssigneeOptions(members, viewerAccountId) {
 // YOUR OWN ROW CARRIES YOUR ADDRESS TOO. The session bar above shows the LIVE
 // address from the session; this shows the SNAPSHOT. If you changed your address
 // those two strings disagree on one screen -- and that disagreement IS the design,
-// not a bug. This is the only place anybody can ever discover it happened.
+// not a bug.
+//
+// THIS IS THE ONLY PLACE AN ADMIN CAN DISCOVER IT HAPPENED -- and only an admin. Do
+// not read that sentence any wider than it is written. list_organisation_members is
+// gated on is_organisation_admin, so a plain member of the same Organisation reads
+// ZERO rows (0112 test case F), and main.js hides #admin-region outright on the
+// member surface. A plain member therefore has NO surface anywhere in the product on
+// which to see the address their Organisation holds for them, where it came from, or
+// when it was taken. That is a transparency obligation this change OWES and does not
+// discharge: ADR-0057 section 8 records it as owed alongside the erasure right, and
+// says the member-facing view should ship FIRST, because it is only a read and the
+// erasure right is meaningless without it -- nobody asks to erase an address they
+// were never shown. Do not let this comment, or ADR-0057 section 7, be quoted as
+// though a member can already see any of this.
 //
 // A REMOVED row is shown, not filtered out, because reinstatement is the only way
 // back and this is the only place it can be reached from.

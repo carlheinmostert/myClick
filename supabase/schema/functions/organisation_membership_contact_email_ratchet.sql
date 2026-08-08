@@ -12,9 +12,12 @@
 -- with one origin. Editing the address in place leaves a recorded_at describing a
 -- value that came from somewhere else; rewriting the provenance in place makes
 -- the marker worthless, because 'confirmed' would no longer mean anybody ever
--- proved anything. Both are the same defect, so both raise. The only permitted
--- move on a recorded address is erasing the whole triple, and only close_account
--- does that.
+-- proved anything; moving the date under an unchanged address re-ages a stale
+-- snapshot into a fresh-looking one, which is the first defect reached from the
+-- other direction and defeats the staleness judgement the console asks an admin to
+-- make. All three are the same defect, so all three raise. The only permitted move
+-- on a recorded address is erasing the whole triple, and only close_account does
+-- that.
 --
 -- The TRIGGER BINDING is a migration object (0112) and CREATE TRIGGER resolves
 -- this function at creation time, so 0112 also carries a first copy of this body.
@@ -56,9 +59,23 @@ begin
     -- When invite-by-email needs to upgrade a 'snapshot' to 'confirmed' in place,
     -- that is a NAMED exception and belongs in its own ADR, not in a quiet
     -- loosening here.
-    if old.contact_email            is distinct from new.contact_email
-    or old.contact_email_provenance is distinct from new.contact_email_provenance then
-        raise exception 'organisation_membership: a recorded address and its provenance are written once; erase them and record again, never edit in place'
+    --
+    -- ALL THREE COLUMNS, NOT TWO. recorded_at is guarded on the same line as the
+    -- other two because it is the column the console asks an admin to TRUST: the
+    -- shipped copy tells them to check the date before acting on the address. A
+    -- guard over the address and the provenance alone let an UPDATE that touched
+    -- only recorded_at through -- it cleared the all-three early-out, cleared both
+    -- null branches, and then arrived here with nothing to compare. The date could
+    -- be moved to any value at all on a row already holding an address, which
+    -- silently re-ages a stale snapshot into a fresh-looking one and makes the
+    -- staleness judgement the copy asks for worthless. A recorded_at that can move
+    -- under a fixed address is exactly the "recorded_at describes a value that came
+    -- from somewhere else" defect this trigger exists to prevent, arrived at from
+    -- the other direction.
+    if old.contact_email             is distinct from new.contact_email
+    or old.contact_email_provenance  is distinct from new.contact_email_provenance
+    or old.contact_email_recorded_at is distinct from new.contact_email_recorded_at then
+        raise exception 'organisation_membership: a recorded address, its provenance and its date are written once; erase them and record again, never edit in place'
             using errcode = 'insufficient_privilege';
     end if;
 
@@ -67,7 +84,7 @@ end;
 $$;
 
 comment on function public.organisation_membership_contact_email_ratchet() is
-    'ADR-0057 — the write-once ratchet on organisation_membership''s recorded address, enforced on the TABLE so no function can forget it. A recorded address and its provenance are written once; erasure always passes; an in-place edit of either raises.';
+    'ADR-0057 — the write-once ratchet on organisation_membership''s recorded address, enforced on the TABLE so no function can forget it. A recorded address, its provenance and its date are written once; erasure always passes; an in-place edit of ANY of the three raises — including a date moved under an unchanged address, which would silently re-age a stale snapshot.';
 
 -- EXECUTE posture. A trigger function is not callable through PostgREST and a
 -- direct call raises before the body runs, so this is hygiene against the blanket
