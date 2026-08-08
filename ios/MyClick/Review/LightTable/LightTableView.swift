@@ -5704,10 +5704,18 @@ struct CentrePlateRenderKey: Hashable {
 // consent layer visible BEFORE sending (spec section 7.3 trust bonus).
 //
 // It `@ObservedObject`s the model so a chip tap (which mutates `viewingDestinationID`) reactively flips the
-// centred photo — the top-level table body does not itself observe the nested publish model. FAIL-CLOSED: if
-// the destination render can't be produced, it falls back to your copy AND flashes a loud caption — never a
-// silently under-blurred lens. Your-copy (no lens, or the My Photos identity lens) is the cheap path: it
-// draws `frame.displayRender` untouched and computes nothing.
+// centred photo — the top-level table body does not itself observe the nested publish model. Your-copy (no
+// lens, or the My Photos identity lens) is the cheap path: it draws `frame.displayRender` untouched and
+// computes nothing.
+//
+// FAIL-CLOSED, AND FAIL-VISIBLE (A71a): if the destination render can't be produced, the plate has nothing but
+// your copy to draw — so it draws it UNDER A STANDING VEIL that says so (`LensUnavailableVeil`), for as long as
+// that destination stays selected. It used to fall back to your copy bare, on the strength of a one-shot 2.4s
+// caption the engine fires at failure time; a re-select of the same failed destination is a known-failed cache
+// hit that fires nothing, so your copy sat there silently posing as the recipient's. Nothing published on that
+// path (the seal path resolves independently and throws), but this is the one surface whose whole job is to
+// show what they get, and it must never answer that question with your own copy and no caveat. The state is
+// decided by `LensPlatePresentation`, a pure function, so it is testable and cannot quietly regrow.
 //
 // BUILD-1512 STALENESS FIX: the resolve now runs through `DestinationLensEngine` — off the main actor,
 // generation-correct (a completed render is presented ONLY under the exact (photo, destination, style,
@@ -5777,9 +5785,15 @@ private struct LensedCentrePicture: View {
         // BY-KEY presentation: pixels are shown ONLY if they were computed for exactly this selection +
         // inputs. A stale render (other lens, other photo, colder distribute map) can never appear here.
         let lensImage = key.flatMap { engine.image(for: $0) }
-        // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure falls back
-        // to your copy with the loud caption the engine already flashed).
+        // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure is its own
+        // standing state below, not a wait).
         let awaiting = key.map { engine.image(for: $0) == nil && !engine.hasFailed($0) } ?? false
+        // A71a — WHAT THIS PLATE IS ACTUALLY SHOWING. `.unavailable` is the honest name for "a destination is
+        // selected, its render failed, and the pixels underneath are your copy": it draws the standing veil
+        // rather than letting your copy pose as the recipient's.
+        let plate = LensPlatePresentation.resolve(lensSelected: key != nil,
+                                                  hasLensImage: lensImage != nil,
+                                                  hasFailed: key.map { engine.hasFailed($0) } ?? false)
         // The DISPLAYED image: while a lens render is presented, prefer its treated ("under glass") copy —
         // identity-keyed, so a treatment computed for another render can never be worn by this one. Until
         // (or if ever) the treatment lands, the UNTREATED lens render shows — the consent pixels are what
@@ -5807,6 +5821,9 @@ private struct LensedCentrePicture: View {
             #endif
             if awaiting, let key, veiledKey == key {
                 LensPendingVeil()
+            }
+            if plate == .unavailable {
+                LensUnavailableVeil()
             }
         }
         // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo's corner — the Lens
@@ -5871,6 +5888,28 @@ private struct LensPendingVeil: View {
         .allowsHitTesting(false)
         .transition(.opacity)
         .accessibilityIdentifier("lens.pendingVeil")
+    }
+}
+
+/// A71a — THE STANDING "this is not their copy" VEIL. Its sibling above says "working"; this one says the
+/// render is not coming. It dims to exactly the same degree on purpose: the pixels underneath are YOUR copy,
+/// in which a sharing-off subject is still clear, and a light scrim under a small caption would leave them
+/// legible enough to be read as the recipient's. It has NO dwell — it stands for as long as the failed
+/// destination stays selected, because the misreading it prevents lasts that long too.
+private struct LensUnavailableVeil: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.75)
+            Text(LensPlatePresentation.unavailableMessage)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 24)
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
+        .accessibilityIdentifier("lens.unavailableVeil")
     }
 }
 

@@ -4257,6 +4257,13 @@ struct LightTableInspectEditor: View {
             displayBrushKey = brushFingerprint
             displayRemovedKey = removedCount
         } else {
+            // A71b — SAY IT. Keeping the previous render is the right pixels (the original is never exposed by a
+            // failed re-obscure), but it is the WRONG PICTURE: the blur the user just drew is not in it, and for
+            // the whole of this defect's life the only trace was a `print`. So the loupe showed an unchanged
+            // photo and the user's reasonable reading was "my edit did nothing" — or worse, "my edit is there,
+            // it just looks like that". `session.lastError` is the loupe's existing refusal surface
+            // (`loupeRefusalBanner`), which is where a refused edit already speaks from.
+            session.lastError = LoupeEditRefusal.couldNotRedraw
             print("[LightTable] inspect: re-obscure failed for \(frame.id) — keeping the previous render.")
         }
     }
@@ -4283,12 +4290,20 @@ struct LightTableInspectEditor: View {
         guard let finalRender = session.rerender(original: original, faces: editFaces,
                                                  style: session.effectiveStyle(for: target.id),
                                                  for: target.id) else {
+            // A71b — THE LOUDER HALF OF THE SAME FAULT. This runs on close / page-away / dismiss, and its failure
+            // means the edit is GONE, not merely undrawn. It used to `print` and return, so an edit could be lost
+            // between the loupe closing and the strip redrawing with nothing to show for it. The notice survives
+            // the close: `setNoticeSurface(.table)` re-points the owner without touching the dwell, so the table's
+            // banner picks up a message raised a moment earlier in the loupe.
+            session.lastError = LoupeEditRefusal.couldNotSave
             print("[LightTable] inspect: final re-obscure failed for \(target.id) — face-fix NOT persisted.")
             return
         }
         do {
             try session.applyFaceFix(id: target.id, render: finalRender, faces: editFaces)
         } catch {
+            // A71b — same fault, storage rather than render: the re-obscure worked and the write did not.
+            session.lastError = LoupeEditRefusal.couldNotSave
             print("[LightTable] inspect: applyFaceFix failed for \(target.id): \(error). Face-fix NOT persisted.")
         }
     }

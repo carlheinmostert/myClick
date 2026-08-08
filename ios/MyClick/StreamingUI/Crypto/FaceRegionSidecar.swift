@@ -26,9 +26,19 @@ struct FaceRegionEntry: Codable, Equatable {
     var y: Double
     var width: Double
     var height: Double
-    /// Whether this face is BLURRED in the published copy. A sharing-off child (or any fail-closed obscure)
-    /// is `true`; a sharing-on recognised subject who stays clear is `false`. The monotone-region rule reads
-    /// this: a re-blur may flip `false → true` for a newly-withdrawn child, never `true → false`.
+    /// Whether this face is BLURRED in the published copy. A sharing-off child, a stranger, a manual blur, and
+    /// any other fail-closed obscure are all `true`; ONLY a positively-confirmed consented member who stays
+    /// clear is `false`. The monotone-region rule reads this: a re-blur may flip `false → true` for a
+    /// newly-withdrawn child, never `true → false`.
+    ///
+    /// A71c — THE FLAG NOW MEANS WHAT THAT SENTENCE ALWAYS SAID IT MEANT. It used to be derived purely from
+    /// `isHidden || blurredPersonIDs.contains(personID)`, and `blurredPersonIDs` can only ever carry REAL person
+    /// ids (`DestinationRender.reblurRects` stamps ids, and a face with no id contributes none). So every face
+    /// with `personID == nil` — a stranger already obscured at review, a manual blur, and the fail-closed
+    /// `unresolvedPersonID` re-blur — was reported `blurred: false` while being blurred in the pixels. The
+    /// direction was safe (over-blur, under-report: a re-blur can only ever add), but the sidecar and the
+    /// masker disagreed about the same face, which is the one thing the doc comment above asserted they could
+    /// not do. See `FaceRegionSidecar.from` for where the two are now reconciled.
     var blurred: Bool
 
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
@@ -49,14 +59,29 @@ struct FaceRegionSidecar: Codable, Equatable {
 
     /// Build the sidecar from the pocket record's `FaceRecord` set. Carries the COMPLETE subject set
     /// (PROTOCOL.md §11.3) — every face, with `blurred` reflecting the published copy's final mask: a face
-    /// that was hidden in review, OR one the shared-copy build blurred for being sharing-off, is `blurred`.
+    /// hidden in review, one the shared-copy build blurred for being sharing-off, and one with no resolvable
+    /// person id (stranger, manual blur, fail-closed re-blur) are all `blurred`.
     /// `name` is intentionally dropped (the sidecar is identity-free beyond the opaque person id).
     static func from(faces: [FaceRecord], blurredPersonIDs: Set<UUID>) -> FaceRegionSidecar {
         FaceRegionSidecar(regions: faces.map { f in
             // Use the REAL server person id (NOT the per-face review `id`): the sidecar's ids + blurred flags must
-            // align with the masker (`StreamSharedCopy`), which keys on `personID`. A face with no person id is a
-            // stranger/manual blur — `personID` nil, `blurred` driven by `isHidden`.
-            let blurred = f.isHidden || (f.personID.map { blurredPersonIDs.contains($0) } ?? false)
+            // align with the masker (`StreamSharedCopy`), which keys on `personID`.
+            //
+            // A71c — NO PERSON ID MEANS BLURRED, FULL STOP, and that is a statement about the pixels rather than
+            // a precaution. Every route to a nil `personID` ends in an obscured face in the published copy:
+            // `!isMatch` is a stranger or a manual blur, already obscured in the reviewed render; a recognised
+            // match with no resolvable server id is `DestinationRender`'s fail-closed `unresolvedPersonID`
+            // re-blur; and an editorial "Show anyway" reveal deliberately carries no id to authorise it, so it
+            // re-blurs for every Click. `blurredPersonIDs` cannot represent any of them — it is a set of REAL
+            // ids — so deriving the flag from it alone reported them clear while the masker blurred them.
+            //
+            // Reporting them `true` is also what the monotone-region rule wants: a nil-id entry is not
+            // addressable by a later re-blur (the masker keys on `personID`), and `true` is the value that can
+            // never be flipped down. The rest is unchanged: an explicit `isHidden`, or a real id in the
+            // re-blurred set, is blurred; a positively-confirmed consented member is not.
+            let blurred = f.isHidden
+                || f.personID == nil
+                || f.personID.map { blurredPersonIDs.contains($0) } == true
             return FaceRegionEntry(personID: f.personID, rect: f.rect, blurred: blurred)
         })
     }
