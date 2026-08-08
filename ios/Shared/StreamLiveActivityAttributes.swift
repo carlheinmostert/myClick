@@ -29,7 +29,13 @@ enum StreamLiveActivityConstants {
     static let burstThreshold = 3
     /// Flavor C collage / island strip capacity (mockup workshop 2026-07-05).
     static let maxRecentThumbnails = 4
-    /// Quiet gap before the tile winds down (seconds). Client-side end for foundation slice.
+    /// Quiet gap before the tile winds down (seconds), measured from the last poke.
+    ///
+    /// Carried by a DURABLE DEADLINE, not a countdown (A73). It used to be an in-process `Task.sleep` alone,
+    /// which died with the app — and the app dying inside the gap is the normal end of a poke, so the tile it
+    /// was meant to retire was simply left up. `StreamLiveActivityManager` now writes the deadline to the App
+    /// Group, reconciles against it on the next launch (`StreamQuietEndPlan`), and hands it to ActivityKit as
+    /// the content's `staleDate` so the system stops treating the tile as current even with the app gone.
     static let quietGapSeconds: TimeInterval = 15 * 60
     /// App Group subfolder for obscured thumbnails the widget may read when unlocked.
     static let thumbnailSubfolder = "live-activity-thumbs"
