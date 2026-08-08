@@ -3332,7 +3332,8 @@
             {
               "id": "A-T83",
               "text": "THE BOTTOM OF THE LOUPE, AND THE SPEAKER ON THE STRIP. Open a video full screen. PASS: no dark pill floating on the picture - the speaker sits hard left, play hard right, the slider stretches between them directly above the two times, and both rows fade into the photo the way the lens line does. Check a LETTERBOXED photo too (one that does not reach the bottom of the screen): the controls should still have a soft shade under them rather than floating on bare frosted glass. THAT SHADE IS MY CALL, NOT YOURS - if you hate it, it is one line. Then go back to the film strip with a video centred: the speaker is back in the band row, and you can turn a clip's sound on WITHOUT opening it. [A63, A45]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2369, with two band defects found in passing and now being fixed. PASSED: capsule gone, row symmetric (sound left, slider centre, play right) above the symmetric times row, both fading into the photo like the lens line, and THE LETTERBOXED SHADE STAYS - that was my call not Carl's and he passed it explicitly. Strip speaker restored to the band row and correctly positioned. FOUND WHILE LOOKING: (1) the Lens label now truncates to 'As Ta...' - the status chip holds layoutPriority(1) so the labels are the designated things that give way, and A45's 34pt speaker came out of their width; Carl's screenshot shows about 38pt of slack sitting between Provenance and the speaker WHILE the label truncates, so the row hands space to a spacer and starves a label. HIS CALL: the labels must NEVER truncate. (2) The per-photo state dot (filled = kept/stamped, hollow = pending/rendering) was unrecognised - it had been RELOCATED into the chip from the picture's corner where he originally specified it. HIS CALL: remove the dot, crop the panel behind it, move the panel with glyph and counter further right. OPEN QUESTION being checked: whether kept-vs-pending survives anywhere else once the dot goes."
             },
             {
               "id": "A-T84",
@@ -4110,7 +4111,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6d82019b",
+      "tip": "07e1cca4",
       "deviceBuild": null
     }
   ],
