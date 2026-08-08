@@ -58,6 +58,14 @@ link, and require myClick to *store* contact data (a larger footprint); a roster
 children's contact data wholesale; an email hash is trivially brute-forced by a party already holding
 candidate addresses, so it offers no real protection while creating a misleading claim.
 
+> **Amended 2026-08-08.** The "storing is a larger footprint than reading" argument stands **for this
+> operation** and is not withdrawn: reading is less intrusive wherever the read is sufficient. It is
+> not a general rule, and
+> [ADR-0057](../adr/0057-organisation-records-a-members-contact-address.md) is the case where
+> reading is *not* sufficient — a live resolution would silently show an Organisation an address the
+> member never gave it, which is a worse outcome than a dated, visible stored value. Different
+> operation, different balance, assessed separately.
+
 ## 6. Minimisation
 
 Two columns only (`email`, `email_confirmed_at`). Scoped to active, non-closed
@@ -81,11 +89,19 @@ and no myClick staff console. The operation has no send path — myClick deliver
 
 ## 9. Retention
 
-**None.** The read persists nothing: no email or contact data is written to the
-application schema (no table, no column, no roster, no cache, no log). The function is STABLE and
-performs no write. The address exists only in the admin's session response. The underlying auth
-record's retention is unchanged (account soft-delete 30 days, then hard delete cascading to all
+**None, for this processing operation.** The read persists nothing: this function writes no email or
+contact data to the application schema (no table, no column, no roster, no cache, no log). It is
+STABLE and performs no write. The address exists only in the admin's session response. The underlying
+auth record's retention is unchanged (account soft-delete 30 days, then hard delete cascading to all
 application data).
+
+> **Amended 2026-08-08.** The parenthetical above once read as a claim about the whole schema. It is
+> now a claim about this function. A **separate** processing operation —
+> [ADR-0057](../adr/0057-organisation-records-a-members-contact-address.md) — stores an
+> Organisation member's address on `organisation_membership`, with retention equal to the lifetime of
+> the **account**: closing the account erases it in every Organisation immediately; being removed
+> from an Organisation does not. That operation is out of scope for this note, needs its own
+> assessment, and **carries an unmet data-subject-rights obligation recorded in ADR-0057 §8**.
 
 ## 10. International transfer
 
@@ -99,8 +115,15 @@ school Click, the admin can see the account email, and why. Ships with the surfa
 
 ## 12. Data-subject rights
 
-Unaffected. Erasure cascades from the auth record as today; export is
-unchanged. Because nothing is stored, there is nothing additional to erase, rectify, or export.
+Unaffected **by this operation**. Erasure cascades from the auth record as today; export is
+unchanged. Because this read stores nothing, there is nothing additional to erase, rectify, or export
+on account of it.
+
+> **Amended 2026-08-08.** This no longer generalises to the schema.
+> [ADR-0057](../adr/0057-organisation-records-a-members-contact-address.md) stores an address, and
+> a stored address does carry something to erase and to rectify. A member-facing erasure right for it
+> is **owed and not yet built** (ADR-0057 §8); until it ships, the only erasure is closing the
+> account, which clears the address in every Organisation immediately.
 
 ## 13. Residual risk (not solved technically, stated plainly)
 

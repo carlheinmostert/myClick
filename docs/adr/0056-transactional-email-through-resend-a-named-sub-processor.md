@@ -1,6 +1,12 @@
 # ADR 0056 — myClick sends transactional email through Resend, a named sub-processor
 
 *Status: **Accepted** (2026-07-29) — **Carl signed off; this ADR is the sign-off artifact.**
+**Amended 2026-08-08 by [ADR-0057](0057-organisation-records-a-members-contact-address.md): §2.2
+and §3 asserted at schema scope that no email column enters the app schema. That is still true of
+the outbox row and of this send path — the address is resolved from the auth layer at claim time and
+never written back — but it is no longer true of the schema. An Organisation stores its members'
+addresses on `organisation_membership`, and this drain deliberately does not read them, so a queued
+notice cannot be addressed from a record the sender never consulted.**
 myClick has never sent an email. There is no SMTP configuration anywhere in the repo, and the
 passkey flow deliberately generates a magic-link token and consumes its hash programmatically so
 that nothing is ever delivered — `passkey-login-finish` says so in as many words. That posture ends
@@ -125,9 +131,12 @@ The stored row still holds **no address**, and that is unchanged by this ADR. `a
 keys on `target_account_id`, and `_enqueue_account_notice`'s header states the rule in capitals —
 "NEVER STORES AN ADDRESS. The row keys on `target_account_id`; `auth.users` is the only holder of an
 email address". The address is **resolved at claim time, used once, and not written back**. This
-preserves the [ADR-0046](0046-school-admin-verified-email-exception.md) §2.3 posture exactly: no email
-column enters the app schema, no roster is built, retention in the app database stays zero because
-there is no write. What changes is only that the resolved value is now handed to a processor instead
+preserves the [ADR-0046](0046-school-admin-verified-email-exception.md) §2.3 posture exactly **for
+this path**: no email column enters the app schema *because of email sending*, no roster is built,
+and retention from this path stays zero because there is no write. (Amended 2026-08-08 —
+[ADR-0057](0057-organisation-records-a-members-contact-address.md) does add an email column
+elsewhere, on `organisation_membership`. This drain does not read it, deliberately, so the sender
+resolves from the auth layer and nothing can be addressed from a stale snapshot.) What changes is only that the resolved value is now handed to a processor instead
 of being rendered on an admin's screen.
 
 ### 2.3 The notice names the Organisation, never a person
@@ -226,9 +235,11 @@ Be exact, because the loose version of this claim would be wrong in both directi
 the email is the [ADR-0017](0017-passwordless-passkey-authentication.md) spine that authenticates
 every session. Unchanged.
 
-**Not cracked — "no contact PII is stored in the app schema."** Still true, unqualified. The outbox row
-holds an account id; the address is read at claim time and not written back. No column, no table, no
-roster.
+**Not cracked *by this ADR* — "no contact PII is stored in the app schema."** Still true of the
+outbox row, which holds an account id; the address is read at claim time and not written back. No
+column, no table, no roster **on this path**. **No longer true of the schema**, as of
+[ADR-0057](0057-organisation-records-a-members-contact-address.md). Nothing about email sending
+caused it and nothing here reads it, but the sentence must not be quoted unqualified any more.
 
 **Not cracked — every name stays E2EE.** No plaintext name of any person is sent, held, or resolvable.
 The email names an Organisation, which is a company, not a person.

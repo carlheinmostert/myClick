@@ -369,18 +369,29 @@ Two findings from the scoping pass are worth carrying:
   address, could cause a working sign-in link for a stranger's existing account to be mailed to
   them. That is an account-takeover primitive dressed as a convenience.
 - **No in-app consent button** for a member sharing their address with an Organisation. Using an
-  address for email and for account operations does not need an approval ceremony. The consequence
-  is concrete and should not be smoothed over: the **seven existing members** who joined by the old
-  link get their address recorded by being **re-invited at it**, not by a consent prompt.
+  address for email and for account operations does not need an approval ceremony.
+- **Correction (2026-08-08): existing members cannot be re-invited into an address.** This entry
+  previously said the members who joined by the old link would get their address recorded by being
+  re-invited at it. That is not implementable — `accept_organisation_invitation` returns on an
+  already-active member **before** the bind, so re-presenting a token to somebody already in writes
+  nothing at all, however the token is addressed. Their addresses come from the **one-shot backfill**
+  in migration `0112` instead. Re-invitation remains how an address becomes `confirmed`, for a fresh
+  joiner.
 
-**This needs a new ADR**, because storing a member's address falsifies
-[ADR-0056](adr/0056-transactional-email-through-resend-a-named-sub-processor.md)'s unqualified
-claim — "No column, no table, no roster" — and because
-[ADR-0046](adr/0046-school-admin-verified-email-exception.md) explicitly *rejects* both mechanisms
-this design needs (unique per-recipient invite links, and in-app delivery of an invite), and is
-scoped to school Clicks rather than Organisations. So the ADR is not a formality: it reverses two
-recorded rejections and corrects a claim in a third document. Per the house rule, those updates
-ship **with** this feature, not after it.
+**The ADR landed: [ADR-0057](adr/0057-organisation-records-a-members-contact-address.md)**
+(2026-08-08). It was not a formality — it corrected an unqualified claim in
+[ADR-0056](adr/0056-transactional-email-through-resend-a-named-sub-processor.md) ("No column, no
+table, no roster"), in [ADR-0046](adr/0046-school-admin-verified-email-exception.md), in the
+[#818 DPIA note](legal/DPIA-note-818-admin-verified-emails.md), and in **PROTOCOL.md §5.1/§5.9** in
+the separate `myclick-protocol` repo, which the original scoping missed entirely. All four are
+amended in the same wave, per the house rule.
+
+**What shipped is the storage half only.** Migration `0112` records the address as a dated snapshot
+and the console renders it; the addressed invitation of the first decision above is still owed, and
+so is the **member-facing erasure right** that a stored address incurs — recorded as an open
+obligation in [ADR-0057 §8](adr/0057-organisation-records-a-members-contact-address.md#8-what-is-owed-the-members-own-erasure-right)
+rather than declined. An implementation of that right was written and cut: its restore path refused
+exactly the caller it existed to serve. Read §8 before building it again.
 
 **Nothing in this item touches iOS.**
 
@@ -593,5 +604,7 @@ piece is the guard, not the lock), and migration `0111` genuinely carries the li
   Organisation as a commercial entity outside the encryption boundary.
 - [ADR-0056](adr/0056-transactional-email-through-resend-a-named-sub-processor.md) — the
   no-contact-PII claim that [6.1](#61-invite-by-email) falsifies.
+- [ADR-0057](adr/0057-organisation-records-a-members-contact-address.md) — the storage half of
+  [6.1](#61-invite-by-email): the dated snapshot, who may read it, and the erasure right still owed.
 - [organisation-portal-console-design.md](organisation-portal-console-design.md) and the tranche
   plans — the console surface these requirements land on.

@@ -1,0 +1,278 @@
+# ADR 0057 — An Organisation records its members' contact addresses, as a dated snapshot
+
+*Status: **Accepted** (2026-08-08) — **Carl signed off; this ADR is the sign-off artifact.**
+`organisation_membership` gains `contact_email`, a provenance marker and a recorded-at date, so an
+Organisation's console names a person instead of printing a raw account UUID. The value is a
+**snapshot**, written once when the membership is created and deliberately never refreshed: a live
+lookup would silently show an Organisation an address it was never given, whereas a stored value is
+a historical fact about one relationship, carrying a date and a provenance. Only that Organisation's
+admins can read it; a plain member of the same Organisation gets an empty result. It is not a
+delivery source — transactional mail still resolves the recipient from the auth layer at claim time.
+Removal from the Organisation does **not** erase it; closing the account does, immediately.
+A member-facing erasure right is **owed and not shipped** — see [§8](#8-what-is-owed-the-members-own-erasure-right).
+Implemented by migration `0112`. Amends
+[PROTOCOL.md §5.1/§5.9](https://github.com/carlheinmostert/myclick-protocol/blob/main/PROTOCOL.md)
+(separate repo), [ADR-0046](0046-school-admin-verified-email-exception.md),
+[ADR-0056](0056-transactional-email-through-resend-a-named-sub-processor.md) and the
+[#818 DPIA note](../legal/DPIA-note-818-admin-verified-emails.md), all of which carried an
+unqualified "no contact PII is stored in the app schema".*
+
+## Table of contents
+
+1. [Context](#1-context)
+2. [What was already in the schema, precisely](#2-what-was-already-in-the-schema-precisely)
+3. [Decision: a snapshot, not a lookup](#3-decision-a-snapshot-not-a-lookup)
+4. [Who may read it](#4-who-may-read-it)
+5. [Write-once, enforced on the table](#5-write-once-enforced-on-the-table)
+6. [Removal keeps the address; closing the account erases it](#6-removal-keeps-the-address-closing-the-account-erases-it)
+7. [No consent ceremony](#7-no-consent-ceremony)
+8. [What is owed: the member's own erasure right](#8-what-is-owed-the-members-own-erasure-right)
+9. [Alternatives considered and rejected](#9-alternatives-considered-and-rejected)
+10. [Consequences](#10-consequences)
+11. [Relates to](#11-relates-to)
+
+## 1. Context
+
+The Organisation console's People screen printed a column of account UUIDs. It did so honestly — the
+shipped copy said "That is ugly and it is the truth; a made-up label would be worse" — but an
+administrator cannot run an Organisation off identifiers. They cannot tell who holds a seat, who to
+take one back from, or who they are about to remove.
+
+The cause is structural rather than cryptographic. `organisation_membership` carries no name column,
+encrypted or otherwise, because [ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md)
+made the Organisation a commercial record with no group key and no roster. And no
+Organisation-scoped RPC resolved an address. It was never that the server *cannot* read the auth
+layer — it can, and [ADR-0046](0046-school-admin-verified-email-exception.md) already lets a school
+Click's admin do exactly that.
+
+So the question was never "may an Organisation know its members' addresses". It was **how it should
+come to know them**, and what it should be allowed to do with the knowledge.
+
+## 2. What was already in the schema, precisely
+
+This ADR is the first time the schema holds a column **as a natural person's contact address and
+reads it as one**. That is a narrower claim than "the first contact address in the schema", and the
+narrowing matters, because two columns already carry addresses and a reviewer finds both in minutes:
+
+- **`account.auth_ref`** — `text not null` since migration `0001`. With `auth_provider = 'email'` it
+  holds whatever reference the client registered with, which for most accounts is their address (on
+  staging, three of five). It is an **authentication identifier**: unvalidated free text that keys
+  the account to its provider. Two of those five staging rows hold the account's own UUID, which is
+  what an unvalidated text column collects. Nothing reads it as a way to reach or to name anybody,
+  and this feature deliberately does not read it either — the snapshot resolves from
+  `auth.users.email`, which is validated and carries a confirmation stamp.
+- **`organisation.billing_email`** — `text not null` since migration `0104`
+  ([ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md)). A **business
+  address on a commercial record**, of the kind an invoice goes to. The Organisation sits outside the
+  encryption boundary by design, precisely so the server can bill it.
+
+What is new is a value whose **stated purpose is to identify a particular human to another party**.
+That is why it carries a provenance and a date: those are what a contact record needs, and what an
+authentication key does not.
+
+## 3. Decision: a snapshot, not a lookup
+
+The obvious implementation is a join: resolve the address from `auth.users` at read time, store
+nothing. It was rejected.
+
+A live read shows whatever the account holds **right now**. If a member later changes their address,
+every Organisation they belong to silently starts displaying the new one — an address that member
+never gave to that Organisation, appearing on that Organisation's screens without anybody deciding
+it should. The Organisation cannot tell that it happened, and neither can the member.
+
+A stored value is a **historical fact about one relationship**: this is the address this account held
+when this Organisation recorded it, on this date, obtained this way. It can be stale, and staleness
+is visible — the console prints the date next to it, so an admin can judge for themselves.
+
+Be honest about how strong this argument currently is. **Nothing in the shipped client can change an
+account's address today**: there is no email-change RPC and no call site reaches GoTrue's
+`updateUser`. Drift is a future risk, not a demonstrated one. The decision rests on the
+historical-fact framing, which stands on its own, and should not be dressed up as fixing a live bug.
+
+Three columns, written together or not at all (a `CHECK` enforces it):
+
+| Column | Meaning |
+| --- | --- |
+| `contact_email` | The address, normalised to `lower(btrim(...))`. Only ever an address `auth.users` had **confirmed**. |
+| `contact_email_provenance` | `snapshot` or `confirmed` — see below. |
+| `contact_email_recorded_at` | When the Organisation obtained it. **Not** `joined_at`: the one-shot backfill recorded existing members' addresses long after they joined. |
+
+`snapshot` means the address was read off the account; nobody proved anything to this Organisation.
+Every address recorded today is a snapshot, because every join is by **bearer code** — the invitation
+names nobody, so the address was never part of forming the relationship and the write goes and
+fetches one after the fact. `confirmed` means the person proved control by redeeming an invitation
+addressed to it; **nothing writes it yet**, and it ships now so invite-by-email is one `case`
+expression rather than a migration. Both are addresses GoTrue confirmed. The difference is not
+verified-versus-unverified; it is **who verified it for whom**, and the console copy must not blur
+that.
+
+An **unconfirmed** address resolves to null and nothing is recorded. The member still joins and still
+lists, reading "No address on record". That is ADR-0046 §2.2's rule applied to a write instead of a
+read: exclude the value, never the person.
+
+Three writers, and no others: `create_organisation` for a founder, `accept_organisation_invitation`
+for a joiner, and a one-shot backfill in `0112` for memberships that predate the column. The backfill
+is **required, not convenient** — `accept_organisation_invitation` short-circuits on an already-active
+member before the bind, so re-inviting somebody already in records nothing for them, however the
+token is addressed.
+
+## 4. Who may read it
+
+One enumerated `SECURITY DEFINER` read, `list_organisation_members`, gated on the caller being an
+admin of that Organisation. A plain member gets an **empty result**, not an error, matching the
+existing roster reads. `anon` and `PUBLIC` cannot execute it and no client role can `select` the
+table.
+
+The read **does not touch `auth.users`, and must never start**. Adding a join there to "freshen" the
+value would undo §3 entirely, so the test asserts it structurally against `pg_get_functiondef` rather
+than only behaviourally.
+
+It also returns `contact_email_status` — `on_record`, `none_recorded` or `account_closed` — from the
+server rather than letting the browser infer it. `escapeHtml(null)` renders an empty string, so an
+inferred state would produce a silently blank PII cell: a no-silent-fallback violation, and exactly
+the "a made-up label would be worse" failure the shipped copy warns against. A closed vocabulary
+makes every empty cell explain itself.
+
+## 5. Write-once, enforced on the table
+
+A `BEFORE UPDATE` trigger permits exactly two transitions on the record: nothing to something, and
+something to nothing. A recorded address and its provenance are never edited in place.
+
+The rule lives on the **table**, not inside any one function, so the next writer inherits it without
+having read anything. It exists because an in-place edit produces a row whose `recorded_at` describes
+a value that came from somewhere else, and because a silently rewritten provenance would make the
+marker worthless — `confirmed` would stop meaning anybody proved anything. Erasure is never refused;
+if it were, `close_account` could not close.
+
+When invite-by-email needs to upgrade a `snapshot` to `confirmed` in place, that is a **named
+exception** and belongs in its own ADR, not in a quiet loosening of this trigger.
+
+## 6. Removal keeps the address; closing the account erases it
+
+The first implementation erased the address when an admin removed a member. That was wrong, twice
+over.
+
+It **lied on the console**. An erased row read `none_recorded` — a raw UUID beside "No address on
+record" — which is indistinguishable from a member whose address was never held, on the one row an
+admin most needs to read correctly: the row they use to work out who they just ejected.
+
+And it **was not a privacy control**. Reinstatement immediately re-read the address off the account,
+so the erasure was one click deep against the only party it constrained. A control the constrained
+party can undo by itself is a display bug wearing a policy's clothes.
+
+So: removal leaves the record alone, and the Standing column is what says the member is gone.
+Reinstatement leaves it alone too — no erase, no re-read, no new date; the record is older than the
+removal and survives it unchanged. The address is a historical fact about a relationship, exactly
+like the membership row it sits on.
+
+`close_account` is the **only** eraser. It clears the address in every Organisation immediately, in
+the same transaction that stamps `closed_at`, rather than waiting for the 30-day hard delete — which
+**has never been built**. The cascade is correct (`organisation_membership` → `account` → `auth.users`,
+both `ON DELETE CASCADE`) and nothing triggers it: staging runs five `pg_cron` jobs and none purges
+accounts. Anything left on a soft-closed row is left there forever. Nothing can re-record afterwards
+either, because the resolver returns null for a closed account.
+
+## 7. No consent ceremony
+
+There is no in-app approval prompt before an Organisation records a member's address. Using an
+address for email and for account operations does not need an approval ceremony, and a prompt nobody
+can meaningfully refuse is theatre.
+
+What replaces it is **transparency plus a date**: the address appears on the member's own row in the
+console, with where it came from and when. The member's session bar shows their live address; the
+People row shows the snapshot. When those two strings disagree, that disagreement is the design, and
+that row is the only place anybody can discover it happened.
+
+The strength a consent gate would have provided is meant to come from a member-facing erasure right.
+That right is not in this change — see §8 — and until it ships, this section is weaker than it should
+be. Recorded as such rather than glossed.
+
+## 8. What is owed: the member's own erasure right
+
+**Storing a natural person's contact address incurs an erasure right (POPIA s.24 / GDPR Art 16–17,
+21). This change does not ship one. That is a deferral, not a rejection, and it is a debt.**
+
+An implementation was written and cut. It had a member-facing "forget my address here" control and a
+"let them have it again" restore path. The restore path did not work: recording again while the
+member's objection stood required clearing that objection in the same statement, and the table's own
+ratchet refused exactly that whenever the caller's address could not be resolved — which is precisely
+the state a member who has just erased theirs is in. The function's header promised the opposite
+behaviour in as many words, and nothing tested it.
+
+It was cut rather than patched because the failure mode is worse than the absence. **A half-working
+erasure tells a member their address is gone while the console still shows it.** Shipping that is a
+stronger claim than shipping nothing and saying so.
+
+What must be true when it does ship:
+
+1. **The restore path must be reachable by the person who used the erasure.** That is the specific
+   defect above, and it is the first thing to test.
+2. **The objection must bind the Organisation**, not merely blank a cell — no Organisation-side writer
+   may record an address over a standing objection, and only the member may withdraw it.
+3. **The control must be reachable by a plain member.** The Organisation screen currently tells a
+   member "there is nothing here for you to manage" and tells an admin of a suspended Organisation
+   "the controls are hidden rather than shown broken". A member-facing control placed outside the
+   admin region falsifies both. `tests/console/member-surface.test.mjs` now guards that structure, so
+   whoever ships the control will be sent back to those two strings deliberately rather than
+   silently. **Change the copy in the same change.**
+4. **The status vocabulary gains a fourth value**, so a forgotten address does not read as an
+   oversight. The console already renders an unrecognised status verbatim rather than blank, so a
+   server-side addition looks odd rather than invisible.
+
+`supabase/tests/0112_organisation_member_contact_email.test.sql` case M asserts that neither RPC and
+no forgotten-at column exists, and names this section in the failure message. Re-adding one is
+therefore a deliberate act that starts by reading this.
+
+## 9. Alternatives considered and rejected
+
+- **Resolve the address live from `auth.users` on every read.** Rejected: §3. It silently follows an
+  address change the Organisation was never given, and neither party can tell.
+- **Erase the address on removal from the Organisation.** Rejected: §6. It made a removed member
+  indistinguishable from one whose address was never held, and reinstatement undid it in one click.
+- **An in-app consent prompt before recording.** Rejected: §7. Using an address for account purposes
+  does not need a ceremony, and an unrefusable prompt is theatre.
+- **Ship the erasure right as written.** Rejected: §8. Its restore path refused the caller it existed
+  to serve. Deferred with the obligation recorded, not dropped.
+- **Store a display name instead of an address.** Rejected: nothing collects one. `organisation_membership`
+  has no name column and the Organisation holds no group key with which to decrypt the E2EE name the
+  Click surface uses. An address is the only identifier that already exists and is already verified.
+- **An index on `contact_email`.** Rejected: an index is a "which Organisations hold this address?"
+  surface and nothing asks that question. The primary key covers the only access path.
+- **A unique constraint per Organisation.** Rejected: two members of one Organisation may legitimately
+  share a household address.
+
+## 10. Consequences
+
+- **The "no contact PII in the app schema" claim is now qualified rather than absolute**, in
+  PROTOCOL.md §5.1 and §5.9, ADR-0046, ADR-0056 and the #818 DPIA note. All four are amended in the
+  same wave, per the house rule that the triggering feature ships its own protocol and brand updates.
+- **Retention for this data is the lifetime of the account**, not zero and not the lifetime of the
+  membership. A removed member's address persists until they close their account. That is a
+  deliberate choice (§6) and it is the strongest reason §8 is owed rather than optional.
+- **The disclosure is between users, not to the platform.** The server always held the address; what
+  is new is that an Organisation's admins can now see it on their own members. Like every disclosure
+  in this system it is forward-only.
+- **Invite-by-email lands on this, with no migration.** An addressed invitation writes the same three
+  columns with provenance `confirmed`; the unaddressed cohort link remains for the forwarding case.
+- **A staleness surface now exists and will eventually matter.** Once an email-change path ships, a
+  recorded address can be wrong. The console prints the date so an admin can judge; nothing yet warns
+  them.
+
+## 11. Relates to
+
+- [ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md) — the
+  Organisation as a server-readable commercial entity outside the encryption boundary. This lives
+  inside that entity and nowhere else.
+- [ADR-0046](0046-school-admin-verified-email-exception.md) — the verified-email **read**, whose
+  §2.2 verified-only rule this applies to a **write**, and whose §2.3 "it reads; it never stores" is
+  amended to schema scope.
+- [ADR-0056](0056-transactional-email-through-resend-a-named-sub-processor.md) — transactional email.
+  Its outbox still stores no address and still resolves from the auth layer at claim time; this
+  column is not a delivery source.
+- [ADR-0050](0050-canonical-function-files-one-file-per-function.md) — why the resolver and the
+  ratchet live in `supabase/schema/functions/` while the trigger binding and the backfill live in the
+  migration.
+- [organisation-portal-requirements-register.md §6.1](../organisation-portal-requirements-register.md#61-invite-by-email)
+  — invite by email, which this is the storage half of.
+- [PROTOCOL.md §5.9](https://github.com/carlheinmostert/myclick-protocol/blob/main/PROTOCOL.md) in
+  the `myclick-protocol` repo — the second named exception.

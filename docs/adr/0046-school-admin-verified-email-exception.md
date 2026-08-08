@@ -1,6 +1,10 @@
 # ADR 0046 — A school Click's admin may read its members' verified account emails
 
 *Status: **Accepted** (2026-07-16) — **Carl signed off; this ADR is the sign-off artifact.**
+**Amended 2026-08-08 by [ADR-0057](0057-organisation-records-a-members-contact-address.md): §2.3,
+§5 and §6's retention line asserted at schema scope that no contact PII is stored anywhere. That is
+now true only of this RPC. An Organisation stores its members' addresses on the membership row; this
+exception neither causes nor reads that.**
 Records a deliberate, named exception to myClick's "we hold no contact PII" posture: the admin of a
 **school** Click may read each member's **verified account email** (read on demand from the auth
 layer), alongside the children that member guards in that Click, so the school can match those
@@ -104,9 +108,16 @@ about who controls it, so surfacing it would add exposure and no evidence — th
 
 ### 2.3 It reads; it never stores
 
-The RPC is `STABLE` and performs no write of any kind. **Nothing is added to the app schema**: no
-column, no table, no roster, no index. The email is read from the auth layer on demand, returned to
-the admin, and forgotten. Retention in the app database is **zero**, because there is no write.
+> **Amended 2026-08-08 by [ADR-0057](0057-organisation-records-a-members-contact-address.md).**
+> Everything in this section remains true **of this RPC**, which still writes nothing. What is no
+> longer true is the unqualified schema-scope sentence that followed from it. An **Organisation** —
+> not a Click — now stores its members' addresses on `organisation_membership`, as a dated snapshot
+> readable only by that Organisation's admins. Read the two claims apart: this exception reads and
+> forgets; that one records and keeps.
+
+The RPC is `STABLE` and performs no write of any kind. **This RPC adds nothing to the app schema**:
+no column, no table, no roster, no index. The email is read from the auth layer on demand, returned
+to the admin, and forgotten. Retention **from this read** is **zero**, because there is no write.
 
 The invite and join primitives are **untouched** — no unique per-recipient links, no in-app delivery,
 no send path. The client is bound by the same rule, stated at the call site: display it for the
@@ -159,8 +170,11 @@ Be exact about this, because the loose version of the claim is wrong and would e
 is the ADR-0017 spine and authenticates every session. This was never a secret from myClick, and this
 ADR changes nothing about it.
 
-**Not cracked — "no contact PII is stored in the app schema."** Still true, unqualified. The RPC
-persists nothing. No table, no column, no roster.
+**Not cracked *by this ADR* — "no contact PII is stored in the app schema."** Still true of this
+RPC, which persists nothing: no table, no column, no roster. **No longer true of the schema**, as of
+[ADR-0057](0057-organisation-records-a-members-contact-address.md) — an Organisation records its
+members' addresses on the membership row. Nothing in *this* exception caused that, and nothing in it
+reads that column, but the sentence must not be quoted unqualified any more.
 
 **Cracked (1) — "the RPC surface does not read the account's email."** It now does, in exactly one
 enumerated function, under the gates in §2.5.
@@ -223,10 +237,13 @@ Flagged for the DPIA; the school workflow is already in its scope.
 - **Recipients:** the admins of that single school Click. Not other members, not other Clicks, not
   myClick staff (there is no internal console for it), not any third party — the surface has no send
   path.
-- **Retention:** **none.** The read persists nothing to the app schema; the email is not written,
-  cached, or logged. It exists in the admin's session for as long as the screen is open. The auth-layer
-  record's own retention is unchanged and governed by account lifecycle (soft-delete 30 days, then hard
-  delete cascades).
+- **Retention:** **none, from this read.** It persists nothing to the app schema; the email is not
+  written, cached, or logged. It exists in the admin's session for as long as the screen is open. The
+  auth-layer record's own retention is unchanged and governed by account lifecycle (soft-delete 30
+  days, then hard delete cascades). Retention for the separate Organisation snapshot is the lifetime
+  of the **account** and is governed by
+  [ADR-0057 §6](0057-organisation-records-a-members-contact-address.md#6-removal-keeps-the-address-closing-the-account-erases-it),
+  not by this ADR.
 - **Transparency:** mandatory member-facing disclosure (§2.4) — the member is told before it can
   happen.
 - **Data-subject rights:** unaffected. Erasure still cascades from the auth record; export is
