@@ -201,7 +201,20 @@ implemented:
   failures: []
 planned:
   status: none
-  references: []
+  references:
+  - 'Internal record, A71c (commit 3b264e8a) — the face-region sidecar''s blurred flag now agrees with the
+    pixels, and nobody sees the difference. The flag used to be derived from the hidden-in-review mark plus the
+    set of person ids the shared-copy build re-blurred, and that set can only ever hold REAL ids. So every face
+    with no resolvable person id — a stranger already obscured at review, a manual blur, an editorial reveal
+    that deliberately carries no id, and the fail-closed re-blur of a match whose id could not be resolved —
+    was recorded as not blurred while being blurred in the published pixels. The direction was always safe
+    (over-blur, under-report), the masker was always right, and no published copy changes. What changed is that
+    the record and the pixels now agree, which is what the field''s own doc comment had always asserted. The
+    sidecar is sealed to the group key and travels with the publication as the input a later re-blur would
+    read; nothing in the product decodes it back today, so there is no surface on which this is visible and no
+    claim is recorded above. StreamCryptoTests cross-checks every face against the shared-copy build''s own
+    verdict, and asserts the fixture really contains both answers and all three id-less routes rather than
+    passing over an empty set.'
 help:
   atoms:
   - what-streaming-is
