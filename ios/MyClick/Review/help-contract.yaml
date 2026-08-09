@@ -216,14 +216,14 @@ implemented:
       tests:
       - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
   - id: refusal-shows-where-you-are
-    statement: A refused edit says so rather than failing quietly, whatever the item is and whatever tool is
-      armed. Every refusal on the Light Table raises a message carrying a countdown of its own, so nothing
-      myClick declines to do passes as a silent no-op. A message takes its reading time from the surface you
-      were on when it was raised, and the loupe holds one longer than the film strip does, because there you
-      are looking at a single photo. Opening or closing the loupe while a message is up neither restarts that
-      time nor cuts it short. Clearing a message takes its countdown with it, so one you have already cleared
-      can never cut a later one short. And the same message raised twice in a row gets its own full turn
-      instead of inheriting the first one's remaining time.
+    statement: Where a refusal message on the Light Table carries a reading time of its own, that time is
+      settled once — at the moment the message goes up, from the surface you were on then. On the film strip
+      that is four seconds; in the loupe it is six, because there you are looking at a single photo. Opening
+      the loupe while a message is up does not restart its time. Clearing a message retires its reading time
+      along with it. The same sentence put up a second time is put up afresh, with a clock of its own, rather
+      than carrying on the first one's. Closing the Light Table takes a message that is still up down with it.
+      A message that is blank, or only spaces, is not put up at all, and asking for one clears whatever was
+      already there.
     load_bearing: true
     roles:
     - photographer
@@ -311,9 +311,9 @@ implemented:
       - ios/MyClickTests/LightTable/RenderProgressChromeTests.swift
       - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
   - id: tapping-a-face-in-a-clip
-    statement: Tapping a face in a clip opens a menu — in most cases the same menu on the film strip and in the
-      loupe. The film strip is the more forgiving of the two on clips — a face marker you can see there opens the
-      menu, and when there is nothing left to change it says so plainly rather than doing nothing. In the loupe
+    statement: Tapping a face in a clip opens a menu in most cases, and where it opens it is the same menu on
+      the film strip and in the loupe. The film strip is the more forgiving of the two on clips — when there is
+      nothing left to change it opens the menu and says so plainly rather than doing nothing. In the loupe
       the same tap opens that menu for most clips, but not for every one. On a clip
       that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says
       plainly that showing someone on video does not say who they are, so they stay blurred in anything you
@@ -358,8 +358,17 @@ implemented:
     face you have erased offers no menu on either surface. In the loupe, neither does someone the app first saw
     partway through a clip — that tap only highlights them, and on a detected face the highlight looks no
     different, so it reads as a dead tap. An older clip, one whose face markers cannot be matched to the people
-    the photo knows, behaves the same way there, or opens nothing at all. The film strip is the more forgiving
+    the photo knows, can behave the same way there, or open nothing at all. The film strip is the more forgiving
     of the two on clips — it opens the menu and says plainly when there is nothing left to change.
+  - On the film strip only the frame in the middle takes a tap. Face markers are drawn on the frames either side
+    of it as well, and a tap on one of those does nothing — those frames are there to be paged to, not tapped. A
+    clip that is still developing takes no tap either, even while it sits in the middle.
+  - While an import is being picked, or a menu, an alert or another panel is up over the Light Table, a tap on
+    the table is ignored altogether — no face menu, no blur placed. In the loupe the same holds while the erase
+    tool or a touch-up brush is armed — the brush owns the taps, so a dab paints rather than placing a blur or
+    opening a face menu.
+  - A refusal does not always say so. With Blur mode left on, a tap on a clip on the film strip plays or pauses
+    the clip rather than saying that a blur cannot be placed on a clip at all.
   - myClick does not obscure sound. There is no voice masking and no mute-on-publish — a clip goes out with the
     audio it was recorded with, or with none if the microphone was muted when it was taken. The only way a
     published clip carries no voices is to have recorded none.

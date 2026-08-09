@@ -19,9 +19,12 @@ code_behavior_evidence:
 - ios/MyClick/Review/LightTable/LightTableSession.swift
 - ios/MyClick/Review/LightTable/LightTableView.swift
 - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+- ios/MyClick/Review/LightTable/StripVideoFocusPlayback.swift
+- ios/MyClick/Review/LightTable/StillOnlyEditAvailability.swift
 - ios/MyClick/Review/help-contract.yaml
 tests:
 - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+- ios/MyClickTests/LightTable/StripVideoFocusPlaybackTests.swift
 claims:
 - source: ios/MyClick/Review/help-contract.yaml
   claim: A refused edit says so on the surface you are actually on - over the table on the film strip, over the
@@ -46,14 +49,38 @@ claims:
   claim: The loupe draws its own banner in `loupeRefusalBanner`, gated on `session.noticeSurface == .loupe`. It
     was promoted to loupe level by C49 from inside the erase-brush overlay; no test names it either.
   observed_ref: fix/help-contract-corrections-post-2217 at 5cec47d4
+- source: ios/MyClick/Review/help-contract.yaml
+  claim: "A refused edit says so rather than failing quietly, whatever the item is and whatever tool is armed.
+    Every refusal on the Light Table raises a message carrying a countdown of its own, so nothing myClick
+    declines to do passes as a silent no-op."
+  observed_ref: fix/help-contract-corrections-post-2217 at c1eb9cf1
+- source: ios/MyClick/Review/LightTable/StripVideoFocusPlayback.swift
+  claim: "`shouldToggleOnPlateTap` returns true when `manualObscureMode` is on and `manualBlurAvailable` is
+    false, and `LightTableView`'s single-tap chain reaches play/pause BEFORE the manual-blur refusal. A user in
+    Blur mode who taps a plain video plate gets a play/pause and no message at all. Pinned by
+    StripVideoFocusPlaybackTests.test_shouldToggleOnPlateTap_blurModeDoesNotReserveTheTapOnAVideo, a test that
+    really runs — so the universal above is refuted by the target's own suite, not merely unproven by it."
+  observed_ref: fix/help-contract-corrections-post-2217 at c1eb9cf1
+- source: ios/MyClick/Review/LightTable/LightTableSession.swift
+  claim: "`raiseNotice` trims its argument and, on an empty result, calls `dismissNotice()` and returns - so a
+    whitespace refusal raises nothing AND clears whatever was up. Asserted by
+    LightTableNoticeTests.test_anEmptyStringDismissesRatherThanRaisingABlankBanner, which is inside the very
+    file the fact cites as its own support."
+  observed_ref: fix/help-contract-corrections-post-2217 at c1eb9cf1
+- source: ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+  claim: "The loupe's banner carries `.allowsHitTesting(!session.dofBrushMode && !session.removeBrushMode)`, so
+    while a brush is armed tap-to-dismiss is unavailable there and the dwell is the message's only exit. The
+    table's banner carries an unconditional `.onTapGesture(perform: onDismiss)`. The two surfaces therefore do
+    not agree about tap-to-dismiss."
+  observed_ref: fix/help-contract-corrections-post-2217 at c1eb9cf1
 resolution:
   decision: >-
-    The statement is narrowed to what LightTableNoticeTests genuinely proves, which is all model-side - that
-    every refusal, whatever the item and whatever tool is armed, raises a message carrying exactly one countdown;
-    that the reading time is taken from the surface presenting at raise time and the loupe's is longer than the
-    table's; that opening or closing the loupe re-points ownership without re-stamping or shortening a live
-    message; that clearing one retires its clock with it; and that the same string raised twice gets a strictly
-    later raise rather than the remains of the first. The three view-layer claims - where the banner mounts, the
+    The statement is narrowed to what LightTableNoticeTests genuinely proves, which is all model-side - that a
+    message raised through `raiseNotice` or the `lastError` facade arms exactly one auto-clear and is stamped
+    with the surface presenting at raise time; that the loupe's reading time is longer than the table's, six
+    against four; that opening the loupe over a live message re-points ownership without re-stamping its raise
+    instant; that clearing one retires its clock with it; and that the same string raised twice gets a strictly
+    later raise with a clock of its own. The three view-layer claims - where the banner mounts, the
     Publish notice standing clear of it, and the fade - are removed from the statement rather than reworded,
     because none of them is observable from a `bundle.unit-test` target. THE BEHAVIOUR IS REAL AND IS NOT BEING
     WITHDRAWN. It shipped in C49 and is device-verified only; what is owed is the test. THE OWED TEST, recorded
@@ -67,6 +94,57 @@ resolution:
     the state is the load-bearing part - an open record with load_bearing true blocks `activation-check` and
     therefore every pull request in the repo, and there is nothing here left for a human to decide - the
     narrowing is the decision, and the owed test is written down above rather than held open as a gate.
-  linked_commit: myClick fix/help-contract-corrections-post-2217 (narrowed the statement and filed this record);
-    the behaviour itself shipped in C49, which moved the refusal's lifetime onto LightTableSession and promoted
-    the loupe's banner out of the erase-brush overlay
+
+    SECOND PASS, same branch, after review. The first narrowing overcorrected in the opposite direction. What it
+    wrote - "every refusal on the Light Table raises a message carrying a countdown of its own, so nothing
+    myClick declines to do passes as a silent no-op" - is WIDER than the sentence it replaced, and it is not
+    merely unproven but FALSE, refuted by two tests that really run. Blur mode plus a tap on a plain video plate
+    resolves to play/pause with no message at all
+    (StripVideoFocusPlaybackTests.test_shouldToggleOnPlateTap_blurModeDoesNotReserveTheTapOnAVideo), and a
+    whitespace refusal raises nothing and clears what was up
+    (LightTableNoticeTests.test_anEmptyStringDismissesRatherThanRaisingABlankBanner, inside the very file the
+    fact cites as its support). `StillOnlyEditAvailability.Verdict.noPhoto` also exists precisely to refuse while
+    carrying no copy, and `removalRejectionNotice` and `dofBrushRejectionNotice` are two refusal channels with no
+    dwell of their own. No universal quantifier over Light Table refusals survives contact with the code, so both
+    universals are removed rather than reworded, and the statement now opens conditionally - "where a refusal
+    message on the Light Table carries a reading time of its own" - which is what LightTableNoticeTests actually
+    pins. The deleted truth in the other direction is not lost either: one contract honest limit now names the
+    Blur-mode-on-a-clip case, so "a refusal does not always say so" is written down rather than merely absent.
+
+    THREE MORE CLAUSES TRIMMED TO THEIR ASSERTIONS in the same pass, each true in code, each untested, each owed
+    a test. (a) "nor cuts it short", together with the CLOSING direction of the loupe hand-off -
+    test_theSurfaceHandOffRePointsTheOwnerWithoutTouchingTheClock exercises table-to-loupe only and never asserts
+    `noticeAutoClearIsArmed` after the hand-off, while `setNoticeSurface` touches only `noticeSurface`, so both
+    are true and neither is covered. (b) "one you have already cleared can never cut a later one short" -
+    test_dismissCancelsTheTimerNotJustTheString proves the clock is retired, but no test raises a NEW message
+    after a dismiss and shows the old generation is inert. (c) "its own full turn" -
+    test_repeatingTheSameStringRestartsTheDwell proves a strictly later `raisedAt` and that a clock is armed, not
+    that the second dwell is the FULL dwell. OWED - a test that asserts the armed clock survives a loupe close, a
+    test that raises after a dismiss and shows the retired generation cannot clear it, and a test that reads the
+    second raise's dwell rather than only its instant.
+
+    THE CLAUSE THE FIRST PASS DROPPED WITHOUT RECORDING IT, which is the reason this block exists at all. The
+    statement at 5cec47d4 ended "...and clears on a tap or on its own". Tap-to-dismiss left the statement in
+    c1eb9cf1 and was named in no record - a true behaviour removed silently, which is the exact failure this
+    register exists to prevent. IT IS REAL AND IS NOT BEING WITHDRAWN. It shipped in C49 and is device-verified.
+    But it is conditional, and the condition is why it must not simply go back in: the table's banner carries an
+    unconditional `.onTapGesture(perform: onDismiss)`, while the loupe's carries
+    `.allowsHitTesting(!dofBrushMode && !removeBrushMode)`, so while a brush is armed the banner goes
+    hit-transparent, the band underneath stays paintable, and the dwell is that message's only exit. Neither half
+    is asserted by any test and both are view-layer, so this closes the same two ways the three view-layer claims
+    above do. THE OWED TEST, recorded here so it is not lost a second time - pin that the table's notice carries
+    a dismiss tap, that the loupe's banner gates hit testing on the two brush modes, and that the asymmetry is
+    deliberate rather than drift. Until that exists, tap-to-dismiss stays out of the load-bearing statement.
+
+    PARITY, recorded because it cannot be fixed from this repo. The Help atom working-on-the-light-table, on
+    myclick-help branch content/post-2217-trial-camera-and-publishing, still carries both sentences this pass
+    removed - "When myClick will not do what you asked, it tells you instead of doing nothing", which is the same
+    universal refuted above, and "clears when you tap it or on its own", which is the conditional clause above
+    stated unconditionally. The contract is now the truer of the two, and only the contract is editable from
+    here. OWED on the help side - bring that paragraph to the contract, hedging the first sentence and dropping
+    or conditioning the tap.
+  linked_commit: myClick fix/help-contract-corrections-post-2217 (narrowed the statement and filed this record;
+    the second pass on the same branch removed the widened universals, recorded the dropped tap-to-dismiss clause
+    above, and added the honest limits that carry what came out); the behaviour itself shipped in C49, which
+    moved the refusal's lifetime onto LightTableSession and promoted the loupe's banner out of the erase-brush
+    overlay
