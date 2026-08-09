@@ -1,0 +1,1122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Help Review — in-context comments (mockup)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --help-page: #1c1d1b;
+      --help-surface: #262724;
+      --help-surface-muted: #30322e;
+      --help-border: #3d403a;
+      --help-border-strong: #555850;
+      --help-ink: #eceae4;
+      --help-ink-soft: #b4b1a6;
+      --help-ink-faint: #7e7b72;
+      --help-accent: #5a9e97;
+      --help-accent-soft: rgba(90, 158, 151, 0.22);
+      --help-warn: #d4884a;
+      --discuss: #7a8fd4;
+      --discuss-soft: rgba(122, 143, 212, 0.22);
+      --fix: #c47a4a;
+      --fix-soft: rgba(196, 122, 74, 0.22);
+      --wrong: #c45a5a;
+      --right: #5a9e97;
+      --radius: 0.4rem;
+      --font: "Source Sans 3", system-ui, sans-serif;
+      --serif: "Source Serif 4", Georgia, serif;
+      --max: 42rem;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font);
+      font-size: 1.05rem;
+      line-height: 1.55;
+      color: var(--help-ink);
+      background:
+        radial-gradient(ellipse 70% 45% at 15% -5%, rgba(90, 158, 151, 0.12), transparent 50%),
+        radial-gradient(ellipse 50% 35% at 95% 5%, rgba(196, 122, 74, 0.08), transparent 45%),
+        var(--help-page);
+    }
+
+    .page-head {
+      max-width: 56rem;
+      margin: 0 auto;
+      padding: 1.75rem 1.25rem 0.5rem;
+    }
+    .page-head h1 {
+      font-family: var(--serif);
+      font-weight: 600;
+      font-size: clamp(1.5rem, 3.5vw, 1.9rem);
+      margin: 0 0 0.4rem;
+      letter-spacing: -0.01em;
+    }
+    .page-head p {
+      margin: 0;
+      color: var(--help-ink-soft);
+      max-width: 40rem;
+      font-size: 0.95rem;
+    }
+    .badge {
+      display: inline-block;
+      margin-bottom: 0.65rem;
+      padding: 0.15rem 0.5rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--help-ink-soft);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+
+    /* Wrong vs right */
+    .verdict {
+      max-width: 56rem;
+      margin: 1rem auto 0;
+      padding: 0 1.25rem;
+      display: grid;
+      gap: 0.75rem;
+      grid-template-columns: 1fr 1fr;
+    }
+    @media (max-width: 720px) {
+      .verdict { grid-template-columns: 1fr; }
+    }
+    .verdict article {
+      padding: 0.85rem 1rem;
+      border-radius: var(--radius);
+      border: 1px solid var(--help-border);
+      background: var(--help-surface);
+    }
+    .verdict .wrong { border-left: 3px solid var(--wrong); }
+    .verdict .right { border-left: 3px solid var(--right); }
+    .verdict h2 {
+      margin: 0 0 0.35rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .verdict .wrong h2 { color: var(--wrong); }
+    .verdict .right h2 { color: var(--right); }
+    .verdict p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--help-ink-soft);
+    }
+    .verdict strong { color: var(--help-ink); font-weight: 600; }
+
+    /* Stage chrome */
+    .stage-wrap {
+      max-width: 56rem;
+      margin: 1.25rem auto 3rem;
+      padding: 0 1.25rem;
+    }
+    .stage-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.75rem;
+    }
+    .stage-tabs button {
+      appearance: none;
+      border: 1px solid var(--help-border-strong);
+      background: var(--help-surface);
+      color: var(--help-ink-soft);
+      font: 600 0.85rem var(--font);
+      padding: 0.4rem 0.75rem;
+      border-radius: var(--radius);
+      cursor: pointer;
+    }
+    .stage-tabs button[aria-pressed="true"] {
+      color: var(--help-ink);
+      border-color: var(--help-accent);
+      background: color-mix(in srgb, var(--help-accent) 18%, var(--help-surface));
+    }
+    .stage-note {
+      margin: 0 0 0.85rem;
+      font-size: 0.88rem;
+      color: var(--help-ink-faint);
+    }
+
+    .stage {
+      position: relative;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 0.5rem;
+      background: var(--help-surface);
+      overflow: hidden;
+      min-height: 28rem;
+    }
+
+    /* Fake Help atom chrome */
+    .atom-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.65rem 1rem;
+      border-bottom: 1px solid var(--help-border);
+      background: var(--help-surface-muted);
+      font-size: 0.85rem;
+    }
+    .atom-bar .crumb { color: var(--help-ink-soft); }
+    .atom-bar .crumb strong { color: var(--help-ink); }
+    .atom-actions {
+      display: flex;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--help-border-strong);
+      background: var(--help-page);
+      color: var(--help-ink);
+      font: 600 0.8rem var(--font);
+      padding: 0.35rem 0.65rem;
+      border-radius: var(--radius);
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--help-accent); }
+    .btn-primary {
+      background: color-mix(in srgb, var(--help-accent) 28%, var(--help-page));
+      border-color: var(--help-accent);
+    }
+    .btn-ghost {
+      background: transparent;
+      color: var(--help-ink-soft);
+    }
+    .btn-ghost.is-secondary {
+      opacity: 0.55;
+      font-weight: 500;
+    }
+
+    .atom-body {
+      position: relative;
+      max-width: var(--max);
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 5rem;
+      user-select: text;
+    }
+    .atom-body h1 {
+      font-family: var(--serif);
+      font-size: 1.65rem;
+      font-weight: 600;
+      margin: 0 0 1rem;
+      line-height: 1.25;
+    }
+    .atom-body p {
+      margin: 0 0 1rem;
+      color: var(--help-ink);
+    }
+    .atom-body .lede {
+      color: var(--help-ink-soft);
+      font-size: 1.05rem;
+    }
+
+    /* Marked ranges — no #N pins */
+    mark.comment-range {
+      color: inherit;
+      background: var(--fix-soft);
+      border-bottom: 2px solid color-mix(in srgb, var(--fix) 75%, transparent);
+      border-radius: 0.12rem;
+      padding: 0 0.05rem;
+      cursor: pointer;
+      transition: background 0.12s ease, box-shadow 0.12s ease;
+    }
+    mark.comment-range[data-type="discuss"] {
+      background: var(--discuss-soft);
+      border-bottom-color: color-mix(in srgb, var(--discuss) 75%, transparent);
+    }
+    mark.comment-range:hover,
+    mark.comment-range:focus-visible,
+    mark.comment-range.is-open {
+      background: color-mix(in srgb, var(--fix) 35%, transparent);
+      outline: none;
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--fix) 40%, transparent);
+    }
+    mark.comment-range[data-type="discuss"]:hover,
+    mark.comment-range[data-type="discuss"]:focus-visible,
+    mark.comment-range[data-type="discuss"].is-open {
+      background: color-mix(in srgb, var(--discuss) 35%, transparent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--discuss) 40%, transparent);
+    }
+
+    /* Optional subtle issue id — demo toggle */
+    .pin-optional {
+      display: none;
+      margin-left: 0.2rem;
+      padding: 0.05rem 0.35rem;
+      border: 1px solid var(--help-border);
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--help-ink-faint);
+      vertical-align: super;
+      line-height: 1;
+      background: var(--help-surface-muted);
+      cursor: pointer;
+    }
+    body.show-pins .pin-optional { display: inline; }
+
+    /* Hover / focus preview card */
+    .preview-card {
+      position: absolute;
+      z-index: 40;
+      width: min(20.5rem, calc(100% - 1.5rem));
+      padding: 0.75rem 0.85rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: var(--radius);
+      background: var(--help-page);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      display: none;
+    }
+    .preview-card.is-visible { display: block; }
+    .preview-card .type {
+      display: inline-block;
+      margin: 0 0 0.4rem;
+      padding: 0.1rem 0.4rem;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .preview-card .type.fix {
+      color: #f0d0b8;
+      background: color-mix(in srgb, var(--fix) 35%, transparent);
+    }
+    .preview-card .type.discuss {
+      color: #c8d2f0;
+      background: color-mix(in srgb, var(--discuss) 35%, transparent);
+    }
+    .preview-card blockquote {
+      margin: 0 0 0.5rem;
+      padding-left: 0.65rem;
+      border-left: 2px solid var(--help-border-strong);
+      color: var(--help-ink-soft);
+      font-size: 0.82rem;
+      font-style: italic;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .preview-card .summary {
+      margin: 0 0 0.45rem;
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--help-ink);
+    }
+    .preview-card .meta {
+      margin: 0 0 0.75rem;
+      font-size: 0.78rem;
+      color: var(--help-ink-faint);
+    }
+    .preview-card .row {
+      display: flex;
+      gap: 0.4rem;
+      justify-content: flex-end;
+    }
+
+    /* Selection toolbar + in-context composer */
+    .sel-toolbar {
+      position: absolute;
+      z-index: 45;
+      display: none;
+      gap: 0.35rem;
+      padding: 0.3rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: var(--radius);
+      background: var(--help-page);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+    }
+    .sel-toolbar.is-visible { display: flex; }
+
+    .composer-pop {
+      position: absolute;
+      z-index: 50;
+      width: min(22rem, calc(100% - 1.5rem));
+      padding: 0.85rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: var(--radius);
+      background: var(--help-page);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+      display: none;
+    }
+    .composer-pop.is-visible { display: block; }
+    .composer-pop h3 {
+      margin: 0 0 0.5rem;
+      font-size: 0.95rem;
+      font-weight: 700;
+    }
+    .composer-pop .quote-chip {
+      margin: 0 0 0.65rem;
+      padding: 0.4rem 0.55rem;
+      border-left: 2px solid var(--help-accent);
+      background: var(--help-surface-muted);
+      color: var(--help-ink-soft);
+      font-size: 0.8rem;
+      font-style: italic;
+      border-radius: 0 0.25rem 0.25rem 0;
+    }
+    .composer-pop label {
+      display: block;
+      margin-bottom: 0.25rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--help-ink-soft);
+    }
+    .composer-pop select,
+    .composer-pop textarea {
+      width: 100%;
+      margin-bottom: 0.65rem;
+      padding: 0.45rem 0.55rem;
+      color: var(--help-ink);
+      border: 1px solid var(--help-border-strong);
+      border-radius: var(--radius);
+      background: var(--help-surface);
+      font: inherit;
+    }
+    .composer-pop textarea { resize: vertical; min-height: 5rem; }
+    .composer-pop .row {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.4rem;
+    }
+
+    /* Scoped drawer */
+    .drawer {
+      position: absolute;
+      z-index: 60;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(22rem, 92%);
+      background: var(--help-surface);
+      border-left: 1px solid var(--help-border-strong);
+      box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+      transform: translateX(105%);
+      transition: transform 0.18s ease;
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer.is-open { transform: translateX(0); }
+    .drawer-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.85rem 1rem;
+      border-bottom: 1px solid var(--help-border);
+    }
+    .drawer-head h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+    }
+    .drawer-head .sub {
+      margin: 0.2rem 0 0;
+      font-size: 0.78rem;
+      color: var(--help-ink-faint);
+      font-weight: 500;
+    }
+    .drawer-body {
+      padding: 1rem;
+      overflow: auto;
+      flex: 1;
+    }
+    .thread-meta {
+      margin: 0 0 0.65rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--help-ink-soft);
+    }
+    .thread-quote {
+      margin: 0 0 1rem;
+      padding-left: 0.7rem;
+      border-left: 3px solid var(--help-border-strong);
+      color: var(--help-ink-soft);
+      font-size: 0.88rem;
+      font-style: italic;
+    }
+    .entry {
+      margin-bottom: 0.65rem;
+      padding: 0.7rem 0.75rem;
+      border: 1px solid var(--help-border);
+      border-radius: var(--radius);
+      background: var(--help-surface-muted);
+    }
+    .entry.is-original { border-left: 3px solid var(--help-accent); }
+    .entry .who {
+      margin: 0 0 0.35rem;
+      font-size: 0.75rem;
+      color: var(--help-ink-faint);
+      font-weight: 600;
+    }
+    .entry .body {
+      margin: 0;
+      font-size: 0.9rem;
+      white-space: pre-wrap;
+    }
+    .drawer-actions {
+      display: flex;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+      margin-top: 0.75rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid var(--help-border);
+    }
+    .reply-box {
+      margin-top: 0.85rem;
+      display: grid;
+      gap: 0.4rem;
+    }
+    .reply-box textarea {
+      width: 100%;
+      min-height: 3.5rem;
+      padding: 0.45rem;
+      color: var(--help-ink);
+      border: 1px solid var(--help-border-strong);
+      border-radius: var(--radius);
+      background: var(--help-page);
+      font: inherit;
+      resize: vertical;
+    }
+
+    /* Wrong-mode overlay: dump of all threads */
+    .drawer.dump .dump-note {
+      margin: 0 0 0.75rem;
+      padding: 0.5rem 0.65rem;
+      border: 1px dashed var(--wrong);
+      border-radius: var(--radius);
+      color: #f0b0b0;
+      font-size: 0.8rem;
+      background: color-mix(in srgb, var(--wrong) 12%, transparent);
+    }
+    .dump-list {
+      display: grid;
+      gap: 0.5rem;
+    }
+    .dump-item {
+      padding: 0.55rem 0.65rem;
+      border: 1px solid var(--help-border);
+      border-radius: var(--radius);
+      font-size: 0.85rem;
+      color: var(--help-ink-soft);
+      background: var(--help-page);
+    }
+    .dump-item strong { color: var(--help-ink); display: block; margin-bottom: 0.15rem; }
+
+    /* Grill */
+    .grill {
+      max-width: 56rem;
+      margin: 0 auto 3rem;
+      padding: 0 1.25rem;
+    }
+    .grill h2 {
+      font-family: var(--serif);
+      font-size: 1.25rem;
+      margin: 0 0 0.5rem;
+    }
+    .grill p.lead {
+      margin: 0 0 1rem;
+      color: var(--help-ink-soft);
+      font-size: 0.95rem;
+    }
+    .grill ol {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 0.75rem;
+    }
+    .grill li {
+      padding: 0.85rem 1rem;
+      border: 1px solid var(--help-border);
+      border-radius: var(--radius);
+      background: var(--help-surface);
+    }
+    .grill li strong {
+      display: block;
+      margin-bottom: 0.35rem;
+      font-size: 0.95rem;
+    }
+    .grill li p {
+      margin: 0 0 0.4rem;
+      color: var(--help-ink-soft);
+      font-size: 0.88rem;
+    }
+    .grill .rec {
+      font-size: 0.82rem;
+      color: var(--help-accent);
+      font-weight: 600;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin: 0.5rem 0 0;
+      font-size: 0.82rem;
+      color: var(--help-ink-faint);
+    }
+    .toggle-row input { accent-color: var(--help-accent); }
+
+    .flash {
+      position: absolute;
+      left: 50%;
+      bottom: 1rem;
+      transform: translateX(-50%);
+      z-index: 70;
+      padding: 0.45rem 0.85rem;
+      border-radius: var(--radius);
+      background: var(--help-page);
+      border: 1px solid var(--help-accent);
+      color: var(--help-ink);
+      font-size: 0.82rem;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .flash.is-on { opacity: 1; }
+
+    ::selection {
+      background: color-mix(in srgb, var(--help-accent) 40%, transparent);
+    }
+  </style>
+</head>
+<body>
+  <header class="page-head">
+    <span class="badge">Mockup · not shipped</span>
+    <h1>Review comments stay in context</h1>
+    <p>
+      Hover a marked passage for a summary. Open thread opens the right panel
+      scoped to that one conversation. New comments compose beside the selection —
+      same popup family, not a jump to a global list.
+    </p>
+    <label class="toggle-row">
+      <input type="checkbox" id="show-pins" />
+      Optional: show subtle #N pins (default off — marks carry the affordance)
+    </label>
+  </header>
+
+  <div class="verdict">
+    <article class="wrong">
+      <h2>Wrong</h2>
+      <p>
+        Primary path = <strong>Open comments</strong> → drawer dumps
+        <strong>every</strong> thread on the atom. Inline <strong>#41</strong> pins
+        are the click target; the mark is decoration.
+      </p>
+    </article>
+    <article class="right">
+      <h2>Right</h2>
+      <p>
+        Primary path = <strong>hover / focus the marked text</strong> → preview card
+        → <strong>Open thread</strong> → drawer shows <strong>only that issue</strong>.
+        Create flow stays anchored to the selection.
+      </p>
+    </article>
+  </div>
+
+  <div class="stage-wrap">
+    <div class="stage-tabs" role="tablist" aria-label="Demo scenes">
+      <button type="button" id="tab-read" aria-pressed="true">1 · Hover / open thread</button>
+      <button type="button" id="tab-create" aria-pressed="false">2 · Create in context</button>
+      <button type="button" id="tab-wrong" aria-pressed="false">3 · Wrong: global dump</button>
+    </div>
+    <p class="stage-note" id="stage-note">
+      Hover either highlighted phrase. Preview card → Open thread → scoped drawer.
+    </p>
+
+    <div class="stage" id="stage">
+      <div class="atom-bar">
+        <div class="crumb">Help · <strong>What a Click is</strong> · Review on</div>
+        <div class="atom-actions">
+          <button type="button" class="btn btn-primary">Mark reviewed</button>
+          <button type="button" class="btn btn-ghost is-secondary" id="btn-browse" title="Secondary — not the primary path">
+            Browse all
+          </button>
+          <button type="button" class="btn">Show changes</button>
+        </div>
+      </div>
+
+      <article class="atom-body" id="atom">
+        <h1>What a Click is</h1>
+        <p class="lede" data-block="1">
+          A Click is a private circle of people who consent to recognise each other’s
+          children at specified places. Your family is a Click. A class is a Click.
+          A school’s marketing-photo group is a Click.
+        </p>
+        <p data-block="2">
+          Recognition runs on-device. Faces that belong to the active Click stay
+          visible;
+          <mark
+            class="comment-range"
+            data-type="fix"
+            data-issue="41"
+            data-quote="every other face is obscured"
+            data-summary="Say “blur or icon” here — obscure is too vague for parents."
+            data-author="Carl"
+            data-when="Yesterday, 4:12 pm"
+            tabindex="0"
+          >every other face is obscured</mark><button type="button" class="pin-optional" data-issue="41" aria-label="Issue 41">#41</button>
+          with a configurable blur or icon. Photos never leave the phone unobscured.
+        </p>
+        <p data-block="3">
+          Membership has three independent flags: biometrically enrolled, can capture,
+          and admin.
+          <mark
+            class="comment-range"
+            data-type="discuss"
+            data-issue="42"
+            data-quote="can capture"
+            data-summary="Do we need a plain-English gloss the first time “can capture” appears?"
+            data-author="Cat"
+            data-when="Today, 9:04 am"
+            tabindex="0"
+          >can capture</mark><button type="button" class="pin-optional" data-issue="42" aria-label="Issue 42">#42</button>
+          is a two-sided grant — an admin proposes, the member must accept.
+        </p>
+        <p data-block="4">
+          Select any phrase in this paragraph to try the create flow (scene 2 also
+          walks you through it). The Fix this / Discuss this toolbar and the
+          composer should feel like the same family as the hover preview.
+        </p>
+      </article>
+
+      <div class="preview-card" id="preview" role="dialog" aria-label="Comment preview">
+        <span class="type fix" id="preview-type">Fix this</span>
+        <blockquote id="preview-quote">every other face is obscured</blockquote>
+        <p class="summary" id="preview-summary">Say “blur or icon” here — obscure is too vague for parents.</p>
+        <p class="meta" id="preview-meta">Carl · Yesterday, 4:12 pm · #41</p>
+        <div class="row">
+          <button type="button" class="btn btn-ghost" id="preview-dismiss">Dismiss</button>
+          <button type="button" class="btn btn-primary" id="preview-open">Open thread</button>
+        </div>
+      </div>
+
+      <div class="sel-toolbar" id="sel-toolbar" role="toolbar" aria-label="Comment on selection">
+        <button type="button" class="btn" data-compose="fix-this">Fix this</button>
+        <button type="button" class="btn" data-compose="discuss-this">Discuss this</button>
+      </div>
+
+      <div class="composer-pop" id="composer" role="dialog" aria-label="New comment">
+        <h3>New comment</h3>
+        <div class="quote-chip" id="composer-quote">selected text</div>
+        <label for="composer-type">Type</label>
+        <select id="composer-type">
+          <option value="fix-this">Fix this</option>
+          <option value="discuss-this">Discuss this</option>
+        </select>
+        <label for="composer-body">Comment</label>
+        <textarea id="composer-body" placeholder="What should change, or what should we discuss?"></textarea>
+        <div class="row">
+          <button type="button" class="btn btn-ghost" id="composer-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="composer-submit">Create thread</button>
+        </div>
+      </div>
+
+      <aside class="drawer" id="drawer" aria-hidden="true">
+        <div class="drawer-head">
+          <div>
+            <h2 id="drawer-title">Thread</h2>
+            <p class="sub" id="drawer-sub">This issue only — not every comment on the atom</p>
+          </div>
+          <button type="button" class="btn btn-ghost" id="drawer-close">Close</button>
+        </div>
+        <div class="drawer-body" id="drawer-body"></div>
+      </aside>
+
+      <div class="flash" id="flash" role="status"></div>
+    </div>
+  </div>
+
+  <section class="grill">
+    <h2>Grill — still open after this mockup</h2>
+    <p class="lead">
+      The mockup locks the main idea. These forks still need your call before
+      implementation (one at a time in chat is fine).
+    </p>
+    <ol>
+      <li>
+        <strong>1. Pins — gone, or optional?</strong>
+        <p>
+          Default here: marks only; #N is a toggle for people who want a tiny
+          badge. Or should #N vanish entirely once hover preview exists?
+        </p>
+        <span class="rec">Rec: no pins by default; keep issue number in the preview card meta only.</span>
+      </li>
+      <li>
+        <strong>2. Atom bar “Open comments”?</strong>
+        <p>
+          Mockup demotes it to a quiet “Browse all”. Kill it, keep as secondary,
+          or rename something else?
+        </p>
+        <span class="rec">Rec: keep “Browse all” as secondary escape hatch (orphans / multi-thread triage).</span>
+      </li>
+      <li>
+        <strong>3. After Create thread — what opens?</strong>
+        <p>
+          Scoped drawer immediately (today’s habit), stay on the page with the
+          new mark + preview, or both (mark + brief flash, drawer optional)?
+        </p>
+        <span class="rec">Rec: create mark + open scoped drawer so the reply surface is ready.</span>
+      </li>
+      <li>
+        <strong>4. Composer: anchored popover vs centered modal?</strong>
+        <p>
+          Mockup uses an in-context popover near the selection (same family as
+          Fix/Discuss). Today’s product uses a centered &lt;dialog&gt;. Confirm
+          popover is the target.
+        </p>
+        <span class="rec">Rec: anchored popover; drop the full-screen modal for new comments.</span>
+      </li>
+    </ol>
+  </section>
+
+  <script>
+    (function () {
+      const threads = {
+        "41": {
+          type: "Fix this",
+          typeKey: "fix",
+          quote: "every other face is obscured",
+          summary: "Say “blur or icon” here — obscure is too vague for parents.",
+          author: "Carl",
+          when: "Yesterday, 4:12 pm",
+          replies: [
+            {
+              author: "help-agent",
+              when: "Yesterday, 4:40 pm",
+              body: "Proposed: “…with a blur or icon you choose.” Ready when you are.",
+              original: false,
+            },
+          ],
+        },
+        "42": {
+          type: "Discuss this",
+          typeKey: "discuss",
+          quote: "can capture",
+          summary: "Do we need a plain-English gloss the first time “can capture” appears?",
+          author: "Cat",
+          when: "Today, 9:04 am",
+          replies: [],
+        },
+      };
+
+      const stage = document.getElementById("stage");
+      const atom = document.getElementById("atom");
+      const preview = document.getElementById("preview");
+      const drawer = document.getElementById("drawer");
+      const drawerBody = document.getElementById("drawer-body");
+      const selToolbar = document.getElementById("sel-toolbar");
+      const composer = document.getElementById("composer");
+      const flash = document.getElementById("flash");
+      const stageNote = document.getElementById("stage-note");
+
+      let activeIssue = null;
+      let hidePreviewTimer = null;
+      let scene = "read";
+      let pendingSelection = null;
+
+      function flashMsg(text) {
+        flash.textContent = text;
+        flash.classList.add("is-on");
+        setTimeout(function () { flash.classList.remove("is-on"); }, 1800);
+      }
+
+      function positionNear(el, targetRect, preferBelow) {
+        const stageRect = stage.getBoundingClientRect();
+        const pad = 8;
+        let left = targetRect.left - stageRect.left;
+        let top = (preferBelow ? targetRect.bottom + 8 : targetRect.top - 8) - stageRect.top;
+        if (!preferBelow) top -= el.offsetHeight || 120;
+        left = Math.max(pad, Math.min(left, stageRect.width - (el.offsetWidth || 320) - pad));
+        top = Math.max(pad, Math.min(top, stageRect.height - 40));
+        el.style.left = left + "px";
+        el.style.top = top + "px";
+      }
+
+      function fillPreview(issue) {
+        const t = threads[issue];
+        if (!t) return;
+        const typeEl = document.getElementById("preview-type");
+        typeEl.textContent = t.type;
+        typeEl.className = "type " + t.typeKey;
+        document.getElementById("preview-quote").textContent = t.quote;
+        document.getElementById("preview-summary").textContent = t.summary;
+        document.getElementById("preview-meta").textContent =
+          t.author + " · " + t.when + " · #" + issue;
+        activeIssue = issue;
+      }
+
+      function showPreview(mark) {
+        clearTimeout(hidePreviewTimer);
+        const issue = mark.dataset.issue;
+        fillPreview(issue);
+        document.querySelectorAll("mark.comment-range").forEach(function (m) {
+          m.classList.toggle("is-open", m === mark);
+        });
+        preview.classList.add("is-visible");
+        // Measure after show
+        requestAnimationFrame(function () {
+          positionNear(preview, mark.getBoundingClientRect(), true);
+        });
+      }
+
+      function hidePreviewSoon() {
+        hidePreviewTimer = setTimeout(function () {
+          if (preview.matches(":hover")) return;
+          preview.classList.remove("is-visible");
+          document.querySelectorAll("mark.comment-range.is-open").forEach(function (m) {
+            m.classList.remove("is-open");
+          });
+        }, 180);
+      }
+
+      function closePreview() {
+        preview.classList.remove("is-visible");
+        document.querySelectorAll("mark.comment-range.is-open").forEach(function (m) {
+          m.classList.remove("is-open");
+        });
+      }
+
+      function renderScopedDrawer(issue) {
+        const t = threads[issue];
+        drawer.classList.remove("dump");
+        document.getElementById("drawer-title").textContent = t.type + " · #" + issue;
+        document.getElementById("drawer-sub").textContent =
+          "This issue only — not every comment on the atom";
+        let html = "";
+        html += '<p class="thread-meta">' + t.type + " · Open</p>";
+        html += '<blockquote class="thread-quote">' + escapeHtml(t.quote) + "</blockquote>";
+        html += '<div class="entry is-original">';
+        html += '<p class="who">' + escapeHtml(t.author) + " · " + escapeHtml(t.when) + "</p>";
+        html += '<p class="body">' + escapeHtml(t.summary) + "</p></div>";
+        t.replies.forEach(function (r) {
+          html += '<div class="entry"><p class="who">' +
+            escapeHtml(r.author) + " · " + escapeHtml(r.when) +
+            '</p><p class="body">' + escapeHtml(r.body) + "</p></div>";
+        });
+        html += '<div class="reply-box">';
+        html += '<label for="reply" style="font-size:0.78rem;font-weight:600;color:var(--help-ink-soft)">Reply</label>';
+        html += '<textarea id="reply" placeholder="Continue this thread…"></textarea>';
+        html += '<div class="drawer-actions">';
+        html += '<button type="button" class="btn btn-ghost">View on GitHub</button>';
+        html += '<button type="button" class="btn">Resolve thread</button>';
+        html += '<button type="button" class="btn btn-primary">Post reply</button>';
+        html += "</div></div>";
+        drawerBody.innerHTML = html;
+      }
+
+      function renderDumpDrawer() {
+        drawer.classList.add("dump");
+        document.getElementById("drawer-title").textContent = "Review";
+        document.getElementById("drawer-sub").textContent =
+          "Wrong path — every thread on this atom";
+        drawerBody.innerHTML =
+          '<p class="dump-note">This is today’s “Open comments” dump. Carl does not want this as the primary flow.</p>' +
+          '<div class="dump-list">' +
+          '<div class="dump-item"><strong>#41 · Fix this</strong>every other face is obscured — Carl</div>' +
+          '<div class="dump-item"><strong>#42 · Discuss this</strong>can capture — Cat</div>' +
+          '<div class="dump-item"><strong>#38 · Fix this</strong>(orphaned) earlier draft wording — Carl</div>' +
+          '<div class="dump-item"><strong>#29 · Discuss this</strong>media caption on diagram — Cat</div>' +
+          "</div>";
+      }
+
+      function openDrawer(mode, issue) {
+        if (mode === "dump") renderDumpDrawer();
+        else renderScopedDrawer(issue || activeIssue || "41");
+        drawer.classList.add("is-open");
+        drawer.setAttribute("aria-hidden", "false");
+        closePreview();
+        hideSel();
+        hideComposer();
+      }
+
+      function closeDrawer() {
+        drawer.classList.remove("is-open");
+        drawer.setAttribute("aria-hidden", "true");
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      // Marks: hover / focus / click
+      document.querySelectorAll("mark.comment-range").forEach(function (mark) {
+        mark.addEventListener("mouseenter", function () {
+          if (scene === "wrong") return;
+          showPreview(mark);
+        });
+        mark.addEventListener("mouseleave", function () {
+          if (scene === "wrong") return;
+          hidePreviewSoon();
+        });
+        mark.addEventListener("focus", function () { showPreview(mark); });
+        mark.addEventListener("click", function (e) {
+          e.preventDefault();
+          showPreview(mark);
+        });
+      });
+
+      preview.addEventListener("mouseenter", function () {
+        clearTimeout(hidePreviewTimer);
+      });
+      preview.addEventListener("mouseleave", hidePreviewSoon);
+
+      document.getElementById("preview-open").addEventListener("click", function () {
+        openDrawer("scoped", activeIssue);
+        flashMsg("Drawer scoped to #" + activeIssue);
+      });
+      document.getElementById("preview-dismiss").addEventListener("click", closePreview);
+      document.getElementById("drawer-close").addEventListener("click", closeDrawer);
+
+      document.querySelectorAll(".pin-optional").forEach(function (pin) {
+        pin.addEventListener("click", function (e) {
+          e.stopPropagation();
+          const issue = pin.dataset.issue;
+          const mark = document.querySelector('mark.comment-range[data-issue="' + issue + '"]');
+          if (mark) showPreview(mark);
+        });
+      });
+
+      document.getElementById("show-pins").addEventListener("change", function (e) {
+        document.body.classList.toggle("show-pins", e.target.checked);
+      });
+
+      document.getElementById("btn-browse").addEventListener("click", function () {
+        openDrawer("dump");
+        flashMsg("Browse all = secondary escape hatch");
+      });
+
+      // Selection → Fix / Discuss → composer
+      function hideSel() {
+        selToolbar.classList.remove("is-visible");
+      }
+      function hideComposer() {
+        composer.classList.remove("is-visible");
+      }
+
+      document.addEventListener("selectionchange", function () {
+        if (scene === "wrong") return;
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.rangeCount) {
+          if (!composer.classList.contains("is-visible")) hideSel();
+          return;
+        }
+        const text = sel.toString().trim();
+        if (!text || text.length < 2) {
+          hideSel();
+          return;
+        }
+        const anchor = sel.anchorNode && (sel.anchorNode.nodeType === 1
+          ? sel.anchorNode
+          : sel.anchorNode.parentElement);
+        if (!anchor || !atom.contains(anchor)) {
+          hideSel();
+          return;
+        }
+        if (anchor.closest("mark.comment-range")) return;
+        pendingSelection = text;
+        const range = sel.getRangeAt(0).getBoundingClientRect();
+        selToolbar.classList.add("is-visible");
+        hideComposer();
+        closePreview();
+        requestAnimationFrame(function () {
+          positionNear(selToolbar, range, true);
+        });
+      });
+
+      selToolbar.querySelectorAll("[data-compose]").forEach(function (btn) {
+        btn.addEventListener("mousedown", function (e) { e.preventDefault(); });
+        btn.addEventListener("click", function () {
+          const type = btn.getAttribute("data-compose");
+          document.getElementById("composer-type").value = type;
+          document.getElementById("composer-quote").textContent =
+            pendingSelection || "selected text";
+          document.getElementById("composer-body").value = "";
+          hideSel();
+          composer.classList.add("is-visible");
+          const rect = selToolbar.getBoundingClientRect();
+          requestAnimationFrame(function () {
+            positionNear(composer, rect, true);
+            document.getElementById("composer-body").focus();
+          });
+        });
+      });
+
+      document.getElementById("composer-cancel").addEventListener("click", hideComposer);
+      document.getElementById("composer-submit").addEventListener("click", function () {
+        const body = document.getElementById("composer-body").value.trim();
+        if (!body) {
+          document.getElementById("composer-body").focus();
+          return;
+        }
+        const type = document.getElementById("composer-type").value;
+        const quote = document.getElementById("composer-quote").textContent;
+        const newId = "77";
+        threads[newId] = {
+          type: type === "discuss-this" ? "Discuss this" : "Fix this",
+          typeKey: type === "discuss-this" ? "discuss" : "fix",
+          quote: quote,
+          summary: body,
+          author: "Carl",
+          when: "Just now",
+          replies: [],
+        };
+        // Demo: wrap first occurrence of quote if present in last paragraph
+        hideComposer();
+        openDrawer("scoped", newId);
+        flashMsg("Created #" + newId + " · scoped drawer opened");
+      });
+
+      // Scenes
+      function setScene(name) {
+        scene = name;
+        document.getElementById("tab-read").setAttribute("aria-pressed", name === "read" ? "true" : "false");
+        document.getElementById("tab-create").setAttribute("aria-pressed", name === "create" ? "true" : "false");
+        document.getElementById("tab-wrong").setAttribute("aria-pressed", name === "wrong" ? "true" : "false");
+        closeDrawer();
+        closePreview();
+        hideSel();
+        hideComposer();
+        if (name === "read") {
+          stageNote.textContent =
+            "Hover either highlighted phrase. Preview card → Open thread → scoped drawer.";
+        } else if (name === "create") {
+          stageNote.textContent =
+            "Select a few words in the last paragraph → Fix this / Discuss this → composer stays beside the selection.";
+          flashMsg("Try selecting text in the last paragraph");
+        } else {
+          stageNote.textContent =
+            "Wrong path: Open comments dumps every thread. Use Browse all or this tab to see the anti-pattern.";
+          openDrawer("dump");
+        }
+      }
+
+      document.getElementById("tab-read").addEventListener("click", function () { setScene("read"); });
+      document.getElementById("tab-create").addEventListener("click", function () { setScene("create"); });
+      document.getElementById("tab-wrong").addEventListener("click", function () { setScene("wrong"); });
+
+      // Demo auto-hint: briefly show first preview on load
+      setTimeout(function () {
+        const first = document.querySelector('mark.comment-range[data-issue="41"]');
+        if (first) showPreview(first);
+      }, 500);
+    })();
+  </script>
+</body>
+</html>

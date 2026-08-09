@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Help — home hubs / paths toggle (mockup)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --help-page: #1c1d1b;
+      --help-surface: #262724;
+      --help-surface-muted: #30322e;
+      --help-border: #3d403a;
+      --help-border-strong: #555850;
+      --help-ink: #eceae4;
+      --help-ink-soft: #b4b1a6;
+      --help-ink-faint: #7e7b72;
+      --help-accent: #5a9e97;
+      --help-accent-soft: rgba(90, 158, 151, 0.22);
+      --wrong: #c45a5a;
+      --right: #5a9e97;
+      --radius: 0.4rem;
+      --font: "Source Sans 3", system-ui, sans-serif;
+      --serif: "Source Serif 4", Georgia, serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font);
+      font-size: 1.05rem;
+      line-height: 1.55;
+      color: var(--help-ink);
+      background:
+        radial-gradient(ellipse 70% 45% at 15% -5%, rgba(90, 158, 151, 0.12), transparent 50%),
+        radial-gradient(ellipse 50% 35% at 95% 5%, rgba(196, 122, 74, 0.08), transparent 45%),
+        var(--help-page);
+    }
+
+    .page-head {
+      max-width: 72rem;
+      margin: 0 auto;
+      padding: 1.75rem 1.25rem 0.5rem;
+    }
+    .page-head h1 {
+      font-family: var(--serif);
+      font-weight: 600;
+      font-size: clamp(1.5rem, 3.5vw, 1.9rem);
+      margin: 0 0 0.4rem;
+      letter-spacing: -0.01em;
+    }
+    .page-head p {
+      margin: 0;
+      color: var(--help-ink-soft);
+      max-width: 44rem;
+      font-size: 0.95rem;
+    }
+    .badge {
+      display: inline-block;
+      margin-bottom: 0.65rem;
+      padding: 0.15rem 0.5rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--help-ink-soft);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+
+    /* Wrong vs right */
+    .verdict {
+      max-width: 72rem;
+      margin: 1rem auto 0;
+      padding: 0 1.25rem;
+      display: grid;
+      gap: 0.75rem;
+      grid-template-columns: 1fr 1fr;
+    }
+    @media (max-width: 720px) {
+      .verdict { grid-template-columns: 1fr; }
+    }
+    .verdict article {
+      padding: 0.85rem 1rem;
+      border-radius: var(--radius);
+      border: 1px solid var(--help-border);
+      background: var(--help-surface);
+    }
+    .verdict .wrong { border-left: 3px solid var(--wrong); }
+    .verdict .right { border-left: 3px solid var(--right); }
+    .verdict h2 {
+      margin: 0 0 0.35rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .verdict .wrong h2 { color: var(--wrong); }
+    .verdict .right h2 { color: var(--right); }
+    .verdict p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--help-ink-soft);
+    }
+    .verdict strong { color: var(--help-ink); font-weight: 600; }
+
+    .mini-old, .mini-new {
+      margin-top: 0.65rem;
+      border: 1px solid var(--help-border);
+      border-radius: 0.3rem;
+      overflow: hidden;
+      font-size: 0.72rem;
+      background: var(--help-page);
+    }
+    .mini-old .bar,
+    .mini-new .bar {
+      padding: 0.3rem 0.5rem;
+      background: var(--help-surface-muted);
+      color: var(--help-ink-faint);
+      border-bottom: 1px solid var(--help-border);
+    }
+    .mini-old .body,
+    .mini-new .body {
+      padding: 0.55rem 0.5rem 0.7rem;
+      color: var(--help-ink-soft);
+    }
+    .mini-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-bottom: 0.5rem;
+    }
+    .mini-links span {
+      padding: 0.15rem 0.4rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 999px;
+      color: var(--help-ink-faint);
+      font-size: 0.65rem;
+    }
+    .mini-stack {
+      display: grid;
+      gap: 0.35rem;
+    }
+    .mini-stack .block {
+      padding: 0.35rem 0.4rem;
+      border: 1px dashed var(--help-border);
+      border-radius: 0.25rem;
+      background: var(--help-surface);
+    }
+    .mini-stack .block .t {
+      font-family: var(--serif);
+      color: var(--help-ink);
+      font-size: 0.78rem;
+      margin-bottom: 0.15rem;
+    }
+    .mini-stack .forever {
+      margin-top: 0.15rem;
+      color: var(--wrong);
+      font-style: italic;
+      font-size: 0.68rem;
+    }
+    .mini-seg {
+      display: inline-flex;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 0.5rem;
+    }
+    .mini-seg span {
+      padding: 0.18rem 0.55rem;
+      font-size: 0.65rem;
+      font-weight: 600;
+      color: var(--help-ink-faint);
+    }
+    .mini-seg span.on {
+      background: var(--help-accent-soft);
+      color: var(--help-ink);
+    }
+    .mini-panel {
+      padding: 0.4rem;
+      border: 1px solid var(--help-border);
+      border-radius: 0.25rem;
+      background: var(--help-surface);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.3rem;
+    }
+    .mini-panel i {
+      display: block;
+      height: 1.6rem;
+      border-radius: 0.2rem;
+      background: var(--help-surface-muted);
+      border: 1px solid var(--help-border);
+      font-style: normal;
+    }
+    .mini-panel .only {
+      grid-column: 1 / -1;
+      margin-top: 0.15rem;
+      color: var(--right);
+      font-size: 0.68rem;
+      font-style: italic;
+    }
+
+    /* Stage */
+    .stage-wrap {
+      max-width: 72rem;
+      margin: 1.25rem auto 2rem;
+      padding: 0 1.25rem;
+    }
+    .stage-note {
+      margin: 0 0 0.85rem;
+      font-size: 0.88rem;
+      color: var(--help-ink-faint);
+    }
+
+    .stage {
+      border: 1px solid var(--help-border-strong);
+      border-radius: 0.5rem;
+      background: var(--help-surface);
+      overflow: hidden;
+      min-height: 28rem;
+    }
+
+    .shell-head {
+      padding: 1.35rem 1.35rem 1rem;
+      border-bottom: 1px solid var(--help-border);
+      background: var(--help-surface-muted);
+    }
+    .brand {
+      margin: 0 0 0.35rem;
+      font-family: var(--serif);
+      font-size: 1.35rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .brand span { color: var(--help-accent); }
+    .lede {
+      margin: 0 0 1rem;
+      max-width: 36rem;
+      font-size: 0.92rem;
+      color: var(--help-ink-soft);
+    }
+
+    /* Segmented toggle */
+    .segment {
+      display: inline-flex;
+      padding: 0.2rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 999px;
+      background: var(--help-page);
+      gap: 0.15rem;
+    }
+    .segment button {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--help-ink-soft);
+      font: 600 0.88rem var(--font);
+      padding: 0.45rem 1rem;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .segment button[aria-pressed="true"] {
+      background: var(--help-accent-soft);
+      color: var(--help-ink);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--help-accent) 55%, transparent);
+    }
+    .segment button:hover:not([aria-pressed="true"]) {
+      color: var(--help-ink);
+    }
+
+    .panel {
+      padding: 1.15rem 1.35rem 1.5rem;
+    }
+    .panel-label {
+      margin: 0 0 0.85rem;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--help-ink-faint);
+    }
+
+    .card-grid {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr));
+      gap: 0.75rem;
+    }
+    .card-grid[hidden] { display: none; }
+
+    .card {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 0.95rem 1rem;
+      border: 1px solid var(--help-border);
+      border-radius: var(--radius);
+      background: color-mix(in srgb, var(--help-page) 55%, var(--help-surface));
+      color: inherit;
+      font: inherit;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
+    }
+    .card:hover,
+    .card:focus-visible {
+      border-color: var(--help-accent);
+      transform: translateY(-1px);
+      outline: none;
+      background: color-mix(in srgb, var(--help-accent) 8%, var(--help-surface));
+    }
+    .card.is-selected {
+      border-color: var(--help-accent);
+      background: var(--help-accent-soft);
+    }
+    .card .order {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--help-ink-faint);
+      margin-bottom: 0.35rem;
+    }
+    .card h3 {
+      margin: 0 0 0.35rem;
+      font-family: var(--serif);
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: var(--help-ink);
+      line-height: 1.3;
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--help-ink-soft);
+      line-height: 1.45;
+    }
+    .card .meta {
+      display: block;
+      margin-top: 0.45rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--help-accent);
+    }
+
+    /* Path cards — same language, slight list rhythm */
+    .path-grid .card {
+      display: flex;
+      flex-direction: column;
+      min-height: 8.5rem;
+    }
+    .path-grid .card .steps {
+      margin-top: auto;
+      padding-top: 0.55rem;
+      font-size: 0.75rem;
+      color: var(--help-ink-faint);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Cue after pick */
+    .cue {
+      display: none;
+      margin: 0 1.35rem 1.35rem;
+      padding: 0.9rem 1rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: var(--radius);
+      background: color-mix(in srgb, var(--help-accent) 10%, var(--help-surface-muted));
+    }
+    .cue.is-open { display: block; }
+    .cue h4 {
+      margin: 0 0 0.3rem;
+      font-family: var(--serif);
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    .cue p {
+      margin: 0 0 0.75rem;
+      font-size: 0.9rem;
+      color: var(--help-ink-soft);
+    }
+    .cue-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--help-border-strong);
+      background: var(--help-page);
+      color: var(--help-ink);
+      font: 600 0.82rem var(--font);
+      padding: 0.4rem 0.75rem;
+      border-radius: var(--radius);
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    .btn:hover { border-color: var(--help-accent); }
+    .btn-accent {
+      background: color-mix(in srgb, var(--help-accent) 28%, var(--help-page));
+      border-color: var(--help-accent);
+    }
+    .btn-ghost {
+      background: transparent;
+      color: var(--help-ink-soft);
+    }
+
+    .mini-split-cue {
+      margin: 0.75rem 0 0;
+      border: 1px solid var(--help-border);
+      border-radius: 0.3rem;
+      overflow: hidden;
+      font-size: 0.72rem;
+      background: var(--help-page);
+      max-width: 22rem;
+    }
+    .mini-split-cue .bar {
+      padding: 0.3rem 0.5rem;
+      background: var(--help-surface);
+      color: var(--help-ink-faint);
+      border-bottom: 1px solid var(--help-border);
+    }
+    .mini-split-cue .cols {
+      display: grid;
+      grid-template-columns: 2.6rem 1fr;
+      min-height: 3.6rem;
+    }
+    .mini-split-cue .rail {
+      border-right: 1px solid var(--help-border);
+      padding: 0.35rem 0.25rem;
+      background: var(--help-surface-muted);
+    }
+    .mini-split-cue .rail span {
+      display: block;
+      height: 0.28rem;
+      margin: 0.22rem 0.15rem;
+      border-radius: 2px;
+      background: var(--help-border-strong);
+    }
+    .mini-split-cue .rail span.on {
+      background: var(--help-accent);
+      height: 0.55rem;
+    }
+    .mini-split-cue .main {
+      padding: 0.4rem 0.45rem;
+      color: var(--help-ink-soft);
+    }
+    .mini-split-cue .main .t {
+      font-family: var(--serif);
+      color: var(--help-ink);
+      font-size: 0.82rem;
+    }
+
+    .defaults {
+      max-width: 72rem;
+      margin: 0 auto 2.5rem;
+      padding: 0 1.25rem;
+      font-size: 0.88rem;
+      color: var(--help-ink-faint);
+    }
+    .defaults strong { color: var(--help-ink-soft); font-weight: 600; }
+    .defaults a { color: var(--help-accent); }
+  </style>
+</head>
+<body>
+  <header class="page-head">
+    <span class="badge">Mockup — not the real Help shell</span>
+    <h1>Help home: Hubs / Reading paths toggle</h1>
+    <p>
+      One segmented control. One panel. Hubs and reading paths share the same card language —
+      never both stacked forever under three competing top links.
+    </p>
+  </header>
+
+  <section class="verdict" aria-label="Wrong versus right">
+    <article class="wrong">
+      <h2>Wrong — three links + stacked forever</h2>
+      <p>
+        Top nav offers <strong>Hubs</strong>, <strong>Reading paths</strong>, and
+        <strong>Browse by hub</strong>. Page then shows hub cards <em>and</em> a paths list below.
+        Two ways in, two surfaces always on screen.
+      </p>
+      <div class="mini-old" aria-hidden="true">
+        <div class="bar">Help home · current</div>
+        <div class="body">
+          <div class="mini-links">
+            <span>Hubs</span>
+            <span>Reading paths</span>
+            <span>Browse by hub</span>
+          </div>
+          <div class="mini-stack">
+            <div class="block">
+              <div class="t">Hub cards</div>
+              Getting oriented · Photographing · …
+            </div>
+            <div class="block">
+              <div class="t">Reading paths</div>
+              Getting started · School walkthrough · …
+              <div class="forever">Both sections stay visible. Scroll forever.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>
+    <article class="right">
+      <h2>Right — one toggle, one panel</h2>
+      <p>
+        Segmented <strong>Hubs</strong> (default) | <strong>Reading paths</strong>.
+        The panel swaps. Pick a card → open the two-panel hub/path shell.
+      </p>
+      <div class="mini-new" aria-hidden="true">
+        <div class="bar">Help home · proposed</div>
+        <div class="body">
+          <div class="mini-seg">
+            <span class="on">Hubs</span>
+            <span>Reading paths</span>
+          </div>
+          <div class="mini-panel">
+            <i></i><i></i><i></i><i></i>
+            <span class="only">Only this panel. Flip the toggle to swap.</span>
+          </div>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <div class="stage-wrap">
+    <p class="stage-note">
+      Interactive stage. Toggle swaps the panel. Click a hub or path to see the “then two-panel” cue
+      and open the sibling mockup.
+    </p>
+
+    <div class="stage" id="stage">
+      <div class="shell-head">
+        <p class="brand">my<span>Click</span> Help</p>
+        <p class="lede">
+          Product how-to for parents and schools — what a Click is, how photographing and receiving work,
+          and how to run things without inventing a second wiki.
+        </p>
+        <div class="segment" role="tablist" aria-label="Browse mode">
+          <button type="button" role="tab" id="tab-hubs" data-mode="hubs" aria-pressed="true" aria-controls="panel-hubs">
+            Hubs
+          </button>
+          <button type="button" role="tab" id="tab-paths" data-mode="paths" aria-pressed="false" aria-controls="panel-paths">
+            Reading paths
+          </button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <p class="panel-label" id="panel-label">Browse by hub</p>
+
+        <ul class="card-grid" id="panel-hubs" role="tabpanel" aria-labelledby="tab-hubs"></ul>
+        <ul class="card-grid path-grid" id="panel-paths" role="tabpanel" aria-labelledby="tab-paths" hidden></ul>
+      </div>
+
+      <div class="cue" id="cue" aria-live="polite">
+        <h4 id="cue-title">Then: two-panel</h4>
+        <p id="cue-body">
+          Opening a hub or path keeps the outline beside the atom — same shell for both.
+        </p>
+        <div class="mini-split-cue" aria-hidden="true">
+          <div class="bar" id="cue-bar">Getting oriented · outline + atom</div>
+          <div class="cols">
+            <div class="rail">
+              <span></span><span class="on"></span><span></span><span></span>
+            </div>
+            <div class="main">
+              <div class="t" id="cue-atom">What is a Click?</div>
+              Parent context stays visible.
+            </div>
+          </div>
+        </div>
+        <div class="cue-actions" style="margin-top: 0.85rem">
+          <a class="btn btn-accent" id="cue-link" href="help-two-panel-hub-path-mockup.html">
+            Open two-panel mockup
+          </a>
+          <button type="button" class="btn btn-ghost" id="cue-dismiss">Dismiss</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="defaults">
+    <strong>Defaults embodied:</strong> Hubs selected on load; reading paths replace (not stack under) hub cards;
+    no third “Browse by hub” link — the hubs panel <em>is</em> browse-by-hub.
+    Next step after a pick:
+    <a href="help-two-panel-hub-path-mockup.html">two-panel hub / path shell</a>.
+  </p>
+
+  <script>
+    const HUBS = [
+      {
+        id: "getting-oriented",
+        title: "Getting oriented",
+        intro: "Start here if myClick is new. What it is, what a Click is, where photos go, and what we never do.",
+        atom: "What is a Click?",
+        scene: "hub",
+      },
+      {
+        id: "photographing",
+        title: "Photographing",
+        intro: "Capture and import under a Click: recognition, Mode A and Mode B, review, fail-closed, premises.",
+        atom: "Mode A — capture in myClick",
+        scene: "hub",
+      },
+      {
+        id: "looking-after-people",
+        title: "Looking after people",
+        intro: "Enrolment, guardians, dependents, leaving, and forward-only revocation — the human side of recognition.",
+        atom: "Enrolling a person",
+        scene: "hub",
+      },
+      {
+        id: "running-a-click",
+        title: "Running a Click",
+        intro: "Admin stewardship: create, invite, ACL, premises, streaming toggle, remove, point people at Help.",
+        atom: "Creating a Click",
+        scene: "hub",
+      },
+      {
+        id: "receiving-streams",
+        title: "Receiving streams",
+        intro: "How published photos reach members: enablement, the receive dial, troubleshooting, vs AirDrop albums.",
+        atom: "What streaming is",
+        scene: "hub",
+      },
+      {
+        id: "school",
+        title: "School / institutional",
+        intro: "School overlay: why schools use myClick, teacher→parents, ACL, Mode B, rollout, beta framing.",
+        atom: "Why schools use myClick",
+        scene: "hub",
+      },
+    ];
+
+    const PATHS = [
+      {
+        id: "getting-started",
+        title: "Getting started with myClick",
+        intro: "A short reading path from zero to useful — what myClick is, joining, consent, and where to go next.",
+        steps: 9,
+        atom: "What myClick is",
+        scene: "path",
+        parentLabel: "Start here — parents",
+      },
+      {
+        id: "school-walkthrough",
+        title: "School walkthrough (sales and beta)",
+        intro: "Institutional path — differentiator, Click shapes, Mode B, sports day streaming, promises, rollout.",
+        steps: 16,
+        atom: "Why schools use myClick",
+        scene: "path",
+        parentLabel: "School walkthrough",
+      },
+    ];
+
+    const TWO_PANEL = "help-two-panel-hub-path-mockup.html";
+
+    const state = {
+      mode: "hubs", // hubs | paths
+      selectedId: null,
+      selectedKind: null,
+    };
+
+    const el = {
+      label: document.getElementById("panel-label"),
+      hubs: document.getElementById("panel-hubs"),
+      paths: document.getElementById("panel-paths"),
+      cue: document.getElementById("cue"),
+      cueTitle: document.getElementById("cue-title"),
+      cueBody: document.getElementById("cue-body"),
+      cueBar: document.getElementById("cue-bar"),
+      cueAtom: document.getElementById("cue-atom"),
+      cueLink: document.getElementById("cue-link"),
+      cueDismiss: document.getElementById("cue-dismiss"),
+      tabHubs: document.getElementById("tab-hubs"),
+      tabPaths: document.getElementById("tab-paths"),
+    };
+
+    function renderHubs() {
+      el.hubs.innerHTML = HUBS.map((h, i) => {
+        const selected = state.selectedKind === "hub" && state.selectedId === h.id ? " is-selected" : "";
+        return (
+          '<li><button type="button" class="card' +
+          selected +
+          '" data-kind="hub" data-id="' +
+          h.id +
+          '">' +
+          '<span class="order">' +
+          (i + 1) +
+          " / " +
+          HUBS.length +
+          "</span>" +
+          "<h3>" +
+          h.title +
+          "</h3>" +
+          "<p>" +
+          h.intro +
+          "</p>" +
+          '<span class="meta">Open hub →</span>' +
+          "</button></li>"
+        );
+      }).join("");
+    }
+
+    function renderPaths() {
+      el.paths.innerHTML = PATHS.map((p) => {
+        const selected = state.selectedKind === "path" && state.selectedId === p.id ? " is-selected" : "";
+        return (
+          '<li><button type="button" class="card' +
+          selected +
+          '" data-kind="path" data-id="' +
+          p.id +
+          '">' +
+          '<span class="order">Reading path</span>' +
+          "<h3>" +
+          p.title +
+          "</h3>" +
+          "<p>" +
+          p.intro +
+          "</p>" +
+          '<span class="steps">' +
+          p.steps +
+          " steps · ordered</span>" +
+          '<span class="meta">Start path →</span>' +
+          "</button></li>"
+        );
+      }).join("");
+    }
+
+    function showCue(item, kind) {
+      const isPath = kind === "path";
+      const parent = isPath ? item.parentLabel : item.title;
+      el.cueTitle.textContent = isPath
+        ? "Then: reading path in two-panel"
+        : "Then: hub in two-panel";
+      el.cueBody.textContent = isPath
+        ? "“" + item.title + "” opens as an ordered path — outline on the left, atom on the right, with step progress."
+        : "“" + item.title + "” opens with its topic outline beside the first atom. Same shell as a reading path.";
+      el.cueBar.textContent = parent + " · outline + atom";
+      el.cueAtom.textContent = item.atom;
+      el.cueLink.href = TWO_PANEL + (isPath ? "#path" : "#hub");
+      el.cue.classList.add("is-open");
+      el.cue.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      const hubsOn = mode === "hubs";
+      el.tabHubs.setAttribute("aria-pressed", hubsOn ? "true" : "false");
+      el.tabPaths.setAttribute("aria-pressed", hubsOn ? "false" : "true");
+      el.hubs.hidden = !hubsOn;
+      el.paths.hidden = hubsOn;
+      el.label.textContent = hubsOn ? "Browse by hub" : "Reading paths";
+      // Clear selection when flipping — panel is a fresh surface
+      state.selectedId = null;
+      state.selectedKind = null;
+      el.cue.classList.remove("is-open");
+      renderHubs();
+      renderPaths();
+    }
+
+    function onCardClick(e) {
+      const btn = e.target.closest("button.card[data-id]");
+      if (!btn) return;
+      const kind = btn.dataset.kind;
+      const id = btn.dataset.id;
+      const item = kind === "hub" ? HUBS.find((h) => h.id === id) : PATHS.find((p) => p.id === id);
+      if (!item) return;
+      state.selectedId = id;
+      state.selectedKind = kind;
+      renderHubs();
+      renderPaths();
+      showCue(item, kind);
+    }
+
+    el.tabHubs.addEventListener("click", () => setMode("hubs"));
+    el.tabPaths.addEventListener("click", () => setMode("paths"));
+    el.hubs.addEventListener("click", onCardClick);
+    el.paths.addEventListener("click", onCardClick);
+    el.cueDismiss.addEventListener("click", () => {
+      el.cue.classList.remove("is-open");
+      state.selectedId = null;
+      state.selectedKind = null;
+      renderHubs();
+      renderPaths();
+    });
+
+    // Deep-link support: ?mode=paths or #paths
+    const params = new URLSearchParams(location.search);
+    const hash = (location.hash || "").replace(/^#/, "");
+    if (params.get("mode") === "paths" || hash === "paths") {
+      setMode("paths");
+    } else {
+      setMode("hubs");
+    }
+  </script>
+</body>
+</html>

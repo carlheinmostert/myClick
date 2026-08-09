@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Help — two-panel hub / path (mockup)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --help-page: #1c1d1b;
+      --help-surface: #262724;
+      --help-surface-muted: #30322e;
+      --help-border: #3d403a;
+      --help-border-strong: #555850;
+      --help-ink: #eceae4;
+      --help-ink-soft: #b4b1a6;
+      --help-ink-faint: #7e7b72;
+      --help-accent: #5a9e97;
+      --help-accent-soft: rgba(90, 158, 151, 0.22);
+      --help-warn: #d4884a;
+      --discuss: #7a8fd4;
+      --discuss-soft: rgba(122, 143, 212, 0.22);
+      --fix: #c47a4a;
+      --fix-soft: rgba(196, 122, 74, 0.22);
+      --wrong: #c45a5a;
+      --right: #5a9e97;
+      --radius: 0.4rem;
+      --font: "Source Sans 3", system-ui, sans-serif;
+      --serif: "Source Serif 4", Georgia, serif;
+      --rail-w: 15.5rem;
+      --review-w: 16.5rem;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font);
+      font-size: 1.05rem;
+      line-height: 1.55;
+      color: var(--help-ink);
+      background:
+        radial-gradient(ellipse 70% 45% at 15% -5%, rgba(90, 158, 151, 0.12), transparent 50%),
+        radial-gradient(ellipse 50% 35% at 95% 5%, rgba(196, 122, 74, 0.08), transparent 45%),
+        var(--help-page);
+    }
+
+    .page-head {
+      max-width: 72rem;
+      margin: 0 auto;
+      padding: 1.75rem 1.25rem 0.5rem;
+    }
+    .page-head h1 {
+      font-family: var(--serif);
+      font-weight: 600;
+      font-size: clamp(1.5rem, 3.5vw, 1.9rem);
+      margin: 0 0 0.4rem;
+      letter-spacing: -0.01em;
+    }
+    .page-head p {
+      margin: 0;
+      color: var(--help-ink-soft);
+      max-width: 44rem;
+      font-size: 0.95rem;
+    }
+    .badge {
+      display: inline-block;
+      margin-bottom: 0.65rem;
+      padding: 0.15rem 0.5rem;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--help-ink-soft);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+
+    /* Wrong vs right */
+    .verdict {
+      max-width: 72rem;
+      margin: 1rem auto 0;
+      padding: 0 1.25rem;
+      display: grid;
+      gap: 0.75rem;
+      grid-template-columns: 1fr 1fr;
+    }
+    @media (max-width: 720px) {
+      .verdict { grid-template-columns: 1fr; }
+    }
+    .verdict article {
+      padding: 0.85rem 1rem;
+      border-radius: var(--radius);
+      border: 1px solid var(--help-border);
+      background: var(--help-surface);
+    }
+    .verdict .wrong { border-left: 3px solid var(--wrong); }
+    .verdict .right { border-left: 3px solid var(--right); }
+    .verdict h2 {
+      margin: 0 0 0.35rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .verdict .wrong h2 { color: var(--wrong); }
+    .verdict .right h2 { color: var(--right); }
+    .verdict p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--help-ink-soft);
+    }
+    .verdict strong { color: var(--help-ink); font-weight: 600; }
+
+    .mini-deadend, .mini-split {
+      margin-top: 0.65rem;
+      border: 1px solid var(--help-border);
+      border-radius: 0.3rem;
+      overflow: hidden;
+      font-size: 0.72rem;
+      background: var(--help-page);
+    }
+    .mini-deadend .bar,
+    .mini-split .bar {
+      padding: 0.3rem 0.5rem;
+      background: var(--help-surface-muted);
+      color: var(--help-ink-faint);
+      border-bottom: 1px solid var(--help-border);
+    }
+    .mini-deadend .body {
+      padding: 0.55rem 0.5rem 0.7rem;
+      color: var(--help-ink-soft);
+    }
+    .mini-deadend .body .t {
+      font-family: var(--serif);
+      color: var(--help-ink);
+      font-size: 0.85rem;
+      margin-bottom: 0.25rem;
+    }
+    .mini-deadend .lonely {
+      margin-top: 0.45rem;
+      padding-top: 0.4rem;
+      border-top: 1px dashed var(--help-border);
+      color: var(--help-ink-faint);
+      font-style: italic;
+    }
+    .mini-split .cols {
+      display: grid;
+      grid-template-columns: 2.6rem 1fr;
+      min-height: 4.2rem;
+    }
+    .mini-split .rail {
+      border-right: 1px solid var(--help-border);
+      padding: 0.35rem 0.25rem;
+      background: var(--help-surface-muted);
+    }
+    .mini-split .rail span {
+      display: block;
+      height: 0.28rem;
+      margin: 0.22rem 0.15rem;
+      border-radius: 2px;
+      background: var(--help-border-strong);
+    }
+    .mini-split .rail span.on {
+      background: var(--help-accent);
+      height: 0.55rem;
+    }
+    .mini-split .main {
+      padding: 0.4rem 0.45rem;
+      color: var(--help-ink-soft);
+    }
+    .mini-split .main .t {
+      font-family: var(--serif);
+      color: var(--help-ink);
+      font-size: 0.82rem;
+    }
+
+    /* Stage chrome */
+    .stage-wrap {
+      max-width: 72rem;
+      margin: 1.25rem auto 3rem;
+      padding: 0 1.25rem;
+    }
+    .stage-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.75rem;
+    }
+    .stage-tabs button {
+      appearance: none;
+      border: 1px solid var(--help-border-strong);
+      background: var(--help-surface);
+      color: var(--help-ink-soft);
+      font: 600 0.85rem var(--font);
+      padding: 0.4rem 0.75rem;
+      border-radius: var(--radius);
+      cursor: pointer;
+    }
+    .stage-tabs button[aria-pressed="true"] {
+      color: var(--help-ink);
+      border-color: var(--help-accent);
+      background: color-mix(in srgb, var(--help-accent) 18%, var(--help-surface));
+    }
+    .stage-note {
+      margin: 0 0 0.85rem;
+      font-size: 0.88rem;
+      color: var(--help-ink-faint);
+    }
+    .toggles {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 1rem;
+      margin: 0 0 0.85rem;
+      align-items: center;
+    }
+    .toggles label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.85rem;
+      color: var(--help-ink-soft);
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggles input { accent-color: var(--help-accent); }
+
+    .stage {
+      position: relative;
+      border: 1px solid var(--help-border-strong);
+      border-radius: 0.5rem;
+      background: var(--help-surface);
+      overflow: hidden;
+      min-height: 32rem;
+      transition: max-width 0.2s ease, margin 0.2s ease;
+    }
+    .stage.is-mobile {
+      max-width: 24.5rem;
+      margin-left: auto;
+      margin-right: auto;
+      min-height: 36rem;
+    }
+
+    /* Shell */
+    .shell {
+      display: grid;
+      grid-template-columns: var(--rail-w) 1fr;
+      grid-template-rows: auto 1fr;
+      min-height: 32rem;
+    }
+    .shell.has-review {
+      grid-template-columns: var(--rail-w) 1fr var(--review-w);
+    }
+    .stage.is-mobile .shell {
+      grid-template-columns: 1fr;
+    }
+    .stage.is-mobile .shell.has-review {
+      grid-template-columns: 1fr;
+    }
+
+    .topbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.55rem 0.85rem;
+      border-bottom: 1px solid var(--help-border);
+      background: var(--help-surface-muted);
+      font-size: 0.85rem;
+      flex-wrap: wrap;
+    }
+    .crumb { color: var(--help-ink-soft); }
+    .crumb strong { color: var(--help-ink); }
+    .crumb a {
+      color: var(--help-accent);
+      text-decoration: none;
+    }
+    .crumb a:hover { text-decoration: underline; }
+    .top-actions {
+      display: flex;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--help-border-strong);
+      background: var(--help-page);
+      color: var(--help-ink);
+      font: 600 0.78rem var(--font);
+      padding: 0.32rem 0.6rem;
+      border-radius: var(--radius);
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--help-accent); }
+    .btn-accent {
+      background: color-mix(in srgb, var(--help-accent) 28%, var(--help-page));
+      border-color: var(--help-accent);
+    }
+    .btn-ghost {
+      background: transparent;
+      color: var(--help-ink-soft);
+    }
+    .btn[aria-pressed="true"] {
+      border-color: var(--help-accent);
+      color: var(--help-ink);
+      background: var(--help-accent-soft);
+    }
+    .in-hub-btn {
+      display: none;
+    }
+    .stage.is-mobile .in-hub-btn {
+      display: inline-flex;
+    }
+
+    /* Left outline rail */
+    .rail {
+      border-right: 1px solid var(--help-border);
+      background: color-mix(in srgb, var(--help-surface-muted) 70%, var(--help-page));
+      padding: 0.85rem 0.65rem 1.25rem;
+      overflow-y: auto;
+      max-height: calc(32rem - 2.6rem);
+    }
+    .stage.is-mobile .rail {
+      display: none;
+    }
+    .rail-label {
+      margin: 0 0.35rem 0.55rem;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--help-ink-faint);
+    }
+    .rail-title {
+      margin: 0 0.35rem 0.85rem;
+      font-family: var(--serif);
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--help-ink);
+      line-height: 1.3;
+    }
+    .rail-progress {
+      display: none;
+      margin: 0 0.35rem 0.85rem;
+      font-size: 0.78rem;
+      color: var(--help-ink-soft);
+    }
+    .shell.is-path .rail-progress { display: block; }
+    .progress-track {
+      height: 0.28rem;
+      margin-top: 0.35rem;
+      border-radius: 99px;
+      background: var(--help-border);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 50%;
+      background: var(--help-accent);
+      border-radius: 99px;
+      transition: width 0.2s ease;
+    }
+
+    .outline {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .outline li { margin: 0; }
+    .outline a {
+      display: block;
+      padding: 0.45rem 0.5rem;
+      margin: 0.1rem 0;
+      border-radius: 0.3rem;
+      color: var(--help-ink-soft);
+      text-decoration: none;
+      font-size: 0.88rem;
+      line-height: 1.35;
+      border-left: 2px solid transparent;
+    }
+    .outline a:hover {
+      color: var(--help-ink);
+      background: color-mix(in srgb, var(--help-accent) 10%, transparent);
+    }
+    .outline a.is-active {
+      color: var(--help-ink);
+      background: var(--help-accent-soft);
+      border-left-color: var(--help-accent);
+      font-weight: 600;
+    }
+    .outline a .step {
+      display: none;
+      font-variant-numeric: tabular-nums;
+      color: var(--help-ink-faint);
+      font-weight: 600;
+      font-size: 0.75rem;
+      margin-right: 0.35rem;
+    }
+    .shell.is-path .outline a .step { display: inline; }
+    .outline a.is-done .step { color: var(--help-accent); }
+    .outline a.is-done:not(.is-active) { color: var(--help-ink-faint); }
+
+    /* Main atom */
+    .main {
+      overflow-y: auto;
+      max-height: calc(32rem - 2.6rem);
+      background: var(--help-surface);
+    }
+    .atom-body {
+      max-width: 42rem;
+      margin: 0 auto;
+      padding: 1.5rem 1.35rem 3rem;
+    }
+    .atom-kicker {
+      margin: 0 0 0.5rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--help-ink-faint);
+    }
+    .atom-body h1 {
+      font-family: var(--serif);
+      font-size: 1.65rem;
+      font-weight: 600;
+      margin: 0 0 0.85rem;
+      line-height: 1.25;
+    }
+    .atom-body p {
+      margin: 0 0 1rem;
+      color: var(--help-ink);
+    }
+    .atom-body .lede {
+      color: var(--help-ink-soft);
+      font-size: 1.05rem;
+    }
+    .atom-body ul {
+      margin: 0 0 1rem;
+      padding-left: 1.2rem;
+      color: var(--help-ink-soft);
+    }
+    .atom-body li { margin: 0.25rem 0; }
+    .path-nav {
+      display: none;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 1.75rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--help-border);
+    }
+    .shell.is-path .path-nav { display: flex; }
+
+    /* Review rail */
+    .review {
+      display: none;
+      border-left: 1px solid var(--help-border);
+      background: color-mix(in srgb, var(--help-page) 55%, var(--help-surface-muted));
+      padding: 0.85rem 0.75rem 1.25rem;
+      overflow-y: auto;
+      max-height: calc(32rem - 2.6rem);
+    }
+    .shell.has-review .review { display: block; }
+    .stage.is-mobile .shell.has-review .review {
+      border-left: none;
+      border-top: 1px solid var(--help-border);
+      max-height: none;
+    }
+    .review-label {
+      margin: 0 0 0.55rem;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--help-ink-faint);
+    }
+    .review-note {
+      margin: 0 0 0.85rem;
+      font-size: 0.78rem;
+      color: var(--help-ink-faint);
+    }
+    .thread {
+      border: 1px solid var(--help-border);
+      border-radius: var(--radius);
+      background: var(--help-surface);
+      padding: 0.65rem 0.7rem;
+      margin-bottom: 0.55rem;
+    }
+    .thread .type {
+      display: inline-block;
+      margin: 0 0 0.35rem;
+      padding: 0.08rem 0.35rem;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .thread .type.fix {
+      color: #f0d0b8;
+      background: var(--fix-soft);
+    }
+    .thread .type.discuss {
+      color: #c8d2f0;
+      background: var(--discuss-soft);
+    }
+    .thread .quote {
+      margin: 0 0 0.4rem;
+      padding-left: 0.5rem;
+      border-left: 2px solid var(--help-border-strong);
+      font-size: 0.78rem;
+      font-style: italic;
+      color: var(--help-ink-faint);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .thread .summary {
+      margin: 0 0 0.3rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--help-ink);
+    }
+    .thread .meta {
+      margin: 0;
+      font-size: 0.72rem;
+      color: var(--help-ink-faint);
+    }
+
+    /* Mobile drawer */
+    .drawer-backdrop {
+      display: none;
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      z-index: 20;
+    }
+    .drawer-backdrop.is-open { display: block; }
+    .drawer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: min(18rem, 86%);
+      z-index: 30;
+      background: var(--help-surface-muted);
+      border-right: 1px solid var(--help-border-strong);
+      padding: 0.85rem 0.65rem 1.25rem;
+      transform: translateX(-105%);
+      transition: transform 0.2s ease;
+      overflow-y: auto;
+      box-shadow: 8px 0 28px rgba(0, 0, 0, 0.35);
+    }
+    .drawer.is-open { transform: translateX(0); }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.65rem;
+      padding: 0 0.25rem;
+    }
+    .drawer-head strong {
+      font-size: 0.9rem;
+      color: var(--help-ink);
+    }
+
+    .defaults {
+      max-width: 72rem;
+      margin: -1.5rem auto 2.5rem;
+      padding: 0 1.25rem;
+      font-size: 0.88rem;
+      color: var(--help-ink-faint);
+    }
+    .defaults strong { color: var(--help-ink-soft); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header class="page-head">
+    <span class="badge">Mockup — not the real Help shell</span>
+    <h1>Two-panel Help: hub / path + atom</h1>
+    <p>
+      Left panel lists the atoms in the current hub or reading path.
+      Right/main shows the open atom. Same pattern for both. Review Mode adds a third rail — it does not eat the outline.
+    </p>
+  </header>
+
+  <section class="verdict" aria-label="Wrong versus right">
+    <article class="wrong">
+      <h2>Wrong — dead-end atom</h2>
+      <p>Open an atom alone. Breadcrumb is the only way back. No sense of siblings, order, or “where am I in this hub?”</p>
+      <div class="mini-deadend" aria-hidden="true">
+        <div class="bar">Help › Getting oriented › …</div>
+        <div class="body">
+          <div class="t">What is a Click?</div>
+          A private circle of people who…
+          <div class="lonely">No outline. Next article? Guess.</div>
+        </div>
+      </div>
+    </article>
+    <article class="right">
+      <h2>Right — two-panel</h2>
+      <p>Parent context stays visible. Active atom highlighted. Switch siblings without losing place. Path shows ordered steps.</p>
+      <div class="mini-split" aria-hidden="true">
+        <div class="bar">Getting oriented · outline + atom</div>
+        <div class="cols">
+          <div class="rail">
+            <span></span><span class="on"></span><span></span><span></span>
+          </div>
+          <div class="main">
+            <div class="t">What is a Click?</div>
+            Still reading — siblings stay in view.
+          </div>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <div class="stage-wrap">
+    <div class="stage-tabs" role="tablist" aria-label="Scenes">
+      <button type="button" data-scene="hub" aria-pressed="true">1 · Hub → atom</button>
+      <button type="button" data-scene="path" aria-pressed="false">2 · Reading path</button>
+      <button type="button" data-scene="review" aria-pressed="false">3 · Review Mode</button>
+    </div>
+    <p class="stage-note" id="stage-note">
+      Desktop hub: left outline always open when parent context is known. Active atom highlighted. Deep-link to an atom infers its primary hub.
+    </p>
+    <div class="toggles">
+      <label>
+        <input type="checkbox" id="toggle-mobile" />
+        Mobile width
+      </label>
+      <label>
+        <input type="checkbox" id="toggle-review" />
+        Review Mode on
+      </label>
+    </div>
+
+    <div class="stage" id="stage">
+      <div class="shell" id="shell">
+        <div class="topbar">
+          <div class="crumb" id="crumb">
+            <a href="#">Help</a> · <a href="#">Getting oriented</a> · <strong>What is a Click?</strong>
+          </div>
+          <div class="top-actions">
+            <button type="button" class="btn btn-accent in-hub-btn" id="in-hub-btn" aria-expanded="false">In this hub</button>
+            <button type="button" class="btn btn-ghost" id="review-btn" aria-pressed="false">Review</button>
+          </div>
+        </div>
+
+        <aside class="rail" id="rail" aria-label="Outline">
+          <p class="rail-label" id="rail-label">In this hub</p>
+          <h2 class="rail-title" id="rail-title">Getting oriented</h2>
+          <div class="rail-progress" id="rail-progress">
+            Step <span id="step-n">3</span> of <span id="step-total">6</span>
+            <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          </div>
+          <ul class="outline" id="outline"></ul>
+        </aside>
+
+        <main class="main" id="main">
+          <article class="atom-body" id="atom-body"></article>
+        </main>
+
+        <aside class="review" id="review" aria-label="Review comments">
+          <p class="review-label">Review</p>
+          <p class="review-note">Third rail. Outline stays on the left — Review does not fight it.</p>
+          <div class="thread">
+            <span class="type fix">Fix</span>
+            <p class="quote">“four members or four hundred”</p>
+            <p class="summary">Drop the size flourish — keep “same primitive.”</p>
+            <p class="meta">Carl · open</p>
+          </div>
+          <div class="thread">
+            <span class="type discuss">Discuss</span>
+            <p class="quote">“at specified places”</p>
+            <p class="summary">Link premises earlier, or keep “places” here?</p>
+            <p class="meta">Cat · open</p>
+          </div>
+        </aside>
+      </div>
+
+      <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+      <aside class="drawer" id="drawer" aria-hidden="true" aria-label="In this hub">
+        <div class="drawer-head">
+          <strong id="drawer-title">In this hub</strong>
+          <button type="button" class="btn btn-ghost" id="drawer-close">Close</button>
+        </div>
+        <p class="rail-label" id="drawer-label" style="margin-top:0">Getting oriented</p>
+        <ul class="outline" id="drawer-outline"></ul>
+      </aside>
+    </div>
+  </div>
+
+  <p class="defaults">
+    <strong>Defaults embodied:</strong> desktop rail always open when parent context is known;
+    deep-link to an atom infers its primary hub (or path when that is the entry).
+    Mobile collapses the rail into “In this hub” / “In this path.”
+  </p>
+
+  <script>
+    const HUB_ITEMS = [
+      { id: "what-myclick-is", title: "What myClick is" },
+      { id: "what-is-a-click", title: "What is a Click?" },
+      { id: "account-one-human", title: "One human, one account" },
+      { id: "first-open", title: "First open" },
+      { id: "joining-a-click", title: "Joining a Click" },
+      { id: "consent-what-you-agree", title: "Consent — what you agree to" },
+    ];
+
+    const PATH_ITEMS = [
+      { id: "what-myclick-is", title: "What myClick is" },
+      { id: "what-is-a-click", title: "What is a Click?" },
+      { id: "account-one-human", title: "One human, one account" },
+      { id: "joining-a-click", title: "Joining a Click" },
+      { id: "enrolling-a-person", title: "Enrolling a person" },
+      { id: "consent-what-you-agree", title: "Consent — what you agree to" },
+    ];
+
+    const ATOMS = {
+      "what-myclick-is": {
+        kicker: "Getting oriented",
+        title: "What myClick is",
+        lede: "A camera that keeps your people visible and softens everyone else — on your phone, without cloud face storage.",
+        body: [
+          "Parents use it so a playground snap doesn’t film other people’s kids. Schools use it so marketing shoots don’t spend hours cross-checking consent spreadsheets.",
+          "Same product. One primitive underneath: a Click.",
+        ],
+      },
+      "what-is-a-click": {
+        kicker: "Getting oriented",
+        title: "What is a Click?",
+        lede: "A Click is a private circle of people who consent to recognise each other’s children at specified places.",
+        body: [
+          "Your family is a Click. A class is a Click. A school’s marketing-photo group is a Click. Same primitive — four members or four hundred.",
+          "Membership has three independent switches: biometrically enrolled, can capture, and admin. You can manage a child’s place in a Click without enrolling your own face.",
+        ],
+        list: [
+          "Family Click — usually small, peers can capture",
+          "Class Click — parents opt children in",
+          "School marketing Click — staff capture; children on the roster by consent",
+        ],
+      },
+      "account-one-human": {
+        kicker: "Getting oriented",
+        title: "One human, one account",
+        lede: "There is no separate “Family” entity. Your first Click is often your family — under the hood it’s still a Click.",
+        body: [
+          "One account can be enrolled in some Clicks and authenticated-only in others. Schools register accounts the same way parents do.",
+        ],
+      },
+      "first-open": {
+        kicker: "Getting oriented",
+        title: "First open",
+        lede: "Sign in with Apple, mint a sensible default name, and land somewhere useful — not an empty form.",
+        body: [
+          "You’ll create or join a Click next. The app never asks you to invent structure from a blank page.",
+        ],
+      },
+      "joining-a-click": {
+        kicker: "Getting oriented",
+        title: "Joining a Click",
+        lede: "Someone invites you. You accept. That’s the consent moment for membership.",
+        body: [
+          "Photographer rights are a separate two-sided grant: an admin proposes, you accept. Admins can’t drop people into biometric-processing roles silently.",
+        ],
+      },
+      "consent-what-you-agree": {
+        kicker: "Getting oriented",
+        title: "Consent — what you agree to",
+        lede: "Plain English about embeddings, premises, and what revocation can and can’t undo.",
+        body: [
+          "Revocation is forward-only — we can’t reach into photos already on someone else’s phone. We say that up front.",
+        ],
+      },
+      "enrolling-a-person": {
+        kicker: "Looking after people",
+        title: "Enrolling a person",
+        lede: "Enrolment extracts a face embedding on device. Frames are discarded. The vector is encrypted to you.",
+        body: [
+          "You’re not uploading kids’ photos to a cloud recognition service. You’re teaching this phone who belongs in the Click’s recognition set.",
+        ],
+      },
+    };
+
+    const state = {
+      scene: "hub", // hub | path | review
+      mobile: false,
+      review: false,
+      activeId: "what-is-a-click",
+      drawerOpen: false,
+    };
+
+    const el = {
+      stage: document.getElementById("stage"),
+      shell: document.getElementById("shell"),
+      note: document.getElementById("stage-note"),
+      crumb: document.getElementById("crumb"),
+      railLabel: document.getElementById("rail-label"),
+      railTitle: document.getElementById("rail-title"),
+      outline: document.getElementById("outline"),
+      drawerOutline: document.getElementById("drawer-outline"),
+      drawer: document.getElementById("drawer"),
+      drawerBackdrop: document.getElementById("drawer-backdrop"),
+      drawerTitle: document.getElementById("drawer-title"),
+      drawerLabel: document.getElementById("drawer-label"),
+      atomBody: document.getElementById("atom-body"),
+      inHubBtn: document.getElementById("in-hub-btn"),
+      reviewBtn: document.getElementById("review-btn"),
+      toggleMobile: document.getElementById("toggle-mobile"),
+      toggleReview: document.getElementById("toggle-review"),
+      stepN: document.getElementById("step-n"),
+      stepTotal: document.getElementById("step-total"),
+      progressFill: document.getElementById("progress-fill"),
+    };
+
+    const NOTES = {
+      hub: "Desktop hub: left outline always open when parent context is known. Active atom highlighted. Deep-link to an atom infers its primary hub.",
+      path: "Reading path uses the same two-panel shell — ordered steps, progress, prev/next. Outline is the path, not a loose hub list.",
+      review: "Review Mode: left = outline, center = atom, right = review rail. Don’t collapse or replace the outline when Review turns on.",
+    };
+
+    function items() {
+      return state.scene === "path" ? PATH_ITEMS : HUB_ITEMS;
+    }
+
+    function parentName() {
+      return state.scene === "path" ? "Start here — parents" : "Getting oriented";
+    }
+
+    function inThisLabel() {
+      return state.scene === "path" ? "In this path" : "In this hub";
+    }
+
+    function renderOutline(target) {
+      const list = items();
+      const activeIdx = list.findIndex((x) => x.id === state.activeId);
+      target.innerHTML = list
+        .map((item, i) => {
+          const active = item.id === state.activeId ? " is-active" : "";
+          const done = state.scene === "path" && i < activeIdx ? " is-done" : "";
+          return (
+            '<li><a href="#' +
+            item.id +
+            '" data-id="' +
+            item.id +
+            '" class="' +
+            (active + done).trim() +
+            '"><span class="step">' +
+            (i + 1) +
+            ".</span>" +
+            item.title +
+            "</a></li>"
+          );
+        })
+        .join("");
+    }
+
+    function renderAtom() {
+      const atom = ATOMS[state.activeId] || ATOMS["what-is-a-click"];
+      const list = items();
+      const idx = list.findIndex((x) => x.id === state.activeId);
+      let html =
+        '<p class="atom-kicker">' +
+        atom.kicker +
+        "</p><h1>" +
+        atom.title +
+        '</h1><p class="lede">' +
+        atom.lede +
+        "</p>";
+      atom.body.forEach((p) => {
+        html += "<p>" + p + "</p>";
+      });
+      if (atom.list) {
+        html += "<ul>" + atom.list.map((li) => "<li>" + li + "</li>").join("") + "</ul>";
+      }
+      html +=
+        '<div class="path-nav">' +
+        '<button type="button" class="btn" id="prev-step"' +
+        (idx <= 0 ? " disabled" : "") +
+        ">Previous</button>" +
+        '<button type="button" class="btn btn-accent" id="next-step"' +
+        (idx >= list.length - 1 ? " disabled" : "") +
+        ">Next step</button>" +
+        "</div>";
+      el.atomBody.innerHTML = html;
+
+      const prev = document.getElementById("prev-step");
+      const next = document.getElementById("next-step");
+      if (prev) {
+        prev.addEventListener("click", () => {
+          if (idx > 0) {
+            state.activeId = list[idx - 1].id;
+            render();
+          }
+        });
+      }
+      if (next) {
+        next.addEventListener("click", () => {
+          if (idx < list.length - 1) {
+            state.activeId = list[idx + 1].id;
+            render();
+          }
+        });
+      }
+    }
+
+    function setDrawer(open) {
+      state.drawerOpen = open;
+      el.drawer.classList.toggle("is-open", open);
+      el.drawerBackdrop.classList.toggle("is-open", open);
+      el.drawerBackdrop.hidden = !open;
+      el.drawer.setAttribute("aria-hidden", open ? "false" : "true");
+      el.inHubBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    function render() {
+      const isPath = state.scene === "path";
+      const list = items();
+      if (!list.some((x) => x.id === state.activeId)) {
+        state.activeId = list[Math.min(1, list.length - 1)].id;
+      }
+      const idx = list.findIndex((x) => x.id === state.activeId);
+      const atom = ATOMS[state.activeId] || ATOMS["what-is-a-click"];
+
+      // Scene from Review tab forces review on
+      if (state.scene === "review") state.review = true;
+
+      el.stage.classList.toggle("is-mobile", state.mobile);
+      el.shell.classList.toggle("is-path", isPath);
+      el.shell.classList.toggle("has-review", state.review);
+
+      el.note.textContent = NOTES[state.scene];
+      el.toggleMobile.checked = state.mobile;
+      el.toggleReview.checked = state.review;
+      el.reviewBtn.setAttribute("aria-pressed", state.review ? "true" : "false");
+
+      document.querySelectorAll(".stage-tabs button").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.dataset.scene === state.scene ? "true" : "false");
+      });
+
+      el.railLabel.textContent = inThisLabel();
+      el.railTitle.textContent = parentName();
+      el.inHubBtn.textContent = inThisLabel();
+      el.drawerTitle.textContent = inThisLabel();
+      el.drawerLabel.textContent = parentName();
+
+      const parentLink = isPath ? "Start here — parents" : "Getting oriented";
+      el.crumb.innerHTML =
+        '<a href="#">Help</a> · <a href="#">' +
+        parentLink +
+        "</a> · <strong>" +
+        atom.title +
+        "</strong>";
+
+      if (isPath) {
+        el.stepN.textContent = String(idx + 1);
+        el.stepTotal.textContent = String(list.length);
+        el.progressFill.style.width = ((idx + 1) / list.length) * 100 + "%";
+      }
+
+      renderOutline(el.outline);
+      renderOutline(el.drawerOutline);
+      renderAtom();
+
+      if (!state.mobile) setDrawer(false);
+    }
+
+    function onOutlineClick(e) {
+      const a = e.target.closest("a[data-id]");
+      if (!a) return;
+      e.preventDefault();
+      state.activeId = a.dataset.id;
+      setDrawer(false);
+      render();
+    }
+
+    el.outline.addEventListener("click", onOutlineClick);
+    el.drawerOutline.addEventListener("click", onOutlineClick);
+
+    document.querySelectorAll(".stage-tabs button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.scene = btn.dataset.scene;
+        if (state.scene === "hub") {
+          state.review = false;
+          state.activeId = "what-is-a-click";
+        } else if (state.scene === "path") {
+          state.review = false;
+          state.activeId = "account-one-human";
+        } else {
+          state.review = true;
+          state.activeId = "what-is-a-click";
+        }
+        render();
+      });
+    });
+
+    el.toggleMobile.addEventListener("change", () => {
+      state.mobile = el.toggleMobile.checked;
+      if (!state.mobile) setDrawer(false);
+      render();
+    });
+
+    el.toggleReview.addEventListener("change", () => {
+      state.review = el.toggleReview.checked;
+      if (state.review && state.scene !== "review") {
+        // keep current scene; just add rail
+      } else if (!state.review && state.scene === "review") {
+        state.scene = "hub";
+      }
+      render();
+    });
+
+    el.reviewBtn.addEventListener("click", () => {
+      state.review = !state.review;
+      if (!state.review && state.scene === "review") state.scene = "hub";
+      render();
+    });
+
+    el.inHubBtn.addEventListener("click", () => setDrawer(!state.drawerOpen));
+    el.drawerClose = document.getElementById("drawer-close");
+    el.drawerClose.addEventListener("click", () => setDrawer(false));
+    el.drawerBackdrop.addEventListener("click", () => setDrawer(false));
+
+    render();
+  </script>
+</body>
+</html>
