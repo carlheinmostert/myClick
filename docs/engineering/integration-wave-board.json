@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "8d2b6dac",
+      "tip": "40b1e2f9",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -4093,6 +4093,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "merged",
               "stackId": "A12"
+            },
+            {
+              "branch": "fix/help-contract-corrections-post-2217",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A1"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md",
@@ -4112,7 +4119,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b5f60bf1",
+      "tip": "d0fa80d1",
       "deviceBuild": null
     }
   ],
