@@ -42,11 +42,41 @@
 -- design preference. These two numbers say how many people are in trouble; the
 -- members table says which.
 --
--- pack_expires_at IS READ RAW OFF organisation_flow_pack, deliberately, and is the
--- only place this function touches that table directly. Everything that decides
--- money — pack_available_gb — comes through _organisation_flow_pack_available,
--- which returns zero for a lapsed pack. The raw read is what lets the console say
--- "your pack expired on 3 May" instead of going blank.
+-- THREE PACK NUMBERS, AND THEY ARE THREE DIFFERENT FACTS. Until 0116 there were two
+-- and one of them was misnamed: the column called pack_balance_gb carried the
+-- HELPER'S answer — this period's headroom — and the console printed it under the
+-- word "bought". For a lapsed pack the helper returns zero by design, so a school
+-- that had paid for 500 GB read "0 GB bought" directly above "Your prepaid pack ran
+-- out"; for a fully drawn live pack it read "All 0 GB of it has been drawn". The
+-- balance the school actually holds was on organisation_flow_pack.balance_gb and NO
+-- column exposed it. So:
+--
+--   pack_settled_balance_gb  organisation_flow_pack.balance_gb verbatim: what the
+--                            pack was last SETTLED to by a credit — what is still
+--                            live on the old pack plus what was just bought. Only
+--                            credit_organisation_flow_pack moves it, and it survives
+--                            expiry, which is the whole point: it is the number that
+--                            says what the school has.
+--   pack_period_opening_gb   _organisation_flow_pack_available's answer: the headroom
+--                            THIS period opens with, that balance less the overflow
+--                            closed periods since the anchor ran up against it, and
+--                            ZERO once the runway has lapsed. This is what the old
+--                            pack_balance_gb held, under a name that claimed
+--                            otherwise.
+--   pack_available_gb        the same figure less what THIS period has already
+--                            over-drawn: what a photographer crossing their bundle
+--                            right now could still reach. Unchanged.
+--
+-- BOTH RENAMES ARE DELIBERATE. Reusing pack_balance_gb for the new meaning would
+-- have changed what a column means without changing its name, and every reader —
+-- two SQL test files and four lines of the console — would have kept compiling
+-- while quietly reporting a different quantity.
+--
+-- pack_expires_at IS READ RAW OFF organisation_flow_pack, deliberately. Everything
+-- that decides what a photographer may spend — pack_period_opening_gb and
+-- pack_available_gb — comes through _organisation_flow_pack_available, which returns
+-- zero for a lapsed pack. The raw date is what lets the console say "your pack
+-- expired on 3 May" instead of going blank.
 -- ---------------------------------------------------------------------------
 create or replace function public.get_organisation_dashboard(p_organisation_id uuid)
 returns table (
@@ -60,7 +90,8 @@ returns table (
     photographer_seats_assigned integer,
     streaming_seats_owned       integer,
     streaming_seats_assigned    integer,
-    pack_balance_gb             numeric,
+    pack_settled_balance_gb     numeric,
+    pack_period_opening_gb      numeric,
     pack_available_gb           numeric,
     pack_expires_at             timestamptz,
     period_start                date,
@@ -110,11 +141,17 @@ as $$
         (select count(*)::integer from public.licence l
           where l.organisation_id = o.id and l.product = 'streaming'
             and l.assignee_id is not null),
+        -- THE MONEY ON THE PACK, read straight off the row. It is what the school
+        -- has, it is what a screen may honestly call a balance, and it does not go
+        -- to zero when the runway lapses — which is exactly why the figure below
+        -- cannot be printed under that word.
+        coalesce(k.balance_gb, 0),
         -- What the pack still has for THIS period, after the closed periods since
-        -- the last credit drew on it. The single definition, shared with the
-        -- reconcile and with the credit, so the screen and the pause agree.
+        -- the last credit drew on it, and ZERO once it has expired. The single
+        -- definition, shared with the reconcile and with the credit, so the screen
+        -- and the pause agree.
         public._organisation_flow_pack_available(o.id, date_trunc('month', now())::date),
-        -- The same figure less what this period has already over-drawn: what a
+        -- The figure above less what this period has already over-drawn: what a
         -- photographer crossing their bundle right now could still reach.
         greatest(
             public._organisation_flow_pack_available(o.id, date_trunc('month', now())::date)
@@ -166,7 +203,7 @@ as $$
 $$;
 
 comment on function public.get_organisation_dashboard(uuid) is
-    'The Organisation console''s opening read: what the Organisation owns, how much of it is handed out, its prepaid Flow pack position for this period, how many of its photographers are over their own bundle or paused, and the newest open seat-change request. Always EXACTLY ONE row for an admin of an ACTIVE Organisation, including before anything has been bought or published; ZERO rows for everybody else, admin-gated inside the query rather than by raising. Replaces get_organisation_flow_pool, dropped in 0113. It deliberately returns NO summed allowance: under ADR-0055 §2.3 as amended there is no organisation-wide Flow allowance, only per-photographer ones plus the shared pack, and a sum rendered as a denominator would recreate the pooled reading the amendment reverses.';
+    'The Organisation console''s opening read: what the Organisation owns, how much of it is handed out, its prepaid Flow pack position, how many of its photographers are over their own bundle or paused, and the newest open seat-change request. THE PACK IS THREE DISTINCT NUMBERS (0116): pack_settled_balance_gb is organisation_flow_pack.balance_gb — the money on the pack, moved only by a credit and surviving expiry; pack_period_opening_gb is the headroom THIS period opens with, which is zero once the runway has lapsed; pack_available_gb is that less what this period has already over-drawn. The first two were one column named pack_balance_gb that carried the second meaning, so the console printed a lapsed pack''s zero under the word "bought". Always EXACTLY ONE row for an admin of an ACTIVE Organisation, including before anything has been bought or published; ZERO rows for everybody else, admin-gated inside the query rather than by raising. Replaces get_organisation_flow_pool, dropped in 0113. It deliberately returns NO summed allowance: under ADR-0055 §2.3 as amended there is no organisation-wide Flow allowance, only per-photographer ones plus the shared pack, and a sum rendered as a denominator would recreate the pooled reading the amendment reverses.';
 
 revoke execute on function public.get_organisation_dashboard(uuid) from public, anon;
 grant  execute on function public.get_organisation_dashboard(uuid)  to authenticated;

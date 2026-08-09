@@ -51,8 +51,13 @@ declare
     v_c     uuid := gen_random_uuid();
     v_e     uuid := gen_random_uuid();
     v_f     uuid := gen_random_uuid();
+    -- Organisation three, for the two cases that go through the PRODUCTION path
+    -- rather than calling the reconcile by hand.
+    v_g     uuid := gen_random_uuid();
+    v_h     uuid := gen_random_uuid();
     v_org   uuid;
     v_org2  uuid;
+    v_org3  uuid;
     v_tok   text;
     v_lic   uuid;
     v_drawA numeric;
@@ -72,13 +77,16 @@ begin
     insert into auth.users (id, email) values
         (v_admin, 'ppf-admin@test.local'), (v_a, 'ppf-a@test.local'),
         (v_b, 'ppf-b@test.local'),         (v_c, 'ppf-c@test.local'),
-        (v_e, 'ppf-e@test.local'),         (v_f, 'ppf-f@test.local');
+        (v_e, 'ppf-e@test.local'),         (v_f, 'ppf-f@test.local'),
+        (v_g, 'ppf-g@test.local'),         (v_h, 'ppf-h@test.local');
     perform pg_temp.become(v_admin); perform public.create_account('ppf-admin@test.local');
     perform pg_temp.become(v_a);     perform public.create_account('ppf-a@test.local');
     perform pg_temp.become(v_b);     perform public.create_account('ppf-b@test.local');
     perform pg_temp.become(v_c);     perform public.create_account('ppf-c@test.local');
     perform pg_temp.become(v_e);     perform public.create_account('ppf-e@test.local');
     perform pg_temp.become(v_f);     perform public.create_account('ppf-f@test.local');
+    perform pg_temp.become(v_g);     perform public.create_account('ppf-g@test.local');
+    perform pg_temp.become(v_h);     perform public.create_account('ppf-h@test.local');
 
     -- ------------------------------------------------------------------
     -- Organisation one: three photographers, NO pack.
@@ -222,7 +230,7 @@ begin
      where k.organisation_id = v_org;
     assert v_gb = 60,
         '4: a delivery decremented the stored pack balance, got ' || v_gb;
-    select d.pack_balance_gb, d.pack_available_gb into v_pack, v_avail
+    select d.pack_period_opening_gb, d.pack_available_gb into v_pack, v_avail
       from public.get_organisation_dashboard(v_org) d;
     assert v_pack = 60, '4: the pack balance for this period is wrong, got ' || v_pack;
     assert v_avail = 0,
@@ -402,6 +410,138 @@ begin
      where f.account_id = v_e and f.period_start = c_period;
     assert v_was is not null,
         '8: the reconcile cleared the overflow stamp of a photographer who is still over their bundle';
+
+    -- ==================================================================
+    -- 9. THE SAME SHAPE AS CASE 8, THROUGH THE PATH PRODUCTION ACTUALLY TAKES.
+    --
+    --    Case 8 above proves the RECONCILE is right, and says so: it calls
+    --    _organisation_flow_reconcile_exhaustion by hand because _flow_debit skipped
+    --    the fan-out while an account was inside its own bundle. That skip is what
+    --    the production path hits, and nothing else re-reconciles -- a seat
+    --    assignment does not: set_organisation_member_licence delegates to
+    --    assign_licence, and _flow_debit and credit_organisation_flow_pack are the
+    --    only callers of the reconcile there are.
+    --
+    --    So a photographer exhausted at 250 GB against one seat's 200, then handed a
+    --    SECOND seat, then debited, kept their exhausted_at while the upsert rewrote
+    --    bundled_gb to 400. The Members table then read "250 GB of their own 400 GB"
+    --    and "Publishing is paused for them" off ONE row -- and the pause was the
+    --    real one, because _flow_admits_publish keys on the same stamp.
+    --
+    --    A THIRD Organisation and a fresh photographer, so every number below is in
+    --    reach of somebody reading it. No pack anywhere, so the allowance is exactly
+    --    the bundle.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org3 := public.create_organisation('Eastgate School', 'billing@eastgate.test');
+    perform public.sync_organisation_subscription(v_org3, 'ppf-003', 3, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_g); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_h); perform public.accept_organisation_invitation(v_tok);
+
+    perform pg_temp.become(v_admin);
+    select l.id into v_lic from public.licence l
+     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null limit 1;
+    perform public.assign_licence(v_lic, v_g);
+
+    --    250 GB against one seat's 200, with no pack: exhausted, and aged past the
+    --    grace window so the pause is real rather than pending.
+    perform public._flow_debit(v_g, 250 * c_gb);
+    select f.exhausted_at into v_exA from public.flow_usage_period f
+     where f.account_id = v_g and f.period_start = c_period;
+    assert v_exA is not null,
+        '9: precondition — 250 GB against a 200 GB bundle with no pack was not exhausted';
+    update public.flow_usage_period
+       set exhausted_at = now() - interval '8 days'
+     where account_id = v_g and period_start = c_period;
+    assert not public._flow_admits_publish(v_g),
+        '9: precondition — the photographer is not actually paused before the seat lands';
+
+    --    The seat that undoes the crossing, then ANY debit. This is the whole case:
+    --    no hand-called reconcile, exactly what a delivery does.
+    select l.id into v_lic from public.licence l
+     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null limit 1;
+    assert v_lic is not null, '9: precondition — the Organisation should still hold a spare seat';
+    perform public.assign_licence(v_lic, v_g);
+    assert public._flow_bundled_gb(v_g) = 400,
+        '9: a second PAID photographer seat did not add a second bundle, got ' || public._flow_bundled_gb(v_g);
+
+    perform public._flow_debit(v_g, 1);
+
+    select f.bundled_gb, f.exhausted_at, f.overflow_started_at
+      into v_gb, v_exA, v_ovF
+      from public.flow_usage_period f
+     where f.account_id = v_g and f.period_start = c_period;
+    assert v_gb = 400,
+        '9: the debit did not rewrite the bundle from CURRENT seats, got ' || v_gb;
+    assert v_exA is null,
+        '9: a photographer 150 GB INSIDE their bundle is still stamped exhausted, so the row says '
+        || 'they have room and the server refuses their publishes';
+    assert v_ovF is null,
+        '9: a crossing the second seat undid still holds pack priority over colleagues';
+    assert public._flow_admits_publish(v_g),
+        '9: publishing is still refused for a photographer well inside their own bundle';
+
+    --    AND THE ROW THE ADMINISTRATOR READS IS COHERENT WITH ITSELF. This is the
+    --    sentence the console renders: consumed, bundle, and the state word, all off
+    --    one row. "250 GB of their own 400 GB" beside "Publishing is paused for them"
+    --    is the defect, stated as the reader met it.
+    perform pg_temp.become(v_admin);
+    select r.flow_bundled_gb, r.flow_consumed_gb, r.flow_state
+      into v_gb, v_avail, v_state
+      from public.list_organisation_member_rows(v_org3) r where r.account_id = v_g;
+    assert v_gb = 400, '9: the Members row lost the second seat''s bundle, got ' || v_gb;
+    assert v_avail < v_gb,
+        '9: precondition — this case only means something while consumption is inside the bundle';
+    assert v_state = 'ok',
+        '9: a photographer inside their own bundle is described as ' || v_state
+        || ' on a row that also says they have room';
+
+    -- ==================================================================
+    -- 10. NO SEAT, NO FLOW STATE. flow_state was the ONE Flow column written as a
+    --     negation -- `case when s.product <> 'photographer' then null` -- and s is a
+    --     LEFT JOIN, so a member holding no seat has a null product and
+    --     `null <> 'photographer'` is NULL, which a CASE WHEN treats as not-taken.
+    --     The branch fell through to the exhaustion tests, which read the flow row
+    --     joined on account alone with no seat predicate.
+    --
+    --     The path is ordinary: a photographer overflows this month, then an admin
+    --     takes the seat back. revoke_licence nulls assignee_id and never touches
+    --     flow_usage_period, so the stamp outlives the seat -- by design -- and the
+    --     row came back 'grace' for somebody holding no photographer seat. Nothing
+    --     prints it today, because the console draws no bar at all once
+    --     flow_bundled_gb is null. The next surface to read the word would.
+    -- ==================================================================
+    select l.id into v_lic from public.licence l
+     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null limit 1;
+    assert v_lic is not null, '10: precondition — the Organisation should still hold a spare seat';
+    perform public.assign_licence(v_lic, v_h);
+    perform public._flow_debit(v_h, 250 * c_gb);
+
+    select r.flow_state, r.flow_exhausted_at
+      into v_state, v_exA
+      from public.list_organisation_member_rows(v_org3) r where r.account_id = v_h;
+    assert v_exA is not null,
+        '10: precondition — the photographer was not exhausted before the seat was taken back';
+    assert v_state in ('grace', 'paused'),
+        '10: precondition — an exhausted photographer should read grace or paused, got ' || v_state;
+
+    perform public.revoke_licence(v_lic);
+    select f.exhausted_at into v_exA from public.flow_usage_period f
+     where f.account_id = v_h and f.period_start = c_period;
+    assert v_exA is not null,
+        '10: precondition — revoking the seat was expected to leave the period stamp alone';
+
+    select r.flow_bundled_gb, r.flow_state
+      into v_gb, v_state
+      from public.list_organisation_member_rows(v_org3) r where r.account_id = v_h;
+    assert v_gb is null,
+        '10: a member holding no photographer seat reported a bundle, got ' || v_gb;
+    assert v_state is null,
+        '10: a member holding no photographer seat came back with the Flow state '
+        || coalesce(v_state, '<null>');
 
     raise notice '0113 per-photographer flow arithmetic: all assertions passed';
 end $$;

@@ -63,7 +63,17 @@ const session = makeSession({
   },
 });
 
-const el = (id) => document.getElementById(id);
+// NAMES THE ELEMENT IT COULD NOT FIND. Every caller dereferences the result
+// immediately, so a missing element throws either way -- but "Cannot set properties
+// of null" says nothing, and that message is exactly what an administrator was shown
+// as the reason a members read had failed. This throws a sentence somebody can act
+// on instead. The static sweep in views.test.mjs is the other half: it catches a
+// missing id before it ships.
+const el = (id) => {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`the console page has no element with id "${id}"`);
+  return node;
+};
 
 // Show which build is on screen, so a stale page is visible rather than
 // suspected. version.js is written at deploy time and git-ignored, so it is
@@ -103,6 +113,13 @@ function setViewer(session) {
 // dashboard re-read, or a stepper press followed by a repaint would throw away what
 // the administrator just chose.
 let current = { row: null, dashboard: null, rows: null, invitations: null, pending: null };
+
+// The invitation id carried in ?invite=, if there is one. Held in module state
+// rather than only written into the input, because the ROUTE has to know about it:
+// somebody already in an Organisation who opens an invitation link must still be
+// shown the redemption box. It is cleared once the code has been used, so the
+// route stops sending them back to it.
+let pendingInvite = null;
 
 // The four sign-in failures read differently to a person, and "exchange" is the
 // one this slice exists to detect -- so it says so, rather than hiding behind a
@@ -238,10 +255,18 @@ async function reload(regions) {
       paintMembers();
     } catch (e) {
       current.rows = null;
-      el("members-region").innerHTML = renderNotice({
-        title: "We could not read the members of this Organisation.",
-        body: `Nothing is shown rather than a list that might be wrong. ${e.message}`,
-      });
+      // INTO THE SIBLING NOTICE, NEVER OVER THE REGION. #member-rows lives INSIDE
+      // #members-region, so writing innerHTML on the region detached the tbody every
+      // later read paints into -- and one transient failure then made every later
+      // SUCCESS report itself as a failure, permanently, with a raw TypeError as the
+      // reason. Emptying the tbody is what "nothing is shown" has to mean: it leaves
+      // the structure the next read needs.
+      noticeInto(
+        "members-notice",
+        "We could not read the members of this Organisation.",
+        `Nothing is shown rather than a list that might be wrong. ${e.message}`,
+      );
+      el("member-rows").innerHTML = "";
     }
   }
 
@@ -253,10 +278,13 @@ async function reload(regions) {
       paintInvitations();
     } catch (e) {
       current.invitations = null;
-      el("invitations-region").innerHTML = renderNotice({
-        title: "We could not read this Organisation's join links.",
-        body: `Nothing is shown rather than a list that might be wrong. ${e.message}`,
-      });
+      // Same shape, same reason: #invitation-rows lives inside #invitations-region.
+      noticeInto(
+        "invitations-notice",
+        "We could not read this Organisation's join links.",
+        `Nothing is shown rather than a list that might be wrong. ${e.message}`,
+      );
+      el("invitation-rows").innerHTML = "";
     }
   }
 
@@ -338,10 +366,26 @@ async function afterSignIn() {
     return;
   }
 
-  // Signed in and in nothing. This is the one screen where an invitation code can
-  // be redeemed, so it is its own screen rather than a notice bolted onto sign-in.
-  if (rows.length === 0) {
+  // The redemption screen. This is the one place an invitation code can be used, so
+  // it is its own screen rather than a notice bolted onto sign-in.
+  //
+  // TWO WAYS TO LAND HERE, and the second one is why this is not just
+  // rows.length === 0. Somebody already in an Organisation can be invited to
+  // ANOTHER: membership is keyed (organisation, account) and
+  // accept_organisation_invitation gates only on the membership of the Organisation
+  // being joined. While this was gated on belonging nowhere, that person opened the
+  // link they were sent and were routed straight past it into their existing
+  // Organisation, with nothing anywhere on the page mentioning the invitation.
+  if (rows.length === 0 || pendingInvite) {
     el("join-error").innerHTML = "";
+    // The heading is a claim about the reader, and it is false for somebody who
+    // already belongs somewhere and is being invited elsewhere.
+    el("join-title").textContent =
+      rows.length === 0
+        ? "You are not in an Organisation yet"
+        : "You have been invited to another Organisation";
+    // A way back, for the person who has one to go back to.
+    el("join-back").hidden = rows.length === 0;
     show("screen-join");
     return;
   }
@@ -433,10 +477,15 @@ function resetBasket() {
 async function runAction(button, act) {
   button.disabled = true;
   try {
+    // THE STALE NOTICE GOES BEFORE THE WRITE, NOT AFTER IT. Clearing it on the way
+    // out cleared the wrong thing: a write re-reads its regions, a region whose
+    // re-read failed writes its own notice into this same slot, and a success path
+    // that cleared afterwards wiped that fresh failure and reported nothing at all.
+    // Clearing first leaves whichever message the attempt actually produced.
+    clearNotice(noticeFor(act));
     const result = await dispatch(button, act);
     if (!result || result.cancelled) return;
     if (result.ok) {
-      clearNotice(noticeFor(act));
       if (act === "mint" && result.token) {
         el("minted-region").innerHTML = renderMintedToken(result.token);
       }
@@ -457,6 +506,9 @@ async function runAction(button, act) {
 async function runSelectAction(select) {
   select.disabled = true;
   try {
+    // Same reason as runAction: the licence write re-reads the Members region, and
+    // that region reports its own read failure into this same slot.
+    clearNotice("members-notice");
     const accountId = select.dataset.account;
     const row = (current.rows ?? []).find((r) => r.account_id === accountId);
     const result = await actions.setMemberLicence({
@@ -473,10 +525,7 @@ async function runSelectAction(select) {
       paintMembers();
       return;
     }
-    if (result.ok) {
-      clearNotice("members-notice");
-      return;
-    }
+    if (result.ok) return;
     noticeInto("members-notice", result.failure.title, result.failure.body);
   } finally {
     select.disabled = false;
@@ -668,6 +717,11 @@ el("join-form").addEventListener("submit", async (event) => {
     const result = await actions.joinWithCode({ invitationToken: code });
     if (result.ok) {
       el("join-code").value = "";
+      // The code is spent, so it must stop routing anybody back here -- both in this
+      // page's state and in the address bar, or a refresh would land on the
+      // redemption screen again for an invitation that has already been used.
+      pendingInvite = null;
+      dropInviteFromUrl();
       await afterSignIn();
       return;
     }
@@ -691,10 +745,35 @@ el("signout-button").addEventListener("click", async () => {
 // An invitation is a LINK now, not a code somebody retypes. The link carries the
 // invitation id in ?invite=, and this is what turns it back into the thing the
 // join box wants -- without it the copyable link would be a copyable string.
+//
+// It runs BEFORE the session restore below, so afterSignIn can route on it.
 (() => {
   const invite = new URLSearchParams(window.location.search).get("invite");
-  if (invite) el("join-code").value = invite;
+  if (invite) {
+    pendingInvite = invite;
+    el("join-code").value = invite;
+  }
 })();
+
+// Take a spent invitation back out of the address bar, so a refresh does not land
+// on the redemption screen again. replaceState rather than pushState: this is not a
+// place in the history anybody should be able to go Back to.
+function dropInviteFromUrl() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("invite")) return;
+  url.searchParams.delete("invite");
+  window.history?.replaceState?.({}, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+// Leave the invitation unredeemed and go back to what they already have. Only ever
+// reachable when they have something to go back to -- the control is hidden
+// otherwise.
+el("join-back").addEventListener("click", async () => {
+  pendingInvite = null;
+  dropInviteFromUrl();
+  el("join-error").innerHTML = "";
+  await afterSignIn();
+});
 
 // A refresh must not demand Face ID again.
 (async () => {

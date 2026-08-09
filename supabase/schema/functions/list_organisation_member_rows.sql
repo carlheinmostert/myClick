@@ -206,7 +206,22 @@ as $$
                case when s.product = 'photographer' then coalesce(f.consumed_gb, 0) end  as flow_consumed_gb,
                case when s.product = 'photographer'
                     then least(coalesce(f.overflow, 0), coalesce(f.share, 0)) end        as flow_pack_drawn_gb,
-               case when s.product <> 'photographer' then null
+               -- IS DISTINCT FROM, not <>. `s` is a LEFT JOIN, so a member holding
+               -- no seat has a null product -- and `null <> 'photographer'` is NULL,
+               -- which a CASE WHEN treats as not-taken. The branch fell through to
+               -- the exhaustion tests below, which read the flow row joined on
+               -- account alone with no seat predicate, so a photographer whose
+               -- exhausted_at was stamped this month and whose seat was then revoked
+               -- came back 'grace' or 'paused' while holding no photographer seat.
+               -- revoke_licence nulls assignee_id and never touches
+               -- flow_usage_period, so the stamp outlives the seat by design.
+               --
+               -- Nothing prints it today: the console draws no bar at all once
+               -- flow_bundled_gb is null and never reaches the state word. Every
+               -- other Flow column on this row is written in the POSITIVE form,
+               -- `s.product = 'photographer'`, which yields NULL correctly; this was
+               -- the only negation and the only one that was wrong.
+               case when s.product is distinct from 'photographer' then null
                     when f.exhausted_at is not null
                          and f.exhausted_at + public._organisation_flow_grace_window() <= now() then 'paused'
                     when f.exhausted_at is not null                                     then 'grace'

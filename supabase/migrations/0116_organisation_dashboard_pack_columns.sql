@@ -1,0 +1,68 @@
+-- 0116_organisation_dashboard_pack_columns.sql
+--
+-- THE PACK CARD TOLD A PAYING SCHOOL IT HAD BOUGHT NOTHING.
+--
+-- get_organisation_dashboard returned a column named `pack_balance_gb` whose value
+-- was _organisation_flow_pack_available's answer — the headroom the CURRENT PERIOD
+-- may draw on. That helper returns ZERO for a pack past its expiry, by design and
+-- correctly. The console printed that number followed by the words "GB bought", so:
+--
+--   * a school that had paid for 500 GB on a pack that lapsed on 3 May read
+--     "0 GB bought", directly above the headline "Your prepaid pack ran out on
+--     2026-05-03";
+--   * a fully drawn live pack read "All 0 GB of it has been drawn";
+--   * the same sentence ended "it never goes down", printed beside the one number on
+--     the card that does.
+--
+-- The balance the school actually holds lives on public.organisation_flow_pack
+-- .balance_gb — written only by credit_organisation_flow_pack, surviving expiry —
+-- and NO column of this function exposed it. There was no way for any screen to say
+-- what had been bought, so no amount of rewording the label could have fixed it.
+--
+-- THE END STATE. supabase/schema/functions/get_organisation_dashboard.sql splits the
+-- one misnamed column into two honestly named ones and leaves the third alone:
+--
+--   pack_settled_balance_gb  organisation_flow_pack.balance_gb — what the pack was
+--                            last settled to by a credit (what was still live plus
+--                            what was just bought). Survives expiry.
+--   pack_period_opening_gb   the helper's answer — the headroom this period opens
+--                            with, zero once the runway has lapsed. This is what the
+--                            old pack_balance_gb held, under a name that claimed
+--                            otherwise.
+--   pack_available_gb        unchanged: the above less what this period has already
+--                            over-drawn.
+--
+-- BOTH NAMES CHANGE, DELIBERATELY. Keeping `pack_balance_gb` for the new meaning
+-- would have altered what a column means without altering its name, and every reader
+-- — two SQL test files and four lines of the console — would have carried on
+-- compiling while quietly reporting a different quantity. A rename makes each reader
+-- a thing somebody has to look at.
+--
+-- ===========================================================================
+-- WHY THIS MIGRATION IS A DROP AND NOTHING ELSE
+-- ===========================================================================
+-- CREATE OR REPLACE cannot change a function's return type, and
+-- scripts/sql_functions.py `lint` refuses a DROP inside a canonical file — so the
+-- drop cannot live in supabase/schema/functions/ and has to be here. Same shape and
+-- same reason as 0113, which dropped get_organisation_flow_pool and left the end
+-- state to the canonical set.
+--
+-- AND IT DOES NOT RECREATE THE FUNCTION, which is where this differs from 0112's
+-- drop of list_organisation_members. get_organisation_dashboard has never appeared in
+-- a migration: it is a canonical-only function, created by the ADR-0050 apply that
+-- runs AFTER migrations in both CI and deploy. Carrying a copy of the body here would
+-- put a second definition of it in the tree — exactly the duplication ADR-0050
+-- exists to end — and on a from-zero replay it would fail outright, because the
+-- helpers it calls (_organisation_flow_pack_available, _organisation_flow_grace_window)
+-- are canonical-only too and do not exist yet at this point in the chain.
+--
+-- THE CONSEQUENCE, STATED RATHER THAN HIDDEN: between this migration and the
+-- canonical apply, get_organisation_dashboard does not exist and the console's
+-- opening read fails. The function-apply runner follows migrations on the same
+-- deploy, so the window is that gap and not longer. It is the same window 0113
+-- accepted for the three functions it dropped.
+--
+-- `drop function if exists` resolves nothing and is safe on a from-zero replay, where
+-- the function has simply not been created yet.
+
+drop function if exists public.get_organisation_dashboard(uuid);

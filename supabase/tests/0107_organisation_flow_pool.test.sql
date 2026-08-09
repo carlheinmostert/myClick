@@ -102,6 +102,9 @@ declare
     v_gb2    numeric;
     v_pack   numeric;
     v_avail  numeric;
+    -- The money ON the pack, as distinct from the headroom this period may draw on.
+    -- They are different numbers and the difference is the whole of 0116.
+    v_settled numeric;
     v_util   numeric;
     v_pend   date;
     v_pexp   timestamptz;
@@ -153,7 +156,7 @@ begin
     select d.member_count, d.invited_count,
            d.photographer_seats_owned, d.photographer_seats_assigned,
            d.streaming_seats_owned, d.streaming_seats_assigned,
-           d.org_consumed_gb, d.pack_balance_gb,
+           d.org_consumed_gb, d.pack_period_opening_gb,
            d.photographers_over_bundle, d.photographers_paused,
            d.period_start, d.period_end
       into v_members, v_invited, v_powned, v_passign, v_sowned, v_sassign,
@@ -416,7 +419,7 @@ begin
     --    pack lifts THEIR allowance to 220, so 10 GB of pack is spent and 10 remain.
     perform public.credit_organisation_flow_pack(v_org, 20, now() + interval '365 days');
     perform pg_temp.become(v_admin);
-    select d.pack_balance_gb, d.pack_available_gb
+    select d.pack_period_opening_gb, d.pack_available_gb
       into v_pack, v_avail
       from public.get_organisation_dashboard(v_org) d;
     assert v_pack = 20, 'J: the pack balance for this period is wrong, got ' || v_pack;
@@ -449,8 +452,25 @@ begin
      where organisation_id = v_org;
     perform public._flow_debit(v_p1, 1);   -- any debit re-reconciles the exhaustion
     perform pg_temp.become(v_admin);
-    select d.pack_balance_gb into v_pack from public.get_organisation_dashboard(v_org) d;
-    assert v_pack = 0, 'J: an expired pack still reported a spendable balance, got ' || v_pack;
+    select d.pack_period_opening_gb, d.pack_settled_balance_gb
+      into v_pack, v_settled
+      from public.get_organisation_dashboard(v_org) d;
+    assert v_pack = 0, 'J: an expired pack still reported spendable headroom, got ' || v_pack;
+
+    --    J1. AND THE MONEY IS STILL REPORTED. This is the defect 0116 exists for.
+    --        Until then the ONLY pack column this function returned was the headroom
+    --        above, and the console printed it under the words "GB bought" -- so a
+    --        school whose pack had lapsed was told it had bought nothing, directly
+    --        above a headline saying its pack had run out. The balance it paid for
+    --        was on organisation_flow_pack.balance_gb the whole time and no column
+    --        exposed it. An expired pack still names its money.
+    assert v_settled = 20,
+        'J1: an expired pack stopped reporting the balance the school paid for, got ' || v_settled;
+    select k.balance_gb into v_gb from public.organisation_flow_pack k
+     where k.organisation_id = v_org;
+    assert v_settled = v_gb,
+        'J1: pack_settled_balance_gb is not organisation_flow_pack.balance_gb, got '
+        || v_settled || ' against ' || v_gb;
     select r.flow_state into v_state from public.list_organisation_member_rows(v_org) r
      where r.account_id = v_p1;
     assert v_state = 'grace',
@@ -465,7 +485,7 @@ begin
      where k.organisation_id = v_org;
     assert v_gb = 10,
         'J2: the stored pack balance summed into an expired one, got ' || v_gb;
-    select d.pack_balance_gb into v_pack from public.get_organisation_dashboard(v_org) d;
+    select d.pack_period_opening_gb into v_pack from public.get_organisation_dashboard(v_org) d;
     assert v_pack = 10,
         'J2: the replacement pack is not the balance it was bought at, got ' || v_pack;
 
@@ -521,7 +541,7 @@ begin
         (v_ph2, c_prev, c_period, 205 * c_gb, v_org2, 200, now());
 
     perform public._flow_debit(v_ph2, 1 * c_gb);
-    select d.pack_balance_gb, d.pack_expires_at into v_pack, v_pexp
+    select d.pack_period_opening_gb, d.pack_expires_at into v_pack, v_pexp
       from public.get_organisation_dashboard(v_org2) d;
     assert v_pack = 15,
         'L: the pack did not carry across the month boundary net of what last month drew, got ' || v_pack;
@@ -551,7 +571,7 @@ begin
        set expires_at = now() - interval '1 day'
      where organisation_id = v_org2;
     perform public._flow_debit(v_ph2, 1);
-    select d.pack_balance_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
+    select d.pack_period_opening_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
     assert v_pack = 0, 'L: an expired pack still funded a later period, got ' || v_pack;
 
     --    AND A CREDIT AFTER THAT EXPIRY REPLACES THE DEAD BALANCE AND RE-ANCHORS
@@ -565,7 +585,7 @@ begin
         'L: the expired balance was summed into rather than replaced, got ' || v_gb;
     assert v_anchor = c_period,
         'L: replacing an expired pack did not re-anchor charged_from to the current period';
-    select d.pack_balance_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
+    select d.pack_period_opening_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
     assert v_pack = 10,
         'L: last month''s overflow was charged against a pack bought this month, got ' || v_pack;
 
@@ -594,7 +614,7 @@ begin
     --     The setup is right when this month may draw nothing. Asserting that
     --     BEFORE the top-up is what proves the block below reaches the over-draw
     --     branch rather than passing for an unrelated reason.
-    select d.pack_balance_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
+    select d.pack_period_opening_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
     assert v_pack = 0, 'L3: a spent pack still reported a spendable balance, got ' || v_pack;
 
     --     THE ASSERTION THIS BLOCK EXISTS FOR. The school buys another 20 GB while
@@ -608,7 +628,7 @@ begin
         'L3: the credit did not settle the over-drawn balance before adding to it, got ' || v_gb;
     assert v_anchor = c_period,
         'L3: a credit on a LIVE runway did not re-anchor charged_from to the current period';
-    select d.pack_balance_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
+    select d.pack_period_opening_gb into v_pack from public.get_organisation_dashboard(v_org2) d;
     assert v_pack = 20,
         'L3: the school did not receive the headroom it just paid for, got ' || v_pack;
 
@@ -651,7 +671,7 @@ begin
        set exhausted_at = now() - interval '8 days'
      where account_id = v_ph3 and period_start = c_period;
 
-    select d.pack_balance_gb, d.pack_available_gb into v_pack, v_avail
+    select d.pack_period_opening_gb, d.pack_available_gb into v_pack, v_avail
       from public.get_organisation_dashboard(v_org3) d;
     assert v_pack = 20, 'L4: the pre-top-up pack balance is wrong, got ' || v_pack;
     assert v_avail = 0, 'L4: an over-drawn pack still reported spendable headroom, got ' || v_avail;
@@ -675,7 +695,7 @@ begin
     assert v_anchor = c_period,
         'L4: an intra-month credit moved charged_from off the current period';
 
-    select d.pack_balance_gb, d.pack_available_gb into v_pack, v_avail
+    select d.pack_period_opening_gb, d.pack_available_gb into v_pack, v_avail
       from public.get_organisation_dashboard(v_org3) d;
     assert v_pack = 40,
         'L4: an intra-month top-up did not raise the pack by what was bought, got ' || v_pack;

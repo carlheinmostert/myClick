@@ -59,10 +59,23 @@ test("with nothing pending the button is there but cannot be pressed", () => {
 
 test("with something pending the button is live and the basket lists exactly what changed", () => {
   const html = render(DASH, { photographer: 11, streaming: 38, topupGb: 200 });
+  // A SEAT LINE IS AN ABSOLUTE TARGET, so "8 becomes 11" is exact and stays.
   assert.match(html, /3 more photographer seats: 8 becomes 11/);
   assert.match(html, /2 fewer streaming seats: 40 becomes 38/);
-  assert.match(html, /200 GB added to the prepaid Flow pack: 500 becomes 700/);
+  assert.match(html, /200 GB added to the prepaid Flow pack/);
   assert.ok(!/data-act="request-seats"[^>]* disabled/.test(html));
+});
+
+test("THE PACK LINE DOES NOT PREDICT A RESULTING BALANCE, because it cannot", () => {
+  // A top-up is a REQUEST an operator settles later, and a credit adds to whatever is
+  // still LIVE at that moment rather than to the figure on screen now. The old line
+  // read "500 becomes 700" -- arithmetic on the wrong operand, presented as a fact.
+  const html = render(DASH, { photographer: 8, streaming: 40, topupGb: 200 });
+  assert.ok(!/becomes 700/.test(html), "the basket predicted a balance nobody can promise");
+  assert.ok(
+    !/prepaid Flow pack: \d/.test(html),
+    "the pack line still claims what the balance will become",
+  );
 });
 
 test("a change of one seat is singular", () => {
@@ -137,6 +150,66 @@ test("the pack card says in words that it only goes up", () => {
   assert.match(html, /can only be topped up/);
 });
 
+// ---------------------------------------------------------------------------
+// THE PACK CARD, WHICH TOLD A PAYING SCHOOL IT HAD BOUGHT NOTHING
+// ---------------------------------------------------------------------------
+
+test("the pack card names the money AND the headroom, and says which is which", () => {
+  // It printed ONE number -- the period's opening headroom -- under the words
+  // "GB bought". The two are different facts and the card now carries both.
+  const html = render(DASH, null);
+  assert.match(html, /500 GB on the pack, 380 GB of it still to draw/);
+  assert.ok(!/GB bought/.test(html), "the card still calls a headroom figure a purchase");
+});
+
+test("the card no longer claims the pack never goes down, because it does", () => {
+  // Both figures fall: the headroom as photographers draw on it, and the balance
+  // itself when a credit settles it down to what was still live. What is true is
+  // that nothing on this screen can ask for less.
+  const html = render(DASH, null);
+  assert.ok(!/never goes down/.test(html));
+  assert.match(html, /no way to ask for less/);
+});
+
+test("A LAPSED PACK STILL NAMES THE MONEY ON IT -- this is the defect, exactly", () => {
+  // pack_period_opening_gb is ZERO for a lapsed pack, correctly and by design. When
+  // that was the only pack column, a school that had paid for 500 GB read "0 GB
+  // bought" directly above "Your prepaid pack ran out". The balance survives expiry
+  // and is now its own column, so the sentence can be true.
+  const s = packStatement(
+    {
+      ...DASH,
+      pack_settled_balance_gb: 500,
+      pack_period_opening_gb: 0,
+      pack_available_gb: 0,
+      pack_expires_at: "2026-05-03T00:00:00Z",
+    },
+    NOW,
+  );
+  assert.match(s.headline, /ran out on 2026-05-03/);
+  assert.match(s.body, /The 500 GB on it is no longer funding/);
+  assert.ok(!/\b0 GB\b/.test(s.body), "a lapsed pack reported the money on it as zero");
+});
+
+test("a fully drawn LIVE pack says how much was drawn, not zero", () => {
+  // The other half of the same fault: "All 0 GB of it has been drawn."
+  const s = packStatement(
+    { ...DASH, pack_settled_balance_gb: 500, pack_period_opening_gb: 0, pack_available_gb: 0 },
+    NOW,
+  );
+  assert.match(s.headline, /spent/);
+  assert.match(s.body, /All 500 GB of it has been drawn/);
+});
+
+test("a live pack describes its balance as being ON the pack, not as bought", () => {
+  // credit_organisation_flow_pack settles the balance down to what was still live
+  // before adding a purchase, so a 500 on the row is not necessarily 500 anybody
+  // paid for in one go. "On the pack" is what the column can support.
+  const s = packStatement(DASH, NOW);
+  assert.match(s.body, /Of 500 GB on the pack, good until 2027-01-01/);
+  assert.ok(!/bought/.test(s.body));
+});
+
 test("Start again is offered once there is something to undo, and not before", () => {
   // With no down stepper on the pack, this is how a top-up added by mistake is
   // taken back out of the basket.
@@ -156,9 +229,40 @@ test("a live pack leads with what is left and says how it is shared", () => {
 });
 
 test("NO PACK says so, rather than showing a confident zero", () => {
-  const s = packStatement({ ...DASH, pack_balance_gb: 0, pack_available_gb: 0, pack_expires_at: null }, NOW);
+  // No pack row at all: the balance coalesces to zero server-side and there is no
+  // runway. Note this branch reads the BALANCE, not the headroom -- a real pack whose
+  // headroom had run out and whose expiry was never set used to land here and be
+  // described as not existing.
+  const s = packStatement(
+    {
+      ...DASH,
+      pack_settled_balance_gb: 0,
+      pack_period_opening_gb: 0,
+      pack_available_gb: 0,
+      pack_expires_at: null,
+    },
+    NOW,
+  );
   assert.match(s.headline, /No prepaid Flow pack/);
   assert.match(s.body, /nothing to fall back on/);
+});
+
+test("a REAL pack with no runway set is not described as no pack at all", () => {
+  // expires_at is nullable -- a balance with no runway never lapses. With the branch
+  // keyed on the headroom figure, such a pack drawn down to zero reported "No prepaid
+  // Flow pack" to a school that had one.
+  const s = packStatement(
+    {
+      ...DASH,
+      pack_settled_balance_gb: 500,
+      pack_period_opening_gb: 0,
+      pack_available_gb: 0,
+      pack_expires_at: null,
+    },
+    NOW,
+  );
+  assert.ok(!/No prepaid Flow pack/.test(s.headline), "a paid-for pack was reported as absent");
+  assert.match(s.headline, /spent/);
 });
 
 test("A LAPSED PACK NAMES ITS DATE rather than going blank", () => {

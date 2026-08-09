@@ -538,8 +538,15 @@ export function pendingTargets(pending, dash) {
 // A LAPSED PACK NAMES ITS DATE rather than going blank. pack_expires_at is read raw
 // off the table for exactly this reason, while every number that decides money comes
 // through the helper that returns zero for a lapsed pack.
+//
+// TWO NUMBERS, AND THEY ARE NOT THE SAME FACT (0116). `balance` is what is ON the
+// pack -- what a credit last settled it to, which survives expiry and is the only
+// figure that may be described as money the Organisation holds. `available` is what
+// is still there to draw THIS period. They were one column, carrying the second
+// meaning under the first name, which is how a school that had paid for 500 GB came
+// to be told "0 GB bought" the day its pack lapsed.
 export function packStatement(dash, nowMs) {
-  const balance = num(dash?.pack_balance_gb);
+  const balance = num(dash?.pack_settled_balance_gb);
   const available = num(dash?.pack_available_gb);
   const expires = dash?.pack_expires_at ?? null;
   const expired =
@@ -554,7 +561,10 @@ export function packStatement(dash, nowMs) {
   if (expired) {
     return {
       headline: `Your prepaid pack ran out on ${asDate(expires)}`,
-      body: "It is no longer funding anybody's overflow. Photographers still have their own 200 GB each; past that they pause. Topping it up starts it again.",
+      // The money is NAMED here rather than left implicit. It is still on the pack --
+      // an expiry stops it funding anything, it does not spend it -- and a school
+      // reading this sentence is entitled to see the figure it paid for.
+      body: `The ${gb(balance)} GB on it is no longer funding anybody's overflow. Photographers still have their own 200 GB each; past that they pause. Topping it up starts it again.`,
     };
   }
   if (available <= 0) {
@@ -565,7 +575,7 @@ export function packStatement(dash, nowMs) {
   }
   return {
     headline: `${gb(available)} GB left in the shared pack`,
-    body: `Of ${gb(balance)} GB bought${
+    body: `Of ${gb(balance)} GB on the pack${
       expires ? `, good until ${asDate(expires)}` : ""
     }. Whoever runs past their own 200 GB first draws on it first, and there is no per-person cap - one photographer can use the lot.`,
   };
@@ -626,6 +636,19 @@ export function renderDashboard(dash, pending, options = {}) {
   const streamingOwned = num(dash?.streaming_seats_owned);
   const streamingAssigned = num(dash?.streaming_seats_assigned);
 
+  // TWO FIGURES, SAID SEPARATELY, because they are two facts -- and printing one of
+  // them under the other's word is exactly what this card used to do. The first is
+  // the money on the pack; the second is how much of it is still there to draw.
+  //
+  // "it never goes down" is GONE from this sentence. It was false of both numbers:
+  // the headroom falls as photographers draw on it, and the balance itself is
+  // settled down to what is still live every time a credit lands. What IS true is
+  // that nothing here can ask for less, and that is what the missing down stepper
+  // already says -- so the sentence says that instead.
+  const packCardLine = `${gb(dash?.pack_settled_balance_gb)} GB on the pack, ${gb(
+    dash?.pack_available_gb,
+  )} GB of it still to draw. A pack can only be topped up - there is no way to ask for less - and what is left rolls on into next month.`;
+
   const cards = `<div class="cards">
       <div class="card">
         <strong>Photographer seats</strong>
@@ -651,7 +674,7 @@ export function renderDashboard(dash, pending, options = {}) {
       </div>
       <div class="card">
         <strong>Prepaid Flow pack</strong>
-        <p>${escapeHtml(gb(dash?.pack_balance_gb))} GB bought. A pack can only be topped up - it never goes down, and what is left rolls on.</p>
+        <p>${escapeHtml(packCardLine)}</p>
         ${stepper("topupGb", `+${gb(targets.topupGb)} GB`, {
           canDecrease: false,
           showDecrease: false,
@@ -664,10 +687,14 @@ export function renderDashboard(dash, pending, options = {}) {
   const lines = [
     seatDelta("photographer seat", photographerOwned, targets.photographer),
     seatDelta("streaming seat", streamingOwned, targets.streaming),
+    // NO "X BECOMES Y" FOR THE PACK, and the seat lines keep theirs. A seat line is
+    // an ABSOLUTE TARGET, so "8 becomes 11" is exact. A pack line is a top-up asked
+    // for, settled by an operator at some later date -- and a credit does not add to
+    // the balance on screen, it adds to whatever is still live when it lands. The old
+    // sentence arithmetic'd the wrong operand and then presented the result as a
+    // fact. What is honest here is the amount being requested, and nothing else.
     targets.topupGb > 0
-      ? `${gb(targets.topupGb)} GB added to the prepaid Flow pack: ${gb(
-          dash?.pack_balance_gb,
-        )} becomes ${gb(num(dash?.pack_balance_gb) + targets.topupGb)}`
+      ? `${gb(targets.topupGb)} GB added to the prepaid Flow pack`
       : null,
   ].filter(Boolean);
 
@@ -763,8 +790,13 @@ export function renderInvitationRows(invitations, nowMs) {
         state === "Revoked"
           ? ""
           : `<button type="button" class="btn small quiet" data-act="revoke-invitation" data-token="${token}">Revoke</button>`;
+      // THROUGH roleLabel, like every other role on every other screen.
+      // list_organisation_invitations returns the raw enum, so interpolating it
+      // printed "admin" in a row minted by a control four lines above that offers
+      // "Seat Admin" -- one screen disagreeing with itself about what the thing is
+      // called.
       return `<tr><td class="id">${token}</td><td>${escapeHtml(
-        inv.offered_role,
+        roleLabel(inv.offered_role),
       )}</td><td class="when">${uses}</td><td class="when">${escapeHtml(
         asDate(inv.expiry),
       )}</td><td>${escapeHtml(state)}</td><td class="actions">${action}</td></tr>`;

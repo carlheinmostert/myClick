@@ -76,6 +76,15 @@ export const INVITATION = {
 };
 
 // Five photographer seats spare, twenty-eight streaming seats spare, a live pack.
+//
+// THE THREE PACK FIGURES ARE A SHAPE THE SERVER CAN ACTUALLY PRODUCE, and the old
+// two-figure fixture was not: it paired pack_balance_gb 500 with pack_available_gb
+// 380 as though the first were the money bought, when the column carrying that name
+// was the period's opening headroom and went to zero the moment the pack lapsed.
+// A fixture modelling a contract the server never had is why nobody caught it.
+//
+// 500 on the pack, nothing drawn by closed periods since the anchor (so the period
+// opens with the whole 500), and 120 GB of over-draw this period, leaving 380.
 export const DASH = {
   organisation_id: "org-1",
   name: "Greenfield Preparatory",
@@ -87,7 +96,8 @@ export const DASH = {
   photographer_seats_assigned: 3,
   streaming_seats_owned: 40,
   streaming_seats_assigned: 12,
-  pack_balance_gb: 500,
+  pack_settled_balance_gb: 500,
+  pack_period_opening_gb: 500,
   pack_available_gb: 380,
   pack_expires_at: "2027-01-01T00:00:00Z",
   period_start: "2026-08-01",

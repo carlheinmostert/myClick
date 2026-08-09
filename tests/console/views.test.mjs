@@ -481,12 +481,20 @@ test("a null licence product is the word None, not an empty cell", () => {
 // -- >admin@school.org< -- does NOT trip it, because the '@' sits between "admin"
 // and the '<'. That is LUCK, not design. It is safe only because nothing derives a
 // display name from an address's local part, and nothing may start.
+//
+// THE JOIN-LINKS TABLE IS IN THIS LOOP because it was the screen that broke the
+// rule: it interpolated list_organisation_invitations' raw offered_role, so a row
+// minted by a control offering "Seat Admin" came back saying "admin". It was missed
+// for as long as it was because the only fixture this table is rendered with
+// elsewhere carries offered_role "member", whose raw value happens to be the same
+// word as its label.
 test("no screen renders the bare word Admin for the role", () => {
   const picker = renderOrganisationList([
     { organisation_id: "o1", name: "Greenfield", role: "admin", member_count: 2 },
   ]);
   const members = renderMemberRows([{ ...MEMBER, role: "admin" }], null, { dash: DASH });
-  for (const [name, html] of [["picker", picker], ["members", members]]) {
+  const links = renderInvitationRows([{ ...LIVE, offered_role: "admin" }], NOW);
+  for (const [name, html] of [["picker", picker], ["members", members], ["links", links]]) {
     assert.ok(html.includes("Seat Admin"), `${name} must say Seat Admin`);
     assert.ok(
       !/>\s*admin\s*</i.test(html.replace(/Seat Admin/g, "")),
@@ -585,14 +593,87 @@ test("the Seats and Invitations sections are gone from the page", () => {
   assert.ok(html.includes(`id="members-region"`));
 });
 
-test("every element id main.js reaches for by name exists in the shipped page", () => {
-  // `el` has no null guard, and a TypeError during module evaluation leaves the
-  // page styled and completely inert -- sign-in, join and sign-out all wire up
-  // below the first of these lines. This is the check that a renamed container
-  // cannot silently take the whole console down.
+test("the invite button says what it does -- it CREATES invitations, it does not send them", () => {
+  // There is no email rail. The panel's own hint says "We do not send the email
+  // yet", the write is named "create those invitations" in actions.js, and the
+  // outcome list exists precisely so the administrator can copy each link and send
+  // it themselves. A button labelled "Send" was contradicted by the paragraph eight
+  // lines under it, which is the worst kind of wrong: a control whose word is a
+  // promise the system does not keep.
+  assert.match(html, /id="invite-button"[^>]*>Create invitations</);
+  assert.ok(!/>\s*Send invitations\s*</.test(html), "the button promises to send again");
+  // The hint it must stay consistent with. If somebody deletes this sentence, the
+  // label above is no longer explained and this test says so.
+  assert.match(html, /We do not send the email yet/);
+});
+
+// EVERY id main.js REACHES FOR, INCLUDING THE ONES IT DOES NOT SPELL AT THE CALL
+// SITE. A missing element throws during module evaluation and leaves the page styled
+// and completely inert -- sign-in, join and sign-out all wire up below the first of
+// these lines -- so this is the check that a renamed container cannot silently take
+// the whole console down.
+//
+// IT USED TO SEE ONLY el("..."), WHICH IS ABOUT THREE QUARTERS OF THEM. Deleting
+// id="screen-picker", id="screen-join", id="screen-signin", id="members-notice",
+// id="dashboard-notice", id="invitations-notice" or id="org-state" from the page
+// left the whole suite green, and every one of those is dereferenced without a
+// guard: show() walks EVERY id in SCREENS on EVERY call, and the notice helpers take
+// the id as a PARAMETER. So three more sources are collected here:
+//
+//   SCREENS         the screen ids show() loops over
+//   clearNotice /   the notice helpers' literal arguments
+//   noticeInto
+//   NOTICE_BY_ACT   the failure-routing table's values, and its ?? fallback
+//
+// A SWEEP THAT QUIETLY STOPS MATCHING IS WORSE THAN NO SWEEP, so the indirect ids
+// are also named explicitly below: if a refactor moves one out of reach of these
+// regexes, this test fails HERE rather than shrinking in silence.
+function idsMainReachesFor(main) {
+  const from = (re, source) => [...(source ?? main).matchAll(re)].map((m) => m[1]);
+  const screensBlock = /const SCREENS = \[([^\]]*)\]/.exec(main)?.[1] ?? "";
+  const noticeTable = /const NOTICE_BY_ACT = \{([\s\S]*?)\n\};/.exec(main)?.[1] ?? "";
+  return {
+    direct: from(/\bel\("([^"]+)"\)/g),
+    indirect: [
+      ...from(/"([^"]+)"/g, screensBlock),
+      ...from(/\b(?:clearNotice|noticeInto)\(\s*"([^"]+)"/g),
+      ...from(/:\s*"([^"]+)"/g, noticeTable),
+      ...from(/NOTICE_BY_ACT\[[^\]]*\]\s*\?\?\s*"([^"]+)"/g),
+    ],
+  };
+}
+
+// Reached without an el("...") literal anywhere. These are the ones the old sweep
+// could not see, and each of them takes the console down if it is missing.
+const REACHED_INDIRECTLY = [
+  "screen-signin",
+  "screen-join",
+  "screen-picker",
+  "screen-org",
+  "org-state",
+  "dashboard-notice",
+  "members-notice",
+  "invitations-notice",
+  "invite-outcome",
+];
+
+test("every element id main.js reaches for exists in the shipped page", () => {
   const main = readFileSync(consoleDir("main.js"), "utf8");
-  const ids = new Set([...main.matchAll(/\bel\("([^"]+)"\)/g)].map((m) => m[1]));
-  assert.ok(ids.size > 15, "the id sweep found almost nothing -- this test is measuring nothing");
+  const { direct, indirect } = idsMainReachesFor(main);
+
+  assert.ok(
+    new Set(direct).size > 25,
+    `the el() sweep found only ${new Set(direct).size} ids -- it has stopped matching`,
+  );
+  for (const id of REACHED_INDIRECTLY) {
+    assert.ok(
+      indirect.includes(id),
+      `the sweep no longer reaches ${id} through show() or the notice helpers -- ` +
+        "it is measuring less than it was, and a missing element there is a blank console",
+    );
+  }
+
+  const ids = new Set([...direct, ...indirect]);
   const missing = [...ids].filter((id) => !html.includes(`id="${id}"`));
   assert.deepEqual(missing, [], `main.js reaches for ids that are not on the page: ${missing}`);
 });

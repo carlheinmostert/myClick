@@ -37,20 +37,35 @@
       <div id="signin-error"></div>
     </section>
 
-    <!-- A signed-in person who belongs to no Organisation. This is the ONLY place
+    <!-- A signed-in person redeeming an invitation code. This is the ONLY place
          an invitation code can be redeemed on any surface we ship, which is why
          the box is here at all: without it the whole invitation feature is
          decorative. It is deliberately NOT on the sign-in screen, which is also
          shown to people with no session at all -- accept_organisation_invitation
          refuses an unauthenticated caller, so a code box there would invite a
-         guaranteed failure. -->
+         guaranteed failure.
+
+         IT IS NOT ONLY FOR SOMEBODY IN NO ORGANISATION. Membership is keyed
+         (organisation, account) and accept_organisation_invitation gates only on
+         the membership of the Organisation being joined, so a person already in
+         one can be invited to a second and the server permits it. While this
+         screen was shown only to people belonging to nowhere, that person opened
+         their link and the page said nothing about the invitation at all. The
+         heading is therefore written by main.js rather than fixed here: it is a
+         claim about the reader, and the fixed one was false for them. -->
     <section id="screen-join" hidden>
-      <h1>You are not in an Organisation yet</h1>
+      <h1 id="join-title">You are not in an Organisation yet</h1>
       <p class="lede">If somebody sent you a code, put it in here. Otherwise, ask whoever runs your Organisation to invite you.</p>
       <form id="join-form" novalidate>
         <label for="join-code">Invitation code</label>
         <input id="join-code" name="join-code" type="text" autocomplete="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000" />
-        <div><button class="btn" id="join-button" type="submit">Join</button></div>
+        <div>
+          <button class="btn" id="join-button" type="submit">Join</button>
+          <!-- Only for somebody who already belongs somewhere. Without it, an
+               invitation link they decline -- or one the server refuses -- leaves
+               them on a screen with no way back to the Organisations they are in. -->
+          <button class="btn quiet" id="join-back" type="button" hidden>Back to your Organisations</button>
+        </div>
       </form>
       <p class="hint">
         A code only works for somebody who already has a myClick account and can sign in
@@ -120,7 +135,11 @@
               <option value="member" selected>Member</option>
               <option value="admin">Seat Admin</option>
             </select>
-            <button class="btn" id="invite-button" type="button">Send invitations</button>
+            <!-- CREATE, not send. There is no email rail: this mints one invitation
+                 row per address and hands back a link the administrator sends
+                 themselves. The hint below says so in full, and a button promising
+                 otherwise would be contradicted by the paragraph under it. -->
+            <button class="btn" id="invite-button" type="button">Create invitations</button>
           </div>
           <p class="hint">
             Type or paste addresses, separated by semicolons. We create one invitation per

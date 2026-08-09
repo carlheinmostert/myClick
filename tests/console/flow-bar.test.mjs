@@ -106,10 +106,52 @@ test("a zero bundle does not divide by zero -- NaN must never reach a style attr
   assert.equal(w.divider, 100);
 });
 
-test("a negative or unreadable figure is floored at zero rather than drawn backwards", () => {
+// ---------------------------------------------------------------------------
+// THE THREE ZERO-FLOORS, ONE CASE EACH.
+//
+// This used to be ONE test asserting no "NaN" and no "width: -" for a single
+// negative input, and it guarded NOTHING: clampPercent already floors every
+// percentage independently of these Math.max calls, so no negative width can reach
+// a style attribute whatever the floors do -- and num(null) is 0, so the second
+// input was not even negative. Deleting all three floors left the suite fully green
+// while the screen rendered "-5 GB of their own 200 GB".
+//
+// So each floor gets the case that only IT can change, verified by rendering the
+// bar with and without it:
+//
+//   consumed  changes the COPY only        "-5 GB of their own 200 GB"
+//   bundle    changes the COPY only        "10 GB of their own -200 GB"
+//   drawn     changes the WIDTH only       own 66.67% where it should be 50%
+// ---------------------------------------------------------------------------
+
+test("a negative consumption is floored, so the sentence never prints a negative", () => {
   const html = bar({ flow_consumed_gb: -5, flow_pack_drawn_gb: null });
+  assert.ok(
+    html.includes("0 GB of their own 200 GB"),
+    `a negative consumption reached the copy:\n${html}`,
+  );
+  assert.ok(!/-\d/.test(html), "a negative number reached the screen");
   assert.ok(!html.includes("NaN"));
-  assert.ok(!html.includes("width: -"));
+});
+
+test("a negative bundle is floored, so the denominator is never printed as a negative", () => {
+  const html = bar({ flow_bundled_gb: -200, flow_consumed_gb: 10, flow_pack_drawn_gb: 0 });
+  assert.ok(
+    html.includes("of their own 0 GB"),
+    `a negative bundle reached the copy:\n${html}`,
+  );
+  assert.ok(!/-\d/.test(html), "a negative number reached the screen");
+});
+
+test("a negative pack draw does not stretch their own usage across the track", () => {
+  // The scale is bundle + drawn, so an unfloored negative draw makes the TRACK
+  // narrower than the bundle and their own stretch is drawn wider than it is: 100 GB
+  // of a 200 GB allowance rendered at two thirds. Both clamped widths and the
+  // sentence survive that unchanged, which is why this case is stated as arithmetic.
+  const w = widths(bar({ flow_bundled_gb: 200, flow_consumed_gb: 100, flow_pack_drawn_gb: -50 }));
+  assert.equal(w.own, 50, "100 GB of a 200 GB track is half of it");
+  assert.equal(w.divider, 100, "with no pack draw, their own allowance is the whole track");
+  assert.equal(w.packWidth, 0);
 });
 
 test("a whole number of GB is shown without a trailing decimal, and a fraction keeps one", () => {
