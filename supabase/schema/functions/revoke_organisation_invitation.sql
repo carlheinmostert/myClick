@@ -8,6 +8,14 @@
 -- nothing, and preserves the ORIGINAL revoked_at stamp. A revoked invitation
 -- fails peek (silently) and accept (loudly).
 --
+-- IT CANCELS BOTH KINDS, AND NEEDED NO CHANGE TO DO SO (register decision 3). It
+-- resolves the organisation off the row and gates on admin, neither of which cares
+-- whether the row names an addressee — so it kills a cohort link and an ADDRESSED
+-- invitation with the same body. Only the reading changes: revoking a cohort link
+-- kills a credential that may be in many hands, and revoking an addressed
+-- invitation cancels one named person's way in. The console shows the second as
+-- 'Cancelled' on that person's row.
+--
 -- KILLING A BEARER CREDENTIAL IS AUDITED, exactly as minting one is. Every other
 -- admin act in this task appends (created, member_joined, role_set,
 -- member_removed, member_reinstated); an earlier draft left revoke as the single
@@ -66,7 +74,7 @@ end;
 $$;
 
 comment on function public.revoke_organisation_invitation(text) is
-    'ADR-0055 — revokes an organisation invitation (admin-gated, idempotent). Unlike the Click pair, mint and revoke carry the SAME gate, so nobody can create an invitation they cannot kill. Audited on a genuine revoke only, and never with the token in the detail.';
+    'ADR-0055 / register decision 3 — revokes an organisation invitation of EITHER kind (admin-gated, idempotent): a cohort link, or an addressed invitation, which the console shows as Cancelled on that person''s row. Unlike the Click pair, mint and revoke carry the SAME gate, so nobody can create an invitation they cannot kill. Audited on a genuine revoke only, and never with the token in the detail.';
 
 revoke execute on function public.revoke_organisation_invitation(text) from public, anon;
 grant execute on function public.revoke_organisation_invitation(text)  to authenticated;

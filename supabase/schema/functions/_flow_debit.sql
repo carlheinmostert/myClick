@@ -11,31 +11,63 @@
 -- True-latest definition taken from 0076_flow_delivery_meter.sql.
 
 -- 4. _flow_debit(account, bytes): roll delivered bytes into the publisher's current-period usage.
---    STABLE INTERFACE (account, bytes) — unchanged, so the delivery hot path
---    (fetch_stream_blob_ciphertext) is NOT touched by organisation pooling.
---    ADR-0055: routes to the ORGANISATION pool when the publisher holds an
---    organisation photographer seat, otherwise to their personal period.
+--    STABLE INTERFACE (account, bytes) — unchanged since 0076, so the delivery hot
+--    path (fetch_stream_blob_ciphertext) is NOT touched by this change either. That
+--    interface is the whole reason ADR-0055 §2.3's amendment is a re-route rather
+--    than a rebuild.
 --
---    The personal branch is byte-for-byte what 0076 shipped. The organisation
---    branch does one thing more: after rolling the bytes in, it calls
---    _organisation_flow_reconcile_exhaustion, which recomputes the seat bundle and
---    stamps or clears exhausted_at. That is what gives ADR-0042 §2.5's warnings a
---    denominator and its grace window a start instant, and it is a second
---    statement rather than part of the upsert because consumed_gb is a stored
---    generated column: it only carries the post-debit value once the upsert has
---    completed.
+--    ONE DESTINATION NOW, ALWAYS: public.flow_usage_period, the per-account meter
+--    that has existed since 0076. ADR-0055 §2.3 as amended 2026-08-09 makes each
+--    photographer's 200 GB THEIR OWN, so there is nothing left for the old
+--    organisation branch to be. The organisation_flow_period upsert is deleted, and
+--    that table becomes a closed historical record (see 0113). There is still
+--    exactly ONE accumulator in this design.
 --
---    period_end is written on INSERT only. A period row's window never changes,
---    and rewriting it on every conflict would be a write with no meaning.
+--    WHAT THE ORGANISATION IS STILL FOR. _flow_pool_for_publisher still answers
+--    "which organisation, if any" — but the answer is now stamped onto the row
+--    rather than used to redirect the write, because the organisation funds the
+--    OVERFLOW (its prepaid pack) and nothing else. That attribution has to be
+--    stored: a closed period's organisation cannot be recovered later, since
+--    remove_organisation_member nulls assignee_id, transfer_licence moves seats and
+--    public.licence keeps no history. 0113's column comment sets this out in full.
 --
---    THE INSERT CARRIES NO PACK COLUMNS AND THAT IS CORRECT, NOT AN OMISSION.
---    The prepaid Flow Expansion Pack lives on its own per-organisation row
+--    MID-PERIOD SEAT CHANGE IS LAST-RESOLVED-WINS, matching the shipped bundled_gb
+--    convention. organisation_id is written from `excluded` on conflict, exactly as
+--    bundled_gb is, and for the same reason: the reconcile already recomputes the
+--    bundle from CURRENT seats, so a seat handed out mid-period already
+--    retroactively raises the whole month's allowance. Consistency with that
+--    convention is the argument; the exposure is bounded by one month, and 0107's
+--    header already books this class of staleness as an accepted cost.
+--
+--    THE RECONCILE IS SKIPPED WHILE THE ACCOUNT IS INSIDE ITS OWN BUNDLE, and that
+--    is correct rather than an optimisation with a hole in it: the fan-out exists to
+--    re-divide the organisation's shared pack, and only an OVERFLOWING account can
+--    move anybody else's share. An account still inside its 200 GB contributes zero
+--    overflow to every prefix sum, so running the statement would rewrite every row
+--    to the values it already holds. It is also the overwhelmingly common case, so
+--    the hot path stays a single upsert almost always.
+--
+--    It is a SECOND STATEMENT rather than part of the upsert because consumed_gb is
+--    a stored generated column: it only carries the post-debit value once the upsert
+--    has completed.
+--
+--    period_end is written on INSERT only. A period row's window never changes, and
+--    rewriting it on every conflict would be a write with no meaning.
+--
+--    THE INSERT CARRIES NO PACK COLUMNS AND THAT IS CORRECT, NOT AN OMISSION. The
+--    prepaid Flow Expansion Pack lives on its own per-organisation row
 --    (public.organisation_flow_pack), because its runway is roughly twelve months
---    and a pack kept on this monthly row was destroyed every time this INSERT
---    minted a new month. This function therefore neither reads nor writes the pack:
---    the reconcile it calls on the next line resolves the live headroom through
+--    and a pack kept on a monthly row was destroyed every time a new month was
+--    minted. This function therefore neither reads nor writes the pack: the
+--    reconcile resolves the live headroom through
 --    _organisation_flow_pack_available, and duplicating that read here would be the
 --    second ledger the design refuses to build.
+--
+--    set search_path to 'public', 'pg_temp' IS PRESERVED VERBATIM from what shipped.
+--    Every other function in this surface uses `set search_path = ''`, and this one
+--    should too — but changing it is a behaviour-neutral risk on the delivery hot
+--    path that this wave does not need to take. It is recorded as a follow-up rather
+--    than fixed in passing.
 --    Internal: no client EXECUTE (revoked from PUBLIC); only the SECURITY DEFINER meter calls it.
 create or replace function public._flow_debit(p_account uuid, p_bytes bigint)
  returns void
@@ -44,40 +76,46 @@ create or replace function public._flow_debit(p_account uuid, p_bytes bigint)
  set search_path to 'public', 'pg_temp'
 as $function$
 declare
-  v_org    uuid;
-  v_period date := date_trunc('month', now())::date;
+  v_org      uuid;
+  v_period   date := date_trunc('month', now())::date;
+  v_bundle   numeric;
+  v_consumed numeric;
 begin
   if p_account is null or p_bytes is null or p_bytes <= 0 then
     return;
   end if;
 
-  v_org := public._flow_pool_for_publisher(p_account);
+  v_org    := public._flow_pool_for_publisher(p_account);
+  v_bundle := public._flow_bundled_gb(p_account);
 
-  if v_org is not null then
-    insert into public.organisation_flow_period
-        (organisation_id, period_start, period_end, bytes_used, bundled_gb, updated_at)
-    values
-        (v_org,
-         v_period,
-         (date_trunc('month', now()) + interval '1 month')::date,
-         p_bytes,
-         public._organisation_flow_bundled_gb(v_org),
-         now())
-    on conflict (organisation_id, period_start)
-    do update set bytes_used = public.organisation_flow_period.bytes_used + excluded.bytes_used,
-                  updated_at = now();
-
-    perform public._organisation_flow_reconcile_exhaustion(v_org, v_period);
-    return;
-  end if;
-
-  insert into public.flow_usage_period (account_id, period_start, bytes_used, updated_at)
-  values (p_account, v_period, p_bytes, now())
+  insert into public.flow_usage_period
+      (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb, updated_at)
+  values
+      (p_account,
+       v_period,
+       (date_trunc('month', now()) + interval '1 month')::date,
+       p_bytes,
+       v_org,
+       v_bundle,
+       now())
   on conflict (account_id, period_start)
-  do update set bytes_used = public.flow_usage_period.bytes_used + excluded.bytes_used,
-                updated_at = now();
+  do update set bytes_used      = public.flow_usage_period.bytes_used + excluded.bytes_used,
+                organisation_id = excluded.organisation_id,
+                bundled_gb      = excluded.bundled_gb,
+                updated_at      = now()
+  returning consumed_gb into v_consumed;
+
+  -- Only an account that has crossed its OWN bundle can move a colleague's share of
+  -- the organisation's pack. See the header: skipping the fan-out below that line is
+  -- correctness, not a shortcut.
+  if v_org is not null and v_consumed >= v_bundle then
+    perform public._organisation_flow_reconcile_exhaustion(v_org, v_period);
+  end if;
 end;
 $function$;
+
+comment on function public._flow_debit(uuid, bigint) is
+    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09) — rolls delivered bytes into the PUBLISHER''S OWN current-period meter, always on public.flow_usage_period. Stamps which organisation (if any) funds their overflow, and their own 200 GB bundle, then reconciles that organisation''s shared pack across every attributed photographer — but only once this account has crossed its own bundle, because nothing below that line can move a colleague''s share. The (account, bytes) interface is unchanged since 0076, so the delivery hot path is untouched. One accumulator, no second ledger. Internal: granted to nobody.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke all on function public._flow_debit(uuid, bigint) from public, anon, authenticated;

@@ -5,37 +5,87 @@
 -- ---------------------------------------------------------------------------
 -- _organisation_flow_reconcile_exhaustion(organisation, period_start)
 --
--- THE ONE PLACE "IS THIS POOL OVER ITS ALLOWANCE" IS DECIDED. Both writers call
--- it — _flow_debit after it has rolled bytes in, and credit_organisation_flow_pack
--- after it has added headroom — so the two can never drift into disagreeing about
--- what counts as exhausted. It does two things in one statement:
+-- THE ONE PLACE "IS THIS PHOTOGRAPHER OVER THEIR ALLOWANCE" IS DECIDED. Both
+-- writers call it — _flow_debit after it has rolled bytes in, and
+-- credit_organisation_flow_pack after it has added headroom — so the two can never
+-- drift into disagreeing about what counts as exhausted.
 --
---   1. Recomputes bundled_gb from the CURRENT assigned photographer seats, so a
---      seat handed out mid-period raises the allowance rather than the row
---      carrying whatever the count was when the period opened.
---   2. Stamps exhausted_at when consumption has crossed the allowance, and CLEARS
---      it when it has not. Both directions matter: crediting a pack, or assigning
---      another photographer seat, must lift a paused organisation back out again,
---      and coalesce() is what keeps the ORIGINAL exhaustion instant while it
---      remains exhausted — the grace window runs from the first crossing, not
---      from the most recent delivery.
+-- IT KEEPS ITS ORGANISATION-SCOPED SIGNATURE AND BECOMES A FAN-OUT (ADR-0055 §2.3,
+-- amended 2026-08-09). It now updates EVERY account row attributed to that
+-- organisation for that period, not one row, and it has to: the organisation's
+-- prepaid pack is a SINGLE GLOBAL BALANCE with no per-photographer carve-outs, so
+-- one photographer's debit changes how much of it is left for everybody else. A
+-- per-account signature could not see the other claimants and would hand the same
+-- gigabyte out twice.
 --
--- p.consumed_gb is the POST-DEBIT figure here: _flow_debit's upsert is a separate,
+-- THE ARITHMETIC, IN FULL, because this is the part that ships green and is wrong.
+-- For organisation O, period P, and each attributed account a:
+--
+--     consumed(a,P) = bytes_used / 2^30                     -- the generated column
+--     bundle(a,P)   = 200 GB per photographer licence a holds
+--     overflow(a,P) = greatest(consumed - bundle, 0)
+--
+--     avail(O,P)    = the pack headroom P starts with, from
+--                     _organisation_flow_pack_available: the balance on the pack
+--                     row less the overflow of every CLOSED period since the last
+--                     credit, floored at zero, zero once the runway has lapsed.
+--
+--     rank a by (overflow_started_at, account_id)   -- whoever overflows first draws first
+--     funded_before(a,P) = sum of overflow(b,P) for every b ranked BEFORE a
+--     share(a,P)         = greatest(avail(O,P) - funded_before(a,P), 0)
+--     allowance(a,P)     = bundle(a,P) + share(a,P)
+--     exhausted(a,P)    <=> consumed(a,P) >= allowance(a,P)
+--
+-- THIS IS A DISJOINT PREFIX DECOMPOSITION, which is what makes "global, uncapped,
+-- first-come" well-defined rather than a slogan: the shares PARTITION the pack, so
+-- it can never be handed out twice. The worked case that proves the ordering is
+-- load-bearing — a 20 GB pack, A and B each 15 GB over their own 200, A crossed
+-- first:
+--
+--   naive, each sees the whole 20   -> neither is exhausted; 30 GB of overflow
+--                                      against a 20 GB pack and NOBODY is paused.
+--                                      The pack was handed out twice.
+--   order-free symmetric shares      -> both get 5, BOTH are paused, and 10 GB of
+--                                      the pack is left unspendable. Strictly
+--                                      harsher than the ADR, and it contradicts
+--                                      "whoever overflows first draws first"
+--                                      verbatim. REJECTED.
+--   prefix order (this function)     -> A's share is 20 and A is not exhausted;
+--                                      B's share is greatest(20-15,0)=5, so B's
+--                                      allowance is 205 against 215 consumed and
+--                                      only B is paused. Exactly 20 GB spent.
+--
+-- WHAT IT WRITES, in one statement, per row:
+--
+--   1. bundled_gb is recomputed from the account's CURRENT seats, so a seat handed
+--      out mid-period raises that person's allowance rather than the row carrying
+--      whatever the count was when the period opened.
+--   2. overflow_started_at is stamped while the row is over its own bundle and
+--      CLEARED when it is not. Both directions matter: a stale stamp would grant
+--      pack priority on a crossing that a later seat assignment has undone, which
+--      would silently re-order everybody else's shares.
+--   3. exhausted_at is stamped while consumption has crossed bundle + share, and
+--      cleared when it has not. coalesce() preserves the ORIGINAL instant while it
+--      remains exhausted — the grace window runs from the FIRST crossing, not from
+--      the most recent delivery — and that is the shipped rule, unchanged.
+--
+-- ONLY ORGANISATION-ATTRIBUTED ROWS ARE STAMPED, AND THAT IS A SETTLED SCOPE
+-- DECISION, not an oversight. The `where f.organisation_id = p_organisation_id`
+-- predicate is what makes "personal publishers are unaffected" true at the single
+-- place that writes the stamp, so _flow_admits_publish needs no special case at
+-- all. Switching the personal pause on would pause the entire existing beta the
+-- moment anybody crossed 200 GB, and the amendment's stated scope is the
+-- organisation case. Turning it on later is one predicate here plus a founder
+-- decision.
+--
+-- consumed_gb is the POST-DEBIT figure: _flow_debit's upsert is a separate,
 -- already-completed statement, and consumed_gb is a stored generated column over
 -- bytes_used, so it is recomputed with the row.
 --
--- THE PACK HEADROOM COMES FROM _organisation_flow_pack_available, NOT FROM THIS
--- ROW. The pack lives on its own per-organisation row (see the migration), so the
--- allowance this period is measured against is its own bundle plus the pack
--- headroom left after earlier periods ran up overflow against it. A pack past its
--- expiry contributes nothing, in this period or any other; that rule is enforced
--- once, inside the helper, for every caller. An expired pack is not deleted — it
--- simply stops counting, so the pack row keeps a truthful record of what was
--- bought.
---
--- The helper sums the overflow of periods STRICTLY BEFORE p_period_start, so it
--- never reads the row this statement is updating, and this UPDATE never has to
--- reason about its own effect on the number it is comparing against.
+-- THE PACK HEADROOM COMES FROM _organisation_flow_pack_available, which sums the
+-- overflow of periods STRICTLY BEFORE p_period_start. So it never reads the rows
+-- this statement is updating, and this UPDATE never has to reason about its own
+-- effect on the number it is comparing against.
 --
 -- Internal: revoked from every client role, granted to nobody.
 -- ---------------------------------------------------------------------------
@@ -48,22 +98,65 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+    v_avail numeric;
 begin
-    update public.organisation_flow_period p
-       set bundled_gb   = public._organisation_flow_bundled_gb(p.organisation_id),
-           exhausted_at = case
-               when p.consumed_gb >= public._organisation_flow_bundled_gb(p.organisation_id)
-                    + public._organisation_flow_pack_available(p.organisation_id, p.period_start)
-                 then coalesce(p.exhausted_at, now())
+    -- Read once, outside the statement: it is one number for the whole organisation
+    -- and calling it per row would make the fan-out quadratic for no gain.
+    v_avail := public._organisation_flow_pack_available(p_organisation_id, p_period_start);
+
+    with rows_now as (
+        select f.account_id,
+               f.consumed_gb,
+               public._flow_bundled_gb(f.account_id) as bundle,
+               f.overflow_started_at,
+               f.exhausted_at
+          from public.flow_usage_period f
+         where f.organisation_id = p_organisation_id
+           and f.period_start    = p_period_start
+    ),
+    ranked as (
+        select r.*,
+               greatest(r.consumed_gb - r.bundle, 0) as overflow,
+               -- The prefix sum. NULLS LAST keeps an account that has not yet
+               -- crossed its own bundle behind every account that has: its overflow
+               -- is zero, so it contributes nothing either way, but a NULL sorting
+               -- first would give it priority it has not earned if it crosses later
+               -- in the same statement.
+               coalesce(sum(greatest(r.consumed_gb - r.bundle, 0))
+                          over (order by r.overflow_started_at asc nulls last, r.account_id
+                                rows between unbounded preceding and 1 preceding), 0)
+                                                     as funded_before
+          from rows_now r
+    ),
+    decided as (
+        select d.account_id,
+               d.bundle,
+               d.consumed_gb,
+               d.overflow_started_at,
+               d.exhausted_at,
+               d.bundle + greatest(v_avail - d.funded_before, 0) as allowance
+          from ranked d
+    )
+    update public.flow_usage_period f
+       set bundled_gb          = d.bundle,
+           overflow_started_at = case
+               when d.consumed_gb >= d.bundle then coalesce(d.overflow_started_at, now())
                else null
              end,
-           updated_at   = now()
-     where p.organisation_id = p_organisation_id
-       and p.period_start    = p_period_start;
+           exhausted_at        = case
+               when d.consumed_gb >= d.allowance then coalesce(d.exhausted_at, now())
+               else null
+             end,
+           updated_at          = now()
+      from decided d
+     where f.account_id      = d.account_id
+       and f.period_start    = p_period_start
+       and f.organisation_id = p_organisation_id;
 end;
 $$;
 
 comment on function public._organisation_flow_reconcile_exhaustion(uuid, date) is
-    'ADR-0042 §2.5 / ADR-0055 — internal helper: recomputes the seat bundle and stamps or clears exhausted_at for one organisation period, measured against that bundle plus the live pack headroom from _organisation_flow_pack_available. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
+    'ADR-0042 §2.5 / ADR-0055 §2.3 (amended 2026-08-09) — internal helper: for one organisation and one period, recomputes EVERY attributed photographer''s own 200 GB bundle and stamps or clears their own overflow_started_at and exhausted_at. The organisation''s prepaid pack is a single global balance, so it is decomposed into DISJOINT PREFIX SHARES ordered by first overflow — whoever overflows first draws first — which is what stops the same gigabyte being handed to two photographers. Fans out over the whole organisation because one photographer''s debit changes what is left for the others. Stamps only organisation-attributed rows: a personal publisher is never paused. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
 
 revoke all on function public._organisation_flow_reconcile_exhaustion(uuid, date) from public, anon, authenticated;

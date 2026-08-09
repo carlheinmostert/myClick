@@ -55,18 +55,35 @@
 -- returns the same organisation id, does not re-count the redemption, and does
 -- not touch the membership row.
 --
--- THE ADDRESS IS RECORDED HERE, AND THIS IS WHERE INVITE-BY-EMAIL LANDS
--- (ADR-0057, register §6.1). Today every join is by BEARER CODE: the invitation
--- names nobody, the address never enters the transaction, so what is recorded is a
--- SNAPSHOT — what the account held at the instant the Organisation recorded it.
--- An honest, weaker fact, and the enum says so.
+-- THE ADDRESS IS RECORDED HERE, AND INVITE-BY-EMAIL HAS NOW LANDED (ADR-0057,
+-- register decision 3, ADR-0058). A join by unaddressed COHORT LINK still records a
+-- SNAPSHOT — the invitation names nobody, so what is written is what the account
+-- held at the instant the Organisation recorded it, an honest but weaker fact, and
+-- the enum says so. A join on an ADDRESSED invitation records 'confirmed', because
+-- the caller proved control of that exact address to GoTrue and the guard below
+-- checked it.
 --
--- When the addressed invitation ships, the only change is the two `case`
--- expressions at the BIND: when the invitation carries an addressee and the caller
--- proved control of it, write that address with provenance 'confirmed'; otherwise
--- fall through to exactly what is written today, because the unaddressed COHORT
--- LINK REMAINS for the forwarding case. No migration, no second column, no
--- backfill. Do not add a parallel write path.
+-- THAT IS THE WHOLE CHANGE: one guard block, and the two `case` expressions at the
+-- BIND that this header predicted. No migration in this function, no second column,
+-- no parallel write path.
+--
+-- THE ADDRESSEE GUARD SITS BETWEEN THE LIVENESS BLOCK AND THE BIND, and its
+-- position is contract. It must come AFTER the locked re-read, so it tests the row
+-- nobody else can change, and BEFORE the used_count increment, so a REFUSED accept
+-- consumes no use — otherwise one forwarded link, presented once by the wrong
+-- person, would burn the invitation the right person is still waiting for.
+--
+-- THE REFUSAL NEVER ECHOES addressee_email. Echoing the CALLER'S OWN address
+-- discloses nothing to them; echoing the ADDRESSEE would tell any link-holder which
+-- address was invited, which is precisely the forwarding resistance the addressed
+-- invitation is bought for.
+--
+-- AND THE ACCOUNT PRE-CHECK IS LEGIBILITY, NOT DEFENCE IN DEPTH. Without it a
+-- caller holding a GoTrue session but no public.account row hits the membership
+-- foreign key and gets a raw 23503 naming a constraint. Accept must NOT create the
+-- account to fix that: create_account mints the free_personal signup trial, and its
+-- own header calls that a billing-critical write. One provisioning entry point, and
+-- a sentence when it has not been used.
 --
 -- AND THE ACTIVE-MEMBER SHORT-CIRCUIT ABOVE IS WHY EXISTING MEMBERS NEEDED A
 -- BACKFILL. An already-active member re-presenting a token returns before every
@@ -155,8 +172,35 @@ begin
 
     -- ADR-0057 — resolved once, AFTER every liveness guard, so a refused accept
     -- reads no address at all. NULL for an unconfirmed address; the member joins
-    -- with no address and still lists (exclude the value, not the member).
+    -- with no address and still lists (exclude the value, not the member). Resolved
+    -- ONCE and reused by both the addressee guard and the bind, so the value that is
+    -- checked is provably the value that is stored.
     v_contact := public._organisation_contact_email(v_account);
+
+    -- THE ADDRESSED-INVITATION GUARD (register decision 3). An invitation that names
+    -- an address is not a bearer token: possession is no longer the authorisation,
+    -- and proving control of that address is. Placed here so a refusal consumes no
+    -- use. The refusal deliberately names the CALLER'S address and never the
+    -- addressee.
+    if v_invitation.addressee_email is not null then
+        if v_contact is null then
+            raise exception 'accept_organisation_invitation: this invitation was sent to a specific address, and your account has no confirmed address to match against it'
+                using errcode = 'insufficient_privilege';
+        end if;
+        if v_contact <> v_invitation.addressee_email then
+            raise exception 'accept_organisation_invitation: this invitation was sent to a different address; ask the Organisation to invite you at %', v_contact
+                using errcode = 'insufficient_privilege';
+        end if;
+    end if;
+
+    -- LEGIBILITY, not defence in depth. See the header: without this the membership
+    -- insert below fails on a raw foreign key. Accept must not provision the
+    -- account itself — create_account owns the signup trial and is the one entry
+    -- point.
+    if not exists (select 1 from public.account a where a.id = v_account) then
+        raise exception 'accept_organisation_invitation: this account has not been provisioned yet; create_account must run first'
+            using errcode = 'insufficient_privilege';
+    end if;
 
     -- THE BIND. Reached only when there is no membership row at all: 'active'
     -- returned above and 'removed' raised above, and those are the only two enum
@@ -173,7 +217,12 @@ begin
     values
         (v_invitation.organisation_id, v_account, v_invitation.role, 'active', now(),
          v_contact,
+         -- 'confirmed' only when the invitation named this address AND the guard
+         -- above proved the caller holds it. Everything else is the honest weaker
+         -- fact: a snapshot read off the account at this instant.
          case when v_contact is null then null
+              when v_invitation.addressee_email is not null
+                   then 'confirmed'::public.organisation_contact_provenance
               else 'snapshot'::public.organisation_contact_provenance end,
          case when v_contact is null then null else now() end)
     on conflict (organisation_id, account_id) do nothing
@@ -201,7 +250,7 @@ end;
 $$;
 
 comment on function public.accept_organisation_invitation(text) is
-    'ADR-0055 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. REMOVAL IS TERMINAL: a removed account is refused on any token, however fresh, and only reinstate_organisation_member can bring it back. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency.';
+    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. REMOVAL IS TERMINAL: a removed account is refused on any token, however fresh, and only reinstate_organisation_member can bring it back. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency.';
 
 revoke execute on function public.accept_organisation_invitation(text) from public, anon;
 grant execute on function public.accept_organisation_invitation(text)  to authenticated;
