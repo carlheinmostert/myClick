@@ -2,30 +2,28 @@
 //
 // Everything with logic in it lives in api.js, session.js, views.js, actions.js
 // and errors.js, which are testable under Node. What is left here is event
-// handlers and assignment, which is the part only a real browser can exercise --
-// and is exactly what the device verification in the plan covers.
+// handlers and assignment, which is the part only a real browser can exercise.
 //
-// Each region fails on its own. A broken Flow read must not blank the seats, a
-// failed write must report where the write happened, and nothing anywhere
-// retries by itself: an automatic retry masks exactly the intermittency this
-// console is built to make visible.
+// Each region fails on its own. A broken dashboard read must not blank the
+// Members table, a failed write must report where the write happened, and nothing
+// anywhere retries by itself: an automatic retry masks exactly the intermittency
+// this console is built to make visible.
 
 import { makeApi } from "./api.js";
 import { makeSession } from "./session.js";
-import { makeActions, REGION } from "./actions.js";
+import { makeActions, REGION, parseAddressList } from "./actions.js";
 import {
   organisationSurface,
   renderOrganisationList,
-  renderSeatRows,
+  renderDashboard,
   renderMemberRows,
   renderInvitationRows,
-  renderAssigneeOptions,
+  renderInviteOutcomes,
   renderMintedToken,
   renderConfirm,
-  renderFlowGauge,
   renderNotice,
+  pendingTargets,
   recordedAddress,
-  seatLabel,
   roleLabel,
 } from "./views.js";
 import { toRequestOptions, toAssertionJson } from "./webauthn.js";
@@ -96,11 +94,15 @@ function setViewer(session) {
 // re-read after a write repaints from the same state the confirmations were
 // written against.
 //
-// null means "not read" and is NOT the same as an empty array. A failed seat read
-// leaves seats null, and every consumer -- the removal confirmation's seat count,
-// the stale-row detection in actions.js -- must treat that as unknown rather than
-// as none.
-let current = { row: null, seats: null, members: null, invitations: null };
+// null means "not read" and is NOT the same as an empty array or a zero. A failed
+// dashboard read leaves `dashboard` null, and every consumer -- the licence
+// control's availability, the removal confirmation's seat count -- must treat that
+// as unknown rather than as none.
+//
+// `pending` is the basket: local, unsent, and deliberately NOT re-seeded on every
+// dashboard re-read, or a stepper press followed by a repaint would throw away what
+// the administrator just chose.
+let current = { row: null, dashboard: null, rows: null, invitations: null, pending: null };
 
 // The four sign-in failures read differently to a person, and "exchange" is the
 // one this slice exists to detect -- so it says so, rather than hiding behind a
@@ -163,20 +165,18 @@ function paintHeader(row) {
   el("org-sub").textContent = `${row.member_count} members - ${row.seat_count} seats`;
 }
 
-function paintSeats() {
-  const options = current.members ? renderAssigneeOptions(current.members, viewer.id) : "";
-  el("seat-rows").innerHTML = renderSeatRows(current.seats ?? [], viewer.id, {
-    canAdmin: true,
-    assigneeOptions: options,
-    // The roster is how a seat holder gets a name: list_organisation_seats returns
-    // an assignee_id and nothing else.
-    members: current.members,
+function paintDashboard() {
+  el("dashboard-region").innerHTML = renderDashboard(current.dashboard, current.pending, {
+    nowMs: Date.now(),
   });
 }
 
 function paintMembers() {
-  el("member-rows").innerHTML = renderMemberRows(current.members ?? [], viewer.id, {
+  el("member-rows").innerHTML = renderMemberRows(current.rows ?? [], viewer.id, {
     canAdmin: true,
+    // null when the dashboard read failed. The licence control refuses to offer a
+    // product it cannot prove is available, rather than guessing at spare seats.
+    dash: current.dashboard,
   });
 }
 
@@ -186,10 +186,8 @@ function paintInvitations() {
 
 // Re-read the named regions, repaint them, and hand the fresh rows back.
 //
-// It RETURNS the data as well as painting it because actions.js needs to ask
-// whether the row a failed write named still exists -- and a region whose read
-// itself failed is deliberately ABSENT from the returned object, so "we could not
-// tell" never collapses into "it is gone".
+// A region whose read itself failed is deliberately ABSENT from the returned
+// object, so "we could not tell" never collapses into "it is gone".
 async function reload(regions) {
   const fresh = {};
   const organisationId = current.row?.organisation_id;
@@ -212,51 +210,42 @@ async function reload(regions) {
     }
   }
 
-  // People before seats: the seat table's assignee menu is built from the member
-  // list, so reading them the other way round would offer a menu one write out of
-  // date.
-  if (regions.includes(REGION.PEOPLE)) {
+  // The dashboard before the members: the licence control's availability is
+  // decided from the dashboard's owned and assigned counts, so reading them the
+  // other way round would paint a control one write out of date.
+  if (regions.includes(REGION.DASHBOARD)) {
     try {
-      current.members = fresh.members = await api.listOrganisationMembers(organisationId);
-      clearNotice("people-notice");
+      current.dashboard = fresh.dashboard = await api.getOrganisationDashboard(organisationId);
+      // Seed the basket the first time only, and from any request already open, so
+      // an administrator sees what they last asked for and can adjust it rather
+      // than starting from the current inventory.
+      if (current.pending === null) current.pending = seedPending(current.dashboard);
+      clearNotice("dashboard-notice");
+      paintDashboard();
+    } catch (e) {
+      current.dashboard = null;
+      el("dashboard-region").innerHTML = renderNotice({
+        title: "We could not read this Organisation's totals.",
+        body: `Nothing is shown rather than numbers that might be wrong, and the licence column below cannot be changed until this read works. ${e.message}`,
+      });
+    }
+  }
+
+  if (regions.includes(REGION.MEMBERS)) {
+    try {
+      current.rows = fresh.rows = await api.listOrganisationMemberRows(organisationId);
+      clearNotice("members-notice");
       paintMembers();
     } catch (e) {
-      current.members = null;
-      el("people-region").innerHTML = renderNotice({
-        title: "We could not read the people in this Organisation.",
+      current.rows = null;
+      el("members-region").innerHTML = renderNotice({
+        title: "We could not read the members of this Organisation.",
         body: `Nothing is shown rather than a list that might be wrong. ${e.message}`,
       });
     }
   }
 
-  if (regions.includes(REGION.SEATS)) {
-    try {
-      current.seats = fresh.seats = await api.listOrganisationSeats(organisationId);
-      clearNotice("seats-notice");
-      paintSeats();
-    } catch (e) {
-      current.seats = null;
-      el("seats-region").innerHTML = renderNotice({
-        title: "We could not read your seats.",
-        body: `Nothing is shown rather than a list that might be wrong. ${e.message}`,
-      });
-    }
-
-    // The Flow allowance is bundled per ASSIGNED seat, so every seat write moves
-    // this gauge. It rides with the seat region rather than having a region of
-    // its own, because there is no write that moves one without the other.
-    try {
-      const pool = await api.getOrganisationFlowPool(organisationId);
-      el("flow-region").innerHTML = renderFlowGauge(pool);
-    } catch (e) {
-      el("flow-region").innerHTML = renderNotice({
-        title: "We could not read your Flow allowance.",
-        body: `Nothing is shown rather than a number that might be wrong. ${e.message}`,
-      });
-    }
-  }
-
-  if (regions.includes(REGION.INVITATIONS)) {
+  if (regions.includes(REGION.LINKS)) {
     try {
       current.invitations = fresh.invitations =
         await api.listOrganisationInvitations(organisationId);
@@ -265,13 +254,30 @@ async function reload(regions) {
     } catch (e) {
       current.invitations = null;
       el("invitations-region").innerHTML = renderNotice({
-        title: "We could not read this Organisation's invitations.",
+        title: "We could not read this Organisation's join links.",
         body: `Nothing is shown rather than a list that might be wrong. ${e.message}`,
       });
     }
   }
 
   return fresh;
+}
+
+// The basket's starting position: whatever is already on an open request, else
+// what the Organisation owns today with no top-up.
+function seedPending(dash) {
+  if (dash?.request_id) {
+    return {
+      photographer: Number(dash.request_photographer_seats),
+      streaming: Number(dash.request_streaming_seats),
+      topupGb: Number(dash.request_pack_topup_gb),
+    };
+  }
+  return {
+    photographer: Number(dash?.photographer_seats_owned ?? 0),
+    streaming: Number(dash?.streaming_seats_owned ?? 0),
+    topupGb: 0,
+  };
 }
 
 const actions = makeActions({ api, confirm: confirmWrite, reload });
@@ -282,7 +288,7 @@ const actions = makeActions({ api, confirm: confirmWrite, reload });
 
 const MEMBER_STATE = (name) => [
   `You are a member of ${name}.`,
-  "Seats, people, invitations and Flow belong to the Organisation's admins, so there is nothing here for you to manage. Nothing has gone wrong.",
+  "Seats, members, invitations and Flow belong to the Organisation's admins, so there is nothing here for you to manage. Nothing has gone wrong.",
 ];
 
 const INACTIVE_STATE = (name, state) => [
@@ -291,19 +297,19 @@ const INACTIVE_STATE = (name, state) => [
 ];
 
 async function openOrganisation(row) {
-  current = { row, seats: null, members: null, invitations: null };
+  current = { row, dashboard: null, rows: null, invitations: null, pending: null };
   paintHeader(row);
   clearNotice("org-state");
-  clearNotice("seats-notice");
-  clearNotice("people-notice");
+  clearNotice("dashboard-notice");
+  clearNotice("members-notice");
   clearNotice("invitations-notice");
+  el("invite-outcome").innerHTML = "";
   el("minted-region").innerHTML = "";
   show("screen-org");
 
   // Three surfaces, decided from list_my_organisations alone. The plain-member
   // one shows no failure of any kind: a member reading empty lists is the
-  // database working as designed, and the Flow gauge failure they used to see was
-  // this console reporting correct behaviour as a fault.
+  // database working as designed.
   const surface = organisationSurface(row);
   el("admin-region").hidden = surface !== "admin";
 
@@ -316,7 +322,7 @@ async function openOrganisation(row) {
     return;
   }
 
-  await reload([REGION.PEOPLE, REGION.SEATS, REGION.INVITATIONS]);
+  await reload([REGION.DASHBOARD, REGION.MEMBERS, REGION.LINKS]);
 }
 
 async function afterSignIn() {
@@ -366,16 +372,64 @@ async function afterSignIn() {
 el("admin-region").addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-act]");
   if (!button) return;
-  await runAction(button, button.dataset.act);
+  const act = button.dataset.act;
+  // The steppers and the basket reset are LOCAL. They touch no database, so they
+  // must not go through runAction, which disables the control while it awaits an
+  // RPC that would never be issued.
+  if (act === "step" || act === "clear-basket") {
+    adjustBasket(act, button);
+    return;
+  }
+  await runAction(button, act);
+});
+
+// The licence column is a <select>, so it fires on change rather than on click.
+// Same delegation, same region, for the same reason.
+el("admin-region").addEventListener("change", async (event) => {
+  const select = event.target.closest(`select[data-act="licence"]`);
+  if (!select) return;
+  await runSelectAction(select);
+});
+
+el("invite-button").addEventListener("click", async (event) => {
+  await runAction(event.currentTarget, "invite");
 });
 
 el("mint-button").addEventListener("click", async (event) => {
   await runAction(event.currentTarget, "mint");
 });
 
+function adjustBasket(act, button) {
+  if (!current.dashboard) return;
+  if (act === "clear-basket") {
+    current.pending = seedPending({ ...current.dashboard, request_id: null });
+  } else {
+    const field = button.dataset.field;
+    const delta = Number(button.dataset.delta);
+    const next = { ...pendingTargets(current.pending, current.dashboard) };
+    if (!(field in next) || !Number.isFinite(delta)) return;
+    next[field] = next[field] + delta;
+    current.pending = next;
+  }
+  // pendingTargets floors every figure again on the way out, so a press that would
+  // go below the seats already handed out simply does not move.
+  paintDashboard();
+}
+
+// Back to what the Organisation owns, with nothing pending. Only repaints when
+// there IS a dashboard: a failed dashboard read left a notice in that region, and
+// replacing it with a screen of zeros would hide the failure.
+function resetBasket() {
+  if (!current.dashboard) {
+    current.pending = null;
+    return;
+  }
+  current.pending = seedPending(current.dashboard);
+  paintDashboard();
+}
+
 // Disable while it runs. Not a retry guard and not a lock -- it stops the same
-// press landing twice, which on assign_licence is the one write where two
-// identical calls are not the same as one.
+// press landing twice.
 async function runAction(button, act) {
   button.disabled = true;
   try {
@@ -386,6 +440,12 @@ async function runAction(button, act) {
       if (act === "mint" && result.token) {
         el("minted-region").innerHTML = renderMintedToken(result.token);
       }
+      if (act === "invite" && result.outcomes) {
+        // Straight off the write's own return value. A failed re-read must not
+        // lose the per-address report or the links inside it.
+        el("invite-outcome").innerHTML = renderInviteOutcomes(result.outcomes);
+        el("invite-addresses").value = "";
+      }
       return;
     }
     noticeInto(noticeFor(act), result.failure.title, result.failure.body);
@@ -394,43 +454,114 @@ async function runAction(button, act) {
   }
 }
 
+async function runSelectAction(select) {
+  select.disabled = true;
+  try {
+    const accountId = select.dataset.account;
+    const row = (current.rows ?? []).find((r) => r.account_id === accountId);
+    const result = await actions.setMemberLicence({
+      organisationId: current.row.organisation_id,
+      accountId,
+      memberLabel: labelFor(accountId),
+      from: row?.licence_product ?? null,
+      to: select.value === "" ? null : select.value,
+    });
+    if (!result || result.cancelled) {
+      // A refused confirmation leaves the menu showing what was chosen and not
+      // written. Repaint from what we actually hold, so the screen and the
+      // database agree again.
+      paintMembers();
+      return;
+    }
+    if (result.ok) {
+      clearNotice("members-notice");
+      return;
+    }
+    noticeInto("members-notice", result.failure.title, result.failure.body);
+  } finally {
+    select.disabled = false;
+  }
+}
+
+// WHERE A FAILURE LANDS. The default must name a region that EXISTS: with an
+// unlisted act resolving to a missing element, noticeInto would throw inside
+// runAction's try, finally would swallow it, and the administrator would be told
+// nothing at all.
 const NOTICE_BY_ACT = {
   mint: "invitations-notice",
   "revoke-invitation": "invitations-notice",
-  role: "people-notice",
-  remove: "people-notice",
-  reinstate: "people-notice",
+  invite: "invite-outcome",
+  "request-seats": "dashboard-notice",
+  "withdraw-request": "dashboard-notice",
 };
-const noticeFor = (act) => NOTICE_BY_ACT[act] ?? "seats-notice";
+const noticeFor = (act) => NOTICE_BY_ACT[act] ?? "members-notice";
 
-function seatFor(licenceId) {
-  const index = (current.seats ?? []).findIndex((s) => s.licence_id === licenceId);
-  return { seat: current.seats?.[index] ?? null, index };
-}
-
-// Never "You" for somebody else and never a bare null. A seat whose holder we
+// Never "You" for somebody else and never a bare null. A row whose holder we
 // cannot name says so rather than rendering the word "null" into a sentence about
 // taking something away from them.
 //
 // Lower-case "you" because this lands mid-sentence -- accountLabel's "You" is a
-// table cell, not prose -- and everything after the self case is the same one
-// decision every table makes.
+// table cell, not prose.
 function labelFor(accountId) {
   if (!accountId) return "nobody";
   if (viewer.id && accountId === viewer.id) return "you";
-  return recordedAddress(accountId, current.members) ?? accountId;
-}
-
-function chosenAssignee(button) {
-  const select = button.closest("tr")?.querySelector("select.assignee");
-  if (!select || !select.value) return null;
-  return { id: select.value, label: select.selectedOptions[0]?.textContent ?? select.value };
+  return recordedAddress(accountId, current.rows) ?? accountId;
 }
 
 async function dispatch(button, act) {
   const row = current.row;
-  const licenceId = button.dataset.licence;
   const accountId = button.dataset.account;
+
+  if (act === "invite") {
+    const addresses = parseAddressList(el("invite-addresses").value);
+    if (addresses.length === 0) {
+      noticeInto(
+        "invite-outcome",
+        "Put an address in first.",
+        "Type or paste the email addresses of the people you want to invite, separated by semicolons.",
+      );
+      return null;
+    }
+    return actions.createInvitations({
+      organisationId: row.organisation_id,
+      addresses,
+      role: el("invite-role").value,
+      // Computed from the browser clock. Minutes of skew are immaterial against a
+      // window measured in days, and passing it explicitly keeps what the console
+      // asked for visible rather than hidden in a SQL default.
+      expiry: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+  }
+
+  if (act === "cancel-invitation") {
+    const token = button.dataset.token;
+    const invitation = (current.rows ?? []).find((r) => r.invitation_id === token);
+    return actions.cancelInvitation({
+      invitationToken: token,
+      addressLabel: invitation?.address ?? "that address",
+    });
+  }
+
+  if (act === "request-seats") {
+    const result = await actions.requestSeatChange({
+      organisationId: row.organisation_id,
+      organisationName: row.name,
+      targets: pendingTargets(current.pending, current.dashboard),
+    });
+    // A sent request becomes the new starting point, so the basket stops showing a
+    // change that has already been asked for. A FAILED one keeps the basket exactly
+    // as it was, because that is what the administrator would have to retype.
+    if (result?.ok) resetBasket();
+    return result;
+  }
+
+  if (act === "withdraw-request") {
+    const result = await actions.withdrawSeatChangeRequest({
+      requestId: button.dataset.request,
+    });
+    if (result?.ok) resetBasket();
+    return result;
+  }
 
   if (act === "mint") {
     const usesRaw = el("mint-uses").value;
@@ -439,9 +570,6 @@ async function dispatch(button, act) {
       organisationId: row.organisation_id,
       organisationName: row.name,
       role: el("mint-role").value,
-      // Computed from the browser clock. Minutes of skew are immaterial against a
-      // window measured in days, and passing it explicitly keeps what the console
-      // asked for visible rather than hidden in a SQL default.
       expiry: new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString(),
       maxUses: usesRaw === "" ? null : Number(usesRaw),
     });
@@ -451,65 +579,15 @@ async function dispatch(button, act) {
     return actions.revokeInvitation({ invitationToken: button.dataset.token });
   }
 
-  if (act === "assign" || act === "sponsor") {
-    const { seat, index } = seatFor(licenceId);
-    const assignee = chosenAssignee(button);
-    if (!assignee) {
-      noticeInto(
-        "seats-notice",
-        "Nobody is selected.",
-        "Pick who the seat is for, then press the button again.",
-      );
-      return null;
-    }
-    if (act === "sponsor") {
-      return actions.sponsorSeat({
-        licenceId,
-        seatLabel: seatLabel(index),
-        accountId: assignee.id,
-        assigneeLabel: assignee.label,
-        organisationName: row.name,
-      });
-    }
-    return actions.assignSeat({
-      licenceId,
-      seatLabel: seatLabel(index),
-      assigneeAccountId: assignee.id,
-      assigneeLabel: assignee.label,
-      currentHolderLabel: seat?.assignee_id ? labelFor(seat.assignee_id) : null,
-    });
-  }
-
-  if (act === "revoke") {
-    const { seat, index } = seatFor(licenceId);
-    return actions.revokeSeat({
-      licenceId,
-      seatLabel: seatLabel(index),
-      product: seat?.product,
-      holderLabel: labelFor(seat?.assignee_id),
-    });
-  }
-
-  if (act === "withdraw") {
-    const { seat, index } = seatFor(licenceId);
-    return actions.withdrawSponsorship({
-      licenceId,
-      seatLabel: seatLabel(index),
-      holderLabel: labelFor(seat?.assignee_id),
-    });
-  }
-
   if (act === "remove") {
     return actions.removeMember({
       organisationId: row.organisation_id,
       organisationName: row.name,
       accountId,
       memberLabel: labelFor(accountId),
-      // null, not zero, when the seat list could not be read -- the dialog says
+      // null, not zero, when the members list could not be read -- the dialog says
       // "we cannot tell you" rather than the reassuring lie.
-      seatsHeld: current.seats
-        ? current.seats.filter((s) => s.assignee_id === accountId).length
-        : null,
+      seatsHeld: current.rows ? seatsHeldBy(accountId) : null,
     });
   }
 
@@ -532,6 +610,15 @@ async function dispatch(button, act) {
   }
 
   return null;
+}
+
+// The reported seat plus whatever the row says was not reported. A member holding
+// two Organisation seats shows one in the table, and a removal confirmation that
+// counted only that one would understate what returns.
+function seatsHeldBy(accountId) {
+  const row = (current.rows ?? []).find((r) => r.account_id === accountId);
+  if (!row) return 0;
+  return (row.licence_id ? 1 : 0) + (Number(row.extra_licence_count) || 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -600,6 +687,14 @@ el("signout-button").addEventListener("click", async () => {
     show("screen-signin");
   }
 });
+
+// An invitation is a LINK now, not a code somebody retypes. The link carries the
+// invitation id in ?invite=, and this is what turns it back into the thing the
+// join box wants -- without it the copyable link would be a copyable string.
+(() => {
+  const invite = new URLSearchParams(window.location.search).get("invite");
+  if (invite) el("join-code").value = invite;
+})();
 
 // A refresh must not demand Face ID again.
 (async () => {

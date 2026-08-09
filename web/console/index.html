@@ -53,10 +53,9 @@
         <div><button class="btn" id="join-button" type="submit">Join</button></div>
       </form>
       <p class="hint">
-        A code only works for somebody who already has a myClick account and is signed in
-        here with their passkey. It cannot create an account, and there is no way yet to
-        redeem one from the iPhone app - so parents cannot use a code at all today. Send
-        codes only to people who can sign in on this page.
+        A code only works for somebody who already has a myClick account and can sign in
+        here with their passkey. It cannot create an account. Send codes only to people
+        who can sign in on this page.
       </p>
       <div id="join-error"></div>
     </section>
@@ -84,76 +83,116 @@
            every write raises. Hiding it is honesty about that, not a second
            permission system. -->
       <div id="admin-region" hidden>
-        <h2>Seats</h2>
-        <p class="hint">
-          Seats cannot be bought from this console yet - there is no invoice behind the
-          button and no way to show you what you are about to change, so it is not here.
-          Ask us to add or remove seats and they will appear in this list.
-        </p>
-        <!-- A write that fails reports where the write happened. A read that
-             fails replaces its whole region below, because a table that cannot
-             be read must not be shown at all. -->
-        <div id="seats-notice"></div>
-        <div id="seats-region">
-          <table>
-            <thead><tr><th>Seat</th><th>Type</th><th>Held by</th><th>Change</th></tr></thead>
-            <tbody id="seat-rows"></tbody>
-          </table>
-        </div>
+        <!-- THE PAGE OPENS WITH THE DASHBOARD, not a table. It answers the three
+             questions an administrator arrives with -- what do I own, how much
+             have I handed out, what is my Flow situation -- before it asks them
+             to read anybody's row. No <h2>: this is the top of the page, not a
+             section of it.
 
-        <h2>People</h2>
+             A write that fails reports where the write happened. A read that
+             fails replaces its whole region, because a table or a total that
+             cannot be read must not be shown at all. -->
+        <div id="dashboard-notice"></div>
+        <div id="dashboard-region"></div>
+
+        <h2>Members</h2>
         <p class="hint">
-          A person shows as the email address this Organisation has on record for them.
-          It is a snapshot: what their account held on the date under their name, and it
-          does not follow a later change on their side, so check that date before you act
-          on the address. Where we hold none, the row shows the account id and says why -
-          ask them to read theirs out of the app, or match it against the seat list above.
+          One table. A member shows as the email address this Organisation has on record
+          for them, and the seat they hold is a column on their row rather than a row of
+          its own. Where we hold no address the row shows the account id and says why.
           Every row keeps its account id: hover over the name to see it. Somebody you
           remove keeps their address on their row, so you can still tell who they were.
+          A photographer's Flow bar is their own 200 GB up to the divider, then their
+          share of the shared pack past it - nobody can spend anybody else's 200 GB.
         </p>
-        <div id="people-notice"></div>
-        <div id="people-region">
+
+        <!-- ADDING A MEMBER IS TYPING AN ADDRESS. There is no code to mint here:
+             an addressed invitation is locked to the address it names, so
+             forwarding it does nothing. The row in the table below IS the
+             invitation. -->
+        <div class="invitepanel">
+          <label for="invite-addresses">Email addresses</label>
+          <textarea id="invite-addresses" rows="3" spellcheck="false"
+                    placeholder="parent@example.org; teacher@example.org"></textarea>
+          <div class="invitebar">
+            <label for="invite-role">They join as</label>
+            <select id="invite-role">
+              <option value="member" selected>Member</option>
+              <option value="admin">Seat Admin</option>
+            </select>
+            <button class="btn" id="invite-button" type="button">Send invitations</button>
+          </div>
+          <p class="hint">
+            Type or paste addresses, separated by semicolons. We create one invitation per
+            address, each one locked to that address - forwarding it to somebody else does
+            nothing.
+          </p>
+          <p class="hint">
+            We do not send the email yet. Copy each person's link from their row and send it
+            however you already talk to them.
+          </p>
+          <p class="hint">
+            We can only invite somebody who already has a myClick account. There is no way to
+            sign up from this page, so an invitation to anybody else would go nowhere. Those
+            addresses come back in the list below, unsent, and we tell you which ones.
+          </p>
+        </div>
+        <div id="invite-outcome"></div>
+
+        <div id="members-notice"></div>
+        <div id="members-region">
           <table>
-            <thead><tr><th>Person</th><th>Role</th><th>Standing</th><th>Joined</th><th>Change</th></tr></thead>
+            <thead><tr><th>Member</th><th>Standing</th><th>Licence</th><th>Their Flow</th><th>Role</th><th>Change</th></tr></thead>
             <tbody id="member-rows"></tbody>
           </table>
         </div>
 
-        <h2>Invitations</h2>
-        <p class="hint">
-          A code is the invitation. Anybody holding it can join, so treat it like a key:
-          send it to one person, and revoke it when it has done its job.
-        </p>
-        <div class="mintbar">
-          <label for="mint-role">Joins as</label>
-          <select id="mint-role">
-            <option value="member" selected>Member</option>
-            <option value="admin">Seat Admin</option>
-          </select>
-          <label for="mint-expiry">Expires in</label>
-          <select id="mint-expiry">
-            <option value="7" selected>7 days</option>
-            <option value="30">30 days</option>
-            <option value="90">90 days</option>
-          </select>
-          <label for="mint-uses">Used by</label>
-          <select id="mint-uses">
-            <option value="1" selected>One person</option>
-            <option value="">Anyone who has it</option>
-          </select>
-          <button class="btn" id="mint-button" type="button">Mint a code</button>
-        </div>
-        <div id="invitations-notice"></div>
-        <div id="minted-region"></div>
-        <div id="invitations-region">
-          <table>
-            <thead><tr><th>Code</th><th>Joins as</th><th>Used</th><th>Expires</th><th>Standing</th><th>Change</th></tr></thead>
-            <tbody id="invitation-rows"></tbody>
-          </table>
-        </div>
-
-        <h2>Flow</h2>
-        <div class="gauge" id="flow-region"></div>
+        <!-- THE COHORT LINK SURVIVES, and it is folded away rather than deleted.
+             One link forwarded to four hundred parents is a real case -- a class
+             rep, a school newsletter -- and an addressed invitation cannot do it.
+             It is the only surface in this console that still renders a live
+             bearer credential, which is why it says so on the way in. -->
+        <details class="links" id="cohort-links">
+          <summary>Join links - anybody who has one can join</summary>
+          <p class="hint">
+            A link here names nobody. Anybody holding it can join, so treat it like a key:
+            send it to the group it is for, and revoke it when that group is in. Use one
+            only when you cannot address people individually - a class rep forwarding to a
+            year group, a newsletter.
+          </p>
+          <p class="hint">
+            The two ways in are not equally good. Somebody you invited by address shows as
+            confirmed: they proved they hold it by using an invitation sent to it. Somebody
+            who used a link has an address recorded from their account and proven to nobody.
+          </p>
+          <div class="mintbar">
+            <label for="mint-role">Joins as</label>
+            <select id="mint-role">
+              <option value="member" selected>Member</option>
+              <option value="admin">Seat Admin</option>
+            </select>
+            <label for="mint-expiry">Expires in</label>
+            <select id="mint-expiry">
+              <option value="7" selected>7 days</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+            </select>
+            <label for="mint-uses">Used by</label>
+            <select id="mint-uses">
+              <option value="1" selected>One person</option>
+              <option value="">Anyone who has it</option>
+            </select>
+            <button class="btn" id="mint-button" type="button">Mint a code</button>
+          </div>
+          <div id="invitations-notice"></div>
+          <div id="minted-region"></div>
+          <div id="invitations-region">
+            <table>
+              <thead><tr><th>Code</th><th>Joins as</th><th>Used</th><th>Expires</th><th>Standing</th><th>Change</th></tr></thead>
+              <tbody id="invitation-rows"></tbody>
+            </table>
+          </div>
+        </details>
       </div>
     </section>
   </div>

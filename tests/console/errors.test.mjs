@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   describeFailure,
   SERIALISATION_FAILURE,
@@ -138,4 +140,39 @@ test("nothing this module produces mentions a colour or asks for red", () => {
   const text = `${copy.title} ${copy.body}`;
   assert.ok(!/\bred\b/i.test(text));
   assert.ok(!/class=/.test(text), "this module emits words, not markup");
+});
+
+// ---------------------------------------------------------------------------
+// The stale-row rewrite is ARMED and NO LONGER FIRED
+// ---------------------------------------------------------------------------
+
+test("the rewrite still works, so the branch is armed rather than rotting", () => {
+  const copy = describeFailure({
+    error: err("assign_licence: caller does not own licence lic-9"),
+    action: "change that licence",
+    rowStillPresent: false,
+  });
+  assert.match(copy.title, /no longer exists/);
+});
+
+test("NO CALLER IN THE CONSOLE SUPPLIES rowStillPresent ANY MORE, and that is deliberate", () => {
+  // The Members table replaced the seat table, so the console names a PERSON and a
+  // PRODUCT rather than a licence, and set_organisation_member_licence resolves the
+  // seat server-side. Nothing hands a licence id to a write, so the rewrite cannot
+  // fire -- which is correct, because the server's own sentence about the member
+  // having gone is a better answer than a client-side guess.
+  //
+  // It stays because the two RPCs it rewrites still exist and are still callable.
+  // If a future action starts naming a licence again, this test is what says the
+  // rewrite is back in play and must be re-read.
+  const actionsSource = readFileSync(
+    fileURLToPath(new URL("../../web/console/actions.js", import.meta.url)),
+    "utf8",
+  );
+  const callers = [...actionsSource.matchAll(/^\s*licenceId,?\s*$/gm)];
+  assert.equal(
+    callers.length,
+    0,
+    "an action passed licenceId to perform() again -- re-read the stale-row branch in errors.js",
+  );
 });

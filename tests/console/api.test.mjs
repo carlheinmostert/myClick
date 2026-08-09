@@ -34,22 +34,20 @@ function scriptedClient(responses) {
 const VOID_SUCCESS = { data: null, error: null };
 
 // ---------------------------------------------------------------------------
-// The void write. This is the highest-value test in the file: eight of the ten
-// writes return void, and treating this response as a failure would have told an
-// administrator that every successful removal, revocation, assignment and
-// sponsorship had failed -- after it had already landed.
+// The void write. This is the highest-value test in the file: most of the writes
+// return void, and treating this response as a failure would have told an
+// administrator that every successful removal, revocation and licence change had
+// failed -- after it had already landed.
 // ---------------------------------------------------------------------------
 
 test("a SUCCESSFUL void write resolves, because PostgREST answers void with an empty body and null data", async () => {
   const api = makeApi(fakeClient(VOID_SUCCESS));
-  await api.revokeLicence("lic-1");
-  await api.assignLicence("lic-1", "acc-1");
-  await api.sponsorStreamSeat("lic-1", "acc-1");
-  await api.withdrawStreamSponsorship("lic-1");
+  await api.setOrganisationMemberLicence("org-1", "acc-1", "photographer");
   await api.removeOrganisationMember("org-1", "acc-1");
   await api.reinstateOrganisationMember("org-1", "acc-1");
   await api.setOrganisationRole("org-1", "acc-1", "admin");
   await api.revokeOrganisationInvitation("tok-1");
+  await api.withdrawOrganisationSeatChangeRequest("req-1");
 });
 
 test("unwrapVoid checks the error and nothing else -- null data is the SUCCESS case, not a fault", () => {
@@ -63,7 +61,39 @@ test("unwrap still treats null data as a fault, because a READ that returns noth
 
 test("a void write that genuinely fails still throws", async () => {
   const api = makeApi(fakeClient({ data: null, error: { message: "caller is not an admin of o1" } }));
-  await assert.rejects(() => api.revokeLicence("lic-1"), /caller is not an admin of o1/);
+  await assert.rejects(
+    () => api.setOrganisationMemberLicence("org-1", "acc-1", null),
+    /caller is not an admin of o1/,
+  );
+});
+
+test("the two value-returning writes go through unwrap, not unwrapVoid", async () => {
+  // Getting this the wrong way round is the shipped bug e4f5544e fixed, in reverse:
+  // a write whose value the screen needs must not be routed through the unwrapper
+  // that discards it.
+  const api = makeApi(fakeClient({ data: "req-1", error: null }));
+  assert.equal(
+    await api.requestOrganisationSeatChange({
+      organisationId: "o",
+      photographerSeats: 1,
+      streamingSeats: 1,
+      packTopupGb: 0,
+      note: null,
+    }),
+    "req-1",
+  );
+
+  const rows = [{ address: "a@x.test", outcome: "invited", invitation_id: "inv-1", detail: "ok" }];
+  const inviteApi = makeApi(fakeClient({ data: rows, error: null }));
+  assert.deepEqual(
+    await inviteApi.inviteOrganisationMembersByEmail({
+      organisationId: "o",
+      addresses: ["a@x.test"],
+      role: "member",
+      expiry: "x",
+    }),
+    rows,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -74,12 +104,12 @@ test("the Postgres error code rides along on the thrown Error", async () => {
   const api = makeApi(
     fakeClient({ data: null, error: { message: "could not serialize access", code: "40001" } }),
   );
-  const error = await api.assignLicence("lic-1", "acc-1").then(
+  const error = await api.setOrganisationMemberLicence("org-1", "acc-1", "photographer").then(
     () => null,
     (e) => e,
   );
   assert.equal(error.code, "40001");
-  assert.equal(error.rpc, "assign_licence");
+  assert.equal(error.rpc, "set_organisation_member_licence");
 });
 
 test("an error with no code carries null rather than undefined, so the check is total", async () => {
@@ -98,7 +128,7 @@ test("Postgres details and hint are NOT copied onto the Error -- they are intern
       error: { message: "boom", code: "42501", details: "TABLE licence", hint: "run as owner" },
     }),
   );
-  const error = await api.revokeLicence("lic-1").then(
+  const error = await api.removeOrganisationMember("org-1", "acc-1").then(
     () => null,
     (e) => e,
   );
@@ -113,26 +143,43 @@ test("Postgres details and hint are NOT copied onto the Error -- they are intern
 
 test("listMyOrganisations calls the right RPC with no arguments", async () => {
   const client = fakeClient({ data: [{ organisation_id: "o1", name: "Greenfield" }], error: null });
-  const api = makeApi(client);
-  const rows = await api.listMyOrganisations();
+  const rows = await makeApi(client).listMyOrganisations();
   assert.deepEqual(client.calls, [{ name: "list_my_organisations", args: undefined }]);
   assert.equal(rows[0].name, "Greenfield");
 });
 
-test("listOrganisationSeats passes the id under the parameter name the function declares", async () => {
-  const client = fakeClient({ data: [], error: null });
-  const api = makeApi(client);
-  await api.listOrganisationSeats("org-123");
+test("getOrganisationDashboard passes the id under the parameter name the function declares", async () => {
+  const client = fakeClient({ data: [{ organisation_id: "org-123", member_count: 4 }], error: null });
+  const dash = await makeApi(client).getOrganisationDashboard("org-123");
   assert.deepEqual(client.calls, [
-    { name: "list_organisation_seats", args: { p_organisation_id: "org-123" } },
+    { name: "get_organisation_dashboard", args: { p_organisation_id: "org-123" } },
   ]);
+  assert.equal(dash.member_count, 4, "the single row is returned, not the array around it");
 });
 
-test("listOrganisationMembers passes the id under the parameter name the function declares", async () => {
+test("the dashboard throws when the read comes back empty", async () => {
+  // get_organisation_dashboard returns exactly one row for an admin of an active
+  // Organisation even before anything has been bought or published. Zero rows is a
+  // fault, not an empty state, and rendering a screen of zeros would hide it.
+  //
+  // This assertion moved here from get_organisation_flow_pool, which 0113 drops.
   const client = fakeClient({ data: [], error: null });
-  await makeApi(client).listOrganisationMembers("org-123");
+  await assert.rejects(
+    () => makeApi(client).getOrganisationDashboard("org-123"),
+    /exactly one row/,
+  );
+});
+
+test("the dashboard also throws when the read comes back with more than one row", async () => {
+  const client = fakeClient({ data: [{}, {}], error: null });
+  await assert.rejects(() => makeApi(client).getOrganisationDashboard("o"), /got 2/);
+});
+
+test("listOrganisationMemberRows passes the id under the parameter name the function declares", async () => {
+  const client = fakeClient({ data: [], error: null });
+  await makeApi(client).listOrganisationMemberRows("org-123");
   assert.deepEqual(client.calls, [
-    { name: "list_organisation_members", args: { p_organisation_id: "org-123" } },
+    { name: "list_organisation_member_rows", args: { p_organisation_id: "org-123" } },
   ]);
 });
 
@@ -144,39 +191,19 @@ test("listOrganisationInvitations passes the id under the parameter name the fun
   ]);
 });
 
-test("getOrganisationFlowPool returns a single row, not an array", async () => {
-  const client = fakeClient({ data: [{ allowance_gb: 200, state: "ok" }], error: null });
-  const api = makeApi(client);
-  const pool = await api.getOrganisationFlowPool("org-123");
-  assert.equal(pool.allowance_gb, 200);
-  assert.equal(pool.state, "ok");
-});
-
 test("an error throws rather than resolving empty", async () => {
   const client = fakeClient({ data: null, error: { message: "permission denied" } });
-  const api = makeApi(client);
-  await assert.rejects(() => api.listMyOrganisations(), /permission denied/);
+  await assert.rejects(() => makeApi(client).listMyOrganisations(), /permission denied/);
 });
 
 test("a null data payload throws rather than resolving undefined", async () => {
   const client = fakeClient({ data: null, error: null });
-  const api = makeApi(client);
-  await assert.rejects(() => api.listMyOrganisations(), /returned no data/);
+  await assert.rejects(() => makeApi(client).listMyOrganisations(), /returned no data/);
 });
 
-test("the Flow pool throws when the read comes back empty", async () => {
-  // get_organisation_flow_pool returns exactly one row for an admin even before
-  // anything has been published. Zero rows is a fault, not an empty state, and
-  // rendering a blank gauge would hide it.
+test("an empty members list is NOT an error -- a non-admin legitimately reads none", async () => {
   const client = fakeClient({ data: [], error: null });
-  const api = makeApi(client);
-  await assert.rejects(() => api.getOrganisationFlowPool("org-123"), /exactly one row/);
-});
-
-test("an empty seat list is NOT an error -- a non-admin legitimately sees none", async () => {
-  const client = fakeClient({ data: [], error: null });
-  const api = makeApi(client);
-  assert.deepEqual(await api.listOrganisationSeats("org-123"), []);
+  assert.deepEqual(await makeApi(client).listOrganisationMemberRows("org-123"), []);
 });
 
 // ---------------------------------------------------------------------------
@@ -184,6 +211,75 @@ test("an empty seat list is NOT an error -- a non-admin legitimately sees none",
 // parameter is not a type error in JavaScript and PostgREST answers it with a
 // function-not-found, so nothing but a test catches it.
 // ---------------------------------------------------------------------------
+
+test("setOrganisationMemberLicence names p_organisation_id, p_account_id and p_product", async () => {
+  const client = fakeClient(VOID_SUCCESS);
+  await makeApi(client).setOrganisationMemberLicence("org-1", "acc-2", "photographer");
+  assert.deepEqual(client.calls, [
+    {
+      name: "set_organisation_member_licence",
+      args: { p_organisation_id: "org-1", p_account_id: "acc-2", p_product: "photographer" },
+    },
+  ]);
+});
+
+test("None is sent as a real null, which is what the three-state control means server-side", async () => {
+  const client = fakeClient(VOID_SUCCESS);
+  await makeApi(client).setOrganisationMemberLicence("org-1", "acc-2", null);
+  assert.equal(client.calls[0].args.p_product, null);
+});
+
+test("inviteOrganisationMembersByEmail names all four parameters the function declares", async () => {
+  const client = fakeClient({ data: [], error: null });
+  await makeApi(client).inviteOrganisationMembersByEmail({
+    organisationId: "org-1",
+    addresses: ["a@x.test", "b@x.test"],
+    role: "member",
+    expiry: "2026-08-23T00:00:00.000Z",
+  });
+  assert.deepEqual(client.calls, [
+    {
+      name: "invite_organisation_members_by_email",
+      args: {
+        p_organisation_id: "org-1",
+        p_addresses: ["a@x.test", "b@x.test"],
+        p_role: "member",
+        p_expiry: "2026-08-23T00:00:00.000Z",
+      },
+    },
+  ]);
+});
+
+test("requestOrganisationSeatChange names all five parameters the function declares", async () => {
+  const client = fakeClient({ data: "req-1", error: null });
+  await makeApi(client).requestOrganisationSeatChange({
+    organisationId: "org-1",
+    photographerSeats: 11,
+    streamingSeats: 40,
+    packTopupGb: 200,
+    note: null,
+  });
+  assert.deepEqual(client.calls, [
+    {
+      name: "request_organisation_seat_change",
+      args: {
+        p_organisation_id: "org-1",
+        p_photographer_seats: 11,
+        p_streaming_seats: 40,
+        p_flow_pack_topup_gb: 200,
+        p_note: null,
+      },
+    },
+  ]);
+});
+
+test("withdrawOrganisationSeatChangeRequest names p_request_id", async () => {
+  const client = fakeClient(VOID_SUCCESS);
+  await makeApi(client).withdrawOrganisationSeatChangeRequest("req-1");
+  assert.deepEqual(client.calls, [
+    { name: "withdraw_organisation_seat_change_request", args: { p_request_id: "req-1" } },
+  ]);
+});
 
 test("createOrganisationInvitation names all four parameters the function declares", async () => {
   const client = fakeClient({ data: "tok-abc", error: null });
@@ -207,7 +303,7 @@ test("createOrganisationInvitation names all four parameters the function declar
   ]);
 });
 
-test("a reusable invitation sends max_uses as null, which is what unlimited means server-side", async () => {
+test("a reusable link sends max_uses as null, which is what unlimited means server-side", async () => {
   const client = fakeClient({ data: "tok-abc", error: null });
   await makeApi(client).createOrganisationInvitation({
     organisationId: "org-1",
@@ -236,46 +332,11 @@ test("acceptOrganisationInvitation names p_invitation_token and returns the orga
   ]);
 });
 
-test("assignLicence names p_licence_id and p_assignee_account_id", async () => {
-  const client = fakeClient(VOID_SUCCESS);
-  await makeApi(client).assignLicence("lic-1", "acc-2");
-  assert.deepEqual(client.calls, [
-    { name: "assign_licence", args: { p_licence_id: "lic-1", p_assignee_account_id: "acc-2" } },
-  ]);
-});
-
-test("revokeLicence names p_licence_id", async () => {
-  const client = fakeClient(VOID_SUCCESS);
-  await makeApi(client).revokeLicence("lic-1");
-  assert.deepEqual(client.calls, [{ name: "revoke_licence", args: { p_licence_id: "lic-1" } }]);
-});
-
-test("sponsorStreamSeat names p_licence_id and p_account_id -- NOT p_assignee_account_id", async () => {
-  // The two seat-assigning functions do not agree on the parameter name, and
-  // copying assign_licence's would fail at the database rather than here.
-  const client = fakeClient(VOID_SUCCESS);
-  await makeApi(client).sponsorStreamSeat("lic-1", "acc-2");
-  assert.deepEqual(client.calls, [
-    { name: "sponsor_stream_seat", args: { p_licence_id: "lic-1", p_account_id: "acc-2" } },
-  ]);
-});
-
-test("withdrawStreamSponsorship names p_licence_id", async () => {
-  const client = fakeClient(VOID_SUCCESS);
-  await makeApi(client).withdrawStreamSponsorship("lic-1");
-  assert.deepEqual(client.calls, [
-    { name: "withdraw_stream_sponsorship", args: { p_licence_id: "lic-1" } },
-  ]);
-});
-
 test("removeOrganisationMember names p_organisation_id and p_account_id", async () => {
   const client = fakeClient(VOID_SUCCESS);
   await makeApi(client).removeOrganisationMember("org-1", "acc-2");
   assert.deepEqual(client.calls, [
-    {
-      name: "remove_organisation_member",
-      args: { p_organisation_id: "org-1", p_account_id: "acc-2" },
-    },
+    { name: "remove_organisation_member", args: { p_organisation_id: "org-1", p_account_id: "acc-2" } },
   ]);
 });
 
@@ -283,10 +344,7 @@ test("reinstateOrganisationMember names p_organisation_id and p_account_id", asy
   const client = fakeClient(VOID_SUCCESS);
   await makeApi(client).reinstateOrganisationMember("org-1", "acc-2");
   assert.deepEqual(client.calls, [
-    {
-      name: "reinstate_organisation_member",
-      args: { p_organisation_id: "org-1", p_account_id: "acc-2" },
-    },
+    { name: "reinstate_organisation_member", args: { p_organisation_id: "org-1", p_account_id: "acc-2" } },
   ]);
 });
 
@@ -302,27 +360,55 @@ test("setOrganisationRole names p_organisation_id, p_account_id and p_role", asy
 });
 
 // ---------------------------------------------------------------------------
-// The four writes that exist server-side and are deliberately absent here.
+// The functions that exist server-side and are deliberately absent here.
 // ---------------------------------------------------------------------------
 
-test("the console cannot reach the four writes that are deliberately not exposed", () => {
+test("the console cannot reach any function that is deliberately not exposed", () => {
   const api = makeApi(fakeClient(VOID_SUCCESS));
-  // sync_organisation_subscription deletes unassigned seats with no read to show
-  // what is about to be overwritten; create_organisation is out-of-band;
-  // transfer_licence is redundant with assign_licence; accept_licence is a stub.
   for (const absent of [
-    "syncOrganisationSubscription",
-    "createOrganisation",
+    // The four seat writers. The console reaches all of them THROUGH
+    // set_organisation_member_licence, which does the whole change in one
+    // transaction; calling them directly would put a half-changed licence on
+    // screen between two round trips.
+    "assignLicence",
+    "revokeLicence",
+    "sponsorStreamSeat",
+    "withdrawStreamSponsorship",
+    // iOS surfaces.
     "transferLicence",
     "acceptLicence",
+    // Superseded by the two new reads; kept server-side for operators and tests.
+    "listOrganisationSeats",
+    "listOrganisationMembers",
+    // Dropped in 0113 -- there is no organisation-wide Flow pool any more.
+    "getOrganisationFlowPool",
+    // Deletes unassigned seats with no read to show what is being overwritten.
+    "syncOrganisationSubscription",
+    // Out-of-band.
+    "createOrganisation",
+    // Granted to nobody: the operator's close-out, gated by the ACL.
+    "settleOrganisationSeatChangeRequest",
   ]) {
     assert.equal(api[absent], undefined, `${absent} must not be reachable from the console`);
+  }
+});
+
+test("THE CONSOLE STILL CANNOT BUY ANYTHING", () => {
+  // request_organisation_seat_change records what an administrator wants. No
+  // function reachable from here mints a seat, credits a pack or settles a request.
+  const api = makeApi(fakeClient(VOID_SUCCESS));
+  const names = Object.keys(api);
+  for (const forbidden of [/buy/i, /purchase/i, /^creditOrganisation/, /^settle/, /^syncOrganisation/]) {
+    assert.ok(
+      !names.some((n) => forbidden.test(n)),
+      `the api surface exposes something matching ${forbidden}: ${names}`,
+    );
   }
 });
 
 test("a scripted client proves the fake itself advances, so the sequencing tests mean something", async () => {
   const client = scriptedClient([VOID_SUCCESS, { data: null, error: { message: "second" } }]);
   const api = makeApi(client);
-  await api.revokeLicence("lic-1");
-  await assert.rejects(() => api.revokeLicence("lic-1"), /second/);
+  await api.revokeOrganisationInvitation("tok-1");
+  await assert.rejects(() => api.revokeOrganisationInvitation("tok-1"), /second/);
 });

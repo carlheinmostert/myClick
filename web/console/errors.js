@@ -22,6 +22,17 @@
 // the console knows whether the row it acted on survived. When it did not, that
 // is what it says.
 //
+// SINCE THE MEMBERS TABLE REPLACED THE SEATS TABLE, THIS BRANCH IS ARMED AND NO
+// LONGER FIRED, and that is deliberate rather than an oversight. The console no
+// longer names a licence to any write: it names a PERSON and a PRODUCT, and
+// set_organisation_member_licence resolves the seat server-side. So no caller
+// supplies rowStillPresent, it is always undefined, and the rewrite is
+// unreachable. It stays because the two RPCs above still exist and are still
+// callable, and because when the member is the thing that vanished the server
+// raises a legible sentence of its own -- which is a better answer than a
+// client-side rewrite, not a worse one. The === false guard below is what keeps
+// "we could not check" from collapsing into "it is gone".
+//
 // Failures are NOT red anywhere in this console -- red and green are reserved for
 // delete and verified elsewhere in the product -- so nothing here carries a
 // colour. These are words.

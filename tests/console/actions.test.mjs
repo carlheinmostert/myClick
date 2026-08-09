@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { makeActions, REGION } from "../../web/console/actions.js";
 
 const WRITES = [
+  "setOrganisationMemberLicence",
+  "inviteOrganisationMembersByEmail",
+  "requestOrganisationSeatChange",
+  "withdrawOrganisationSeatChangeRequest",
   "createOrganisationInvitation",
   "revokeOrganisationInvitation",
   "acceptOrganisationInvitation",
-  "assignLicence",
-  "revokeLicence",
-  "sponsorStreamSeat",
-  "withdrawStreamSponsorship",
   "removeOrganisationMember",
   "reinstateOrganisationMember",
   "setOrganisationRole",
@@ -43,6 +43,7 @@ function harness({ answer = true, fail = null, returns = {}, fresh = {}, reloadT
 }
 
 const ORG = { organisationId: "org-1", organisationName: "Greenfield Preparatory" };
+const TARGETS = { photographer: 11, streaming: 40, topupGb: 200 };
 const pgError = (message, code) => {
   const e = new Error(message);
   if (code) e.code = code;
@@ -81,29 +82,212 @@ test("cancelling a confirmation issues no RPC and re-reads nothing, because noth
 
 test("a cancellation is not a failure, so nothing is reported to the administrator", async () => {
   const h = harness({ answer: false });
-  const result = await h.actions.sponsorSeat({
-    licenceId: "lic-1",
-    seatLabel: "Seat 1",
+  const result = await h.actions.setMemberLicence({
+    organisationId: "org-1",
     accountId: "acc-2",
-    assigneeLabel: "acc-2",
-    organisationName: "Greenfield",
+    memberLabel: "acc-2",
+    from: "photographer",
+    to: null,
   });
   assert.equal(result.failure, undefined);
   assert.equal(result.cancelled, true);
 });
 
 // ---------------------------------------------------------------------------
-// Which writes stop, and which do not
+// The licence column
 // ---------------------------------------------------------------------------
 
-test("a SINGLE-USE invitation mints without a confirmation", async () => {
+test("GIVING somebody a licence fires straight away -- it takes nothing away from anybody", async () => {
+  for (const [from, to] of [
+    [null, "streaming"],
+    [null, "photographer"],
+    ["streaming", "photographer"],
+  ]) {
+    const h = harness();
+    await h.actions.setMemberLicence({
+      organisationId: "org-1",
+      accountId: "acc-2",
+      memberLabel: "parent@x.test",
+      from,
+      to,
+    });
+    assert.deepEqual(h.confirms, [], `${from} -> ${to} stopped for a confirmation it does not need`);
+    assert.equal(h.calls[0].name, "setOrganisationMemberLicence");
+  }
+});
+
+test("TAKING a licence back stops, and says what ends for the person", async () => {
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "parent@x.test",
+    from: "streaming",
+    to: null,
+  });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].title, /Take parent@x.test's seat back\?/);
+  assert.match(h.confirms[0].body, /unless they pay for themselves or are still inside their signup trial/);
+  assert.match(h.confirms[0].body, /forward-only/);
+});
+
+test("moving a photographer DOWN to streaming stops, because they lose the ability to publish", async () => {
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "teacher@x.test",
+    from: "photographer",
+    to: "streaming",
+  });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].body, /can only receive/);
+  assert.match(h.confirms[0].body, /already published stays where it is/);
+});
+
+test("the licence write names the PERSON and the PRODUCT, never a seat", async () => {
+  // set_organisation_member_licence resolves the seat server-side, in one
+  // transaction, so the console never holds a licence id it could act on stale.
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "x",
+    from: null,
+    to: "photographer",
+  });
+  assert.deepEqual(h.calls, [
+    { name: "setOrganisationMemberLicence", args: ["org-1", "acc-2", "photographer"] },
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// Addressed invitations
+// ---------------------------------------------------------------------------
+
+test("creating invitations fires without a confirmation -- pasting the list was the decision", async () => {
+  const h = harness({ returns: { inviteOrganisationMembersByEmail: [] } });
+  await h.actions.createInvitations({
+    organisationId: "org-1",
+    addresses: ["a@x.test"],
+    role: "member",
+    expiry: "2026-08-23T00:00:00.000Z",
+  });
+  assert.deepEqual(h.confirms, []);
+  assert.equal(h.calls[0].name, "inviteOrganisationMembersByEmail");
+});
+
+test("the per-address outcomes come straight off the write's own return value", async () => {
+  // The re-read may fail; the report and the links inside it cannot be recovered by
+  // refreshing, so they are taken from the write itself as well.
+  const outcomes = [{ address: "a@x.test", outcome: "invited", invitation_id: "inv-1" }];
+  const h = harness({ returns: { inviteOrganisationMembersByEmail: outcomes }, reloadThrows: true });
+  const result = await h.actions.createInvitations({
+    organisationId: "org-1",
+    addresses: ["a@x.test"],
+    role: "member",
+    expiry: "x",
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.outcomes, outcomes);
+});
+
+test("a failed invite returns no outcomes to render", async () => {
+  const h = harness({
+    fail: {
+      name: "inviteOrganisationMembersByEmail",
+      error: pgError("250 addresses in one request; the limit is 200"),
+    },
+  });
+  const result = await h.actions.createInvitations({
+    organisationId: "org-1",
+    addresses: [],
+    role: "member",
+    expiry: "x",
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.outcomes, undefined);
+  assert.match(result.failure.body, /the limit is 200/);
+});
+
+test("cancelling an invitation ALWAYS stops -- the person may already hold the link", async () => {
+  const h = harness();
+  await h.actions.cancelInvitation({
+    invitationToken: "inv-1",
+    addressLabel: "parent@x.test",
+  });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].title, /Cancel the invitation to parent@x.test\?/);
+  assert.match(h.confirms[0].body, /nothing tells them it is dead/);
+  assert.match(h.confirms[0].body, /invite the same address again/);
+});
+
+// ---------------------------------------------------------------------------
+// Seat change requests
+// ---------------------------------------------------------------------------
+
+test("a seat change request ALWAYS stops, and says in words that nobody is charged", async () => {
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
+  await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].body, /Nothing is charged and nothing is bought/);
+  assert.match(h.confirms[0].body, /no payment rail/);
+  assert.match(h.confirms[0].body, /Your seats do not change today/);
+});
+
+test("the confirmation reads back the exact numbers being asked for", async () => {
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
+  await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
+  assert.match(h.confirms[0].body, /11 photographer seats, 40 streaming seats/);
+  assert.match(h.confirms[0].body, /200 GB added to the prepaid pack/);
+});
+
+test("with no top-up the confirmation does not claim one", async () => {
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
+  await h.actions.requestSeatChange({ ...ORG, targets: { ...TARGETS, topupGb: 0 } });
+  assert.ok(!h.confirms[0].body.includes("added to the prepaid pack"));
+});
+
+test("the request sends absolute TARGETS and a top-up amount, under the declared names", async () => {
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
+  await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
+  assert.deepEqual(h.calls, [
+    {
+      name: "requestOrganisationSeatChange",
+      args: [
+        {
+          organisationId: "org-1",
+          photographerSeats: 11,
+          streamingSeats: 40,
+          packTopupGb: 200,
+          note: null,
+        },
+      ],
+    },
+  ]);
+});
+
+test("withdrawing a request fires without a confirmation -- it takes nothing away", async () => {
+  const h = harness();
+  await h.actions.withdrawSeatChangeRequest({ requestId: "req-1" });
+  assert.deepEqual(h.confirms, []);
+  assert.deepEqual(h.calls, [
+    { name: "withdrawOrganisationSeatChangeRequest", args: ["req-1"] },
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// Cohort links and members
+// ---------------------------------------------------------------------------
+
+test("a SINGLE-USE link mints without a confirmation", async () => {
   const h = harness({ returns: { createOrganisationInvitation: "tok-1" } });
   await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "2026-08-06", maxUses: 1 });
   assert.deepEqual(h.confirms, []);
   assert.equal(h.calls[0].name, "createOrganisationInvitation");
 });
 
-test("a REUSABLE invitation stops first and says it is a durable bearer credential", async () => {
+test("a REUSABLE link stops first and says it is a durable bearer credential", async () => {
   const h = harness({ returns: { createOrganisationInvitation: "tok-1" } });
   await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "2026-08-06", maxUses: null });
   assert.equal(h.confirms.length, 1);
@@ -118,114 +302,11 @@ test("the reusable confirmation names the role the link hands out", async () => 
   assert.match(h.confirms[0].body, /as a Seat Admin/);
 });
 
-test("revoking an invitation fires without a confirmation", async () => {
+test("revoking a cohort link fires without a confirmation", async () => {
   const h = harness();
   await h.actions.revokeInvitation({ invitationToken: "tok-1" });
   assert.deepEqual(h.confirms, []);
   assert.deepEqual(h.calls, [{ name: "revokeOrganisationInvitation", args: ["tok-1"] }]);
-});
-
-test("assigning a SPARE seat fires without a confirmation", async () => {
-  const h = harness();
-  await h.actions.assignSeat({
-    licenceId: "lic-1",
-    seatLabel: "Seat 1",
-    assigneeAccountId: "acc-2",
-    assigneeLabel: "acc-2",
-    currentHolderLabel: null,
-  });
-  assert.deepEqual(h.confirms, []);
-  assert.equal(h.calls[0].name, "assignLicence");
-});
-
-test("assigning onto an already-held seat stops and names the current holder", async () => {
-  // This is the one real last-writer-wins hazard: the function does not refuse
-  // it, does not warn, and silently re-points the seat.
-  const h = harness();
-  await h.actions.assignSeat({
-    licenceId: "lic-1",
-    seatLabel: "Seat 3",
-    assigneeAccountId: "acc-2",
-    assigneeLabel: "acc-2",
-    currentHolderLabel: "acc-7",
-  });
-  assert.equal(h.confirms.length, 1);
-  assert.match(h.confirms[0].body, /Seat 3 is held by acc-7/);
-  assert.match(h.confirms[0].body, /the last change simply wins/);
-});
-
-test("taking back a PHOTOGRAPHER seat fires without a confirmation", async () => {
-  const h = harness();
-  await h.actions.revokeSeat({
-    licenceId: "lic-1",
-    seatLabel: "Seat 1",
-    product: "photographer",
-    holderLabel: "acc-7",
-  });
-  assert.deepEqual(h.confirms, []);
-  assert.equal(h.calls[0].name, "revokeLicence");
-});
-
-test("taking back a STREAMING seat stops, because it ends somebody's access and emails them", async () => {
-  const h = harness();
-  await h.actions.revokeSeat({
-    licenceId: "lic-1",
-    seatLabel: "Seat 2",
-    product: "streaming",
-    holderLabel: "acc-7",
-  });
-  assert.equal(h.confirms.length, 1);
-  assert.match(h.confirms[0].body, /emailed/);
-  assert.match(h.confirms[0].body, /forward-only/);
-});
-
-test("an UNKNOWN product gets the careful path, not the quiet one", async () => {
-  // The gate is "not photographer" rather than "is streaming" on purpose: a
-  // product added server-side must not inherit the silent control by default.
-  const h = harness();
-  await h.actions.revokeSeat({
-    licenceId: "lic-1",
-    seatLabel: "Seat 4",
-    product: "some_future_product",
-    holderLabel: "acc-7",
-  });
-  assert.equal(h.confirms.length, 1);
-});
-
-test("sponsoring stops and says it spends the Organisation's money onto another account", async () => {
-  const h = harness();
-  await h.actions.sponsorSeat({
-    licenceId: "lic-1",
-    seatLabel: "Seat 5",
-    accountId: "acc-2",
-    assigneeLabel: "acc-2",
-    organisationName: "Greenfield Preparatory",
-  });
-  assert.equal(h.confirms.length, 1);
-  assert.match(h.confirms[0].body, /billed to Greenfield Preparatory/);
-  assert.match(h.confirms[0].body, /onto acc-2's own account/);
-});
-
-test("withdrawing a sponsorship stops and says they drop back rather than promising a lapse", async () => {
-  // The server RESTORES the prior entitlement; it does not unconditionally lapse
-  // anybody. A self-paying parent is untouched, and saying otherwise would be a
-  // support ticket we manufactured.
-  //
-  // There is a SECOND way a withdrawal changes nothing, and the copy names it:
-  // the free licence every account is issued at signup is a photographer licence
-  // and a photographer licence carries streaming (ADR-0042), so a parent whose
-  // signup trial is still running keeps receiving after the seat is freed and
-  // stops when the trial does. "No streaming at all" is only true once that
-  // window has closed, which is why the sentence carries both conditions.
-  const h = harness();
-  await h.actions.withdrawSponsorship({
-    licenceId: "lic-1",
-    seatLabel: "Seat 5",
-    holderLabel: "acc-7",
-  });
-  assert.equal(h.confirms.length, 1);
-  assert.match(h.confirms[0].body, /drops back to whatever they had before/);
-  assert.match(h.confirms[0].body, /does not pay for themselves/);
 });
 
 test("removing a member stops, says it is final, and names how many seats return", async () => {
@@ -250,7 +331,7 @@ test("the seat sentence is singular for one seat and explicit for none", async (
 test("an UNKNOWN seat count is never reported as none -- that would be the most reassuring lie available", async () => {
   const h = harness();
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: null });
-  assert.match(h.confirms[0].body, /could not read the seat list/);
+  assert.match(h.confirms[0].body, /could not read the members list/);
   assert.ok(!/hold no seats/.test(h.confirms[0].body));
 });
 
@@ -276,7 +357,7 @@ test("withdrawing admin also stops, and says what is kept as well as what is los
   const h = harness();
   await h.actions.setRole({ ...ORG, accountId: "acc-2", memberLabel: "acc-2", role: "member" });
   assert.match(h.confirms[0].title, /Take admin away from acc-2\?/);
-  assert.match(h.confirms[0].body, /keep any seats they hold/);
+  assert.match(h.confirms[0].body, /keep any seat they hold/);
 });
 
 test("joining with a code fires without a confirmation -- typing it in was the decision", async () => {
@@ -290,131 +371,153 @@ test("joining with a code fires without a confirmation -- typing it in was the d
 // The re-read policy
 // ---------------------------------------------------------------------------
 
+const EVERY_WRITE = [
+  (a) => a.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: null, to: "streaming" }),
+  (a) => a.createInvitations({ organisationId: "org-1", addresses: ["a@x.test"], role: "member", expiry: "x" }),
+  (a) => a.cancelInvitation({ invitationToken: "inv-1", addressLabel: "a@x.test" }),
+  (a) => a.requestSeatChange({ ...ORG, targets: TARGETS }),
+  (a) => a.withdrawSeatChangeRequest({ requestId: "req-1" }),
+  (a) => a.mintInvitation({ ...ORG, role: "member", expiry: "x", maxUses: 1 }),
+  (a) => a.revokeInvitation({ invitationToken: "t" }),
+  (a) => a.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 }),
+  (a) => a.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" }),
+  (a) => a.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" }),
+  (a) => a.joinWithCode({ invitationToken: "t" }),
+];
+
 test("EVERY write re-reads list_my_organisations, because the header carries the counts", async () => {
-  const cases = [
-    (a) => a.mintInvitation({ ...ORG, role: "member", expiry: "x", maxUses: 1 }),
-    (a) => a.revokeInvitation({ invitationToken: "t" }),
-    (a) => a.assignSeat({ licenceId: "l", seatLabel: "Seat 1", assigneeAccountId: "a", assigneeLabel: "a", currentHolderLabel: null }),
-    (a) => a.revokeSeat({ licenceId: "l", seatLabel: "Seat 1", product: "photographer", holderLabel: "a" }),
-    (a) => a.sponsorSeat({ licenceId: "l", seatLabel: "Seat 1", accountId: "a", assigneeLabel: "a", organisationName: "G" }),
-    (a) => a.withdrawSponsorship({ licenceId: "l", seatLabel: "Seat 1", holderLabel: "a" }),
-    (a) => a.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 }),
-    (a) => a.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" }),
-    (a) => a.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" }),
-    (a) => a.joinWithCode({ invitationToken: "t" }),
-  ];
-  for (const run of cases) {
-    const h = harness();
+  for (const run of EVERY_WRITE) {
+    const h = harness({ returns: { inviteOrganisationMembersByEmail: [] } });
     await run(h.actions);
     assert.equal(h.reloads.length, 1, "exactly one re-read per write");
     assert.ok(h.reloads[0].includes(REGION.HEADER), "the header was not re-read");
   }
 });
 
-test("a seat write re-reads the seats", async () => {
+test("a licence change re-reads the members AND the dashboard, because it moves a spare count", async () => {
+  // The licence control's availability comes off the dashboard's owned and assigned
+  // counts. Handing a seat out without re-reading them would leave the next row's
+  // menu offering a seat that has just gone.
   const h = harness();
-  await h.actions.revokeSeat({ licenceId: "l", seatLabel: "Seat 1", product: "photographer", holderLabel: "a" });
-  assert.deepEqual(h.reloads, [[REGION.SEATS, REGION.HEADER]]);
+  await h.actions.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: null, to: "photographer" });
+  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]]);
 });
 
-test("an invitation write re-reads the invitations and nothing else", async () => {
+test("inviting re-reads the members and the dashboard -- the invited count is on the dashboard", async () => {
+  const h = harness({ returns: { inviteOrganisationMembersByEmail: [] } });
+  await h.actions.createInvitations({ organisationId: "org-1", addresses: ["a@x.test"], role: "member", expiry: "x" });
+  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]]);
+});
+
+test("a seat change request re-reads the dashboard and nothing else -- it moves no member", async () => {
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
+  await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
+  assert.deepEqual(h.reloads, [[REGION.DASHBOARD, REGION.HEADER]]);
+});
+
+test("a cohort-link write re-reads the links region, not the members", async () => {
   const h = harness();
   await h.actions.revokeInvitation({ invitationToken: "t" });
-  assert.deepEqual(h.reloads, [[REGION.INVITATIONS, REGION.HEADER]]);
+  assert.deepEqual(h.reloads, [[REGION.LINKS, REGION.HEADER]]);
 });
 
-test("removing a member re-reads the SEATS as well, because the removal sweeps them", async () => {
+test("cancelling an ADDRESSED invitation re-reads the members, because that is where its row is", async () => {
+  const h = harness();
+  await h.actions.cancelInvitation({ invitationToken: "inv-1", addressLabel: "a@x.test" });
+  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.HEADER]]);
+});
+
+test("removing a member re-reads the DASHBOARD as well, because the removal frees their seats", async () => {
   const h = harness();
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 2 });
-  assert.deepEqual(h.reloads, [[REGION.PEOPLE, REGION.SEATS, REGION.HEADER]]);
+  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]]);
 });
 
-test("a role change re-reads the people, not the seats -- it moves no seat", async () => {
+test("a role change re-reads the members, not the dashboard -- it moves no seat", async () => {
   const h = harness();
   await h.actions.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" });
-  assert.deepEqual(h.reloads, [[REGION.PEOPLE, REGION.HEADER]]);
+  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.HEADER]]);
 });
 
 test("a FAILED write re-reads too, because a refused write still leaves the screen stale", async () => {
-  const h = harness({ fail: { name: "revokeLicence", error: pgError("nope") } });
-  const result = await h.actions.revokeSeat({
-    licenceId: "l",
-    seatLabel: "Seat 1",
-    product: "photographer",
-    holderLabel: "a",
+  const h = harness({ fail: { name: "setOrganisationMemberLicence", error: pgError("nope") } });
+  const result = await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "a",
+    memberLabel: "a",
+    from: null,
+    to: "photographer",
   });
   assert.equal(result.ok, false);
   assert.equal(h.reloads.length, 1);
 });
 
 test("the fresh rows are handed back, not merely painted", async () => {
-  const seats = [{ licence_id: "l", product: "photographer", assignee_id: null }];
-  const h = harness({ fresh: { seats } });
-  const result = await h.actions.revokeSeat({
-    licenceId: "l",
-    seatLabel: "Seat 1",
-    product: "photographer",
-    holderLabel: "a",
-  });
-  assert.deepEqual(result.fresh.seats, seats);
+  const rows = [{ account_id: "a", licence_product: "photographer" }];
+  const h = harness({ fresh: { rows } });
+  const result = await h.actions.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" });
+  assert.deepEqual(result.fresh.rows, rows);
 });
 
 // ---------------------------------------------------------------------------
 // Failure reporting
 // ---------------------------------------------------------------------------
 
-test("a write whose seat vanished is reported as gone, not as a permission problem", async () => {
+test("the server's own refusal is passed through, because it was written to be read", async () => {
   const h = harness({
     fail: {
-      name: "assignLicence",
-      error: pgError("assign_licence failed: assign_licence: caller does not own licence lic-9"),
+      name: "setOrganisationMemberLicence",
+      error: pgError(
+        "set_organisation_member_licence failed: set_organisation_member_licence: this Organisation has no spare photographer seat to give out",
+      ),
     },
-    fresh: { seats: [{ licence_id: "lic-other", product: "photographer", assignee_id: null }] },
   });
-  const result = await h.actions.assignSeat({
-    licenceId: "lic-9",
-    seatLabel: "Seat 1",
-    assigneeAccountId: "a",
-    assigneeLabel: "a",
-    currentHolderLabel: null,
+  const result = await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "a",
+    memberLabel: "a",
+    from: null,
+    to: "photographer",
   });
-  assert.equal(result.ok, false);
-  assert.match(result.failure.title, /no longer exists/);
+  assert.match(result.failure.title, /We could not change that licence\./);
+  assert.match(result.failure.body, /no spare photographer seat to give out/);
+  assert.equal(result.failure.retry, false);
 });
 
-test("the same failure with the seat STILL present keeps the server's words", async () => {
+test("a serialisation failure is passed through as retryable", async () => {
   const h = harness({
     fail: {
-      name: "assignLicence",
-      error: pgError("assign_licence failed: assign_licence: caller does not own licence lic-9"),
+      name: "setOrganisationMemberLicence",
+      error: pgError("could not serialize access", "40001"),
     },
-    fresh: { seats: [{ licence_id: "lic-9", product: "photographer", assignee_id: null }] },
   });
-  const result = await h.actions.assignSeat({
-    licenceId: "lic-9",
-    seatLabel: "Seat 1",
-    assigneeAccountId: "a",
-    assigneeLabel: "a",
-    currentHolderLabel: null,
+  const result = await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "a",
+    memberLabel: "a",
+    from: null,
+    to: "photographer",
   });
-  assert.match(result.failure.body, /caller does not own licence lic-9/);
+  assert.equal(result.failure.retry, true);
 });
 
-test("a re-read that ITSELF fails does not become 'that seat no longer exists'", async () => {
-  // Absent data is not evidence of an absent row. This is the trap that turns one
-  // failure into a second, confident, wrong statement.
+test("NO write in this file supplies a licence id, so the stale-seat rewrite can never fire", async () => {
+  // errors.js still carries the rewrite, and it is still correct -- but the console
+  // no longer names a licence to anything. A write that claimed a seat had vanished
+  // would be guessing.
   const h = harness({
     fail: {
-      name: "revokeLicence",
-      error: pgError("revoke_licence failed: revoke_licence: caller does not own licence lic-9"),
+      name: "setOrganisationMemberLicence",
+      error: pgError("caller does not own licence lic-9"),
     },
-    reloadThrows: true,
+    fresh: { rows: [] },
   });
-  const result = await h.actions.revokeSeat({
-    licenceId: "lic-9",
-    seatLabel: "Seat 1",
-    product: "photographer",
-    holderLabel: "a",
+  const result = await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "a",
+    memberLabel: "a",
+    from: null,
+    to: "photographer",
   });
   assert.ok(!/no longer exists/.test(result.failure.title));
   assert.match(result.failure.body, /caller does not own licence/);
@@ -427,48 +530,21 @@ test("a re-read that fails after a SUCCESSFUL write still reports success", asyn
   assert.equal(result.fresh, null);
 });
 
-test("a people write never claims a seat vanished, because it named no seat", async () => {
+test("a re-read that ITSELF fails does not become a confident second statement", async () => {
+  // Absent data is not evidence. This is the trap that turns one failure into a
+  // second, confident, wrong one.
   const h = harness({
-    fail: { name: "setOrganisationRole", error: pgError("caller does not own licence weird") },
-    fresh: { seats: [] },
+    fail: { name: "removeOrganisationMember", error: pgError("refusing to remove the last active admin") },
+    reloadThrows: true,
   });
-  const result = await h.actions.setRole({
-    ...ORG,
-    accountId: "a",
-    memberLabel: "a",
-    role: "admin",
-  });
+  const result = await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 1 });
+  assert.match(result.failure.body, /last active admin/);
   assert.ok(!/no longer exists/.test(result.failure.title));
 });
 
-test("a serialisation failure is passed through as retryable", async () => {
-  const h = harness({
-    fail: { name: "assignLicence", error: pgError("could not serialize access", "40001") },
-  });
-  const result = await h.actions.assignSeat({
-    licenceId: "l",
-    seatLabel: "Seat 1",
-    assigneeAccountId: "a",
-    assigneeLabel: "a",
-    currentHolderLabel: null,
-  });
-  assert.equal(result.failure.retry, true);
-});
-
-// ---------------------------------------------------------------------------
-// The minted token
-// ---------------------------------------------------------------------------
-
 test("a freshly minted token comes straight off the write's return value", async () => {
-  // The list re-read may fail; the token cannot be recovered by refreshing, so it
-  // is taken from the write itself as well.
   const h = harness({ returns: { createOrganisationInvitation: "0e5f-token" }, reloadThrows: true });
-  const result = await h.actions.mintInvitation({
-    ...ORG,
-    role: "member",
-    expiry: "2026-08-06",
-    maxUses: 1,
-  });
+  const result = await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "x", maxUses: 1 });
   assert.equal(result.ok, true);
   assert.equal(result.token, "0e5f-token");
 });
@@ -477,12 +553,7 @@ test("a failed mint returns no token to render", async () => {
   const h = harness({
     fail: { name: "createOrganisationInvitation", error: pgError("caller is not an admin of org-1") },
   });
-  const result = await h.actions.mintInvitation({
-    ...ORG,
-    role: "member",
-    expiry: "2026-08-06",
-    maxUses: 1,
-  });
+  const result = await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "x", maxUses: 1 });
   assert.equal(result.ok, false);
   assert.equal(result.token, undefined);
   assert.match(result.failure.body, /not an admin/);
@@ -493,12 +564,14 @@ test("a failed mint returns no token to render", async () => {
 // ---------------------------------------------------------------------------
 
 test("no confirmation says 'capturer' or 'school' -- the words are photographer and Organisation", async () => {
-  const h = harness();
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 2 });
-  await h.actions.sponsorSeat({ licenceId: "l", seatLabel: "Seat 1", accountId: "a", assigneeLabel: "a", organisationName: "G" });
   await h.actions.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" });
   await h.actions.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" });
-  await h.actions.withdrawSponsorship({ licenceId: "l", seatLabel: "Seat 1", holderLabel: "a" });
+  await h.actions.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: "photographer", to: null });
+  await h.actions.cancelInvitation({ invitationToken: "i", addressLabel: "a@x.test" });
+  await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
+  assert.ok(h.confirms.length >= 6, "the sweep did not collect every confirmation it names");
   for (const spec of h.confirms) {
     const text = `${spec.title} ${spec.body} ${spec.confirmLabel}`;
     assert.ok(!/capturer/i.test(text), `"capturer" appeared in: ${text}`);
@@ -507,10 +580,25 @@ test("no confirmation says 'capturer' or 'school' -- the words are photographer 
   }
 });
 
+test("NO confirmation anywhere says buy, purchase or pay", async () => {
+  // The console cannot buy anything. A dialog that said otherwise would be the one
+  // place an administrator was told a press costs money when it does not.
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
+  await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
+  await h.actions.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: "photographer", to: "streaming" });
+  for (const spec of h.confirms) {
+    const text = `${spec.title} ${spec.body} ${spec.confirmLabel}`;
+    assert.ok(!/\bbuy\b/i.test(text), `"buy" appeared in: ${text}`);
+    assert.ok(!/\bpurchase/i.test(text), `"purchase" appeared in: ${text}`);
+  }
+});
+
 test("every confirmation carries a button label that says what will happen", async () => {
-  const h = harness();
+  const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 });
   await h.actions.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" });
+  await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
+  await h.actions.cancelInvitation({ invitationToken: "i", addressLabel: "a@x.test" });
   for (const spec of h.confirms) {
     assert.ok(spec.confirmLabel && spec.confirmLabel.length > 0);
     assert.ok(!/^ok$/i.test(spec.confirmLabel), "a bare OK does not name the consequence");
