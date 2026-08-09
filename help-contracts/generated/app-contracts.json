@@ -1538,7 +1538,7 @@
           "statement": "A publish refused because you are not one of that Click's photographers now says so, and names the Click. It no longer tells you that you are not a member of a Click you are still in. Not being a member and not being one of a Click's photographers are different things, and the message says which one it is."
         },
         {
-          "hash": "be6d6684670ce5a7b9c6fd0a3da023204c8c6b676b5fbad006e20a29ada68907",
+          "hash": "67f8f6a0b7a3b17d6b9567e58c2fc0d97c8f32ef6b2cbd1ef04d2cb495f65453",
           "id": "sound-control-in-the-stream",
           "load_bearing": false,
           "roles": [
@@ -1548,7 +1548,7 @@
           "screens": [
             "home"
           ],
-          "statement": "The speaker has three answers, not two — sound is on, you've turned it off, or this clip never had any. That third one earns its place. A silent clip and a muted clip look identical otherwise; you'd tap the speaker, hear nothing, and have no way to know whether you'd muted it or there was never anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a clip has sound it says that rather than guessing either way. This is the same behaviour the film strip already has — the Stream was the surface that hadn't caught up. One difference stays on purpose. In the Stream the choice is per clip and every clip opens quiet, so paging through the feed never starts sound at you."
+          "statement": "The speaker has three answers, not two — sound is on, you've turned it off, or this clip never had any. That third one earns its place. A silent clip and a muted clip look identical otherwise; you'd tap the speaker, hear nothing, and have no way to know whether you'd muted it or there was never anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a clip has sound it says that rather than guessing either way. This is the same behaviour the film strip has, and now it is the same rule as well. There is one answer to whether clips may make noise at you, and it holds everywhere for as long as the app is open — turn sound on for a clip anywhere and the next clip you open plays with sound, turn it off and they are all quiet again. It starts off each time you open myClick. The feed itself is the exception that keeps this comfortable. Photos and clips playing by themselves in the grid are always silent, whatever you have chosen, so sound only ever arrives on a clip you have opened full-screen yourself."
         },
         {
           "hash": "0f888b219c21182d59a2c5579b2664917bcd05c1382b526d4b982a5b0d9ea5c1",
