@@ -1,4 +1,5 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
 
 /// Pre-rendered myClick app icon in the App Group for Live Activity lock-screen tiles (ADR-0029).
@@ -58,3 +59,4 @@ public enum LiveActivityBrandIconCache {
         return nil
     }
 }
+#endif
