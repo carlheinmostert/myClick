@@ -808,7 +808,7 @@ struct LightTableInspectEditor: View {
                     // band's height, not a magic 64, as the stacking distance.)
                     //
                     // AN4 Part 2 — the row carries the three-state SOUND glyph, resolved HERE from the session's
-                    // Light Table-wide preference and the controller's own audio probe, so the row itself stays
+                    // app-wide preference and the controller's own audio probe, so the row itself stays
                     // free of the session. Since C5 took the transport off the filmstrip band, this is the only
                     // sound control a plain video has.
                     let stack = chromeStackPlacement(region: region)
@@ -4059,7 +4059,7 @@ struct LightTableInspectEditor: View {
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
-    /// The loupe's sound glyph (AN4 Part 2). Flip the Light Table-wide preference FIRST, then hand it to the
+    /// The loupe's sound glyph (AN4 Part 2). Flip the app-wide preference FIRST, then hand it to the
     /// player, which raises the audio-session demand before it unmutes (`EmbeddedRenderMovieController.
     /// setSoundOn` — category before unmute, the same ordering `CameraSession.setMicrophoneEnabled` documents).
     ///
@@ -4093,7 +4093,7 @@ struct LightTableInspectEditor: View {
                     return
                 }
                 videoSurface.load(url: url, frameID: id, revision: revision)
-                // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load` tears
+                // AN4 Part 2 — re-apply the app-wide sound preference to the FRESH player. `load` tears
                 // the previous one down (dropping its audio-session demand and returning to the muted default),
                 // so without this the remembered unmute would lapse on every loupe open and every page.
                 videoSurface.setSoundOn(session.playbackSoundOn)

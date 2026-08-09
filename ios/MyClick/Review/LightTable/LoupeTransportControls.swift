@@ -43,7 +43,8 @@ struct LoupeTransportControls: View {
     }
 
     @ObservedObject var controller: EmbeddedRenderMovieController
-    /// Resolved by the host from `LightTableSession.playbackSoundOn` + the controller's own audio probe.
+    /// Resolved by the host from `LightTableSession.playbackSoundOn` (the app-wide `PlaybackSoundPreference`
+    /// since A79) + the controller's own audio probe.
     let soundState: PlaybackSoundState
     let onToggleSound: () -> Void
     var keyPhoto: KeyPhotoScrub?

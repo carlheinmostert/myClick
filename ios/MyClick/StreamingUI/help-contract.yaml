@@ -144,9 +144,12 @@ implemented:
       anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest
       answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a
       clip has sound it says that rather than guessing either way. This is the same behaviour the film strip
-      already has — the Stream was the surface that hadn't caught up. One difference stays on purpose. In the
-      Stream the choice is per clip and every clip opens quiet, so paging through the feed never starts sound
-      at you.
+      has, and now it is the same rule as well. There is one answer to whether clips may make noise at you, and
+      it holds everywhere for as long as the app is open — turn sound on for a clip anywhere and the next clip
+      you open plays with sound, turn it off and they are all quiet again. It starts off each time you open
+      myClick. The feed itself is the exception that keeps this comfortable. Photos and clips playing by
+      themselves in the grid are always silent, whatever you have chosen, so sound only ever arrives on a clip
+      you have opened full-screen yourself.
     load_bearing: false
     roles:
     - receiver
@@ -157,9 +160,11 @@ implemented:
       code:
       - ios/MyClick/StreamingUI/Stream/StreamView.swift
       - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayController.swift
       - ios/MyClick/Review/LightTable/PlaybackSoundControl.swift
       tests:
       - ios/MyClickTests/LightTable/PlaybackSoundControlTests.swift
+      - ios/MyClickTests/Stream/StreamSoundPreferenceTests.swift
       - ios/MyClickTests/Stream/StreamVideoWireTests.swift
   - id: refusal-names-the-real-reason
     statement: A publish refused because you are not one of that Click's photographers now says so, and names

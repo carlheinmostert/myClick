@@ -198,24 +198,36 @@ final class LightTableSession: ObservableObject {
         didSet { AppSettings.storeShowProvenance(showProvenance, defaults: settingsDefaults) }
     }
 
-    /// THE LIGHT TABLE'S SOUND PREFERENCE (AN4 Part 2, decision 5/6). ONE flag for the whole surface — the
-    /// loupe's video transport and the loupe's Live key-photo scrub read and write it, and the film strip's
+    /// THE SOUND PREFERENCE, AS THE LIGHT TABLE REACHES IT (AN4 Part 2 decision 5/6, widened by A79). ONE flag —
+    /// the loupe's video transport and the loupe's Live key-photo scrub read and write it, the film strip's
     /// player follows it, so reviewing a batch does not mean unmuting every clip. The strip had a control of
     /// its own until C5 took the band's transport row off the filmstrip; it now only ever READS this.
     ///
-    /// WHY IT LIVES HERE. Those three players are THREE SEPARATE `@StateObject` instances of
-    /// `EmbeddedRenderMovieController` (`LightTableView.stripVideoSurface`,
-    /// `LightTableInspectEditor.videoSurface`, `LightTableInspectEditor.liveScrubSurface`) — they do not share
-    /// an instance, so a `@State` in either view would silently desync them, and the loupe is `.id`-reminted on
-    /// every page anyway. This session is constructed once by `ViewfinderModel` and lives for the process,
-    /// which is exactly the lifetime the decision asks for.
+    /// IT IS NO LONGER THE LIGHT TABLE'S OWN STATE. The storage moved to `PlaybackSoundPreference.shared`, which
+    /// the Stream reads too — one rule about sound on every surface, which is the whole of A79. This property is
+    /// the Light Table's DOOR onto it, kept at exactly its old name and shape so every call site here is
+    /// unchanged and there is still only one flag to reason about. `soundPreferenceForwarder` republishes the
+    /// preference's changes as the session's own, so an `@ObservedObject session` view still redraws its glyph.
     ///
-    /// DELIBERATELY NOT PERSISTED and deliberately NOT reset by `setSurfaceActive(false)`. "For the session"
-    /// means until app relaunch: it survives closing the table and survives the loupe being reminted, and it
-    /// does NOT survive a kill. Every `AppSettings` store writes to `UserDefaults`, which is why this one is
-    /// a plain `@Published` with no `didSet` — the persistence the neighbours above have is the thing decision
-    /// 5 forbids here. Stream is separate on purpose: it opens muted per CLIP (`StreamProtectedVideoSurface`).
-    @Published var playbackSoundOn: Bool = false
+    /// WHY IT CANNOT LIVE HERE ANY MORE. The three Light Table players are separate `@StateObject` instances of
+    /// `EmbeddedRenderMovieController` (`LightTableView.stripVideoSurface`,
+    /// `LightTableInspectEditor.videoSurface`, `LightTableInspectEditor.liveScrubSurface`), so the flag was
+    /// always going to outlive any one view — but this session is ALSO optional (`ViewfinderModel.lightTable` is
+    /// nil when the pocket store cannot open) and carries a store, an obscurer and a renderer that a Stream video
+    /// surface has no business reaching through. See `PlaybackSoundPreference` for the lifetime and the
+    /// deliberate refusal to persist.
+    var playbackSoundOn: Bool {
+        get { soundPreference.soundOn }
+        set { soundPreference.soundOn = newValue }
+    }
+
+    /// The shared preference `playbackSoundOn` opens onto. Injectable so a test can pin the forwarding without
+    /// reaching for (or leaking into) the app-wide instance.
+    private let soundPreference: PlaybackSoundPreference
+    /// Bridges the shared preference's change notifications up to the session's own, exactly as
+    /// `removalFlowForwarder` does for the nested removal flow — without it a sound toggle would move the flag
+    /// and leave every `@ObservedObject session` glyph drawing the previous answer.
+    private var soundPreferenceForwarder: AnyCancellable?
 
 
     /// PER-PHOTO obscure style (spec section 5 layer 4 — the Light Table override). Seeded from each
@@ -408,8 +420,10 @@ final class LightTableSession: ObservableObject {
          instanceMasker: any PersonInstanceMasking = PersonInstanceMasker(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
          photographerEmail: @escaping () async -> String? = { await Backend.auth.currentSession()?.user.email },
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard,
+         soundPreference: PlaybackSoundPreference = .shared) {
         self.store = store
+        self.soundPreference = soundPreference
         self.photographerEmail = photographerEmail
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
@@ -430,6 +444,11 @@ final class LightTableSession: ObservableObject {
             self?.objectWillChange.send()
         }
         self.editHistoryForwarder = editHistory.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        // A79 — the sound preference is app-wide now, so its changes arrive from OUTSIDE this session (the
+        // Stream's one-up can flip it). Forward them, or the Light Table's glyph draws the stale answer.
+        self.soundPreferenceForwarder = soundPreference.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
     }

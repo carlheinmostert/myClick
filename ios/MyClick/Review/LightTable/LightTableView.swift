@@ -2833,7 +2833,7 @@ var body: some View {
         return (state: state, onToggle: { toggleStripPlaybackSound() })
     }
 
-    /// The strip glyph's tap. Mirrors the loupe's `togglePlaybackSound(on:)` exactly — flip the Light Table-wide
+    /// The strip glyph's tap. Mirrors the loupe's `togglePlaybackSound(on:)` exactly — flip the app-wide
     /// preference FIRST, then hand it to the player, which raises the audio-session demand before it unmutes.
     /// One flag, every surface: the loupe's players re-read it on load, and so does this one.
     private func toggleStripPlaybackSound() {
@@ -2898,7 +2898,7 @@ var body: some View {
                     return
                 }
                 stripVideoSurface.load(url: url, frameID: id, revision: revision)
-                // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load`
+                // AN4 Part 2 — re-apply the app-wide sound preference to the FRESH player. `load`
                 // tears the old one down (dropping its audio demand and returning to the muted default), so
                 // without this a remembered unmute would silently lapse on every page change.
                 stripVideoSurface.setSoundOn(session.playbackSoundOn)
@@ -2917,8 +2917,9 @@ var body: some View {
     /// THE SOUND TOGGLE IS BACK ON THE STRIP (A45) — in the control band's base row (`stripBandSound`), not in a
     /// transport row. AN4 Part 2 had put the three-state glyph inside the band's plain-video transport row and C5
     /// deleted that row hours later on another workline, so the merge left the strip autoplaying sound-bearing
-    /// clips with nothing to mute them. The preference itself never changed: it is Light Table-wide, set from
-    /// either surface, and re-applied to each fresh strip player above so an autoplay honours the last choice.
+    /// clips with nothing to mute them. The preference itself did not move for A45 — it is now app-wide (A79,
+    /// `PlaybackSoundPreference`), settable from any surface that draws the glyph, and re-applied to each fresh
+    /// strip player above so an autoplay honours the last choice.
     private func applyStripVideoFocusAction(_ action: StripVideoFocusPlayback.FocusAction) {
         switch action {
         case .autoplay:
