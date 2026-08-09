@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-08-08",
+    "updatedAt": "2026-08-09",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "22ad72f4",
+      "tip": "8d2b6dac",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3987,7 +3987,7 @@
           "featureBranch": "feat/org-portal",
           "base": "staging",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "Merged",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
             {
@@ -4065,7 +4065,7 @@
             "building": 0
           },
           "notes": "Merge target moved from staging to integ/post-2217-wave 2026-08-05. RULE: whatever ships together travels together. The web console is its own deployable (deploy-console.sh, Vercel) so console work targets staging. Anything the iOS app consumes - including the server changes it depends on - goes through the active integration wave, or the two halves reach a phone at different times. This branch carries both the licence gates and the Swift message that renders their refusal, so it rides the wave.",
-          "onDeviceBuild": null,
+          "onDeviceBuild": "Not merged",
           "branches": [
             {
               "branch": "feat/org-portal",
@@ -4103,7 +4103,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "0e2623c4",
+      "tip": "c4a6cf14",
       "deviceBuild": null
     },
     {
@@ -4112,7 +4112,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b490e9e7",
+      "tip": "8882a378",
       "deviceBuild": null
     }
   ],
