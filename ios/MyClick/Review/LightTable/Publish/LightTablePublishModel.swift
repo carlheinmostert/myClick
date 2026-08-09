@@ -162,6 +162,19 @@ final class LightTablePublishModel: ObservableObject {
     /// A transient fail-loud / confirmation caption (the view shows it as a banner, then it auto-clears).
     @Published var status: String?
 
+    /// A80 (repair) — the publish-time SOUND honesty line, in a slot of its own.
+    ///
+    /// It used to share `status`, and `flash` is cancel-and-replace: the delivery confirmation of the very same
+    /// publish overwrote it, on a fixed 2.25-second timer for My Photos (inside the 2.4-second dwell, every
+    /// time) and on the server's ack with no floor at all for a Click. So the line most likely to be cut short
+    /// was the one about other people's voices leaving the phone. Two different statements about the same
+    /// moment need two slots; there is nothing to arbitrate.
+    @Published var soundNotice: String?
+
+    /// How long the sound line stays up. Longer than `flash`'s 2.4 seconds on purpose: it is a longer sentence
+    /// and the only one on this surface a reader cannot afford to half-read.
+    static let soundNoticeDwell: TimeInterval = 6
+
     /// The failure sheet currently presented for a frozen publish glyph (tap the red badge to open). nil at rest.
     @Published var presentedFailure: LightTablePublishFailureDetail?
 
@@ -335,6 +348,10 @@ final class LightTablePublishModel: ObservableObject {
 
     private var flashTask: Task<Void, Never>?
 
+    /// A80 (repair) — the sound line's own dwell task. Separate from `flashTask` so a delivery confirmation
+    /// cannot cancel the sound line's countdown along with its own.
+    private var soundNoticeTask: Task<Void, Never>?
+
     /// Build 898: the running teleport drive (the `p:0→1` ticker). Cancelled + replaced when a new armed flick
     /// teleports in, so two flicks never fight over `teleport`.
     private var teleportTask: Task<Void, Never>?
@@ -377,6 +394,45 @@ final class LightTablePublishModel: ObservableObject {
         // The lens engine's fail-loud sink: an obscurer failure for the PRESENTED selection flashes the same
         // loud caption the old inline resolve used (never a silently under-blurred lens).
         lensEngine.onFailure = { [weak self] message in self?.flash(message) }
+    }
+
+    /// A80 — does THIS frame's clip carry an audio track? `false` for a muted clip, `nil` for a still and for a
+    /// clip whose probe has not resolved. Set by the host, which owns the playback surfaces that already know
+    /// the answer for the centred clip and the session probe that answers for the rest. Defaults to `nil` so a
+    /// harness / preview model simply never speaks (see `PublishSoundNotice.message` — only a POSITIVE answer
+    /// does).
+    var clipHasAudio: (LightTableFrame) -> Bool? = { _ in nil }
+
+    /// A80 — say, at the moment of publishing, that this clip's sound is going with it.
+    ///
+    /// Fired from EVERY publish start, so the honest gate's "publish the first N seconds" AND a retry of a
+    /// failed publish carry it as well as the flick — all three send the same bytes with the same audio, and a
+    /// fact that is only true on one route is not a fact. Per clip, per publish — never once per lifetime (see
+    /// `PublishSoundNotice`).
+    ///
+    /// IT DOES NOT USE `flash`, AND THAT IS THE REPAIR. `flash` owns a single 2.4-second slot that every later
+    /// message CANCELS AND REPLACES — and the messages that arrive next are the delivery confirmations of this
+    /// very publish. "Saved to My Photos" lands on a fixed 2.25-second timer, so it cut this line short on every
+    /// single My Photos publish; a stream confirmation lands on the server's ack with no floor at all, so on a
+    /// fast link it could cut it to almost nothing. The sentence most likely to be truncated was the one
+    /// standing between a parent and voices they did not think they were sending.
+    private func announceSoundIfCarried(_ frame: LightTableFrame) {
+        guard let message = PublishSoundNotice.message(hasAudio: clipHasAudio(frame),
+                                                       isVideo: frame.isVideo) else { return }
+        raiseSoundNotice(message)
+    }
+
+    /// A80 (repair) — the sound line's OWN dwell, in its own slot. Cancel-and-replace like `flash`, so a second
+    /// publish re-states it rather than queueing behind the first, but nothing else on the surface can take the
+    /// slot away from it.
+    private func raiseSoundNotice(_ text: String) {
+        soundNotice = text
+        soundNoticeTask?.cancel()
+        soundNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.soundNoticeDwell * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { self?.soundNotice = nil }
+        }
     }
 
     // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
@@ -760,6 +816,9 @@ final class LightTablePublishModel: ObservableObject {
         // My Photos if armed). At p==1 the glyphs flip non-teleporting and take over in their lanes.
         let targets = validClickTargets + (savesToPhotos ? [myPhotosID] : [])
         startTeleport(frameID: frame.id, targetBandIDs: targets, photoRect: photoRect)
+        // A80 — LAST, so it cannot be overwritten by anything above it, and only on a flick that really
+        // dispatched: the rejection path above has its own caption and this would have stolen the slot.
+        announceSoundIfCarried(frame)
         return true
     }
 
@@ -1167,6 +1226,9 @@ final class LightTablePublishModel: ObservableObject {
         for clickID in gate.clickTargets {
             startTrimmedStreamPublish(frame: frame, into: clickID)
         }
+        // A80 — the trimmed copy is still a clip, and `StreamVideoTrimmer` copies its audio through. This is a
+        // publish, so it says the same thing the flick does.
+        announceSoundIfCarried(frame)
     }
 
     /// Upgrade CTA — the stub hook for the future bolt-on that lifts the distribution cap (raises both length and
@@ -1232,6 +1294,11 @@ final class LightTablePublishModel: ObservableObject {
         // inserted the id into the host's `consumingFrameIDs`; the failure evicted it. Without this re-arm the
         // retry's success outcome is dropped by the host guard and the frame is never consumed/shredded.
         onRetryArmed(frame.id)
+        // A80 (repair) — AND SAY IT AGAIN HERE. A retry re-dispatches the same sealed bytes with the same audio
+        // track, so it is a publish in every sense that matters to the person whose voices are in it. The
+        // contract says the line comes up EVERY time such a clip is published; leaving this route out made that
+        // sentence false on the one path a photographer reaches by pressing something twice.
+        announceSoundIfCarried(frame)
         if detail.isMyPhotos {
             retryMyPhotosSave(frame: frame)
         } else {
@@ -1358,11 +1425,16 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     /// Maps publish errors to plain-English copy for the failure sheet (and the flash banner's short line).
+    ///
+    /// `clickRows` is the account's live `list_my_clicks` set, used ONLY by the `.forbidden` arm to name the real
+    /// per-Click cause. It defaults to nil, which reads `ClickNameCache.shared` — the production source. It is a
+    /// parameter at all so the refusal copy can be asserted without seeding a process-wide singleton from a test.
     static func failurePresentation(for error: Error?,
                                     destination: String,
                                     isMyPhotos: Bool,
                                     clickID: UUID? = nil,
-                                    myPhotosSaveFailed: Bool = false)
+                                    myPhotosSaveFailed: Bool = false,
+                                    clickRows: [MyClickRow]? = nil)
     -> (title: String, message: String, technicalDetail: String?, shortSummary: String) {
         if myPhotosSaveFailed {
             return (title: "Couldn't save to My Photos",
@@ -1456,18 +1528,29 @@ final class LightTablePublishModel: ObservableObject {
             // surface — and on that one case it WAS false by implication, because nothing about the user's
             // permissions had changed.
             case .forbidden:
-                if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
+                let rows = clickRows ?? ClickNameCache.shared.rows
+                if let id = clickID, let row = rows.first(where: { $0.clickID == id }) {
                     if !row.streamingEnabled {
                         return (title: "Streaming is off",
                                 message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",
                                 technicalDetail: nil,
                                 shortSummary: "streaming is off for this Click")
                     }
+                    // A77 — DRAW THE DISTINCTION, and draw it in the product's own word. This copy used to read
+                    // "Not authorized to capture" / "You're not a capture-authorized member of X", which got both
+                    // halves wrong at once: `can_capture` is the INTERNAL field name and the house rule is
+                    // PHOTOGRAPHER in user copy, never capture/capturer; and "not a member" is the one claim this
+                    // message exists to AVOID — they ARE a member, which is exactly why the refusal needs saying.
+                    // Carl's wording (2026-08-08): name the membership first, then the missing right.
+                    //
+                    // Calm, not alarming, on purpose: the publish picker already filters to Clicks the account
+                    // holds photographer rights in (`validBands`), so this fires mainly on a stale roster row or
+                    // a revoke that raced the flick — not on something the user did wrong.
                     if !row.canCapture {
-                        return (title: "Not authorized to capture",
-                                message: "You're not a capture-authorized member of \(destination), so this photo can't be published there.",
+                        return (title: "Not a photographer here",
+                                message: "You're in \(destination), but you're not one of its photographers — so photos can't go there from you.",
                                 technicalDetail: nil,
-                                shortSummary: "not a capture-authorized member")
+                                shortSummary: "not one of this Click's photographers")
                     }
                 }
                 return (title: "Not allowed",

@@ -435,7 +435,9 @@ struct ClickDetailView: View {
                     InlineConfirmButton(
                         title: "Archive this Click",
                         confirmVerb: "archive",
-                        message: "Archiving hides the Click and stops new captures under it. It's reversible — nothing is deleted.",
+                        // A77 — "captures under it" is the internal idiom for the `can_capture` grant. In user
+                        // copy the act is taking a photo and the role is photographer; "capture" is neither.
+                        message: "Archiving hides the Click and stops new photos being taken under it. It's reversible — nothing is deleted.",
                         accessibilityID: "archive-click",
                         action: { runArchive() })
                 }

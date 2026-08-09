@@ -1503,6 +1503,10 @@ var body: some View {
                                           // retry's success reaches confirmShred instead of being dropped by the
                                           // consumingFrameIDs guard (the failure already evicted the id).
                                           onRetryArmed: retryArmSink)
+                    // A80 — hand the publish model the clip's own audio answer, so every publish path (the
+                    // flick AND the honest gate's "publish the first N seconds") says the same thing at the
+                    // same moment. Assigned after `configure` because the model does not exist until then.
+                    publishHost.model?.clipHasAudio = { frame in centredClipHasAudio(frame) }
                     LightTableOpenTrace.checkpoint("publishHost.configure")
                     LightTableOpenTrace.checkpoint("playActivation.deferred")
                     playActivation()
@@ -2450,6 +2454,17 @@ var body: some View {
             if tableOwnsNotice, let message = session.lastError {
                 errorBanner(message, glassWidth: glassWidth, onDismiss: { session.dismissNotice() })
             }
+            // A80 (repair) — THE SOUND LINE HAS ITS OWN SLOT, ABOVE THE DELIVERY CONFIRMATION.
+            //
+            // It used to share `status`, and `flash` is cancel-and-replace — so the confirmation of the very
+            // same publish overwrote it: "Saved to My Photos" on a fixed 2.25-second timer, inside the
+            // 2.4-second dwell, every time. The line that says other people's voices are going with this clip
+            // was the one most likely to be cut short. Same reasoning C49 used to separate the refusal from the
+            // Publish flash, applied to the second pair of messages that were fighting over one slot.
+            if let soundNotice = publishHost.model?.soundNotice {
+                errorBanner(soundNotice, glassWidth: glassWidth,
+                            onDismiss: { publishHost.model?.soundNotice = nil })
+            }
             if let publishStatus = publishHost.model?.status {
                 errorBanner(publishStatus, glassWidth: glassWidth, onDismiss: { publishHost.model?.status = nil })
             }
@@ -2818,7 +2833,7 @@ var body: some View {
         return (state: state, onToggle: { toggleStripPlaybackSound() })
     }
 
-    /// The strip glyph's tap. Mirrors the loupe's `togglePlaybackSound(on:)` exactly — flip the Light Table-wide
+    /// The strip glyph's tap. Mirrors the loupe's `togglePlaybackSound(on:)` exactly — flip the app-wide
     /// preference FIRST, then hand it to the player, which raises the audio-session demand before it unmutes.
     /// One flag, every surface: the loupe's players re-read it on load, and so does this one.
     private func toggleStripPlaybackSound() {
@@ -2844,6 +2859,11 @@ var body: some View {
     /// AN35 / AN-T9 — autoplay when the focused plate's surface is ready; pause (via tearDown) when
     /// scrolled past / loupe / non-video. Live long-press play-once is unchanged (separate surface).
     private func syncStripEmbeddedVideo() {
+        // A80 — keep the session's fallback audio answer warm for the CENTRED clip, whatever the playback
+        // surfaces are doing. It is cheap after the first read (one decrypt per clip per render, cached and
+        // de-duplicated) and it is what makes the publish-time sound line survive the states that tear the
+        // players down — a destination lens being viewed, chiefly.
+        if let centred = current, centred.isVideo { session.probeClipAudio(for: centred.id) }
         guard inspecting == nil, let frame = centredPlayableVideoFrame else {
             // Scroll-past / loupe / still: tearDown pauses + shreds the decrypt temp.
             applyStripVideoFocusAction(
@@ -2878,7 +2898,7 @@ var body: some View {
                     return
                 }
                 stripVideoSurface.load(url: url, frameID: id, revision: revision)
-                // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load`
+                // AN4 Part 2 — re-apply the app-wide sound preference to the FRESH player. `load`
                 // tears the old one down (dropping its audio demand and returning to the muted default), so
                 // without this a remembered unmute would silently lapse on every page change.
                 stripVideoSurface.setSoundOn(session.playbackSoundOn)
@@ -2897,8 +2917,9 @@ var body: some View {
     /// THE SOUND TOGGLE IS BACK ON THE STRIP (A45) — in the control band's base row (`stripBandSound`), not in a
     /// transport row. AN4 Part 2 had put the three-state glyph inside the band's plain-video transport row and C5
     /// deleted that row hours later on another workline, so the merge left the strip autoplaying sound-bearing
-    /// clips with nothing to mute them. The preference itself never changed: it is Light Table-wide, set from
-    /// either surface, and re-applied to each fresh strip player above so an autoplay honours the last choice.
+    /// clips with nothing to mute them. The preference itself did not move for A45 — it is now app-wide (A79,
+    /// `PlaybackSoundPreference`), settable from any surface that draws the glyph, and re-applied to each fresh
+    /// strip player above so an autoplay honours the last choice.
     private func applyStripVideoFocusAction(_ action: StripVideoFocusPlayback.FocusAction) {
         switch action {
         case .autoplay:
@@ -2992,14 +3013,44 @@ var body: some View {
                                   renderRevision: session.renderRevision(of: frame.id))
     }
 
+    /// A80 — DOES THE CENTRED CLIP CARRY SOUND, for the publish-time honesty line.
+    ///
+    /// Asks the surface that already knows before spending anything: the strip's plain-video player and the
+    /// strip's Live aperture each probe the pairing they hold, and `isCurrent` is what stops a surface still
+    /// holding the PREVIOUS clip answering for this one. The session probe is the fallback, and it is not
+    /// hypothetical — viewing a destination lens tears both surfaces down (a local render movie is not honest
+    /// under a Click lens), which is precisely a moment someone is about to publish.
+    ///
+    /// `nil` is UNKNOWN and stays unknown: a still, a clip mid-render, or a probe that has not landed. Only a
+    /// positive answer speaks — telling a parent who muted the microphone that their silent clip has sound is
+    /// the fastest way to make the line worth ignoring.
+    private func centredClipHasAudio(_ frame: LightTableFrame) -> Bool? {
+        guard frame.isVideo else { return nil }
+        let revision = session.renderRevision(of: frame.id)
+        if stripVideoSurface.isCurrent(frameID: frame.id, revision: revision),
+           let probed = stripVideoSurface.hasAudioTrack {
+            return probed
+        }
+        if stripLiveAperture.isCurrent(frameID: frame.id, revision: revision),
+           let probed = stripLiveAperture.hasAudioTrack {
+            return probed
+        }
+        return session.clipHasAudio(frame.id)
+    }
+
     /// A46 / A47 — what this tile SAYS it is doing, or nil for "say nothing". The decision is
-    /// `RenderProgressChrome.caption`'s; this only reads the three session facts it needs. Hoisted because it is
+    /// `RenderProgressChrome.caption`'s; this only reads the session facts it needs. Hoisted because it is
     /// wanted twice in the same builder (the drawn caption and the accessibility label) and this body is at the
     /// SwiftUI type-checker's ceiling — a second inline expression here has broken the build before.
+    ///
+    /// A72 — the whose-decision-was-it read is done HERE rather than passed in from the builder, for that same
+    /// ceiling: the caller already computes `isPaused`, and one more `let` in that body is exactly the kind of
+    /// addition that has broken this file's type-check before.
     private func renderCaption(for frame: LightTableFrame,
                                counts: (current: Int, total: Int)?,
                                isPaused: Bool) -> String? {
         RenderProgressChrome.caption(isPaused: isPaused,
+                                     pausedForBackground: session.backgroundPausedRenders.contains(frame.id),
                                      isInFlight: session.renderInFlightID == frame.id,
                                      phase: session.renderPhases[frame.id],
                                      counts: counts)
@@ -3161,46 +3212,61 @@ var body: some View {
     /// (`VideoRenderError`) rides in the accessibility label so a device tester can name the failure without the
     /// tile shouting it at a parent.
     ///
+    /// A69/A13 — AND WHEN THE SAME FAILURE COMES BACK, THE OFFER GOES AWAY. Retry re-enqueues the same clip
+    /// through the same two passes over the same bytes, so a DETERMINISTIC failure will never succeed no matter
+    /// how many times it is pressed — and A69's throw (right: a lost render is recoverable and a leaked face is
+    /// not) is precisely that kind of failure. A button that cannot work is the app pretending it has an answer.
+    /// Past the second identical failure the copy says the clip cannot be finished and names the way out that
+    /// does work: the swipe-up cut, which still destroys it exactly as it destroys any other capture.
+    ///
     /// This is the one place in the render overlay that takes taps; the progress state stays `allowsHitTesting(false)`.
     @ViewBuilder
     private func renderFailedOverlay(for frame: LightTableFrame, reason: String) -> some View {
+        let terminal = session.terminalRenderFailures.contains(frame.id)
         ZStack {
             Color.black.opacity(0.55)
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
-                Text("Couldn't finish this video")
+                Text(terminal ? "This video can't be finished" : "Couldn't finish this video")
                     .font(.caption)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
-                Text("Nothing was saved to Photos. Your clip is still here.")
+                Text(terminal
+                     ? "It failed the same way twice. Nothing was saved to Photos. Swipe up to cut it."
+                     : "Nothing was saved to Photos. Your clip is still here.")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(3)
                     .minimumScaleFactor(0.7)
-                Button {
-                    Haptics.tap()
-                    session.retryRender(id: frame.id)
-                } label: {
-                    Text("Retry")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
+                if !terminal {
+                    Button {
+                        Haptics.tap()
+                        session.retryRender(id: frame.id)
+                    } label: {
+                        Text("Retry")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("lighttable.tile.renderRetry")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("lighttable.tile.renderRetry")
             }
             .frame(maxWidth: plateSize.width * 0.86)
             .padding(.horizontal, 6)
         }
         .accessibilityIdentifier("lighttable.tile.renderFailed")
-        .accessibilityLabel("Couldn't finish this video. Nothing was saved to Photos. Reason: \(reason)")
+        .accessibilityLabel(terminal
+                            ? "This video can't be finished. It failed the same way twice. Nothing was saved to "
+                              + "Photos. Swipe up to cut it. Reason: \(reason)"
+                            : "Couldn't finish this video. Nothing was saved to Photos. Reason: \(reason)")
     }
 
     @ViewBuilder
@@ -5704,10 +5770,18 @@ struct CentrePlateRenderKey: Hashable {
 // consent layer visible BEFORE sending (spec section 7.3 trust bonus).
 //
 // It `@ObservedObject`s the model so a chip tap (which mutates `viewingDestinationID`) reactively flips the
-// centred photo — the top-level table body does not itself observe the nested publish model. FAIL-CLOSED: if
-// the destination render can't be produced, it falls back to your copy AND flashes a loud caption — never a
-// silently under-blurred lens. Your-copy (no lens, or the My Photos identity lens) is the cheap path: it
-// draws `frame.displayRender` untouched and computes nothing.
+// centred photo — the top-level table body does not itself observe the nested publish model. Your-copy (no
+// lens, or the My Photos identity lens) is the cheap path: it draws `frame.displayRender` untouched and
+// computes nothing.
+//
+// FAIL-CLOSED, AND FAIL-VISIBLE (A71a): if the destination render can't be produced, the plate has nothing but
+// your copy to draw — so it draws it UNDER A STANDING VEIL that says so (`LensUnavailableVeil`), for as long as
+// that destination stays selected. It used to fall back to your copy bare, on the strength of a one-shot 2.4s
+// caption the engine fires at failure time; a re-select of the same failed destination is a known-failed cache
+// hit that fires nothing, so your copy sat there silently posing as the recipient's. Nothing published on that
+// path (the seal path resolves independently and throws), but this is the one surface whose whole job is to
+// show what they get, and it must never answer that question with your own copy and no caveat. The state is
+// decided by `LensPlatePresentation`, a pure function, so it is testable and cannot quietly regrow.
 //
 // BUILD-1512 STALENESS FIX: the resolve now runs through `DestinationLensEngine` — off the main actor,
 // generation-correct (a completed render is presented ONLY under the exact (photo, destination, style,
@@ -5777,9 +5851,15 @@ private struct LensedCentrePicture: View {
         // BY-KEY presentation: pixels are shown ONLY if they were computed for exactly this selection +
         // inputs. A stale render (other lens, other photo, colder distribute map) can never appear here.
         let lensImage = key.flatMap { engine.image(for: $0) }
-        // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure falls back
-        // to your copy with the loud caption the engine already flashed).
+        // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure is its own
+        // standing state below, not a wait).
         let awaiting = key.map { engine.image(for: $0) == nil && !engine.hasFailed($0) } ?? false
+        // A71a — WHAT THIS PLATE IS ACTUALLY SHOWING. `.unavailable` is the honest name for "a destination is
+        // selected, its render failed, and the pixels underneath are your copy": it draws the standing veil
+        // rather than letting your copy pose as the recipient's.
+        let plate = LensPlatePresentation.resolve(lensSelected: key != nil,
+                                                  hasLensImage: lensImage != nil,
+                                                  hasFailed: key.map { engine.hasFailed($0) } ?? false)
         // The DISPLAYED image: while a lens render is presented, prefer its treated ("under glass") copy —
         // identity-keyed, so a treatment computed for another render can never be worn by this one. Until
         // (or if ever) the treatment lands, the UNTREATED lens render shows — the consent pixels are what
@@ -5807,6 +5887,9 @@ private struct LensedCentrePicture: View {
             #endif
             if awaiting, let key, veiledKey == key {
                 LensPendingVeil()
+            }
+            if plate == .unavailable {
+                LensUnavailableVeil()
             }
         }
         // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo's corner — the Lens
@@ -5871,6 +5954,28 @@ private struct LensPendingVeil: View {
         .allowsHitTesting(false)
         .transition(.opacity)
         .accessibilityIdentifier("lens.pendingVeil")
+    }
+}
+
+/// A71a — THE STANDING "this is not their copy" VEIL. Its sibling above says "working"; this one says the
+/// render is not coming. It dims to exactly the same degree on purpose: the pixels underneath are YOUR copy,
+/// in which a sharing-off subject is still clear, and a light scrim under a small caption would leave them
+/// legible enough to be read as the recipient's. It has NO dwell — it stands for as long as the failed
+/// destination stays selected, because the misreading it prevents lasts that long too.
+private struct LensUnavailableVeil: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.75)
+            Text(LensPlatePresentation.unavailableMessage)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 24)
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
+        .accessibilityIdentifier("lens.unavailableVeil")
     }
 }
 

@@ -89,7 +89,7 @@ extension CryptoCore: GroupKeyRotating {}
 ///
 /// **Members are ACCOUNTS, not recognised people.** This section is deliberately distinct from the
 /// "Recognised people" section (item #6): a member is a human with an account and a relationship to
-/// the Click (admin / capturer); a recognised person is someone opted INTO the Click's recognition
+/// the Click (admin / photographer); a recognised person is someone opted INTO the Click's recognition
 /// roster (often a child). They are different nouns and never conflated — see `ClickRecognisedPeopleModel`.
 ///
 /// **Member names are E2EE at rest (migration 0027).** The list read returns each member's name as
@@ -1139,7 +1139,7 @@ final class ClickMembersModel: ObservableObject {
         }
     }
 
-    /// Stable display order: admins first, then capturers, then by id (so the order doesn't jitter as
+    /// Stable display order: admins first, then photographers, then by id (so the order doesn't jitter as
     /// flags change). Names aren't a sort key — they can be fail-closed placeholders, and a sort by a
     /// partially-decrypted set would reorder unpredictably between viewers.
     private static func sorted(_ members: [Member]) -> [Member] {

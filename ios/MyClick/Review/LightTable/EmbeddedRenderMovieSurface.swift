@@ -44,9 +44,10 @@ final class EmbeddedRenderMovieController: ObservableObject {
     /// `PlaybackSoundState.unknown`. Folding the probe into the existing duration load removes most of the
     /// flicker; this explicit nil gate removes the rest.
     @Published private(set) var hasAudioTrack: Bool?
-    /// Whether the user has asked THIS player for sound. Mirrors `LightTableSession.playbackSoundOn`, which is
-    /// the Light Table-wide authority (one flag for the strip, the loupe and the Live key-photo scrub — three
-    /// separate instances of this controller, which is exactly why the flag cannot live here or in a `@State`).
+    /// Whether the user has asked THIS player for sound. Mirrors `LightTableSession.playbackSoundOn` — which
+    /// since A79 is a door onto `PlaybackSoundPreference.shared`, the APP-WIDE authority (one flag for the
+    /// strip, the loupe, the Live key-photo scrub and the Stream's one-up — separate players that share no
+    /// instance, which is exactly why the flag cannot live here or in a `@State`).
     /// The host re-applies it after every `load`; `tearDown` returns this to the muted default.
     @Published private(set) var soundOn = false
     /// Frame id whose render movie is currently loaded (nil when torn down).
@@ -130,10 +131,11 @@ final class EmbeddedRenderMovieController: ObservableObject {
         let item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.allowsExternalPlayback = false
-        // EVERY SURFACE OPENS MUTED (AN4 decision 2) — and this line is load-bearing rather than defensive.
+        // EVERY PLAYER IS BUILT MUTED (AN4 decision 2) — and this line is load-bearing rather than defensive.
         // `AVPlayer`'s own default is UNMUTED, and this controller never touched `isMuted` before AN4, so the
-        // first mic-on clip would have played its audio in the loupe with no way to silence it. The host
-        // re-applies the Light Table's remembered preference via `setSoundOn` right after this load.
+        // first mic-on clip would have played its audio in the loupe with no way to silence it. The host then
+        // re-applies the remembered preference via `setSoundOn` right after this load, so "built muted" is the
+        // SAFE FLOOR, not the answer — since A79 the answer is app-wide and the Stream reads the same one.
         p.isMuted = true
         player = p
         isReady = true
@@ -304,8 +306,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
         hasAudioTrack = nil
         // Hand the audio channel back WITH the player (AN4 Part 2). A torn-down surface that still held a
         // `.playback` demand would pin an interrupting session with nothing playing — the user's music would
-        // simply stay dead. `soundOn` returns to the muted default too; the Light Table-wide preference lives
-        // on `LightTableSession` and the host re-applies it on the next `load`, so nothing is forgotten.
+        // simply stay dead. `soundOn` returns to the muted default too; the app-wide preference itself lives on
+        // `PlaybackSoundPreference` (reached here through `LightTableSession.playbackSoundOn`) and the host
+        // re-applies it on the next `load`, so nothing is forgotten.
         soundOn = false
         AppAudioSession.shared.drop(.playback, owner: self)
         loadedFrameID = nil

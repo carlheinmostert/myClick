@@ -199,7 +199,7 @@
           "statement": "The Click category for an institution reads as Organization everywhere a person meets it — the preset offered when creating a Click, the category shown on the Click itself, the name a new one starts with, the join screen, and the opt-in copy for a person's own child. A school is only one kind of organization that runs a Click, so the app never calls the category a school."
         },
         {
-          "hash": "bce863904f93ef9e242eda26a5a80415a250b249bdab1a6c93328834b9dd7352",
+          "hash": "1d49cc53d44f480c64c2e9582741071258a31e33756091065adcb3d60ae15e76",
           "id": "photographer-request-approval",
           "load_bearing": true,
           "roles": [
@@ -210,7 +210,7 @@
           "screens": [
             "click-members"
           ],
-          "statement": "A member requests photographer permission and an administrator approves or declines it; admission alone does not grant capture."
+          "statement": "A member requests photographer permission and an administrator approves or declines it; joining a Click alone does not make anyone one of its photographers."
         },
         {
           "hash": "97b797bb099b0265bce440a5fa227d6d8fad9ec51c3db1836fb7cd0cf2a3239a",
@@ -244,7 +244,7 @@
       ],
       "id": "clicks-membership-premises",
       "mental_model": "Membership, photographer permission, administration and recognised-person opt-in are separate relationships.",
-      "purpose": "Let people form private recognition circles and govern who belongs, captures and is recognised.",
+      "purpose": "Let people form private recognition circles and govern who belongs, who photographs and who is recognised.",
       "title": "Clicks, roles, invitations and premises",
       "wave": 4,
       "why_it_works_this_way": "Separate approvals prevent joining a Click from silently granting photography or biometric-processing power."
@@ -399,6 +399,44 @@
     {
       "build": "current",
       "facts": [
+        {
+          "hash": "89bff9465096ce7b1de47d4b572770e7fd2d19416a26e51712b397e83ed6ab89",
+          "id": "a-preview-that-cannot-be-built-says-so",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "When you pick a Click to see what its members would get, and myClick cannot build that preview, it says so over the picture and keeps saying it for as long as that Click stays picked. What is underneath is your own copy, in which somebody who is not being shared is still perfectly clear, so the message names both halves — that the preview could not be built, and that you are looking at your copy rather than theirs. Your copy used to stand there bare, on the strength of a caption that appeared once and then went; picking the same Click again said nothing at all. Nothing is published on that path either way. Building the preview and sealing the copy that actually goes out are two separate pieces of work, and the send refuses on its own."
+        },
+        {
+          "hash": "02125d57d317098eb6d1ee009e594587d5892c70850fe7c92bf5f9778426d559",
+          "id": "a-published-clip-carries-its-sound",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "Publishing a clip sends its sound along with it. myClick obscures faces and does not touch voices, so whatever was audible in the recording is audible to everyone the clip reaches. When the clip you are publishing carries sound, myClick says so at the moment you send it — that a clip has sound, that faces are obscured, and that voices are not. It says it every time you publish such a clip, not once, because being told months ago is not the same as knowing now, and it says it on a retry of a publish that failed as well, because that sends the same clip with the same sound. If myClick has not managed to check a clip for sound by the time you send it, it says that instead — it never claims sound a clip may not have, and it never lets a clip go without saying something. A clip recorded with the microphone muted carries no sound and says nothing, and neither does a photo. The line stands on its own and is not cut short by the message confirming the clip was delivered."
+        },
+        {
+          "hash": "3d6c0a0407883f72cf4bd5010579e66ad66e0b2c2ff4e2f33b814a77241fd9e5",
+          "id": "an-edit-that-did-not-land-says-which",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "An edit that does not land tells you which of two things happened, because they cost you different amounts. If myClick cannot redraw the photo with a change you have just made, it says the change is not in the picture you are looking at and that you are still seeing the previous version — the change is not lost, it is only undrawn. If the change cannot be kept when you close the photo, it says the edit was not saved and the photo is unchanged, which is the one that costs you the work. Both used to happen in silence, so a blur you had just drawn could fail to appear, or fail to survive the photo closing, with nothing said either time. The message follows you back to the film strip rather than leaving with the photo."
+        },
         {
           "hash": "1cc4cf654fa5d8ba8c6a0413d732f296e797627a09a738ed30eaa3c3768c9c73",
           "id": "apple-photos-destination",
@@ -581,7 +619,9 @@
         }
       ],
       "failures": [
-        "A publish that reaches its destinations but cannot erase the local original leaves the photo on the Light Table with a message, rather than reporting a clean success."
+        "A publish that reaches its destinations but cannot erase the local original leaves the photo on the Light Table with a message, rather than reporting a clean success.",
+        "A destination preview that cannot be built is covered over rather than replaced by your own copy. Your copy is what is underneath, and the covering says so.",
+        "An edit that cannot be redrawn, or cannot be kept, raises a message instead of leaving the photo looking unchanged with nothing said."
       ],
       "help": {
         "atoms": [
@@ -596,12 +636,13 @@
       "honest_limits": [
         "Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame and ignored by the clip, so it was withdrawn rather than left looking like it worked.",
         "Showing someone in a clip is editorial only. They become visible in this phone's copy and in a copy developed to Photos, and stay blurred in anything published, because a reveal on video asserts no identity.",
+        "myClick does not obscure sound. There is no voice masking and no mute-on-publish — a clip goes out with the audio it was recorded with, or with none if the microphone was muted when it was taken. The only way a published clip carries no voices is to have recorded none.",
         "Publishing cannot retract copies already delivered to another person's Photos.",
         "Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that already received it. The retry offered with the failure re-sends only the destinations that missed out."
       ],
       "id": "light-table-editing",
       "mental_model": "Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.",
-      "purpose": "Provide one protected place to inspect, correct, edit, discard, develop and publish captures.",
+      "purpose": "Provide one protected place to inspect, correct, edit, discard, develop and publish the photos and clips you have taken.",
       "title": "Light Table, review and destinations",
       "wave": 3,
       "why_it_works_this_way": "Separating protected working state from destination output preserves undo and limits accidental disclosure."
@@ -609,6 +650,32 @@
     {
       "build": "current",
       "facts": [
+        {
+          "hash": "d14b12d89a16aab8846c68c8aaa7790b15e752046c9ff6350402cbad432f523f",
+          "id": "a-clip-that-cannot-be-blurred-is-not-finished",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "If myClick cannot blur a frame while it works through a clip, it stops there and says so instead of finishing the clip with that frame in the open. The tile reads Couldn't finish this video, tells you nothing was saved to Photos, and offers Retry. Your recording is untouched underneath, so the retry is a real second attempt, and you can still throw the clip away instead. The alternative was to write that frame through exactly as it was, which would have put faces the clip was meant to cover into your Photos and into any copy published to a Click."
+        },
+        {
+          "hash": "3d6c17a2131cff6a6f489069f38f74dfdf790a9631959e25671e807715e6dbd6",
+          "id": "a-face-that-comes-back-much-later-is-treated-as-someone-new",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "myClick stops following a face once it has not seen it for a set number of frames — about a second and a half of video at Good or Best, and about three quarters of a second at Better, which records twice as many frames a second. A face that turns up after that, even in the same spot, is treated as somebody new and judged on its own. This is why a decision the app made about one person cannot quietly carry over to whoever stands there next — without it, a stranger who walked out of shot and a recognised person who walked into the same spot a minute later would be followed as one person, and recognising the second one would have uncovered the first."
+        },
         {
           "hash": "491b7f6803915feb61082c87bb1c5f997413a3fcf73e98b00eb4664467f48222",
           "id": "camera-comes-back-once-and-says-so",
@@ -647,6 +714,19 @@
           "statement": "Mode A still capture feeds the recognition and obscuring pipeline before a result is offered for saving or publishing."
         },
         {
+          "hash": "9fcce17968ea6d63424f191c642075b47e511b3bf01f4da45d85618a623f20b6",
+          "id": "leaving-the-app-mid-clip-does-not-cut-it-off-instantly",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "Switching away from myClick while a clip is still finishing does not throw the work away. myClick asks iOS for a short stretch of time to carry on, so a quick glance at another app often lets the clip finish outright. How long that stretch is is iOS's decision and it is not long. When it runs out, myClick sets the clip aside between frames rather than stopping part-way through one, and the clip says it is paused and picks up when you come back. It does pick up on its own, the next time you open myClick. This is not the message you get for a clip that could not be finished — nothing went wrong, and there is nothing for you to press."
+        },
+        {
           "hash": "3a1ab551ac65bd892c1c206d49fead417db46a82076b04a059d8075b57c80dff",
           "id": "one-operating-point-for-stills-and-video",
           "load_bearing": true,
@@ -660,7 +740,7 @@
           "statement": "Video is matched at the same recognition cut-off as stills. A face that would be obscured in a photo is obscured in a clip taken at the same moment, because the video render reads the live operating point when it renders rather than a fixed value compiled into the app."
         },
         {
-          "hash": "7dcd39b76e25216d27b7970264f7bf1e7fb328935a96b70c6f5ca0c194c4d665",
+          "hash": "4646bbf3e870e6af9d3fd2b933623bd908a685e598b0a7093a80875f77d3e9a2",
           "id": "video-blur-holds-through-a-missed-frame",
           "load_bearing": true,
           "roles": [
@@ -670,10 +750,12 @@
             "camera",
             "capture-review"
           ],
-          "statement": "Someone the clip blurs stays blurred on the frames where face detection loses them for a moment. The blur holds their last known position across a brief drop instead of blinking off for a frame, because a frame the app could not read is a frame it covers rather than guesses at."
+          "statement": "Someone the clip blurs stays blurred on the frames where face detection loses them. If the app found them before a stretch of frames and finds them again after it, they were plainly there the whole time, so the blur holds their last known position across the whole stretch instead of blinking off. A frame the app could not read is a frame it covers rather than guesses at. It used to hold for only two frames, which on a real clip left about a fifth of it showing someone the app had already found."
         }
       ],
-      "failures": [],
+      "failures": [
+        "A clip whose frames cannot be blurred does not finish. It stays on the Light Table with a message and a Retry rather than reaching Photos, and the recording it was made from is kept so the retry has something to work from."
+      ],
       "help": {
         "atoms": [
           "mode-a-capture",
@@ -685,7 +767,10 @@
       },
       "honest_limits": [
         "Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only path.",
-        "The blur holds through a brief detection drop, not a long one. If face detection loses someone for a sustained stretch in the middle of a clip, the frames past the hold can still show them uncovered.",
+        "The blur holds across a gap the app can see both ends of. If face detection loses someone for longer than myClick follows a face — about a second and a half at Good or Best, about three quarters of a second at Better — the face that comes back is treated as somebody new, so the last part of a long gap can still show them uncovered and a decision made before the gap does not carry across it.",
+        "How long myClick follows a face is counted in frames, not in seconds, so it is half as long in time at Better, which records twice as many frames a second. Choosing Better therefore buys smoother video at the cost of a shorter window in which a face that drops out and comes back is still recognised as the same person. It never makes the app show more than it would have — a face it is no longer sure about is covered.",
+        "The blur also holds for a moment past the last time the app saw someone, but only a moment. Once a person has left the picture there is nothing to say they are still there, and covering the spot they used to occupy for as long as myClick follows a face would blank out most of a clip.",
+        "Leaving myClick for more than a short while with a clip still finishing will still stop the work. The extra time is a grace window iOS grants, not an open-ended one, and myClick does not carry on working in the background past it. The clip is set aside rather than lost, and it starts again from where the app can pick it up rather than from the exact frame it stopped on, so a long clip left for a long while can take a while to finish once you are back.",
         "The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a different fault and this does not fire for it, so not every camera problem ends in a Camera restarted message.",
         "Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera stopped; there is no way to pick it up again from there."
       ],
@@ -714,7 +799,7 @@
           "statement": "A batch warms up visibly, fills the Light Table one item at a time, and cancellation keeps completed protected items."
         },
         {
-          "hash": "125e78975772b25e399f1bc5b27287001ef08723419154dde6c2bf62e5e5eaf2",
+          "hash": "2cb383232d5d6b604e1c9f3f1b4c9c0569ece384529c69ff389f089aff387e52",
           "id": "automatic-import-context",
           "load_bearing": true,
           "roles": [
@@ -725,7 +810,7 @@
             "import",
             "import-review"
           ],
-          "statement": "At batch start, Mode B automatically resolves and freezes the signed-in photographer's accepted can-capture Click union through the same premises-scoped provider as Mode A, including unrestricted Clicks; there is no manual Click picker."
+          "statement": "At batch start, Mode B automatically resolves and freezes the union of the Clicks this person has accepted photographer rights in, through the same premises-scoped provider as Mode A, including unrestricted Clicks; there is no manual Click picker."
         },
         {
           "hash": "066b7ae406a6a84555856144b8af9a274f7b670c8f62947a5cac8a18066c31de",
@@ -739,6 +824,19 @@
             "import"
           ],
           "statement": "The first launch after an update clears away image copies that older versions of myClick could strand in the app's temporary area when a Files import was interrupted. It runs once rather than on every launch, and it reaches only temporary sub-folders, only image files, and only ones old enough to belong to an import that has already finished."
+        },
+        {
+          "hash": "d67fde93783ef7b4ce317ed2100b8eacfea44e630e489b6e57d685898d619f64",
+          "id": "import-refusal-names-the-photographer-right",
+          "load_bearing": false,
+          "roles": [
+            "photographer",
+            "school-staff"
+          ],
+          "screens": [
+            "import"
+          ],
+          "statement": "If you are not one of the photographers in any Click, Mode B says exactly that and does not start the batch. It used to say you had no Click you could capture under, which was the internal word for the right and not the product's. Being in a Click and being one of its photographers are different things, and the refusal names the one you are missing. Nothing is imported and nothing is processed, because with no roster to recognise against, every face in the batch would come back obscured anyway."
         }
       ],
       "failures": [
@@ -760,7 +858,7 @@
       "purpose": "Process externally captured batches through the same privacy decision used by the camera.",
       "title": "Mode B import",
       "wave": 2,
-      "why_it_works_this_way": "Reusing the signed-in photographer's accepted, premises-scoped capture union and freezing it for the batch avoids both a manual roster choice and context drift while imported photographs are processed."
+      "why_it_works_this_way": "Reusing the premises-scoped set of Clicks this person has accepted photographer rights in, and freezing it for the batch, avoids both a manual roster choice and context drift while imported photographs are processed."
     },
     {
       "build": "current",
@@ -776,6 +874,19 @@
             "click-members"
           ],
           "statement": "Approval notifications can route an administrator to the relevant pending approval surface."
+        },
+        {
+          "hash": "5dcf033c750a03cce9a64a13975cb8cf159fddddcd735a42e50a7cd6696d922a",
+          "id": "live-activity-winds-down-after-a-quiet-gap",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "The Lock Screen tile for a Click winds down once photos stop arriving for a while. myClick writes down when that quiet gap runs out rather than counting down to it, which matters because the usual end of a notification is you glancing at the phone and putting it back in your pocket — iOS then shuts myClick down, and anything it was still counting stops with it. Because the moment is written down, the tile is retired the next time myClick runs even if that is hours later, and it can no longer be extended by simply opening the app. From the moment the gap runs out the system also stops treating the tile as current, so a tile still on screen with myClick shut down is not claiming to be up to date."
         },
         {
           "hash": "cd28227e1756368d83dca3c95665085a24d5a821348b19153c4488991cde19bf",
@@ -812,7 +923,8 @@
         "icons": []
       },
       "honest_limits": [
-        "Notification delivery is best-effort and never substitutes for in-app state."
+        "Notification delivery is best-effort and never substitutes for in-app state.",
+        "A Lock Screen tile can only be retired early by myClick itself running, or by the system reaching its own limit on how long any such tile may live. While myClick is shut down the tile stops being treated as current, but nothing removes it before one of those two things happens."
       ],
       "id": "notifications-live-activity",
       "mental_model": "Encrypted or opaque pokes wake the app; the app resolves authorized content locally.",
@@ -1048,7 +1160,7 @@
           "statement": "If premises cannot be loaded, the roster resolves to no recognised people and a distinct unavailable state."
         },
         {
-          "hash": "d30b8f3967210acac137f27b69926a808b52c4d1486c8fdbd41443e17a9b7c71",
+          "hash": "1e721508975121754310feed34cd60d32e9dc1e3c3fafd3e97b6cf0cddbd830e",
           "id": "premises-scoped-union",
           "load_bearing": true,
           "roles": [
@@ -1058,7 +1170,7 @@
             "camera",
             "import"
           ],
-          "statement": "Recognition uses the union of active can-capture Clicks whose premises apply at the device's current location."
+          "statement": "Recognition uses everyone recognised by the Clicks you are an active photographer in, taken together, and only those Clicks whose places cover where you are standing."
         },
         {
           "hash": "26dc6afda775674adcad8b20be31427256aa5346f368ae79d7a5762127639aef",
@@ -1112,6 +1224,35 @@
       "build": "current",
       "facts": [
         {
+          "hash": "5ffc918718681e32be11b4d5342eeae9e23a4f326aa13293f8c7fb71c2815b78",
+          "id": "a-face-myclick-cannot-read-stays-covered",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "A face myClick cannot read is covered rather than guessed at. If the crop or the comparison fails for one face, that face is treated as a stranger and stays obscured. If face-finding itself fails on a picture, then no face in that picture has been judged at all, so nothing is shown rather than a picture that was never checked. Only a face positively matched to somebody on the roster is left clear; every other outcome, including every kind of failure, ends up obscured."
+        },
+        {
+          "hash": "05c2d66f6415edd989fbc89ac0518ef461f508f8e2bb12aa312cd5c0316a0d3e",
+          "id": "a-harder-enrolment-photo-is-held-to-a-harder-bar",
+          "load_bearing": true,
+          "roles": [
+            "guardian",
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "enrolment"
+          ],
+          "statement": "A photo of somebody enrolled wearing sunglasses, or one added afterwards to correct a miss, is held to a stricter bar than an ordinary one, and never a looser one. Sunglasses cover the eyes, which is the part of a face that tells people apart best, and a correction is usually a harder angle. Both are exactly where a stranger is most likely to be taken for somebody you know. So adding either kind of photo can only ever make myClick more careful about that person, never less, and ordinary photos are judged exactly as they were before either kind existed."
+        },
+        {
           "hash": "5f2cdc01b531d7e8c7d1e489172ff7ca59eb084d93deab39a6816ffbe415b078",
           "id": "fail-closed-obscuring",
           "load_bearing": true,
@@ -1139,6 +1280,20 @@
           "statement": "The user can choose supported face-obscuring styles, which are rendered on-device."
         },
         {
+          "hash": "2792daa9b1064f88e4178e7ef6c3b61e88fa10c2cd40b27bf7d89a8004b59bf9",
+          "id": "one-bar-decides-every-picture",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "One number decides whether a face counts as somebody myClick knows, and every surface reads the same one. The live viewfinder, a photo you take, every frame of a clip, and a batch you import all hold a face to that same bar, so recognition is never quietly kinder on one screen than on another. Move that number and you move who stays visible everywhere at once, because there is only one of it. This is the dial that decides who counts as a stranger, and a stranger is what gets obscured."
+        },
+        {
           "hash": "1c2cdc334b37494e20da74a4e3a49f2a26af0fc17cd0f9ea795ca7a55d5418d7",
           "id": "removal-diagnostic-stays-on-the-device",
           "load_bearing": true,
@@ -1151,7 +1306,9 @@
           "statement": "The person-removal diagnostic writes only to this device, under the same at-rest protection as your photos and excluded from iCloud and iTunes backups, so turning it on never leaves an unprotected record of what was detected in a photo."
         }
       ],
-      "failures": [],
+      "failures": [
+        "A failure to find faces at all covers the whole picture. It is never treated as a picture with no faces in it."
+      ],
       "help": {
         "atoms": [
           "face-only-obscuring",
@@ -1162,7 +1319,9 @@
         "icons": []
       },
       "honest_limits": [
-        "Recognition can make mistakes; review remains part of the workflow."
+        "Recognition can make mistakes; review remains part of the workflow.",
+        "The bar only decides what happens to faces that were found. Finding the face comes first, and a face myClick never detects is neither judged nor covered — it is simply not in the picture as far as the app is concerned. This is why detection runs several passes over a photo rather than one.",
+        "The same comparison runs on your phone for every kind of picture, so a clip is judged frame by frame with the same bar a single photo gets. Nothing about the comparison happens on a server."
       ],
       "id": "recognition-obscuring",
       "mental_model": "Recognition is a local comparison against the resolved roster; uncertainty goes to obscuring.",
@@ -1379,7 +1538,7 @@
           "statement": "A publish refused because you are not one of that Click's photographers now says so, and names the Click. It no longer tells you that you are not a member of a Click you are still in. Not being a member and not being one of a Click's photographers are different things, and the message says which one it is."
         },
         {
-          "hash": "be6d6684670ce5a7b9c6fd0a3da023204c8c6b676b5fbad006e20a29ada68907",
+          "hash": "67f8f6a0b7a3b17d6b9567e58c2fc0d97c8f32ef6b2cbd1ef04d2cb495f65453",
           "id": "sound-control-in-the-stream",
           "load_bearing": false,
           "roles": [
@@ -1389,7 +1548,7 @@
           "screens": [
             "home"
           ],
-          "statement": "The speaker has three answers, not two — sound is on, you've turned it off, or this clip never had any. That third one earns its place. A silent clip and a muted clip look identical otherwise; you'd tap the speaker, hear nothing, and have no way to know whether you'd muted it or there was never anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a clip has sound it says that rather than guessing either way. This is the same behaviour the film strip already has — the Stream was the surface that hadn't caught up. One difference stays on purpose. In the Stream the choice is per clip and every clip opens quiet, so paging through the feed never starts sound at you."
+          "statement": "The speaker has three answers, not two — sound is on, you've turned it off, or this clip never had any. That third one earns its place. A silent clip and a muted clip look identical otherwise; you'd tap the speaker, hear nothing, and have no way to know whether you'd muted it or there was never anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a clip has sound it says that rather than guessing either way. This is the same behaviour the film strip has, and now it is the same rule as well. There is one answer to whether clips may make noise at you, and it holds everywhere for as long as the app is open — turn sound on for a clip anywhere and the next clip you open plays with sound, turn it off and they are all quiet again. It starts off each time you open myClick. The feed itself is the exception that keeps this comfortable. Photos and clips playing by themselves in the grid are always silent, whatever you have chosen, so sound only ever arrives on a clip you have opened full-screen yourself."
         },
         {
           "hash": "0f888b219c21182d59a2c5579b2664917bcd05c1382b526d4b982a5b0d9ea5c1",

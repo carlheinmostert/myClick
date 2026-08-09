@@ -57,6 +57,16 @@ struct SettingsView: View {
     /// failure reason. No silent fallback; the dev always sees what happened.
     @State private var importResult: String?
 
+    #if DEBUG
+    /// Outcome of the most recent "Sweep-cadence replay" — the file path and what went into it, or a loud
+    /// failure reason. Stated either way: a run that found no clips must never look like a run that found
+    /// some, because the report file it wrote would then be read as "no faces are ever lost".
+    ///
+    /// `#if DEBUG` on top of the enclosing `#if MYCLICK_DEVELOPER`, matching `VideoSweepCadenceDump` itself —
+    /// see that type's header for why this ONE dev tool is compiled out of Release rather than merely hidden.
+    @State private var sweepCadenceStatus: String?
+    #endif
+
     /// Whether the developer section's tools are revealed. Default false: only the "Build" row shows.
     /// A triple-tap on the Build row flips this true, exposing the rest. Reset to false on the
     /// Section's `onAppear` so the section re-collapses every time Settings is reopened — the tools
@@ -560,6 +570,29 @@ struct SettingsView: View {
                 }
                 devCaption("Reads the in-file provenance stamp back from developed photos and folds a batch aggregate. Click ids resolve to names locally — the file stamp stays name-free.")
 
+                #if DEBUG
+                // Sweep-cadence replay. Answers "how small a face would a sweep-every-Nth-frame Pass 1 stop
+                // finding" using clips that have ALREADY been rendered — no re-render, no camera, no model.
+                // It has to run here because the sealed Pass-1 timelines it replays live inside the encrypted
+                // pocket and nothing off-device can read them. Read-only: it writes one text file and touches
+                // no pocket record. See `VideoSweepCadenceDump` for the retrieval command.
+                //
+                // THIS ROW IS `#if DEBUG`, unlike the rest of this section, which is MYCLICK_DEVELOPER-only and
+                // therefore ships in Release hidden behind the reveal (ADR-0047). This one tool decrypts every
+                // clip's metadata sidecar in one action and writes face geometry to a plaintext file — a broader
+                // read than any of its neighbours — so it is compiled OUT of Release and out of ReleaseDev (the
+                // dev-TestFlight config, which has no DEBUG), not merely hidden. The full argument is in the
+                // header of `VideoSweepCadenceDump`. Run it from a local Debug device build.
+                Button("Sweep-cadence replay (dev)") { runSweepCadenceReplay() }
+                devCaption("Replays every rendered clip's sealed Pass-1 timeline as if the full detector ensemble had run only every Nth frame, and writes which faces would have been missed and how wide they were. Reads only; changes nothing about what gets blurred.")
+
+                if let sweepCadenceStatus {
+                    Text(sweepCadenceStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                #endif
+
                 // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
                 // toggle (Carl's call: the gallery IS the transparency story), so the only surface here
                 // is a passive count/size line for the developer. Reads the journal, decrypts nothing.
@@ -705,6 +738,42 @@ struct SettingsView: View {
             exportStatus = "Export failed: \(error.localizedDescription)"
         }
     }
+
+    #if DEBUG
+    /// Run the sweep-cadence replay over every sealed Pass-1 timeline in the pocket and write the report.
+    ///
+    /// `#if DEBUG` on top of the enclosing `#if MYCLICK_DEVELOPER` — this is the only tool in the Developer
+    /// section compiled out of Release rather than hidden at runtime. See `VideoSweepCadenceDump`'s header.
+    ///
+    /// OFF THE MAIN THREAD. It decrypts one small sidecar per pocket item, which on a full table is enough
+    /// work to stutter the Settings list if it ran inline. The store is `Sendable` by construction (it holds
+    /// only immutable value types) so it crosses the `Task.detached` boundary legitimately.
+    ///
+    /// REFUSES QUIETLY-EMPTY OUTCOMES. A pocket with no rendered clips produces a report whose every cadence
+    /// row reads "0 lost", which is exactly what a report saying "this cadence is safe" looks like. The status
+    /// line says which of the two happened, so nobody reads an empty run as a clean one.
+    private func runSweepCadenceReplay() {
+        guard let store = viewfinder.pocketStore else {
+            sweepCadenceStatus = "Replay unavailable: the encrypted pocket did not open on this launch, so there are no sealed timelines to read."
+            return
+        }
+        sweepCadenceStatus = "Replaying…"
+        Task.detached {
+            let result: String
+            do {
+                let outcome = try VideoSweepCadenceDump.write(store: store)
+                if outcome.clipCount == 0 {
+                    result = "Wrote \(VideoSweepCadenceDump.fileName), but NO clip in the pocket carries a sealed Pass-1 timeline — every cadence in it reads \"0 lost\" because there was nothing to lose. Shoot and let a clip finish rendering, then run it again."
+                } else {
+                    result = "Wrote \(VideoSweepCadenceDump.fileName): \(outcome.clipCount) clip\(outcome.clipCount == 1 ? "" : "s"), \(outcome.trackCount) track\(outcome.trackCount == 1 ? "" : "s"). Copy it off with devicectl (see VideoSweepCadenceDump)."
+                }
+            } catch {
+                result = "Replay failed: \(error.localizedDescription). Nothing was written."
+            }
+            await MainActor.run { sweepCadenceStatus = result }
+        }
+    }
+    #endif
 
     /// Decode a picked plaintext `[EnrolledPerson]` JSON file (the exact shape `exportRoster` writes) and
     /// add each person to the live `RosterStore` (which encrypts at rest). Duplicates are merged by id:

@@ -9,13 +9,14 @@ implemented:
   purpose: Process externally captured batches through the same privacy decision used by the camera.
   mental_model: Import is an attended, cancellable filling grid using a recognition-context snapshot resolved
     automatically when the batch starts.
-  why_it_works_this_way: Reusing the signed-in photographer's accepted, premises-scoped capture union and freezing
-    it for the batch avoids both a manual roster choice and context drift while imported photographs are processed.
+  why_it_works_this_way: Reusing the premises-scoped set of Clicks this person has accepted photographer rights
+    in, and freezing it for the batch, avoids both a manual roster choice and context drift while imported
+    photographs are processed.
   facts:
   - id: automatic-import-context
-    statement: At batch start, Mode B automatically resolves and freezes the signed-in photographer's accepted
-      can-capture Click union through the same premises-scoped provider as Mode A, including unrestricted Clicks;
-      there is no manual Click picker.
+    statement: At batch start, Mode B automatically resolves and freezes the union of the Clicks this person has
+      accepted photographer rights in, through the same premises-scoped provider as Mode A, including
+      unrestricted Clicks; there is no manual Click picker.
     load_bearing: true
     roles:
     - photographer
@@ -61,6 +62,23 @@ implemented:
       - ios/MyClick/ModeB/ImagePickers.swift
       tests:
       - ios/MyClickTests/ModeB/HistoricalImportTempSweepTests.swift
+  - id: import-refusal-names-the-photographer-right
+    statement: If you are not one of the photographers in any Click, Mode B says exactly that and does not
+      start the batch. It used to say you had no Click you could capture under, which was the internal word
+      for the right and not the product's. Being in a Click and being one of its photographers are different
+      things, and the refusal names the one you are missing. Nothing is imported and nothing is processed,
+      because with no roster to recognise against, every face in the batch would come back obscured anyway.
+    load_bearing: false
+    roles:
+    - photographer
+    - school-staff
+    screens:
+    - import
+    evidence:
+      code:
+      - ios/MyClick/ModeB/ModeBGate.swift
+      tests:
+      - ios/MyClickTests/ModeB/ModeBGateTests.swift
   honest_limits:
   - The source picker cannot be resumed after process death; already sealed items remain in the Light Table.
   failures:

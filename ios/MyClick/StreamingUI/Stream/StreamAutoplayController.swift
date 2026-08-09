@@ -569,10 +569,15 @@ final class LoopingMoviePlayer {
         #endif
     }
 
-    /// Whether this player is SILENT. Muted at init, and the grid NEVER unmutes. The one-up starts muted too — it
-    /// autoplays (`StreamProtectedVideoSurface.autoplays`), and a clip that opens playing must not blast audio,
-    /// least of all in the peek wheel where every clip swiped past would sound off — and flips this only when the
-    /// viewer explicitly taps its sound control. So audio still never arrives unasked, in the grid or on open.
+    /// Whether this player is SILENT. Muted at init, and THE GRID NEVER UNMUTES — a feed that scrolls stays
+    /// silent whatever the viewer last chose, which is what keeps the app-wide sound preference (A79) off the
+    /// surface where other people's photos arrive unbidden.
+    ///
+    /// The one-up is where that preference lands instead. Its player is built muted here too, and
+    /// `StreamProtectedVideoSurface.applyRememberedSound` then flips this if the viewer has sound on and the
+    /// clip carries audio. So a clip you deliberately open full-screen honours the last answer you gave the
+    /// sound control on EITHER surface (this is the AN4 decision 5 reversal); a clip merely scrolling past you
+    /// never does.
     var isMuted: Bool {
         get { player.isMuted }
         set { player.isMuted = newValue }

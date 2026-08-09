@@ -148,6 +148,189 @@ final class VideoTrackAnalyserTests: XCTestCase {
         }
     }
 
+    // MARK: - A67: the track expiry horizon
+    //
+    // WHY IT EXISTS. `openTracks` was never pruned and IoU runs against `observations.last`, so a track last
+    // seen at frame 0 was still a live candidate at frame 900 — a DIFFERENT person standing where the first
+    // one stood inherited their track and their whole-clip verdict. It is also what makes the unbounded
+    // in-span hold safe: without it, a track observed at frames 0 and 900 would hold a stale box across all
+    // 899 frames between them.
+
+    /// A script that shows `faces` on frame 0, nothing for `gap` frames, then `faces` again.
+    private func gappedScript(_ faces: [RecognizedFace], gap: Int) -> ScriptedRecognizer {
+        ScriptedRecognizer(frames: [faces] + Array(repeating: [], count: gap) + [faces])
+    }
+
+    private func runAll(_ script: ScriptedRecognizer, frames: Int) -> VideoTrackTimeline {
+        var analyser = VideoTrackAnalyser(recognizer: script)
+        let img = solid()
+        for _ in 0..<frames { analyser.ingest(frame: img, roster: []) }
+        return analyser.finalize()
+    }
+
+    /// A DETECTION PAST THE HORIZON STARTS ITS OWN TRACK. Same rect, same everything — the only variable is
+    /// how long the detector went without seeing it. The same rect against itself is IoU 1.0, so the horizon
+    /// is the ONLY thing that can stop this continuing the old track.
+    func test_trackExpiry_aDetectionPastTheHorizon_doesNotContinueTheOldTrack() {
+        let horizon = VideoTrackAnalyser.trackExpiryFrames
+        let rect = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let timeline = runAll(gappedScript([face(rect: rect, match: false)], gap: horizon),
+                              frames: horizon + 2)
+
+        XCTAssertEqual(timeline.tracks.count, 2,
+                       "a detection \(horizon + 1) frames after the last sighting must start a new track — "
+                       + "continuing the old one lets a different person inherit somebody's verdict")
+        XCTAssertEqual(timeline.tracks.map { $0.observations.map(\.frameIndex) },
+                       [[0], [horizon + 1]],
+                       "each track must hold exactly its own sighting, in the order Pass 1 first saw them")
+    }
+
+    /// AND THE OTHER SIDE OF THE LINE. One frame inside the horizon and the SAME script continues one track,
+    /// which is what stops this pair passing for some reason other than the horizon.
+    func test_trackWithinTheHorizon_stillContinuesTheSameTrack() {
+        let horizon = VideoTrackAnalyser.trackExpiryFrames
+        let rect = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let timeline = runAll(gappedScript([face(rect: rect, match: false)], gap: horizon - 1),
+                              frames: horizon + 1)
+
+        XCTAssertEqual(timeline.tracks.count, 1,
+                       "a gap of exactly the horizon must still continue the track")
+        XCTAssertEqual(timeline.tracks[0].observations.map(\.frameIndex), [0, horizon])
+        XCTAssertEqual(timeline.missedFrameStats().longestGap, horizon - 1,
+                       "and the whole gap is interior, so the hold covers all of it")
+    }
+
+    /// **THE PRIVACY CASE, AND THE REASON THE HORIZON IS NOT MERELY TIDY.** A stranger stands somewhere and
+    /// leaves. Much later a RECOGNISED person stands in the same place. Without expiry the two are one track;
+    /// `finalize` sees a `personID` on it and gives the whole track a `keep` verdict — so the STRANGER's
+    /// frames come out clear. Nobody would see it happen and nothing would say it had.
+    func test_trackExpiry_aLaterRecognisedFaceDoesNotClearAnEarlierStranger() {
+        let horizon = VideoTrackAnalyser.trackExpiryFrames
+        let rect = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let script = ScriptedRecognizer(frames:
+            [[face(rect: rect, match: false)]]
+            + Array(repeating: [], count: horizon)
+            + [[face(rect: rect, match: true, id: personA, name: "Ada")]])
+        let timeline = runAll(script, frames: horizon + 2)
+
+        XCTAssertEqual(timeline.tracks.count, 2, "the two sightings must not be one track")
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 0), [rect],
+                       "the stranger's own frame must stay obscured — a recognition a second and a half later "
+                       + "is not evidence about who this was")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: horizon + 1).isEmpty,
+                      "and the recognised person is still cleared on their own frames")
+    }
+
+    /// **EXPIRY MUST NOT RE-ROUTE A MATCH ONTO A LIVE STRANGER.** The horizon removes a candidate from the
+    /// association list, and removing a candidate does not merely drop one pairing — it re-runs the whole
+    /// greedy assignment, so a detection that used to land on the stale track lands on the NEXT-BEST open one
+    /// instead. One match promotes an ENTIRE track, so that re-route hands a live stranger's whole span a
+    /// `keep` verdict and ships frames CLEAR that were obscured before the horizon existed.
+    ///
+    /// The geometry is the point. Three 20x20 boxes on one row: the stale one at x=0 (seen only on frame 0),
+    /// a stranger stood at x=12 for the whole clip, and a confident match arriving at x=5 on the frame the
+    /// stale track ages out. x=5 against x=0 is IoU 0.6; against x=12 it is 0.48 — both over `continueIoU`,
+    /// and the stale one wins. x=12 against x=0 is 0.25, under the gate, which is what keeps the stranger a
+    /// separate track in the first place.
+    func test_trackExpiry_doesNotRerouteAMatchOntoALiveStrangerTrack() {
+        let horizon = VideoTrackAnalyser.trackExpiryFrames
+        let staleRect = CGRect(x: 0, y: 10, width: 20, height: 20)
+        let strangerRect = CGRect(x: 12, y: 10, width: 20, height: 20)
+        let matchRect = CGRect(x: 5, y: 10, width: 20, height: 20)
+
+        // Sanity on the geometry, so a failure below is about the analyser and not about the boxes.
+        XCTAssertGreaterThan(BoxMerging.iou(matchRect, staleRect), BoxMerging.iou(matchRect, strangerRect))
+        XCTAssertGreaterThan(BoxMerging.iou(matchRect, strangerRect), VideoTrackAnalyser.continueIoU)
+        XCTAssertLessThan(BoxMerging.iou(strangerRect, staleRect), VideoTrackAnalyser.continueIoU)
+
+        let frames: [[RecognizedFace]?] =
+            [[face(rect: staleRect, match: false)]]
+            + Array(repeating: [face(rect: strangerRect, match: false)], count: horizon)
+            + [[face(rect: matchRect, match: true, id: personA, name: "Ada")]]
+        let timeline = runAll(ScriptedRecognizer(frames: frames), frames: horizon + 2)
+
+        XCTAssertEqual(timeline.blurBoxes(onFrame: horizon / 2), [strangerRect],
+                       "the live stranger must stay obscured — a match that could only reach their track "
+                       + "because a BETTER candidate expired is not evidence about who they are")
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 0), [staleRect],
+                       "and the stale track the match really overlapped must stay obscured too")
+        let kept = timeline.tracks.filter { $0.verdict == .keep }
+        XCTAssertEqual(kept.map { $0.observations.map(\.frameIndex) }, [[horizon + 1]],
+                       "exactly one track is kept, and it holds only the frame the match was actually seen on")
+    }
+
+    /// EXPIRING A TRACK MUST NOT REORDER THE TIMELINE. Track order is the order of `blurBoxes`' array and of
+    /// the poster's markers, and the expiry moves tracks onto a second list — so `finalize` has to put them
+    /// back in the order Pass 1 first saw them, not open-tracks-last.
+    func test_trackExpiry_preservesCreationOrder() {
+        let horizon = VideoTrackAnalyser.trackExpiryFrames
+        let left = CGRect(x: 5, y: 5, width: 18, height: 18)
+        let right = CGRect(x: 40, y: 40, width: 18, height: 18)   // no overlap with `left`
+        // The right-hand face is present on EVERY frame, so its track never expires. The left-hand one is seen
+        // on frame 0 and again past the horizon, so its first track expires and a third is minted.
+        let frames: [[RecognizedFace]?] =
+            [[face(rect: left, match: false), face(rect: right, match: false)]]
+            + Array(repeating: [face(rect: right, match: false)], count: horizon)
+            + [[face(rect: left, match: false), face(rect: right, match: false)]]
+        let timeline = runAll(ScriptedRecognizer(frames: frames), frames: horizon + 2)
+
+        XCTAssertEqual(timeline.tracks.count, 3,
+                       "left expires and is re-minted; right is seen every frame and stays one track")
+        XCTAssertEqual(timeline.tracks.map { $0.observations[0].frameIndex }, [0, 0, horizon + 1],
+                       "tracks must come back in creation order — the expired one first, not last")
+        XCTAssertEqual(timeline.tracks[0].observations.map(\.frameIndex), [0],
+                       "the expired left-hand track kept exactly its one sighting")
+        XCTAssertEqual(timeline.tracks[1].observations.count, horizon + 2,
+                       "the right-hand track was seen on every frame and must be intact")
+    }
+
+    /// THE TUNING SIGNAL. `longestGap` is capped by the horizon by construction now, so the expiry count is
+    /// the only number left that says whether the horizon is biting. It has to count the thing it names, in
+    /// both directions.
+    func test_expiredTrackCount_countsOnlyTracksTheHorizonClosed() {
+        let horizon = VideoTrackAnalyser.trackExpiryFrames
+        let rect = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let img = solid()
+
+        var expiring = VideoTrackAnalyser(
+            recognizer: gappedScript([face(rect: rect, match: false)], gap: horizon))
+        XCTAssertEqual(expiring.expiredTrackCount, 0, "nothing ingested yet")
+        for _ in 0..<(horizon + 2) { expiring.ingest(frame: img, roster: []) }
+        _ = expiring.finalize()
+        XCTAssertEqual(expiring.expiredTrackCount, 1, "exactly one track aged out")
+
+        var continuous = VideoTrackAnalyser(
+            recognizer: gappedScript([face(rect: rect, match: false)], gap: horizon - 1))
+        for _ in 0..<(horizon + 1) { continuous.ingest(frame: img, roster: []) }
+        _ = continuous.finalize()
+        XCTAssertEqual(continuous.expiredTrackCount, 0,
+                       "a track that stayed inside the horizon must not be counted, or every clip reads like "
+                       + "the horizon is too short")
+    }
+
+    /// THE FAIL-CLOSED WHOLE-FRAME PATH IS UNCHANGED, and it is the one this change could most easily have
+    /// broken. A detector nil mints a single-observation whole-frame obscure track; it must still cover its
+    /// own frame and the two after it, and must NOT start covering the picture for the whole expiry horizon —
+    /// a second and a half of fully blurred video over one hiccup.
+    func test_failClosedWholeFrameTrack_coverageIsUnchangedByTheHorizon() {
+        let img = solid(80, 60)
+        let whole = CGRect(x: 0, y: 0, width: 80, height: 60)
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        // Frame 0 fails closed; frames 1... detect normally somewhere else entirely.
+        let frames: [[RecognizedFace]?] = [nil] + Array(repeating: [face(rect: box, match: false)], count: 6)
+        var analyser = VideoTrackAnalyser(recognizer: ScriptedRecognizer(frames: frames))
+        for _ in 0..<7 { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 0), [whole], "the fail-closed frame covers the whole frame")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 1).contains(whole), "miss 1 past it still holds")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 2).contains(whole), "miss 2 past it still holds")
+        XCTAssertFalse(timeline.blurBoxes(onFrame: 3).contains(whole),
+                       "past `maxHeldMisses` the whole-frame cover must STOP — holding it to the expiry "
+                       + "horizon would blur the picture entirely for a second and a half over one hiccup")
+        XCTAssertFalse(timeline.blurBoxes(onFrame: 6).contains(whole))
+    }
+
     // MARK: - A70 sizing (instrumentation only)
 
     /// The fail-closed counter has to count the branch it names, and ONLY that branch. It is the number that

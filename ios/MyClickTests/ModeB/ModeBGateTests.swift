@@ -31,6 +31,17 @@ final class ModeBGateTests: XCTestCase {
         guard case .blocked = ModeBGate.decide(.empty(.noCaptureClick)) else { return XCTFail("expected blocked") }
     }
 
+    /// A77 — the block names the ROLE in the product's own word. `noCaptureClick` is the internal
+    /// `can_capture` predicate; the user copy for it is PHOTOGRAPHER, never capture/capturer.
+    func test_noCaptureClick_reasonSaysPhotographerNotCapture() {
+        guard case let .blocked(reason) = ModeBGate.decide(.empty(.noCaptureClick)) else {
+            return XCTFail("expected blocked")
+        }
+        XCTAssertTrue(reason.localizedCaseInsensitiveContains("photographer"), reason)
+        XCTAssertFalse(reason.lowercased().contains("captur"),
+                       "user copy must never carry the internal word: \(reason)")
+    }
+
     func test_signedOut_isBlocked() {
         guard case .blocked = ModeBGate.decide(.empty(.signedOut)) else { return XCTFail("expected blocked") }
     }

@@ -6,7 +6,8 @@ owns:
 - ios/MyClick/Clicks/**/*.swift
 implemented:
   since_build: current
-  purpose: Let people form private recognition circles and govern who belongs, captures and is recognised.
+  purpose: Let people form private recognition circles and govern who belongs, who photographs and who is
+    recognised.
   mental_model: Membership, photographer permission, administration and recognised-person opt-in are separate relationships.
   why_it_works_this_way: Separate approvals prevent joining a Click from silently granting photography or biometric-processing
     power.
@@ -84,8 +85,8 @@ implemented:
       - ios/MyClickTests/Clicks/JoinViewModelTests.swift
       - ios/MyClickTests/Clicks/InviteLinksTests.swift
   - id: photographer-request-approval
-    statement: A member requests photographer permission and an administrator approves or declines it; admission
-      alone does not grant capture.
+    statement: A member requests photographer permission and an administrator approves or declines it; joining
+      a Click alone does not make anyone one of its photographers.
     load_bearing: true
     roles:
     - member

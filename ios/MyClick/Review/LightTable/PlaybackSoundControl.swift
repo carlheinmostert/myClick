@@ -11,6 +11,12 @@
 // video transport, the loupe's Live key-photo scrub and the Stream cannot drift into showing different
 // answers for the same clip.
 //
+// A79 — AND IT NOW OWNS THE SECOND INPUT TOO (`PlaybackSoundPreference`, below). The state machine was shared
+// from the day it was written; the ANSWER fed into it was not. The Light Table remembered the choice for the
+// run of the app while the Stream reset it per clip, so the same control behaved differently depending on
+// which surface you were standing on. Carl reversed that (see `PlaybackSoundPreference`), and the preference
+// lives here, beside the machine that consumes it, for the same reason the machine does.
+//
 // FOUR SURFACES AGAIN, BY A DIFFERENT ROUTE (A45, Carl 2026-08-07: "restore in band row"). AN4 Part 2 put a
 // glyph in the filmstrip band's plain-video TRANSPORT ROW; C5 removed that whole row four hours later on a
 // different workline, and the merge kept the deletion, so the glyph lost its host and the strip spent three
@@ -20,13 +26,57 @@
 // So the control came back into the band's EXISTING 34pt base row rather than by reviving the row C5 deleted.
 // Nothing about the band's height, its seating or its scrim moved.
 
+import Combine
 import SwiftUI
+
+/// THE ANSWER TO "MAY A CLIP MAKE NOISE AT ME", for the whole app run and for every playback surface (A79).
+///
+/// ONE FLAG, BOTH SURFACES. The film strip, the loupe's video transport, the loupe's Live key-photo scrub and
+/// the Stream's one-up all read and write this. Unmute a clip anywhere and the next clip you play anywhere
+/// plays with sound; mute it anywhere and they are all quiet again.
+///
+/// THIS REVERSES AN4 DECISION 5, deliberately and on Carl's call. That decision made the Stream's choice per
+/// clip — every clip opened quiet — on the reasoning that a Stream is other people's photos arriving unbidden
+/// and paging a feed should not start sound at you. The cost was that one control meant two different things
+/// depending on which surface you were on, which is the more expensive confusion. The consequence is real and
+/// was chosen with eyes open: someone who turned sound on for their own clip has it on when they open a Stream
+/// clip. The Stream GRID is untouched and still autoplays silently (`StreamAutoplayController.isMuted`), so the
+/// change only reaches a clip you have deliberately opened full-screen.
+///
+/// WHY IT LIVES HERE RATHER THAN ON `LightTableSession`. It used to be `LightTableSession.playbackSoundOn`, and
+/// that session is the wrong home for a rule the Stream obeys: it is OPTIONAL (nil when the pocket store cannot
+/// open), it is owned by `ViewfinderModel`, and it carries a pocket store, an obscurer and a renderer that a
+/// Stream video surface has no business reaching through. `LightTableSession.playbackSoundOn` is now a door
+/// onto this object, so every Light Table call site is unchanged and there is still exactly one flag.
+///
+/// DELIBERATELY NOT PERSISTED. "For the run of the app" means it survives leaving a surface and survives the
+/// loupe being reminted, and does NOT survive a kill — which is why this is a plain `@Published` with no
+/// `didSet`, unlike every `AppSettings` store, which writes to `UserDefaults`. A relaunch starts muted.
+///
+/// Reference type on purpose: the surfaces that read it are SwiftUI value types and separate `@StateObject`
+/// controllers that do not share an instance, so a `@State` in any of them would silently desync the rest.
+final class PlaybackSoundPreference: ObservableObject {
+    /// The app-wide instance. Every production surface uses this one; tests mint their own so a leaked unmute
+    /// cannot travel between cases.
+    static let shared = PlaybackSoundPreference()
+
+    /// Whether the user has asked for sound. Muted at launch (AN4 decision 2 — the DEFAULT survives the
+    /// reversal of decision 5; what changed is that the Stream now remembers a change to it like the Light
+    /// Table always did, instead of resetting on every clip).
+    @Published var soundOn: Bool = false
+
+    init(soundOn: Bool = false) {
+        self.soundOn = soundOn
+    }
+}
 
 /// What the sound control is currently saying. Derived, NEVER stored — see `resolve`.
 enum PlaybackSoundState: Equatable {
     /// The user asked for sound and the clip has it.
     case on
-    /// The clip has sound; the user silenced it. Every surface opens here (AN4 decision 2).
+    /// The clip has sound; the user has not asked for it. Every surface STARTS here at launch — the shared
+    /// `PlaybackSoundPreference` defaults to muted (AN4 decision 2, untouched by A79). What A79 changed is that
+    /// a surface no longer RETURNS here on its own: the choice is remembered app-wide for the run.
     case mutedByUser
     /// This clip carries no audio track at all. Dimmed and non-interactive: there is nothing to unmute.
     case noAudio
@@ -37,8 +87,8 @@ enum PlaybackSoundState: Equatable {
     /// The entire three-state machine. `hasAudio == nil` means the probe is still in flight.
     ///
     /// The clip's audio comes FIRST: a clip with no sound offers nothing to unmute regardless of what the
-    /// user last asked for, and the Light Table's sound preference is remembered for the run of the app
-    /// (AN4 decision 5), so `userWantsSound` is routinely true while paging onto a silent clip.
+    /// user last asked for, and the sound preference is remembered for the run of the app on EVERY surface
+    /// (A79), so `userWantsSound` is routinely true while paging onto a silent clip.
     static func resolve(hasAudio: Bool?, userWantsSound: Bool) -> PlaybackSoundState {
         guard let hasAudio else { return .unknown }
         guard hasAudio else { return .noAudio }

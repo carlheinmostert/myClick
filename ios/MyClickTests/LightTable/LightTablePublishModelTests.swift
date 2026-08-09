@@ -583,6 +583,194 @@ final class LightTablePublishModelTests: XCTestCase {
         XCTAssertTrue(copy.message.contains("not an active member of Class 3B"), copy.message)
         XCTAssertFalse(copy.message.lowercased().contains("photographer"), copy.message)
     }
+
+    // MARK: - A77: the refusal copy names the ROLE, and never denies the membership
+
+    /// The `.forbidden` / lost-`can_capture` refusal must draw the distinction it exists for: the account IS a
+    /// member of this Click and is NOT one of its photographers. Two separate regressions are pinned here —
+    /// the banned internal word ("capture"/"capturer", house rule: PHOTOGRAPHER in user copy), and any form of
+    /// "not a member", which is the one claim this card must never make.
+    func test_failurePresentation_lostPhotographerRight_saysRoleNotMembership() {
+        let click = UUID()
+        let copy = LightTablePublishModel.failurePresentation(
+            for: StreamRelayError.forbidden,
+            destination: "Greenfield 3B",
+            isMyPhotos: false,
+            clickID: click,
+            clickRows: [clickRow(click, name: "Greenfield 3B", canCapture: false, streamingEnabled: true)])
+        XCTAssertEqual(copy.title, "Not a photographer here")
+        XCTAssertEqual(copy.message,
+                       "You're in Greenfield 3B, but you're not one of its photographers — so photos can't go there from you.")
+        for text in [copy.title, copy.message, copy.shortSummary] {
+            XCTAssertFalse(text.lowercased().contains("captur"),
+                           "user copy must never carry the internal word: \(text)")
+            XCTAssertFalse(text.lowercased().contains("not a member"), text)
+            XCTAssertFalse(text.lowercased().contains("not an active member"), text)
+        }
+        XCTAssertTrue(copy.shortSummary.contains("photographers"), copy.shortSummary)
+    }
+
+    /// The streaming-off arm of the same `.forbidden` classification is untouched by A77 — pinned so the
+    /// row lookup above cannot be "fixed" into answering the wrong cause.
+    func test_failurePresentation_forbiddenWithStreamingOff_stillSaysStreamingOff() {
+        let click = UUID()
+        let copy = LightTablePublishModel.failurePresentation(
+            for: StreamRelayError.forbidden,
+            destination: "Greenfield 3B",
+            isMyPhotos: false,
+            clickID: click,
+            clickRows: [clickRow(click, name: "Greenfield 3B", canCapture: false, streamingEnabled: false)])
+        XCTAssertEqual(copy.title, "Streaming is off")
+    }
+
+    // MARK: - A80: the publish says a clip's sound is going with it
+
+    /// A flick that really dispatches a sound-bearing clip raises the honesty line. The line has to arrive at
+    /// PUBLISH, not only at capture: at capture you are recording a room; here you are sending other people's
+    /// voices to other people's phones.
+    func test_flickPublish_soundBearingClip_saysSoundTravelsWithIt() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                    isVideo: true)
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+        m.toggleArm(click, for: frame)
+
+        XCTAssertTrue(m.flickPublish(frame), "precondition: the flick must actually dispatch")
+        XCTAssertEqual(m.soundNotice, PublishSoundNotice.line)
+    }
+
+    /// A80 (repair) — THE SOUND LINE DOES NOT SHARE A SLOT WITH THE DELIVERY CONFIRMATION.
+    ///
+    /// `flash` is cancel-and-replace on ONE property, and the next thing to arrive after a publish starts is
+    /// that publish's own confirmation: "Saved to My Photos" fires on a fixed 2.25-second timer, inside the
+    /// 2.4-second dwell, every single time; a stream confirmation fires on the server ack with no floor at all.
+    /// So the sentence about other people's voices leaving the phone was the one being cut short. Two
+    /// statements about the same moment need two slots.
+    func test_flickPublish_theDeliveryConfirmation_cannotCutTheSoundLineShort() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                    isVideo: true)
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+        m.toggleArm(click, for: frame)
+        XCTAssertTrue(m.flickPublish(frame))
+        XCTAssertEqual(m.soundNotice, PublishSoundNotice.line, "precondition: the line is up")
+
+        // Exactly what a delivery confirmation does when it lands.
+        m.flash("Saved to My Photos")
+
+        XCTAssertEqual(m.soundNotice, PublishSoundNotice.line,
+                       "the confirmation took the sound line's slot — on the My Photos path that happened on "
+                       + "every publish, 0.15s before the line's own dwell was up")
+        XCTAssertEqual(m.status, "Saved to My Photos", "and the confirmation must still be said")
+    }
+
+    /// A80 (repair) — A RETRY IS A PUBLISH. It re-dispatches the same sealed bytes with the same audio track,
+    /// so the contract's "every time you publish such a clip" was false on the one route a photographer reaches
+    /// by pressing something twice.
+    func test_retryPresentedFailure_saysTheSoundLineToo() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                    isVideo: true)
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+        m.presentedFailure = LightTablePublishFailureDetail(
+            glyphID: UUID(), frameID: frame.id, bandID: click, destinationName: "Greenfield 3B",
+            isMyPhotos: false, title: "Couldn't publish", message: "Try again",
+            technicalDetail: nil, shortSummary: "Couldn't publish")
+
+        m.retryPresentedFailure(frame: frame)
+
+        XCTAssertEqual(m.soundNotice, PublishSoundNotice.line,
+                       "a retry sends the same clip with the same voices and must say so")
+    }
+
+    /// AND EVERY TIME. Carl rejected show-it-once outright — "you were told once, months ago" is a consent
+    /// claim this product does not make — so a second publish of the same clip says it again.
+    func test_flickPublish_saysItOnEveryPublishNotJustTheFirst() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                    isVideo: true)
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+        m.toggleArm(click, for: frame)
+
+        XCTAssertTrue(m.flickPublish(frame))
+        m.soundNotice = nil                 // as the banner's dwell would leave it
+        XCTAssertTrue(m.flickPublish(frame))
+        XCTAssertEqual(m.soundNotice, PublishSoundNotice.line,
+                       "a second publish of the same clip says it again")
+    }
+
+    /// A muted clip is silent about being silent, and so is a photo. Saying it here would tell a parent who
+    /// muted the microphone something false about their own recording.
+    func test_flickPublish_mutedClipOrPhoto_saysNothing() {
+        let cases: [(hasAudio: Bool?, isVideo: Bool, what: String)] = [
+            (false, true, "a muted clip"),
+            (true, false, "a photo, whatever the probe answered"),
+            (nil, false, "a photo with no probe at all"),
+        ]
+        for c in cases {
+            let click = UUID()
+            let m = model(streamingClickIDs: [click])
+            let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                        isVideo: c.isVideo)
+            m.clipHasAudio = { _ in c.hasAudio }
+            m.setCurrentFrame(frame)
+            m.toggleArm(click, for: frame)
+
+            XCTAssertTrue(m.flickPublish(frame))
+            XCTAssertNil(m.soundNotice, "\(c.what) must say nothing")
+        }
+    }
+
+    /// A80 (repair) — AND A CLIP WE COULD NOT CHECK SAYS SO. The probe is a tri-state and the third answer used
+    /// to publish in silence: a clip whose playback surfaces were torn down (which is what viewing a destination
+    /// lens does, and that is exactly when somebody publishes) went out with its voices and nothing was said.
+    func test_flickPublish_unresolvedProbe_namesTheUncertainty() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                    isVideo: true)
+        m.clipHasAudio = { _ in nil }
+        m.setCurrentFrame(frame)
+        m.toggleArm(click, for: frame)
+
+        XCTAssertTrue(m.flickPublish(frame))
+        XCTAssertEqual(m.soundNotice, PublishSoundNotice.uncertainLine,
+                       "silence here is a sound-bearing clip leaving the phone with nothing said about it")
+    }
+
+    /// A REJECTED flick keeps its own caption. The sound line fires only on a publish that really dispatched —
+    /// otherwise it would steal the one banner slot from the message telling the user why nothing happened.
+    func test_flickPublish_rejected_keepsTheRejectionCaptionNotTheSoundLine() {
+        let m = model(streamingClickIDs: [])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [])
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+
+        XCTAssertFalse(m.flickPublish(frame), "precondition: nothing armed, so nothing dispatches")
+        XCTAssertNil(m.soundNotice, "nothing was published, so there is nothing to be honest about")
+        XCTAssertEqual(m.status, "Pick a stream to publish to")
+    }
+
+    /// No row for this Click (stale / missing `list_my_clicks`) still falls through to the vague-but-true
+    /// "Not allowed" — never a guessed claim about the account's membership or its role.
+    func test_failurePresentation_forbiddenWithNoRow_staysGeneric() {
+        let copy = LightTablePublishModel.failurePresentation(
+            for: StreamRelayError.forbidden,
+            destination: "Greenfield 3B",
+            isMyPhotos: false,
+            clickID: UUID(),
+            clickRows: [])
+        XCTAssertEqual(copy.title, "Not allowed")
+        XCTAssertFalse(copy.message.lowercased().contains("captur"), copy.message)
+    }
 }
 
 @MainActor

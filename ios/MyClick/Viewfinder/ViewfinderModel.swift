@@ -796,9 +796,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // and vanished. The tile stayed `.rendering` forever, its progress bar frozen at its last value, with no
         // message and nothing to press — and the launch drain re-enqueued the same stuck frame on every cold start
         // to fail identically, burning a full Pass-1 recognition sweep each time. Every mic-on clip did this.
-        videoRenderWorker?.setOnRenderFailed { [weak self] id, reason in
+        videoRenderWorker?.setOnRenderFailed { [weak self] id, reason, terminal in
             Task { @MainActor in
-                self?.lightTable?.markRenderFailed(id: id, reason: reason)
+                self?.lightTable?.markRenderFailed(id: id, reason: reason, terminal: terminal)
             }
         }
         // A13 — and the way back out: Retry on the failed tile asks the worker for another attempt. Carl's
@@ -826,6 +826,20 @@ final class ViewfinderModel: NSObject, ObservableObject {
             Task { @MainActor in self?.lightTable?.clearLatestRenderedFrame(id: id) }
             Logger(subsystem: "camera.myclick", category: "video-render")
                 .info("video render stopped at the user's request: \(id.uuidString, privacy: .public)")
+        }
+        // A72 (repaired) — iOS TOOK THE RENDER'S BACKGROUND TIME BACK. Not a failure and not a request: the
+        // photographer was in another app. A72's first cut sent this to `markRenderFailed`, which raises
+        // "Couldn't finish this video" with a Retry at somebody who put their phone in a pocket — and before A72
+        // that same act merely froze the render, which then finished when they came back. The clip is set aside
+        // instead, and `resumeRendersPausedForBackground()` (below, on the foreground) starts it again.
+        //
+        // BINDING IT IS THE POINT. Unbound, an expiry is a clip that stops with no state and no message — the
+        // silent suspension A72 exists to end, which is exactly what `setOnRenderFailed` being unbound did for
+        // the whole life of the X63 stall guard.
+        videoRenderWorker?.setOnRenderPausedForBackground { [weak self] id in
+            Task { @MainActor in
+                self?.lightTable?.markRenderPausedForBackground(id: id)
+            }
         }
         // X46 — forward REAL frame-counted render progress to the Light Table so the rendering tile shows an
         // in-place progress bar driven by actual work (not a faked timer). Fires on the worker queue; hop to
@@ -958,7 +972,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // LAUNCH DRAIN (video/Live-Photo spine): any `.rendering` video left by a previous run (its original
             // movie is intact in the pocket; its render was never produced) is re-enqueued so the background
             // worker finishes it. Runs AFTER the async pocket load so the `.rendering` set is populated.
-            if let pending = self.lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty {
+            //
+            // A69/A13 — `rendersOwedOnLaunch`, NOT every `.rendering` frame. A clip that already ended in a
+            // recorded failure is left alone: re-running it is a full Pass-1 recognition sweep spent arriving at
+            // the same failure, and before the failure was written down that happened on every cold start
+            // forever. The photographer's own Retry is the way back for a first failure; this is the automatic
+            // one, and the automatic one has to stop.
+            if let pending = self.lightTable?.rendersOwedOnLaunch, !pending.isEmpty {
                 self.videoRenderWorker?.enqueue(pending)
             }
         }
@@ -1478,6 +1498,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
     func setSelfTimerDelay(_ delay: SelfTimerDelay) {
         guard !isSelfTimerCountingDown else { return }
         selfTimerDelay = delay
+    }
+
+    /// A72 (repaired) — the app is back in the foreground: restart any clip iOS parked while it was away.
+    ///
+    /// A thin forward to `LightTableSession.resumeRendersPausedForBackground()`, for the same reason
+    /// `requestReRender` and `cancelRender` are late-bound closures rather than direct reaches: the scene-phase
+    /// hook lives on the view, the state lives on the session, and the view talks to this model. A no-op when
+    /// nothing was parked, and when there is no pocket at all.
+    @MainActor
+    func resumeRendersPausedForBackground() {
+        lightTable?.resumeRendersPausedForBackground()
     }
 
     /// Cancels an in-flight countdown without capturing. Armed delay is unchanged.

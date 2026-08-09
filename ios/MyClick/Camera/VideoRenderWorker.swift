@@ -136,6 +136,13 @@ final class RenderPauseGate: @unchecked Sendable {
 /// capture pipeline for the whole clip. Full thermal / charging / memory governance (D13) is a marked TODO in
 /// `kick()`.
 ///
+/// BACKGROUND EXECUTION (A72). Every in-flight render holds a `RenderBackgroundTasking` assertion, taken in
+/// `kick()` and released from a `defer` there. It is a grace window, not a licence to render forever: when iOS
+/// takes the time back, `stopForExpiredBackgroundTime()` stops the render at its next frame boundary and the
+/// catch routes it to `_onRenderPausedForBackground` — the clip is SET ASIDE in the paused state with its Pass-1
+/// analysis checkpointed, and the owner resumes it on the next foreground. Not a failure tile: backgrounding a
+/// phone is normal, and before A72 it simply froze the render, which then finished on the way back in.
+///
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
 /// WHICH OF THE TWO SWEEPS A PROGRESS TICK CAME FROM (A47, Carl 2026-08-07).
@@ -169,6 +176,19 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// A pass BOUNDARY bypasses this (see `emitProgress`'s `force`): a boundary is a state change, not a sample.
     static let progressPublishInterval: CFTimeInterval = 0.25
 
+    /// A69/A13 — HOW MANY TIMES THE SAME FAILURE MAKES A CLIP TERMINAL.
+    ///
+    /// Two. Once is bad luck — a writer stall, a device under load, a moment that will not repeat — and a clip
+    /// deserves the Retry the A13 tile offers. Twice the SAME way is a statement about the clip rather than
+    /// about the moment, and a third attempt is not an offer, it is a loop: the same two passes over the same
+    /// bytes through the same code, arriving in the same place, having burnt a full recognition sweep to get
+    /// there. Past this the tile stops offering Retry and says the clip cannot be finished; the swipe-up cut is
+    /// still the way out, and the sealed original is untouched either way.
+    ///
+    /// A DIFFERENT reason resets the count (`EncryptedPocketStore.recordRenderFailure`), because a different
+    /// failure is a different question and has earned its own attempt.
+    static let terminalFailureRepeats = 2
+
     /// Whether a progress tick may be published now. Pure, so the rate limit is unit-testable without a live
     /// render — the emit itself lives inside `renderMovie` and needs a real asset, which is exactly how an
     /// un-exercised rate limit would rot unnoticed.
@@ -197,6 +217,26 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// raise it used to `return`, DROPPING the frame with no log and no throw. A render that silently
         /// skipped frames still sealed and still developed; it just came out shorter than what was shot.
         case pixelBufferUnavailable(String)
+        /// A69 — Pass 2 asked the obscurer for a masked frame and got `nil` back. The mask could not be built,
+        /// so the ONLY thing this render could write for that frame is the CLEAR frame — every face it was
+        /// meant to hide, in the open.
+        ///
+        /// ITS OWN CASE, FOR THE SAME REASON `pixelBufferUnavailable` HAS ONE. That docstring is already the
+        /// whole argument: the two `guard`s that raise it used to `return`, dropping the frame silently, and a
+        /// render that silently skipped frames still sealed and still developed. This is the same shape with a
+        /// worse payload — the old `?? frame.image` did not drop the frame, it published it unobscured, and
+        /// `VideoStreamSharedCopy` builds the Stream RECIPIENT copy through this same function, so the nil could
+        /// put a sharing-off child in the clear onto somebody else's device.
+        ///
+        /// THE STILL TWIN ALREADY THROWS ON EXACTLY THIS NIL (`StreamSharedCopy.StreamSharedCopyError
+        /// .obscureFailed` — "fail loud rather than publish an un-blurred copy"). Video now matches it.
+        ///
+        /// Carries the frame index and how many boxes that frame was asked to hide, because those two say
+        /// whether this was one bad frame or a whole render collapsing, and a bare "obscure failed" says
+        /// neither. Nothing is sealed: `renderOne` only reaches `setVideoRender` on success, and its `defer`
+        /// removes both temps on every exit including a throw. The user gets the A13 failure tile ("Couldn't
+        /// finish this video / Nothing was saved to Photos. Your clip is still here.") with a Retry.
+        case obscureFailed(frameIndex: Int, boxCount: Int)
         /// A VIDEO pocket item carries no `captureGeometry` stamp (A24). Since capture stopped baking the upright
         /// + aspect crop + quality scale into the recorded pixels, that stamp is the ONLY statement of how the
         /// clip should be framed — there is no second source to fall back on, and guessing would silently
@@ -204,6 +244,29 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// `.legacyPreBaked`, so after the first launch this is unreachable in normal operation: it is an
         /// assertion, and it fires BEFORE any cleartext original is staged to disk.
         case captureGeometryMissing(UUID)
+        /// A72 — the OS took our background execution time back while this clip was rendering, so the render
+        /// stopped at its next frame boundary rather than being suspended mid-frame.
+        ///
+        /// NOT THROWN FROM THE RENDER LOOP, AND THAT IS DELIBERATE. `streamFrames` has exactly ONE stop
+        /// checkpoint and it raises exactly one error (`cancelled`); a second checkpoint would be a second place
+        /// for a half-written frame to hide. The expiry instead marks WHY the stop was asked for
+        /// (`backgroundExpiredID`) and `kick()`'s catch turns that stop into this value — so the reason the log
+        /// line names background time rather than a Discard the photographer never pressed.
+        ///
+        /// IT IS NOT A FAILURE, AND THE FIRST CUT OF A72 GOT THAT WRONG. It routed here to `_onRenderFailed`,
+        /// which raises the A13 "Couldn't finish this video" tile with a Retry. But BACKGROUNDING A PHONE IS
+        /// NORMAL — a pocket, a phone call, a glance at a message — and before A72 that case simply froze the
+        /// render (iOS suspends the process) and carried on when the photographer came back. Turning a working
+        /// behaviour into a message the user has to clear, for doing the most ordinary thing there is, is a
+        /// regression dressed as a fix.
+        ///
+        /// SO IT ROUTES TO `_onRenderPausedForBackground`, which puts the clip in the SAME set-aside state a
+        /// deliberate Pause uses — ring frozen, "Paused, picks up when you come back", a play control — and the
+        /// app resumes it automatically on the next foreground. Nothing is sealed and the original is intact,
+        /// and within the same app run the resume skips Pass 1, because the analysis was checkpointed to the
+        /// sidecar before the stop (`resumableFromPass1`). That is what the photographer had before A72, with
+        /// the silent mid-frame suspension replaced by a state they can actually see.
+        case backgroundTimeExpired(UUID)
         /// The user asked for this render to stop — a Discard or a Pause, never automatic. Its own case so the
         /// catch in `kick()` can tell an ASKED-FOR stop from a failure: a failure raises the A13 failure tile
         /// with a Retry, and doing that to somebody who just pressed Discard would be nonsense. Carries the id
@@ -220,12 +283,55 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
             case .noFramesProduced:    return "the movie produced no frames"
             case .pixelBufferUnavailable(let s): return "no render pixel buffer: \(s)"
+            case .obscureFailed(let frameIndex, let boxCount):
+                return "the obscurer could not mask frame \(frameIndex) (\(boxCount) box(es)) — refusing to write "
+                    + "it in the clear"
             case .captureGeometryMissing(let id):
                 return "video item \(id) carries no capture geometry — refusing to render rather than guess its framing"
+            case .backgroundTimeExpired(let id):
+                return "video item \(id) render stopped — iOS took its background execution time back before the "
+                    + "clip finished"
             case .cancelled(let id):
                 return "video item \(id) render stopped at the user's request"
             }
         }
+
+        /// A69/A13 — a STABLE name for the KIND of failure, for asking "is this the same failure as last time?".
+        ///
+        /// `description` cannot answer that and neither can `String(describing:)`. Both carry payload that
+        /// differs between two identical attempts — a per-item UUID, a frame index, and worst of all the
+        /// `String(describing:)` of a bridged `NSError`, which prints POINTER ADDRESSES for its userInfo
+        /// (`NSUnderlyingError=0x1110a0ff0`). The first cut of the terminal-failure rule compared those strings
+        /// and therefore never counted a repeat at all: the same broken clip produced a different reason every
+        /// time and stayed retryable forever, which is the loop the rule exists to close. The test caught it.
+        ///
+        /// The case name and nothing else. Two failures of the same kind on the same clip is what "the same way"
+        /// means; whether it died on frame 0 or frame 900 does not make it a different question.
+        var signature: String {
+            switch self {
+            case .noVideoTrack:              return "VideoRenderError.noVideoTrack"
+            case .readerFailed:              return "VideoRenderError.readerFailed"
+            case .writerFailed:              return "VideoRenderError.writerFailed"
+            case .noFramesProduced:          return "VideoRenderError.noFramesProduced"
+            case .pixelBufferUnavailable:    return "VideoRenderError.pixelBufferUnavailable"
+            case .obscureFailed:             return "VideoRenderError.obscureFailed"
+            case .captureGeometryMissing:    return "VideoRenderError.captureGeometryMissing"
+            case .backgroundTimeExpired:     return "VideoRenderError.backgroundTimeExpired"
+            case .cancelled:                 return "VideoRenderError.cancelled"
+            }
+        }
+    }
+
+    /// A69/A13 — the stable comparison key for ANY render failure. See `VideoRenderError.signature` for why the
+    /// reason string cannot be it.
+    ///
+    /// An error that is not one of ours is almost always a bridged `NSError` from AVFoundation, and its domain
+    /// and code ARE its identity — `AVFoundationErrorDomain#-11829` is the same fault twice, however differently
+    /// its userInfo prints.
+    static func failureSignature(of error: Error) -> String {
+        if let ours = error as? VideoRenderError { return ours.signature }
+        let ns = error as NSError
+        return "\(ns.domain)#\(ns.code)"
     }
 
     /// The X63 per-render measurement, carried as ONE object so it can be written out from a `defer` — which is
@@ -267,16 +373,26 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// A67 sizing: how often the detector dropped a track mid-span on THIS clip, and how many
         /// (track, frame) pairs the fail-closed hold puts a box on as a result. Instrumentation only —
         /// the hold itself lives in `VideoTrack.obscuringBox` and does not read these.
-        var p1MissedTrackFrames = 0, p1LongestGap = 0, p1HeldTrackFrames = 0
-        var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
-        /// A69 sizing: how many Pass-2 frames the obscurer FAILED on — returned nil — and were therefore written
-        /// into the render in the CLEAR. A privacy fail-open, and the point of the number is that the fix gets
-        /// chosen against a measurement rather than an argument: read it against `p2Frames` to see whether this is
-        /// a once-in-a-clip artefact or a whole-render collapse. See the coalesce site in `renderMovieMeasured`
-        /// for what happens on a nil and why it is unchanged.
         ///
-        /// Instrumentation only, exactly like the A67 fields above: nothing reads this back, and a non-zero value
-        /// alters no code path in this file.
+        /// `p1LongestGap` IS CAPPED BY `VideoTrackAnalyser.trackExpiryFrames` by construction — a gap longer
+        /// than the horizon is no longer one track — so it can no longer report a gap the horizon refused to
+        /// bridge. `p1ExpiredTracks` below is the number to read for that.
+        var p1MissedTrackFrames = 0, p1LongestGap = 0, p1HeldTrackFrames = 0
+        /// A67: how many tracks the expiry horizon closed on this clip. The tuning signal for
+        /// `VideoTrackAnalyser.trackExpiryFrames`, and it exists because `p1LongestGap` stopped being able to
+        /// say. High against `P1[frames=]` means people are being dropped and re-acquired rather than
+        /// followed, which is the reading that would argue for a longer horizon.
+        var p1ExpiredTracks = 0
+        var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
+        /// A69: how many Pass-2 frames the obscurer FAILED on — returned nil. This sized the fail-open that
+        /// used to write those frames into the render in the CLEAR; the render now THROWS on the first nil
+        /// (`VideoRenderError.obscureFailed`), so the value is 0 or 1 and nothing is ever published unobscured
+        /// because of it.
+        ///
+        /// STILL WORTH A FIELD AT 0-OR-1. Read against `error`, it is the one thing that tells a render that
+        /// died at the obscurer apart from one that died at the writer, and read across a device wave's worth
+        /// of lines it says how often the obscurer actually fails — which is the number that would justify a
+        /// future cover-the-frame-instead-of-throwing variant. See the guard in `renderMovieMeasured`.
         var p2ObscureFailures = 0
         /// A70 — HOW MANY BOXES PASS 2 WAS ASKED TO HIDE, and how wide the widest one was.
         ///
@@ -403,11 +519,19 @@ final class VideoRenderWorker: @unchecked Sendable {
     private var _onRendered: (@Sendable (Rendered) -> Void)?
     /// Render failures must clear a visible correction transaction; otherwise the
     /// review surface would block indefinitely with no honest recovery state.
-    private var _onRenderFailed: (@Sendable (UUID, String) -> Void)?
+    ///
+    /// The `Bool` is TERMINAL — this clip has now failed the same way `terminalFailureRepeats` times, so another
+    /// attempt is not an offer, it is a loop. See `terminalFailureRepeats`.
+    private var _onRenderFailed: (@Sendable (UUID, String, Bool) -> Void)?
     /// Fired when a render stopped because the USER asked — Discard or Pause. Separate from `_onRenderFailed`
     /// on purpose: a failure raises the A13 tile with a Retry, and offering "try again" to somebody who just
     /// pressed Discard is nonsense. The owner decides what happens next (shred, or re-queue for a Pause).
     private var _onRenderCancelled: (@Sendable (UUID) -> Void)?
+    /// A72 (repaired) — fired when a render stopped because iOS TOOK ITS BACKGROUND TIME BACK. Nobody asked and
+    /// nothing failed, so it is neither of the two above: the owner sets the clip aside in the same paused state
+    /// a deliberate Pause uses and resumes it on the next foreground. Late-bound via
+    /// `setOnRenderPausedForBackground`.
+    private var _onRenderPausedForBackground: (@Sendable (UUID) -> Void)?
     /// Fired with the newest OBSCURED frame while a clip renders, about four times a second. Obscured, never the
     /// scene frame — see the publish site for why that distinction is the whole safety argument.
     private var _onLatestRenderedFrame: (@Sendable (UUID, CGImage) -> Void)?
@@ -439,6 +563,14 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Set by `cancel(_:)` when the in-flight render is the one being stopped. The render loop reads it at its
     /// frame boundary and throws. Cleared once that render has unwound, so the NEXT clip does not inherit it.
     private var cancelRequestedID: UUID?
+    /// A72 — set when the stop above was asked for by the BACKGROUND-TIME EXPIRY rather than by the user, so
+    /// `kick()`'s catch can tell the two apart. Same lifetime as `cancelRequestedID` and cleared beside it.
+    ///
+    /// WHY A SECOND FIELD RATHER THAN A REASON ON THE FIRST. The render loop must keep exactly one stop
+    /// checkpoint and one stop error; widening what it throws would mean a second place a half-written frame
+    /// could hide. The cause is a scheduling fact, so it lives with the scheduler and is read once, at the
+    /// catch, where the outcome is decided.
+    private var backgroundExpiredID: UUID?
     /// Clips whose Pass-1 timeline was persisted before a stop, so a resume can skip re-recognising the whole
     /// clip. Kept EXPLICITLY rather than inferred: `kick()`'s existing override branch also demands a decryptable
     /// RENDER movie, which is how it tells a re-render-after-correction from a first-ever render — and a paused
@@ -452,6 +584,8 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// halves of the same question. Its own `NSCondition` — never taken while `lock` is held, and `lock` is never
     /// taken while a thread is parked on it.
     private let pauseGate = RenderPauseGate()
+    /// A72 — background execution for the length of one render. See `RenderBackgroundTasking`.
+    private let backgroundTask: RenderBackgroundTasking
 
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
 
@@ -569,15 +703,21 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// `SegmentationObscurer` in the app that does. The still-capture path, the Light Table and the Stream
     /// re-mask all keep the nil-sink default, so nothing outside a video render pays for it and no two paths
     /// can share an accumulator. Instrumentation only — see `ObscureStageTimings`.
+    ///
+    /// `backgroundTask` (A72) defaults to the REAL `UIApplication` assertion, so production gets it by
+    /// construction and nothing has to remember to wire it — the mistake `setOnRenderFailed` made, sitting
+    /// unbound for the whole life of the X63 stall guard. Tests substitute a fake to drive the expiry.
     init(store: EncryptedPocketStore,
          obscurer: ImageObscuring = SegmentationObscurer(stageTimings: ObscureStageTimings()),
          rosterProvider: @escaping @Sendable () -> [EnrolledPerson] = { [] },
          thresholdProvider: @escaping @Sendable () -> Double = { Matcher.defaultThreshold },
+         backgroundTask: RenderBackgroundTasking = UIApplicationRenderBackgroundTask(),
          onRendered: (@Sendable (Rendered) -> Void)? = nil) {
         self.store = store
         self.obscurer = obscurer
         self._rosterProvider = rosterProvider
         self._thresholdProvider = thresholdProvider
+        self.backgroundTask = backgroundTask
         self._onRendered = onRendered
     }
 
@@ -585,7 +725,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         lock.lock(); _onRendered = handler; lock.unlock()
     }
 
-    func setOnRenderFailed(_ handler: @escaping @Sendable (UUID, String) -> Void) {
+    func setOnRenderFailed(_ handler: @escaping @Sendable (UUID, String, Bool) -> Void) {
         lock.lock(); _onRenderFailed = handler; lock.unlock()
     }
 
@@ -594,6 +734,13 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// of bug this one would repeat if nobody wired it.
     func setOnRenderCancelled(_ handler: @escaping @Sendable (UUID) -> Void) {
         lock.lock(); _onRenderCancelled = handler; lock.unlock()
+    }
+
+    /// A72 (repaired) — bind the "iOS took the background time back" handler. MUST be bound by the owner for the
+    /// same reason as the two above: unbound, an expiry is a clip that goes quiet with no state and no message,
+    /// which is the silent suspension A72 exists to end.
+    func setOnRenderPausedForBackground(_ handler: @escaping @Sendable (UUID) -> Void) {
+        lock.lock(); _onRenderPausedForBackground = handler; lock.unlock()
     }
 
     /// Bind the live-frame handler, so a rendering tile can show the work instead of a grey rectangle.
@@ -623,10 +770,38 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         guard renderingID == id else { lock.unlock(); return false }
         cancelRequestedID = id
+        // A72 — AN EXPLICIT USER STOP ALWAYS WINS THE OUTCOME. If the background-time expiry had already asked
+        // for this same stop, clearing its mark here is what stops the catch raising a failure tile with a Retry
+        // at somebody who just pressed Discard.
+        backgroundExpiredID = nil
         lock.unlock()
         Self.log.info("video render: stopping the IN-FLIGHT clip at the user's request")
         pauseGate.cancel()
         return true
+    }
+
+    /// A72 — stop the IN-FLIGHT render because iOS is about to take our background execution time back.
+    ///
+    /// Reuses the ONE stop mechanism the worker already has — mark the id, broadcast the gate, let the render
+    /// throw at its next frame boundary — so a render parked for a recording wakes and finds it, and nothing is
+    /// half-written. What it adds is the CAUSE, which is what stops the outcome being reported as a Discard.
+    ///
+    /// A user-asked stop already in flight is left alone: whoever asked first owns the outcome, and the
+    /// photographer's own request is the one that must never be relabelled.
+    ///
+    /// MUST STAY NON-BLOCKING. `UIApplicationRenderBackgroundTask` calls this BEFORE releasing the assertion, so
+    /// that the render is never left un-told across the window in which the process can be suspended. Everything
+    /// here is a lock, two field writes, one log line and a broadcast; nothing waits on the render. Adding
+    /// anything that can block would make the expiration handler overstay, and an overstayed handler is the OS
+    /// killing the app rather than warning it.
+    private func stopForExpiredBackgroundTime() {
+        lock.lock()
+        guard let id = renderingID, cancelRequestedID == nil else { lock.unlock(); return }
+        cancelRequestedID = id
+        backgroundExpiredID = id
+        lock.unlock()
+        Self.log.error("video render: background time expired — stopping the in-flight clip at its next frame boundary so it ends where the photographer can see it rather than being suspended mid-frame")
+        pauseGate.cancel()
     }
 
     func setOnProgress(_ handler: @escaping @Sendable (UUID, VideoRenderPhase, Double, Int, Int) -> Void) {
@@ -660,6 +835,20 @@ final class VideoRenderWorker: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return _thresholdProvider()
     }
+
+    /// Test-only (A72): leave a STRAY STOP on the pause gate with no render in flight — exactly the state a
+    /// `cancel(_:)` or a background-time expiry leaves behind when it lands in `kick()`'s unwind window, after
+    /// the tail has disarmed the gate and before the lock clears `renderingID`.
+    ///
+    /// THERE IS NO PRODUCTION ROUTE TO THIS AND THAT IS THE POINT. Reproducing the race by timing it would be
+    /// flaky, and a flaky test for a race is worse than no test — it teaches people to re-run the suite. This
+    /// puts the worker in the state the race produces and lets the assertion be about the consequence.
+    func armPauseGateForTesting() { pauseGate.cancel() }
+
+    /// Test-only (A72): is a stop currently armed on the gate? Read from inside a render (via the obscurer) it
+    /// says whether `kick()` disarmed before the first frame; a stray arm that survives into a render silently
+    /// disables the suspend-while-recording park, because `waitWhilePaused` declines to park a cancelled render.
+    var isPauseGateArmedForTesting: Bool { pauseGate.isCancelled }
     #endif
 
     // MARK: - Scheduling
@@ -728,6 +917,35 @@ final class VideoRenderWorker: @unchecked Sendable {
 
         queue.async { [weak self] in
             guard let self else { return }
+            // A72 — HOLD BACKGROUND EXECUTION FOR THE LENGTH OF THIS RENDER, and release it on every way out.
+            //
+            // Without it, a render turning over when the photographer switched apps was suspended MID-FRAME and
+            // left `.rendering`, and the launch drain re-enqueued it on every cold start to re-run a full Pass 1.
+            // The assertion does not make the render unbounded — iOS grants tens of seconds and kills anything
+            // that overstays — it buys the render a window to finish, or to stop at a frame boundary of its own
+            // choosing with Pass 1 already checkpointed.
+            //
+            // The `defer` is declared BEFORE the work and so runs last, after the `kick()` at the tail. That
+            // ordering is load-bearing: `queue` is serial, so the next render's `begin` cannot run until this
+            // block returns, and it therefore cannot land before this `end`.
+            self.backgroundTask.begin(name: "VideoRender") { [weak self] in
+                self?.stopForExpiredBackgroundTime()
+            }
+            defer { self.backgroundTask.end() }
+            // START THIS RENDER WITH THE GATE DISARMED, whatever happened between clips.
+            //
+            // The tail below already disarms on every outcome, but it does so OUTSIDE the lock that clears
+            // `renderingID` — so a stop request landing in that window arms the gate for a render that has
+            // already finished, and the NEXT clip throws at its first frame boundary. A user Discard could
+            // always reach that window and it was microseconds wide; A72 added an OS-driven caller
+            // (`stopForExpiredBackgroundTime`, fired from the main thread by the expiration handler) that can
+            // land there without anyone touching the phone, so it is now a race that happens on its own.
+            //
+            // Disarming HERE cannot swallow a real stop: the gate flag only WAKES a parked render, and the stop
+            // DECISION lives in `cancelRequestedID`, which the render loop reads at every frame boundary
+            // (`cancelledRenderID`). A Discard that landed after `renderingID` became this clip is therefore
+            // still honoured — it is read from the field, not from the gate.
+            self.pauseGate.resetCancellation()
             do {
                 // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
                 // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
@@ -748,16 +966,56 @@ final class VideoRenderWorker: @unchecked Sendable {
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
             } catch VideoRenderError.cancelled(let cancelledID) {
-                // AN ASKED-FOR STOP IS NOT A FAILURE. Routing it to `_onRenderFailed` would raise the A13
-                // "Couldn't finish this video" tile with a Retry at somebody who just pressed Discard. The owner
-                // gets its own signal and decides: shred it, or put it back for a Pause.
-                Self.log.info("video render: stopped at the user's request")
-                self.lock.lock(); let cancelHandler = self._onRenderCancelled; self.lock.unlock()
-                cancelHandler?(cancelledID)
+                // A72 — WHO ASKED FOR THE STOP DECIDES WHAT THE PHOTOGRAPHER SEES. The render loop raises one
+                // error for both, because it has one stop checkpoint; the cause was recorded when the stop was
+                // requested.
+                //
+                // THREE OUTCOMES, NOT TWO, AND THE MIDDLE ONE IS THE REPAIR. An EXPIRY is not somebody asking and
+                // it is not a failure either: the clip is fine, the phone simply went in a pocket. Routing it to
+                // `_onRenderFailed` (A72's first cut) raised "Couldn't finish this video" with a Retry at
+                // somebody who did the most ordinary thing there is — and before A72 that same act just froze the
+                // render, which then completed when they came back. So it takes its own route: the clip is SET
+                // ASIDE in the paused state, keeps its Pass-1 head start, and the owner resumes it on the next
+                // foreground. Neither "went quiet" nor "failed" — parked, visibly, and picked back up.
+                self.lock.lock()
+                let expired = self.backgroundExpiredID == cancelledID
+                let cancelHandler = self._onRenderCancelled
+                let expiryHandler = self._onRenderPausedForBackground
+                self.lock.unlock()
+                if expired {
+                    let outcome = VideoRenderError.backgroundTimeExpired(cancelledID)
+                    Self.log.error("video render: stopped because background time expired — setting the clip aside to resume on the next foreground — \(String(describing: outcome), privacy: .public)")
+                    expiryHandler?(cancelledID)
+                } else {
+                    // AN ASKED-FOR STOP IS NOT A FAILURE. Routing it to `_onRenderFailed` would raise the A13
+                    // "Couldn't finish this video" tile with a Retry at somebody who just pressed Discard. The
+                    // owner gets its own signal and decides: shred it, or put it back for a Pause.
+                    Self.log.info("video render: stopped at the user's request")
+                    cancelHandler?(cancelledID)
+                }
             } catch {
-                Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
+                let reason = String(describing: error)
+                Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(reason, privacy: .public)")
+                // A69/A13 — WRITE THE FAILURE DOWN BEFORE ANNOUNCING IT.
+                //
+                // The failure state lived only in `LightTableSession.renderFailures`, and a failure changed
+                // nothing about the item's `.rendering` state on disk — so the launch drain re-enqueued the same
+                // clip on EVERY cold start and burned a full Pass-1 sweep before failing identically. A69 made a
+                // Pass-2 obscure failure throw rather than write the frame in the clear, which turned that from
+                // a rare event into a reproducible one, and a reproducible one is a loop.
+                //
+                // FAIL-SOFT, LOUDLY, on the write itself: losing the record costs the drain its memory and puts
+                // us back where we were, and refusing to tell the photographer their render failed because we
+                // could not write a note about it would be strictly worse.
+                var repeats = 1
+                do {
+                    repeats = try self.store.recordRenderFailure(
+                        id: next, reason: reason, signature: Self.failureSignature(of: error))
+                } catch {
+                    Self.log.error("video render: could not write down the failure — the launch drain will try this clip again: \(String(describing: error), privacy: .public)")
+                }
                 self.lock.lock(); let failureHandler = self._onRenderFailed; self.lock.unlock()
-                failureHandler?(next, String(describing: error))
+                failureHandler?(next, reason, repeats >= Self.terminalFailureRepeats)
             }
             // CLEAR THE STOP BEFORE THE NEXT CLIP. The gate is shared across renders, so a cancellation left
             // armed would make the very next clip throw at its first frame — the user discards one clip and
@@ -767,6 +1025,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             self.isRendering = false
             self.renderingID = nil
             self.cancelRequestedID = nil
+            // A72 — and the CAUSE of that stop, for the same reason: a mark left armed would make the next
+            // clip's ordinary Discard report itself as an expired background window.
+            self.backgroundExpiredID = nil
             let idle = self._onRenderingIDChanged
             self.lock.unlock()
             // IDLE FIRST, THEN `kick()`. The pump may start the next clip immediately and fire the handler again
@@ -893,6 +1154,11 @@ final class VideoRenderWorker: @unchecked Sendable {
         let renderData = try Data(contentsOf: outURL)
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
                                  faces: faces, videoTracks: timeline, styleToken: style.token)
+        // A69/A13 — THIS ONE WORKED, so forget the failure it may have been carrying. Left behind, a clip that
+        // failed once and then rendered fine would count its NEXT, unrelated failure as a repeat and call itself
+        // terminal on the first go. Runs after the seal, so a clip is only ever forgiven for a render that
+        // actually landed.
+        store.clearRenderFailure(id: id)
         return Rendered(id: id, poster: poster, faces: faces, timeline: timeline)
     }
 
@@ -1164,17 +1430,20 @@ final class VideoRenderWorker: @unchecked Sendable {
             // A67 sizing. Counted once, off the sealed timeline, so the next real render says on the record
             // how often the detector dropped a track it was mid-way through following. `missed` is the size
             // of the defect (frames that used to ship a face in the clear); `held` is the blast radius of
-            // the fix. `longestGap` above maxHeldMisses means some of the defect is still open.
+            // the fix, and every interior miss is now inside it. `longestGap` cannot exceed the expiry
+            // horizon any more, so `expiredTracks` is the field that says whether the horizon is biting.
             let missStats = timeline.missedFrameStats()
             diag.p1MissedTrackFrames = missStats.missedTrackFrames
             diag.p1LongestGap = missStats.longestGap
             diag.p1HeldTrackFrames = missStats.heldTrackFrames
+            diag.p1ExpiredTracks = analyser.expiredTrackCount
             Self.log.info("""
                 video render A67: tracks=\(missStats.trackCount, privacy: .public) \
                 frames=\(missStats.frameCount, privacy: .public) \
                 missedTrackFrames=\(missStats.missedTrackFrames, privacy: .public) \
                 longestGap=\(missStats.longestGap, privacy: .public) \
-                heldTrackFrames=\(missStats.heldTrackFrames, privacy: .public)
+                heldTrackFrames=\(missStats.heldTrackFrames, privacy: .public) \
+                expiredTracks=\(analyser.expiredTrackCount, privacy: .public)
                 """)
             // PERSIST THE ANALYSIS THE MOMENT IT EXISTS, not at the end of the whole render.
             //
@@ -1447,27 +1716,35 @@ final class VideoRenderWorker: @unchecked Sendable {
             diag.p2Boxes += blur.count
             if blur.isEmpty { diag.p2EmptyBoxFrames += 1 }
             for box in blur where box.width > diag.p2MaxBoxWidth { diag.p2MaxBoxWidth = box.width }
-            // A69 — A KNOWN PRIVACY FAIL-OPEN. THIS IS NOT INTENTIONAL, AND IT IS NOT FIXED HERE.
+            // A69 — THROW RATHER THAN WRITE THE CLEAR FRAME. Carl's call, taken against the measurement below.
             //
-            // A nil back from the obscurer means the mask could not be built for this frame. The `??` below then
-            // writes the CLEAR frame into the render: every face this frame was supposed to hide ships unobscured,
-            // silently, with nothing thrown and nothing logged. Worse, `VideoStreamSharedCopy` builds the Stream
-            // RECIPIENT copy through this same function with a stricter recipient timeline, so the same nil can
-            // publish a sharing-off child in the clear onto other people's devices. Fail-OPEN, in the one place
-            // the product's whole posture is fail-CLOSED.
+            // A nil back from the obscurer means the mask could not be built for this frame. This used to
+            // coalesce (`?? frame.image`) and write the CLEAR frame into the render: every face the frame was
+            // supposed to hide shipped unobscured, silently, with nothing thrown and nothing logged. Worse,
+            // `VideoStreamSharedCopy` builds the Stream RECIPIENT copy through this same function with a
+            // stricter recipient timeline, so the same nil could publish a sharing-off child in the clear onto
+            // other people's devices. Fail-OPEN, in the one place the product's whole posture is fail-CLOSED.
             //
-            // IT IS COUNTED RATHER THAN FIXED, DELIBERATELY. The two candidate fixes — throw on the first nil, or
-            // cover the frame completely for up to N frames and then throw — trade a lost render against a black
-            // patch in somebody's clip, and that trade is Carl's call, not this file's. `p2ObscureFailures` exists
-            // so the call is made against a number: the diag line reports it on EVERY render, including one that
-            // throws, so the next device wave says how often this actually happens instead of arguing about it.
+            // THE STILL TWIN ALREADY THREW ON EXACTLY THIS NIL — `StreamSharedCopy` guards the same call and
+            // raises `StreamSharedCopyError.obscureFailed` rather than "publish an un-blurred copy". The two
+            // paths now hold the identical posture.
             //
-            // The three lines below are the same coalesce they replaced — same call, same arguments, same `??
-            // frame.image` result. Adding the counter changed no output byte; see
-            // `test_a69_obscureFailure_writesTheClearFrameThrough_exactlyAsBefore`.
-            let masked = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
-            if masked == nil { diag.p2ObscureFailures += 1 }
-            let obscured = masked ?? frame.image
+            // A LOST RENDER IS RECOVERABLE AND A LEAKED FACE IS NOT, which is the whole trade. Nothing is
+            // sealed by a throw here: `renderOne` reaches `setVideoRender` only on success and its `defer`
+            // removes both temps on every exit, so the clip keeps its intact sealed original. The throw lands in
+            // `kick()`'s catch -> `_onRenderFailed` -> `LightTableSession.markRenderFailed`, which raises the
+            // A13 tile ("Couldn't finish this video / Nothing was saved to Photos. Your clip is still here.")
+            // with a Retry. The clip is not trapped: Retry re-enqueues it, and the swipe-up cut still destroys
+            // it (a failed frame is still `.rendering`, so `finishCut` runs `stopRenderForCut`).
+            //
+            // `p2ObscureFailures` STAYS, and now reads 0 or 1 per render rather than a per-frame tally — the
+            // throw ends the render on the first nil. Zero on a render that failed some other way, one on a
+            // render this raised: which is exactly the question the diag line is read for.
+            guard let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
+            else {
+                diag.p2ObscureFailures += 1
+                throw VideoRenderError.obscureFailed(frameIndex: frame.frameIndex, boxCount: blur.count)
+            }
             diag.p2Obscure += CFAbsoluteTimeGetCurrent() - _o0   // TEMP diagnostic (X63)
 
             // SHOW THE WORK. The tile has always been a grey placeholder while a clip renders, and on a long clip
@@ -2033,6 +2310,7 @@ final class VideoRenderWorker: @unchecked Sendable {
     //   estFrames=<n> hasPass1=<bool> frame=<w>x<h> total=<ms>ms load=<ms>ms
     //   P1[wall=<ms> recog=<ms> frames=<n> recogPerFrame=<ms>ms]
     //   A70R[fanOut=<ms> tiled=<ms> rot=<ms> merge=<ms> embed=<ms> failClosedFrames=<n>]
+    //   A67[missedTrackFrames=<n> longestGap=<n> heldTrackFrames=<n> expiredTracks=<n>]
     //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
     //   A69[obscureFailures=<n>]
     //   A70O[seg=<ms> graph=<ms> raster=<ms> boxes=<n> boxesPerFrame=<f> maxBoxW=<px> emptyBoxFrames=<n>]
@@ -2141,11 +2419,14 @@ final class VideoRenderWorker: @unchecked Sendable {
             + "total=\(ms(totalWall))ms load=\(ms(diag.loadWall))ms "
             + "P1[wall=\(ms(diag.p1Wall)) recog=\(ms(diag.p1Recognize)) frames=\(diag.p1Frames) recogPerFrame=\(per(diag.p1Recognize, diag.p1Frames))ms] "
             + "\(recogSection) "
-            + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames)] "
+            // A67 — `longestGap` is capped by `VideoTrackAnalyser.trackExpiryFrames` by construction, so
+            // `expiredTracks` is the field that says whether that horizon is biting. Read them together.
+            + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames) expiredTracks=\(diag.p1ExpiredTracks)] "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
-            // A69 — the fail-open count, in the SAME bracketed shape as A67 above so the two read alike. It sits
-            // next to P2 because that is the pass it happened in: `obscureFailures` against `P2[frames=…]` is the
-            // whole reading, and separating them would make the number mean nothing at a glance.
+            // A69 — the obscure-failure count, in the SAME bracketed shape as A67 above so the two read alike.
+            // It sits next to P2 because that is the pass it happened in. Now that the render THROWS on the
+            // first nil it reads 0 or 1: a 1 beside `OUTCOME=FAILED` names the obscurer as the cause of that
+            // failure, which is what separates it from a writer stall on the same line.
             + "A69[obscureFailures=\(diag.p2ObscureFailures)] "
             + "\(obscureSection) "
             + "audioSamples=\(diag.audioSamples) finish=\(ms(diag.finishWall))ms "

@@ -808,7 +808,7 @@ struct LightTableInspectEditor: View {
                     // band's height, not a magic 64, as the stacking distance.)
                     //
                     // AN4 Part 2 — the row carries the three-state SOUND glyph, resolved HERE from the session's
-                    // Light Table-wide preference and the controller's own audio probe, so the row itself stays
+                    // app-wide preference and the controller's own audio probe, so the row itself stays
                     // free of the session. Since C5 took the transport off the filmstrip band, this is the only
                     // sound control a plain video has.
                     let stack = chromeStackPlacement(region: region)
@@ -1911,8 +1911,11 @@ struct LightTableInspectEditor: View {
     /// twice in the same builder (the drawn caption and the spoken label) and this body is at the type-checker's
     /// ceiling. (It replaces `renderChromeAccessibilityLabel`, whose whole body moved to
     /// `RenderProgressChrome.accessibilityLabel` so the strip could stop keeping its own copy.)
+    /// A72 — the whose-decision-was-it read is done HERE rather than passed in from the builder, for the same
+    /// ceiling reason the hoist itself exists, and identically to the strip's twin.
     private func renderCaption(counts: (current: Int, total: Int)?, isPaused: Bool) -> String? {
         RenderProgressChrome.caption(isPaused: isPaused,
+                                     pausedForBackground: session.backgroundPausedRenders.contains(frame.id),
                                      isInFlight: session.renderInFlightID == frame.id,
                                      phase: session.renderPhases[frame.id],
                                      counts: counts)
@@ -4077,7 +4080,7 @@ struct LightTableInspectEditor: View {
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
-    /// The loupe's sound glyph (AN4 Part 2). Flip the Light Table-wide preference FIRST, then hand it to the
+    /// The loupe's sound glyph (AN4 Part 2). Flip the app-wide preference FIRST, then hand it to the
     /// player, which raises the audio-session demand before it unmutes (`EmbeddedRenderMovieController.
     /// setSoundOn` — category before unmute, the same ordering `CameraSession.setMicrophoneEnabled` documents).
     ///
@@ -4111,7 +4114,7 @@ struct LightTableInspectEditor: View {
                     return
                 }
                 videoSurface.load(url: url, frameID: id, revision: revision)
-                // AN4 Part 2 — re-apply the Light Table-wide sound preference to the FRESH player. `load` tears
+                // AN4 Part 2 — re-apply the app-wide sound preference to the FRESH player. `load` tears
                 // the previous one down (dropping its audio-session demand and returning to the muted default),
                 // so without this the remembered unmute would lapse on every loupe open and every page.
                 videoSurface.setSoundOn(session.playbackSoundOn)
@@ -4278,6 +4281,13 @@ struct LightTableInspectEditor: View {
             displayBrushKey = brushFingerprint
             displayRemovedKey = removedCount
         } else {
+            // A71b — SAY IT. Keeping the previous render is the right pixels (the original is never exposed by a
+            // failed re-obscure), but it is the WRONG PICTURE: the blur the user just drew is not in it, and for
+            // the whole of this defect's life the only trace was a `print`. So the loupe showed an unchanged
+            // photo and the user's reasonable reading was "my edit did nothing" — or worse, "my edit is there,
+            // it just looks like that". `session.lastError` is the loupe's existing refusal surface
+            // (`loupeRefusalBanner`), which is where a refused edit already speaks from.
+            session.lastError = LoupeEditRefusal.couldNotRedraw
             print("[LightTable] inspect: re-obscure failed for \(frame.id) — keeping the previous render.")
         }
     }
@@ -4304,12 +4314,20 @@ struct LightTableInspectEditor: View {
         guard let finalRender = session.rerender(original: original, faces: editFaces,
                                                  style: session.effectiveStyle(for: target.id),
                                                  for: target.id) else {
+            // A71b — THE LOUDER HALF OF THE SAME FAULT. This runs on close / page-away / dismiss, and its failure
+            // means the edit is GONE, not merely undrawn. It used to `print` and return, so an edit could be lost
+            // between the loupe closing and the strip redrawing with nothing to show for it. The notice survives
+            // the close: `setNoticeSurface(.table)` re-points the owner without touching the dwell, so the table's
+            // banner picks up a message raised a moment earlier in the loupe.
+            session.lastError = LoupeEditRefusal.couldNotSave
             print("[LightTable] inspect: final re-obscure failed for \(target.id) — face-fix NOT persisted.")
             return
         }
         do {
             try session.applyFaceFix(id: target.id, render: finalRender, faces: editFaces)
         } catch {
+            // A71b — same fault, storage rather than render: the re-obscure worked and the write did not.
+            session.lastError = LoupeEditRefusal.couldNotSave
             print("[LightTable] inspect: applyFaceFix failed for \(target.id): \(error). Face-fix NOT persisted.")
         }
     }

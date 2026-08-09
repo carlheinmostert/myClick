@@ -22,6 +22,8 @@ include:
 - ios/MyClick/Support/**/*.swift
 - ios/MyClick/VersionHistory/**/*.swift
 - ios/MyClick/Viewfinder/**/*.swift
+- ios/RecognitionKit/Sources/**/*.swift
+- ios/RecognitionKit/Sources/**/*.mlmodel
 - web/help/**/*.html
 - web/help/**/*.js
 - web/help/**/*.css

@@ -6,7 +6,8 @@ owns:
 - ios/MyClick/Review/**/*.swift
 implemented:
   since_build: current
-  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish captures.
+  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish the photos and
+    clips you have taken.
   mental_model: Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.
   why_it_works_this_way: Separating protected working state from destination output preserves undo and limits accidental
     disclosure.
@@ -151,6 +152,30 @@ implemented:
       tests:
       - ios/MyClickTests/LightTable/LightTableBandNoTruncateTests.swift
       - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
+  - id: a-published-clip-carries-its-sound
+    statement: Publishing a clip sends its sound along with it. myClick obscures faces and does not touch
+      voices, so whatever was audible in the recording is audible to everyone the clip reaches. When the clip
+      you are publishing carries sound, myClick says so at the moment you send it — that a clip has sound,
+      that faces are obscured, and that voices are not. It says it every time you publish such a clip, not
+      once, because being told months ago is not the same as knowing now, and it says it on a retry of a
+      publish that failed as well, because that sends the same clip with the same sound. If myClick has not
+      managed to check a clip for sound by the time you send it, it says that instead — it never claims sound a
+      clip may not have, and it never lets a clip go without saying something. A clip recorded with the
+      microphone muted carries no sound and says nothing, and neither does a photo. The line stands on its own
+      and is not cut short by the message confirming the clip was delivered.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/PublishSoundNotice.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamVideoTrimmer.swift
+      tests:
+      - ios/MyClickTests/LightTable/PublishSoundNoticeTests.swift
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
   - id: sound-control-on-the-film-strip
     statement: A clip with sound plays with the sound off until you ask for it, and you can ask from the film
       strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the
@@ -209,6 +234,49 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableView.swift
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       tests:
+      - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+  - id: a-preview-that-cannot-be-built-says-so
+    statement: When you pick a Click to see what its members would get, and myClick cannot build that preview,
+      it says so over the picture and keeps saying it for as long as that Click stays picked. What is
+      underneath is your own copy, in which somebody who is not being shared is still perfectly clear, so the
+      message names both halves — that the preview could not be built, and that you are looking at your copy
+      rather than theirs. Your copy used to stand there bare, on the strength of a caption that appeared once
+      and then went; picking the same Click again said nothing at all. Nothing is published on that path
+      either way. Building the preview and sealing the copy that actually goes out are two separate pieces of
+      work, and the send refuses on its own.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/LensPlatePresentation.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensPlatePresentationTests.swift
+  - id: an-edit-that-did-not-land-says-which
+    statement: An edit that does not land tells you which of two things happened, because they cost you
+      different amounts. If myClick cannot redraw the photo with a change you have just made, it says the
+      change is not in the picture you are looking at and that you are still seeing the previous version — the
+      change is not lost, it is only undrawn. If the change cannot be kept when you close the photo, it says
+      the edit was not saved and the photo is unchanged, which is the one that costs you the work. Both used
+      to happen in silence, so a blur you had just drawn could fail to appear, or fail to survive the photo
+      closing, with nothing said either time. The message follows you back to the film strip rather than
+      leaving with the photo.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LoupeEditRefusal.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LoupeEditRefusalTests.swift
       - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
   - id: clip-still-finishing-can-be-looked-at
     statement: A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame
@@ -275,12 +343,19 @@ implemented:
     and ignored by the clip, so it was withdrawn rather than left looking like it worked.
   - Showing someone in a clip is editorial only. They become visible in this phone's copy and in a copy developed
     to Photos, and stay blurred in anything published, because a reveal on video asserts no identity.
+  - myClick does not obscure sound. There is no voice masking and no mute-on-publish — a clip goes out with the
+    audio it was recorded with, or with none if the microphone was muted when it was taken. The only way a
+    published clip carries no voices is to have recorded none.
   - Publishing cannot retract copies already delivered to another person's Photos.
   - Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that
     already received it. The retry offered with the failure re-sends only the destinations that missed out.
   failures:
   - A publish that reaches its destinations but cannot erase the local original leaves the photo on the Light
     Table with a message, rather than reporting a clean success.
+  - A destination preview that cannot be built is covered over rather than replaced by your own copy. Your copy
+    is what is underneath, and the covering says so.
+  - An edit that cannot be redrawn, or cannot be kept, raises a message instead of leaving the photo looking
+    unchanged with nothing said.
 planned:
   status: none
   references: []

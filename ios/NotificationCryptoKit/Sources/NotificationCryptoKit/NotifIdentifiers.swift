@@ -28,4 +28,9 @@ public enum NotifIdentifiers {
     /// App Group manifest of blob ids the main app is prefetching into StreamDisplayCacheStore (dedupes
     /// concurrent foreground + background prefetch tasks; the NSE does not write here).
     public static let streamPokePrefetchManifestFileName = "stream-poke-prefetch-inflight.json"
+
+    /// Per-Click Live Activity quiet-end deadlines (A73). Written by the main app whenever a tile is started
+    /// or poked; read on the next launch to decide whether a surviving tile has already outlived its gap.
+    /// Durable precisely because the in-process timer that used to own this is not.
+    public static let liveActivityQuietEndFileName = "live-activity-quiet-end.json"
 }

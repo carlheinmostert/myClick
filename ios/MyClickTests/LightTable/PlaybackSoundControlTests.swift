@@ -21,8 +21,9 @@ final class PlaybackSoundControlTests: XCTestCase {
         XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: true, userWantsSound: false), .mutedByUser)
 
         // The clip has NO sound: `noAudio` regardless of what the user last asked for. That is not a corner
-        // case — the Light Table remembers the sound choice for the run of the app (decision 5), so paging
-        // from a mic-on clip onto a silent one arrives here with `userWantsSound == true` routinely.
+        // case — the sound choice is remembered for the run of the app on EVERY surface (A79; it was the Light
+        // Table alone under decision 5), so paging from a mic-on clip onto a silent one — or opening a silent
+        // one in the Stream — arrives here with `userWantsSound == true` routinely.
         XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: false, userWantsSound: true), .noAudio)
         XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: false, userWantsSound: false), .noAudio)
 
@@ -33,9 +34,14 @@ final class PlaybackSoundControlTests: XCTestCase {
         XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: nil, userWantsSound: false), .unknown)
     }
 
-    /// Every surface OPENS MUTED (decision 2), so this is the state that actually paints on first appearance
-    /// for a sound-bearing clip. Pinned separately from the table above because it is a product promise, not
-    /// an arithmetic consequence.
+    /// Every surface STARTS MUTED (decision 2) — the shared `PlaybackSoundPreference` defaults to false — so
+    /// this is the state that paints on the first sound-bearing clip of an app run. Pinned separately from the
+    /// table above because it is a product promise, not an arithmetic consequence.
+    ///
+    /// IT USED TO STAND FOR MORE THAN THAT. Until A79 the Stream reset the choice on every clip, so "opens
+    /// muted" was a per-CLIP promise there and a per-RUN one on the Light Table. Carl reversed that (AN4
+    /// decision 5); what survives here is the launch default, which is unchanged. `StreamSoundPreferenceTests`
+    /// pins the remembering that replaced the per-clip reset.
     func test_resolve_aSoundBearingClipOpensMuted() {
         XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: true, userWantsSound: false), .mutedByUser)
         XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: true, userWantsSound: false).glyphName,

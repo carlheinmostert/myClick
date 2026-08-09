@@ -144,9 +144,12 @@ implemented:
       anything to hear. So a clip with no audio shows a dimmed speaker you can't press, which is the honest
       answer to a question you'd otherwise have to guess at, and while myClick is still working out whether a
       clip has sound it says that rather than guessing either way. This is the same behaviour the film strip
-      already has — the Stream was the surface that hadn't caught up. One difference stays on purpose. In the
-      Stream the choice is per clip and every clip opens quiet, so paging through the feed never starts sound
-      at you.
+      has, and now it is the same rule as well. There is one answer to whether clips may make noise at you, and
+      it holds everywhere for as long as the app is open — turn sound on for a clip anywhere and the next clip
+      you open plays with sound, turn it off and they are all quiet again. It starts off each time you open
+      myClick. The feed itself is the exception that keeps this comfortable. Photos and clips playing by
+      themselves in the grid are always silent, whatever you have chosen, so sound only ever arrives on a clip
+      you have opened full-screen yourself.
     load_bearing: false
     roles:
     - receiver
@@ -157,9 +160,11 @@ implemented:
       code:
       - ios/MyClick/StreamingUI/Stream/StreamView.swift
       - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
+      - ios/MyClick/StreamingUI/Stream/StreamAutoplayController.swift
       - ios/MyClick/Review/LightTable/PlaybackSoundControl.swift
       tests:
       - ios/MyClickTests/LightTable/PlaybackSoundControlTests.swift
+      - ios/MyClickTests/Stream/StreamSoundPreferenceTests.swift
       - ios/MyClickTests/Stream/StreamVideoWireTests.swift
   - id: refusal-names-the-real-reason
     statement: A publish refused because you are not one of that Click's photographers now says so, and names
@@ -201,7 +206,33 @@ implemented:
   failures: []
 planned:
   status: none
-  references: []
+  references:
+  - 'Internal record, A71c (commit 3b264e8a), CORRECTED — the FaceRegionSidecar type''s blurred flag now
+    agrees with the pixels, and that type is not on the publish path. The flag used to be derived from the
+    hidden-in-review mark plus the set of person ids the shared-copy build re-blurred, and that set can only
+    ever hold REAL ids, so every face with no resolvable person id — a stranger already obscured at review, a
+    manual blur, an editorial reveal that deliberately carries no id, and the fail-closed re-blur of a match
+    whose id could not be resolved — would have been recorded as not blurred while being blurred in the pixels.
+    The direction was always safe (over-blur, under-report) and the masker was always right.
+
+    WHAT THE FIRST VERSION OF THIS NOTE GOT WRONG, and it overstated in the direction of making a dead type
+    sound like it was on the wire. It said the sidecar "is sealed to the group key and travels with the
+    publication". It does not, and has not since 2026-07-11 (commit 364cdd20), which moved stills onto the
+    stream-envelope-v1 plane and deleted the last production call to FaceRegionSidecar.from. What actually
+    travels with a publication is observation-sidecar-v1 / -video-v1 / -live-v1 CBOR from StreamStillWire,
+    StreamVideoWire and StreamLiveWire, sealed under StreamEnvelopeCrypto''s own sidecar key —
+    SupabaseStreamRelayApiClient carries a comment three lines above the call saying so in as many words. Every
+    remaining reference to FaceRegionSidecar in production code is a comment; the only executable callers are
+    in StreamCryptoTests. So A71c fixed a real inconsistency in a type that reaches zero published bytes, and
+    no published copy changed for the plainer reason that nothing published goes through it.
+
+    THE LIVE WIRE HANDLES AN ID-LESS FACE A THIRD WAY, neither the old derivation nor the new one: the CBOR
+    sidecars are indexed by person tag, so a face with no resolvable person id is skipped and does not appear at
+    all. Omission is not a false statement about the pixels the way the old flag was, and it cannot be changed
+    here — what the sidecar carries is a PROTOCOL question (PROTOCOL.md section 11.3, myclick-protocol repo)
+    and any change to it belongs there first. Recorded so the next person to read A71c does not conclude the
+    published wire was ever wrong, or that it was fixed. Nothing in the product decodes either sidecar back
+    today, so there is no surface on which any of this is visible and no claim is recorded above.'
 help:
   atoms:
   - what-streaming-is

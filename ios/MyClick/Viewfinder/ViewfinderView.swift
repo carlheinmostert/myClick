@@ -1749,6 +1749,16 @@ struct ViewfinderView: View {
                 // Freshness §8 moment 1: refresh the owed-approval counts on foreground so the button
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
                 Task { await actionableCounts.load() }
+                // A72 (repaired) — AND PICK UP ANY CLIP iOS PARKED WHILE WE WERE AWAY. A render whose background
+                // grace window ran out is set aside rather than failed, and this is the moment that stops being
+                // true. It restores what backgrounding did before A72 — the render froze and carried on when the
+                // photographer came back — with a state they could see in between.
+                //
+                // HERE, BESIDE THE OTHER FOREGROUND WORK, because this view stays mounted across a push to the
+                // Light Table (that is the whole reason the camera lifecycle moved onto scenePhase), so it fires
+                // whether the photographer comes back to the viewfinder or to the table. A no-op when nothing was
+                // parked, so it costs a set check on every foreground and nothing else.
+                model.resumeRendersPausedForBackground()
             } else {
                 // Self-timer §8: background / leave active cancels countdown; armed delay stays.
                 model.cancelSelfTimerCountdown()

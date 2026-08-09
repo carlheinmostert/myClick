@@ -140,14 +140,21 @@ enum RenderProgressChrome {
     ///
     /// - Parameters:
     ///   - isPaused: `LightTableSession.pausedRenders` contains this id.
+    ///   - pausedForBackground: `LightTableSession.backgroundPausedRenders` contains this id — iOS parked it, the
+    ///     photographer did not. Only consulted when `isPaused`, because it is a subset of it.
     ///   - isInFlight: this id is the worker's `renderInFlightID`.
     ///   - phase: the last reported sweep, or nil before the first tick.
     ///   - counts: the last reported frame counts, or nil before the first tick / with no estimate.
     static func caption(isPaused: Bool,
+                        pausedForBackground: Bool,
                         isInFlight: Bool,
                         phase: VideoRenderPhase?,
                         counts: (current: Int, total: Int)?) -> String? {
-        if isPaused { return pausedCaption }
+        // A72 — WHOSE DECISION IT WAS IS THE WHOLE DIFFERENCE. A bare "Paused" on a clip nobody paused reads as
+        // something the photographer did and forgot, which sends them looking for the mistake they made. This
+        // says what actually happened and what happens next, and the second half is a fact rather than a
+        // reassurance: `resumeRendersPausedForBackground()` restarts it on the next foreground.
+        if isPaused { return pausedForBackground ? pausedForBackgroundCaption : pausedCaption }
         // WAITING NEEDS BOTH TERMS. "Not in flight" alone would flash on the sub-frame gap between the worker
         // clearing its id and the main actor applying the finished render, and on the gap between one clip
         // finishing and the pump starting the next. A clip that has already reported a count is demonstrably
@@ -163,6 +170,9 @@ enum RenderProgressChrome {
     static let waitingCaption = "Waiting"
     /// Set aside on purpose, which is the thing that must not read as broken.
     static let pausedCaption = "Paused"
+    /// A72 — set aside by iOS rather than by the photographer, while they were in another app. It must not read
+    /// as broken OR as their own doing, and it has to say what happens next, because it happens on its own.
+    static let pausedForBackgroundCaption = "Paused, picks up when you come back"
 
     /// The sweep, in the photographer's terms rather than the pipeline's. "Pass 1 / Pass 2" is what the code
     /// calls them; these are what they are DOING, which is the only version worth putting on a picture.
