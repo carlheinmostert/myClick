@@ -358,7 +358,12 @@ Two findings from the scoping pass are worth carrying:
   literal lives in the canonical function files, and **all four** cron dispatchers carry it —
   account notices, approval notifications, stream notifications and the R2 shred drain. On
   production, all four would post to staging. Pre-existing, unrelated to invites, and it should be
-  fixed in the same wave because it is cheap and it is a live footgun.
+  fixed in the same wave because it is cheap and it is a live footgun. **Fixed on the wave
+  (2026-08-08).** All four now resolve the project at runtime through `private.edge_function_url`,
+  which reads an `APP_FUNCTIONS_BASE_URL` Vault secret and raises rather than defaulting. The
+  production half — creating that secret before the dispatchers are ever applied there — is
+  [production-readiness-todo.md](production-readiness-todo.md) item 9, which carries the SQL and the
+  ordering constraint. Not repeated here.
 
 **Decisions (2026-08-06).**
 
@@ -396,7 +401,7 @@ exactly the caller it existed to serve. Read §8 before building it again.
 **Nothing in this item touches iOS.**
 
 **Size.** Medium — a week or so for the web path, the email, the redemption proof and the account
-bootstrap. The ADR is a day. The cron URL fix is an hour.
+bootstrap. The ADR is a day. The cron URL fix was an hour and has landed.
 
 ### 6.2 The honest refusal message
 
@@ -593,7 +598,8 @@ piece is the guard, not the lock), and migration `0111` genuinely carries the li
 
 - [production-readiness-todo.md](production-readiness-todo.md) — the pre-production checklist. Item
   8 owns the production Organisation and test accounts; item 4 owns the deploy-arming hazard that
-  the splash promotion in [7.3](#73-main-still-carries-an-older-splash) runs into.
+  the splash promotion in [7.3](#73-main-still-carries-an-older-splash) runs into; item 9 owns the
+  `APP_FUNCTIONS_BASE_URL` Vault secret the cron dispatchers now resolve through.
 - [business/financial-plumbing.md](business/financial-plumbing.md) — the two collection rails, the
   Paystack correction, and the normative constraint on the iOS app.
 - [ADR-0042](adr/0042-flow-pricing-photographer-metered.md) — the prices and the signup trial.

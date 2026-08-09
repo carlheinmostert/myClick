@@ -20,6 +20,7 @@ the checklist of things that are *not yet true* and must become true first.
 6. [Database migrations on prod](#6-database-migrations-on-prod)
 7. [The privacy gate](#7-the-privacy-gate)
 8. [The myClick Organisation does not exist on production](#8-the-myclick-organisation-does-not-exist-on-production)
+9. [Production has no APP_FUNCTIONS_BASE_URL Vault secret](#9-production-has-no-app_functions_base_url-vault-secret)
 
 ---
 
@@ -153,3 +154,74 @@ to production in order is safe. That does soften this item without closing it. W
 and a development account that has to keep working is exactly the case a trial is the wrong
 instrument for. The organisation seat is the durable answer; `0111` just buys the month.
 Item 6's rule applies — every migration in order, additive and idempotent, nothing ad hoc.
+
+## 9. Production has no APP_FUNCTIONS_BASE_URL Vault secret
+
+**Status: done on staging, owed on prod. Not a live fault — a trap laid for the first apply.**
+
+**Create the `APP_FUNCTIONS_BASE_URL` Vault secret on production, before or with the apply that
+first creates the cron dispatchers there.** Today it exists on staging only.
+
+Four cron dispatcher functions call `net.http_post` against the edge functions —
+`private.dispatch_account_notices_from_cron`, `private.dispatch_approval_notifications_from_cron`,
+`private.dispatch_stream_notifications_from_cron` and
+`private.drain_stream_blob_r2_deletions_from_cron`. Until 2026-08-08 all four carried a hard-coded
+literal `https://gjwsgizrruxhviuffhqj.supabase.co` — the **staging** project. Canonical function
+files are applied verbatim to whichever database they are pointed at
+([ADR-0050](adr/0050-canonical-function-files-one-file-per-function.md)), so applying those four to
+production as they stood would give production's cron four jobs that post to **staging's** edge
+functions. No error would surface anywhere. `net._http_response` would record perfectly healthy
+replies, and the only symptom would be notices that silently never arrive.
+
+The fix — merged to `integ/post-2217-wave` on 2026-08-08 as PR #1113 — replaces the literal with a
+lookup through a new shared helper, `private.edge_function_url(...)`, which reads a Vault secret
+named `APP_FUNCTIONS_BASE_URL`. Vault was chosen over any repo constant precisely because **Vault is
+per database**: no file in the repository, not a default and not a fallback, can carry one project's
+ref into another, because the value is not in the repository at all. Missing, blank and
+non-`https://` values each raise by name, and there is deliberately no default — a silent fallback
+would restore the exact bug being fixed while looking like it was on purpose. The secret holds the
+**origin only**, `https://<project-ref>.supabase.co`; the `/functions/v1` path segment is a Supabase
+constant rather than a per-project fact, so it stays in reviewable source where a typo shows up in a
+diff.
+
+Staging's secret was created on 2026-08-08 and verified — correct project, https, no stray path.
+Production's has not been, and only Carl can create it.
+
+Two things make the ordering matter.
+
+**The secret must exist before or with the apply, not after.** Four of staging's five cron jobs run
+every minute; the fifth, the TTL shred, runs every five and does not go through a dispatcher. The
+same shape on production means a canonical apply without the secret leaves four jobs raising on
+every tick. That is the fix working exactly as designed, but it is noisy and at a glance it reads
+as an outage.
+
+**This is cheap insurance rather than a live repair.** Production today has **no `private` schema,
+no `pg_cron` extension and no dispatcher functions at all** — checked 2026-08-09. Nothing there is
+posting anywhere, correctly or otherwise; production is simply far enough behind that this bug never
+had the chance to land. So the value is prophylactic: the first apply that creates these functions
+on production should find the secret already in place, rather than importing staging's project ref
+or a minute-by-minute raise along with them. `supabase_vault` **is** already installed on
+production, so the secret can be created today, well ahead of that apply, and creating it changes no
+schema and breaks nothing while production sits on HOLD.
+
+**To do:**
+
+- Create the secret on production (`wmfunnzchykqkkeuqmev`). The SQL is the least ambiguous route:
+
+  ```sql
+  select vault.create_secret(
+    'https://wmfunnzchykqkkeuqmev.supabase.co',
+    'APP_FUNCTIONS_BASE_URL',
+    'Origin of this project''s edge functions. Read by private.edge_function_url so the cron dispatchers resolve their target at runtime instead of carrying a baked-in project ref.'
+  );
+  ```
+
+- Verify it, because pasting staging's origin into production is the same bug relocated:
+
+  ```sql
+  select name, decrypted_secret = 'https://wmfunnzchykqkkeuqmev.supabase.co' as is_this_project
+    from vault.decrypted_secrets where name = 'APP_FUNCTIONS_BASE_URL';
+  ```
+
+- Apply `private.edge_function_url` and the four corrected dispatcher files as part of the normal
+  ordered apply — item 6's rule, never ad hoc, and never before the secret exists.
