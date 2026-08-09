@@ -103,6 +103,33 @@ final class AuthService {
         try await client.auth.setSession(accessToken: accessToken, refreshToken: refreshToken)
     }
 
+    #if DEBUG
+    /// Exchange a magic-link HASHED token for a real, refreshable Supabase session — the A-B rig's
+    /// non-interactive sign-in (DEBUG + simulator only; see `ABTestEntry`). The hashed token is minted
+    /// out-of-band by the rig's service-role helper (`scripts/ab-rig/mint-session.mjs`,
+    /// `auth.admin.generateLink({type:'magiclink'})`), so no email round-trip and no deep-link callback
+    /// is needed. This is the SAME `verifyOTP(tokenHash:type:)` primitive the passkey path uses
+    /// (`PasskeyService.signInWithPasskey` step 5) — it turns a server-minted token into a first-class
+    /// GoTrue session the SDK persists + refreshes, after which `currentSession()` / every RPC is
+    /// authenticated. `.email` is the pinned type. Fail-loud: an invalid/expired token throws.
+    ///
+    /// `verifyOTP(tokenHash:type:)` returns the SDK's `AuthResponse` (`.session(Session)` /
+    /// `.user(User)`), not a bare `Session` — this unwraps `.session` and fails loud if GoTrue
+    /// ever returned the `.user`-only shape for an `.email` verify (it shouldn't; that shape is
+    /// for flows with no session to mint).
+    ///
+    /// DEBUG-only: the only call site (`ABTestEntry.signInIfPresent`) is itself DEBUG-only, so this
+    /// never ships in the Release binary.
+    @discardableResult
+    func signInWithTokenHash(_ tokenHash: String) async throws -> Session {
+        let response = try await client.auth.verifyOTP(tokenHash: tokenHash, type: .email)
+        guard let session = response.session else {
+            throw AuthServiceError.tokenHashVerifiedWithoutSession
+        }
+        return session
+    }
+    #endif
+
     /// True if a valid session exists.
     func isSignedIn() async -> Bool {
         await currentSession() != nil
@@ -122,3 +149,14 @@ final class AuthService {
         try await client.auth.signOut()
     }
 }
+
+#if DEBUG
+/// DEBUG-only: the sole throw site is `signInWithTokenHash`, itself DEBUG-only (the A-B rig's
+/// non-interactive sign-in).
+enum AuthServiceError: Error {
+    /// `verifyOTP(tokenHash:type:.email)` returned the `.user`-only `AuthResponse` shape (no
+    /// session minted). Not expected for an `.email` token-hash verify; surfaced instead of
+    /// silently discarding the result.
+    case tokenHashVerifiedWithoutSession
+}
+#endif

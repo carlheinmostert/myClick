@@ -287,8 +287,8 @@ final class DevAccountSwitcher: ObservableObject {
         return "This account's on-device identity key does not match the key the server has "
             + "for it, so its Click keys can't be unwrapped (recognition will be empty and Click "
             + "names show as codes). Use \"Repair keys\" to republish this device's key and "
-            + "re-distribute the Clicks you admin; for Clicks you don't admin, the admin must "
-            + "re-admit you."
+            + "re-distribute the Clicks you admin; for Clicks you don't admin, ask an admin to "
+            + "re-send your key."
     }
 
     // MARK: - Recovery (BUG 1): republish this device's key + re-distribute the Clicks I admin
@@ -337,7 +337,7 @@ final class DevAccountSwitcher: ObservableObject {
         do {
             adminClicks = try await Backend.api.listMyClicks().filter { $0.isAdmin }
         } catch {
-            lastError = "Repair: republished the key, but couldn't list your Clicks to re-distribute — \(AuthDiagnostics.userFacingMessage(for: error, context: .signIn)). Re-create the test data or have the admin re-admit you."
+            lastError = "Repair: republished the key, but couldn't list your Clicks to re-distribute — \(AuthDiagnostics.userFacingMessage(for: error, context: .signIn)). Re-create the test data or ask an admin to re-send your key."
             return
         }
         var redistributed = 0
@@ -359,9 +359,9 @@ final class DevAccountSwitcher: ObservableObject {
         if !unrecoverable.isEmpty {
             line += " \(unrecoverable.count) Click(s) you admin could not be repaired from here (this "
                 + "device no longer holds an openable key for them) — re-create them. For any Click you "
-                + "do NOT admin, the admin must re-admit you now that your key is republished."
+                + "do NOT admin, ask an admin to re-send your key now that it is republished."
         } else {
-            line += " For any Click you do NOT admin, the admin must re-admit you now that your key is republished."
+            line += " For any Click you do NOT admin, ask an admin to re-send your key now that it is republished."
         }
         lastError = line
     }

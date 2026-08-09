@@ -467,10 +467,14 @@ enum CaptureRequestState: String, Codable, Hashable, Sendable {
     case approved
     /// An admin turned the request down; the member may request again.
     case declined
-    /// An ADMIN granted the role to their OWN membership in one act (migration 0083 / ADR-0025 §6);
-    /// `canCapture` is now true. Deliberately distinct from `.approved`: `.approved` means *a member
-    /// asked and an admin said yes*, and a self-grant is not that. Keeping the two apart is what lets a
-    /// school's audit trail tell a self-grant from a peer-reviewed grant.
+    /// The role was taken WITHOUT A VERIFIABLE SECOND PARTY; `canCapture` is now true. Two producers:
+    /// an ADMIN granting it to their OWN membership in one act (migration 0083 / ADR-0025 §6), and the
+    /// parked billing accept path (`accept_capture`, migration 0101), which has no durable proposal
+    /// record to point at — `propose_capture` writes nothing to the membership, so accept cannot
+    /// substantiate that any admin ever proposed anything. Deliberately distinct from `.approved`:
+    /// `.approved` means *a member asked and an admin said yes*, and neither of these is that. Keeping
+    /// the two apart is what lets a school's audit trail tell an unwitnessed grant from a
+    /// peer-reviewed one.
     case selfGranted = "self_granted"
 
     init(from decoder: Decoder) throws {

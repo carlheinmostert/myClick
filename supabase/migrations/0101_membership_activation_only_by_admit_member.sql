@@ -1,0 +1,96 @@
+-- 0101_membership_activation_only_by_admit_member.sql
+--
+-- ADMIT_MEMBER IS NOW THE SOLE WRITER OF THE MEMBERSHIP pending -> active EDGE.
+-- Implements docs/data-model.md §7.4 — see docs/adr/0025-photographer-role-request-and-approve.md.
+--
+-- ---------------------------------------------------------------------------------------------
+-- WHAT THIS MIGRATION CARRIES, AND WHAT IT DELIBERATELY DOES NOT
+-- ---------------------------------------------------------------------------------------------
+-- It carries the two COLUMN COMMENTS below and nothing else. The behavioural change lives in the
+-- canonical function files, which is where supabase/schema/README.md puts it:
+--
+--     "To change a function, edit its file here. Do not write a migration."
+--
+-- That file reserves migrations for what genuinely cannot be re-derived from a desired end state —
+-- tables, columns, constraints, indexes, types, RLS policies, data backfills, and signature changes.
+-- A function-body change is none of those: config.toml's `[db.seed] sql_paths` re-applies every
+-- canonical file AFTER the migration chain, so a from-zero `db reset` already ends at the corrected
+-- bodies, and a migration copy would be, in that file's own words, "inert history — superseded on
+-- every deploy by the file here."
+--
+-- A column comment has no canonical file to live in, so it belongs here. This file is ALSO the dated
+-- record of the decision: `migration 0101` is what the comments below and their siblings point at
+-- when they say when and why the edge was closed. The executable text is in:
+--
+--     supabase/schema/functions/accept_capture.sql
+--     supabase/schema/functions/set_admin.sql
+--     supabase/schema/functions/request_capture.sql
+--
+-- ---------------------------------------------------------------------------------------------
+-- THE DEFECT: TWO SIDE DOORS INTO A CLICK
+-- ---------------------------------------------------------------------------------------------
+-- Admission is meant to be ONE act with three consequences: the member is activated, the Click's
+-- group key is distributed to them (ADR-0011 / PROTOCOL.md §6.2), and `admitted_at` is stamped so the
+-- stream-delivery gate knows which back catalogue they may see (migration 0086, clause 6).
+--
+-- Two other RPCs crossed that same edge with none of it:
+--
+--   * `set_admin` carried `state = case when state = 'pending' then 'active' end` — a pre-0017
+--     fossil from before an admission flow existed. Promoting a waiting member to admin let them in.
+--   * `accept_capture` set `state = 'active'` alongside `can_capture = true`, so accepting the
+--     photographer role admitted a pending member as a side effect.
+--
+-- Either path produced an active member holding no group key, never notified, and — because
+-- `admit_member` is the only thing that stamps it — carrying a stale or absent `admitted_at`. That
+-- is the sharp end: the window meant to hold back the back catalogue had nothing to measure against.
+--
+-- Both now require an already-active membership and raise otherwise. `set_admin` additionally gained
+-- a `state = 'active'` filter, so `is_admin` can no longer be written onto a dead membership and ride
+-- back in through `join_click`'s conflict path (which writes state only).
+--
+-- `request_capture` was corrected in the same pass for a related reason: it silently no-opped when
+-- the membership already carried a granted stamp, so the caller could not tell a refused ask from a
+-- recorded one, and the client showed "Waiting for an admin" over a request that was never made.
+-- Asking is an affirmative act that creates a consent record and notifies admins, so a silent refusal
+-- is a LOST WRITE, not idempotency. It now raises.
+--
+-- `join_click` was examined and deliberately left alone: migration 0088's decision that a re-joiner
+-- keeps their chosen `receive_scope` is correct, and closing the exit door (migration 0099) is the
+-- structurally right fix rather than adding a second belt on re-entry.
+--
+-- ---------------------------------------------------------------------------------------------
+-- NO BACKFILL, AND THAT IS VERIFIED RATHER THAN ASSUMED
+-- ---------------------------------------------------------------------------------------------
+-- The repair a backfill would perform is "stamp `admitted_at` on members let in through a side door."
+-- Measured against staging (project gjwsgizrruxhviuffhqj) on 2026-07-27: of 40 active memberships,
+-- ZERO carry a null `admitted_at`, including all 34 admin memberships. No membership was ever
+-- actually back-doored, so there is nothing to repair.
+--
+-- The check is re-runnable rather than a snapshot to be trusted:
+--
+--     select count(*) from public.membership
+--      where state = 'active' and admitted_at is null;   -- expect 0
+--
+-- A non-zero result means a side-door admission predates this change, and the correct response is a
+-- deliberate one-shot migration stamping those rows — NOT a blind sweep. `admitted_at` gates stream
+-- history, so a guessed value either hands someone a back catalogue they were never admitted to or
+-- takes away one they were. Neither is safe to automate.
+--
+-- ---------------------------------------------------------------------------------------------
+-- NO CRYPTO. NO KEY MATERIAL. NO ROTATION CHANGE.
+-- ---------------------------------------------------------------------------------------------
+-- Nothing here distributes a key, mints a GroupKeyVersion, or alters who may decrypt what. Closing
+-- the side doors REMOVES a path that produced members without keys; it adds none.
+
+-- ===========================================================================
+-- Column comments — both now describe a set of writers that is actually true.
+-- ===========================================================================
+--
+-- Comments track the code (house rule). A column comment has no canonical file, so this is its home.
+-- Both are idempotent on a re-run; no constraint and no permitted value is touched.
+
+comment on column public.membership.capture_request_state is
+    'data-model.md §7.4 / ADR-0025 — where the member is in the photographer request-and-approve cycle: none (no request) | requested (asked, awaiting an admin) | approved (a member asked and an admin granted; can_capture true) | declined (an admin turned it down; may re-request) | self_granted (the role was taken WITHOUT A VERIFIABLE SECOND PARTY — either an ADMIN granting it to their OWN membership in one act (migration 0083 / ADR-0025 §6) or the parked billing accept path (accept_capture, migration 0101), which has no durable proposal record to point at; distinct from approved ON PURPOSE so an audit trail can tell an unwitnessed grant from a peer-reviewed one). The photographer role is request-and-approve, NEVER auto-granted on admission. Its SUBJECT may withdraw unilaterally at either stage: an outstanding REQUEST with cancel_capture_request (migration 0084 / ADR-0025 §6.5 — resets this column and leaves can_capture alone), and a GRANT IN FORCE with relinquish_capture (migration 0083). The admin-side counterparts are decline_capture (the request) and revoke_capture (the grant). A membership EXIT also resets this column to none — leave_click and remove_member (migration 0099) clear it in the same statement that clears can_capture, because an exit that dropped the grant and kept the stamp left the member permanently wedged on re-join (request_capture only moves out of none/declined) and re-surfaced abandoned requests in the admin queue. This column is only ever read together with can_capture: (false, approved) and (false, self_granted) are ILLEGITIMATE by construction — approve_capture, self_grant_capture and accept_capture (migration 0101) are the only writers of those two values and all three set can_capture = true in the same statement. Decoupled from the deferred billing licence (migration 0007 / ADR-0012), which is untouched.';
+
+comment on column public.membership.admitted_at is
+    'When this account''s CURRENT admission to this Click began. Stamped by admit_member on EVERY pending->active transition (migration 0086) and defaulted to now() on insert. admit_member is the SOLE writer of that edge (migration 0101): accept_capture and set_admin both used to cross it — accept_capture by activating any pending member who held a licence, set_admin by activating a pending member it was merely promoting — without distributing the group key, without notifying, and without re-stamping this column, so a re-joiner came back on the window of their ORIGINAL admission. Neither does so any more. Deliberately NOT membership.created_at: created_at is the first-ever join and survives a leave/rejoin, so a rejoining member would inherit their original back catalogue. Clause 6 of the delivery gate compares stream_blob.uploaded_at against this value. Rows that predate migration 0086 were backfilled to the earliest possible moment for their Click so that no existing member lost any access on the day the rule landed.';

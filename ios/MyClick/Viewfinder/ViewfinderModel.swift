@@ -534,7 +534,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// group key for them — the lost-device-identity-key orphan, where the Click vanishes entirely and is
     /// otherwise indistinguishable from "nobody opted in." A DIFFERENT case from `undecryptableBanner`
     /// (#457, the per-PERSON "held the key but a template wouldn't open"): this is the WHOLE-CLICK "no key
-    /// at all," with a different fix (re-join the Click, or have an admin re-admit you). INDEPENDENT of the
+    /// at all," with a different fix (ask an admin of that Click to re-send your key). INDEPENDENT of the
     /// fail-closed `rosterOutcome` banner: recognition can be fully `.ready` from OTHER Clicks AND still
     /// carry an orphaned one. `nil` when no Click is orphaned. Set on the main thread by `refreshRoster()`
     /// from `snapshot.orphanedClickIDs`. Founder-voice.
@@ -2403,17 +2403,26 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// FAIL-LOUD (ADR-0019 Option D, #495): the non-blocking informational banner for `count` Clicks that
     /// have opted-in people on the wire but no group key on THIS device — the lost-device-identity-key
     /// orphan, where the whole Click vanishes and looks like "nobody opted in." `nil` when `count == 0`.
-    /// Calm and factual, founder voice — honest about the limit and the fix (re-join, or have an admin
-    /// re-admit you). A DIFFERENT case + fix from `undecryptableBanner` (#457, the per-person miss).
+    /// Calm and factual, founder voice — honest about the limit and the fix (ask an admin to re-send
+    /// your key).
+    ///
+    /// THE FIX THIS NAMES CHANGED. It used to say "re-join, or have an admin re-admit you" — the
+    /// SEQUENTIAL remedy, which rotates the group key for every member of the Click to repair one
+    /// device. `ClickMembersSection`'s admin re-key control (#495) replaced that: it re-wraps the
+    /// CURRENT key to the member's CURRENT key, one wrap, nobody else touched. The banner kept
+    /// pointing at the old path long after the new one shipped, so a member following it made the
+    /// whole Click pay for their reinstall. It now names the cheap remedy.
+    ///
+    /// A DIFFERENT case + fix from `undecryptableBanner` (#457, the per-person miss).
     /// Singular/plural. A pure mapping so it is unit-testable.
     static func orphanedClickBanner(count: Int) -> String? {
         switch count {
         case ..<1:
             return nil
         case 1:
-            return "One of your Clicks can't be opened on this device — its people won't be recognised here until it's re-keyed (re-join, or have an admin re-admit you)."
+            return "One of your Clicks can't be opened on this device — its people won't be recognised here until it's re-keyed. Ask an admin of that Click to re-send your key."
         default:
-            return "\(count) of your Clicks can't be opened on this device — their people won't be recognised here until they're re-keyed (re-join, or have an admin re-admit you)."
+            return "\(count) of your Clicks can't be opened on this device — their people won't be recognised here until they're re-keyed. Ask an admin of each one to re-send your key."
         }
     }
 
@@ -2422,10 +2431,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `AuthSessionModel.isSecondaryDevice` is set — see `rosterBanner(orphanedClickCount:isSecondaryDevice:)`.
     ///
     /// Why it must replace rather than accompany it: on a secondary device EVERY Click looks
-    /// orphaned, so the Option D banner fires at full count and tells the user to re-join or ask an
-    /// admin to re-admit them. That is the remedy for SEQUENTIAL key loss and it cannot work here —
-    /// the registered device's next cold launch re-wraps the group key and undoes it. Sending
-    /// someone round a loop that is guaranteed not to terminate is worse than saying nothing.
+    /// orphaned, so the Option D banner fires at full count and tells the user to ask an admin to
+    /// re-send their key. That is the remedy for SEQUENTIAL key loss and it cannot work here — the
+    /// admin would re-wrap to the ACCOUNT's registered identity key, which belongs to the OTHER
+    /// device, so this one still cannot open it. Sending someone round a loop that is guaranteed
+    /// not to terminate is worse than saying nothing.
     ///
     /// So this copy does three things the old line could not: it names the real cause (another
     /// device holds the keys), it gives the remedy that actually works today (use that device), and
@@ -2433,7 +2443,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// plain, unalarmed, no apology, no blame. A pure mapping so it is unit-testable.
     static func secondaryDeviceBanner() -> String {
         "Your Clicks are set up on another device, so they can't be opened here yet. "
-        + "Use that device for now — myClick can't share keys between your devices at the moment."
+        + "Open myClick on that device to keep it active. If you no longer have it, this device "
+        + "can take over after a month of that one going unused."
     }
 
     /// Which roster banner to show: the already-computed orphan line, or the secondary-device line
@@ -3035,10 +3046,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return .blocked(reason: "An import is already running. Let it finish or stop it first.")
         }
         // Still-fidelity recogniser built at the current threshold + small-face floor, exactly as the
-        // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`).
-        let recognizer = CaptureProcessor(
-            detector: TiledFaceDetector(minFaceRatioInTile: Self.currentMinFaceRatio()),
-            pipeline: DefaultRecognitionPipeline(threshold: Self.currentThreshold()))
+        // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`). Both
+        // knobs are resolved ONCE here so the recogniser and the DEBUG diagnostics below record the same
+        // operating point the import actually ran at.
+        let threshold = Self.currentThreshold()
+        let minFaceRatio = Self.currentMinFaceRatio()
+        let processor = CaptureProcessor(
+            detector: TiledFaceDetector(minFaceRatioInTile: minFaceRatio),
+            pipeline: DefaultRecognitionPipeline(threshold: threshold))
+        #if DEBUG
+        // A-B rig: append the per-face recognition detail (best candidate + best score, even for rejected
+        // strangers) to `Documents/ab-rig/diagnostics/recognition.log` so a DEVICE run can be read back
+        // with `xcrun devicectl device copy from`. Logs what the pipeline decided; never re-runs it.
+        let recognizer = processor.withABRecognitionDiagnostics(threshold: threshold,
+                                                                minFaceRatio: minFaceRatio)
+        #else
+        let recognizer = processor
+        #endif
         // Resume hint co-located with the pocket (ADR-0026): the importer stamps how far the batch got so a
         // forced suspend can tell an interrupted batch from no import. nil only if Application Support can't
         // resolve (never, in practice) — the importer then just runs without the hint.

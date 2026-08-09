@@ -16,6 +16,14 @@ protocol AccountProvisioningApi {
     /// `account.identity_public_key` slot holds ITS key or another device's — see
     /// `AccountProvisioner.Outcome.secondaryDevice`.
     func fetchAccountPubkey(accountID: UUID) async throws -> String?
+    /// ADR-0048 §10 — stamp "this device still holds the registered key". The liveness input to the
+    /// dormancy gate; a no-op server-side unless the key byte-equals the stored one.
+    @discardableResult
+    func assertIdentityKey(pubkeyBase64: String) async throws -> String
+    /// ADR-0048 §10 — take the slot from a device that has been silent for the dormancy window.
+    /// THROWS while the incumbent is still live, which is the ordinary second-device path.
+    @discardableResult
+    func reclaimIdentityKey(pubkeyBase64: String) async throws -> String
 }
 
 extension ApiClient: AccountProvisioningApi {}
@@ -299,16 +307,49 @@ actor AccountProvisioner {
         if let registered = try? await api.fetchAccountPubkey(accountID: accountID),
            let registeredBytes = Data(base64Encoded: registered, options: .ignoreUnknownCharacters),
            registeredBytes != identityPublicKey {
+
+            // 2c. ADR-0048 §10 — IS THE INCUMBENT ACTUALLY THERE?
+            //
+            // A wiped phone and a genuine second phone are indistinguishable at this point: both are
+            // holding a key the server does not have. Stage 0 treated every mismatch as a second
+            // device, which is right for a second device and a permanent lockout for a reinstalled
+            // one — it disabled ADR-0019 Option B's recovery for exactly the case Option B was
+            // written for, because that recovery needs the fresh key to become the registered key.
+            //
+            // So we ask time instead of asking the user (an on-demand takeover was rejected in §3
+            // and stays rejected). `reclaim_identity_key` succeeds ONLY after the registered key has
+            // been silent for the dormancy window; while the incumbent is live it throws, and that
+            // throw is the ordinary, expected second-device path — not something to shout about.
+            if (try? await api.reclaimIdentityKey(pubkeyBase64: myPubkeyBase64)) != nil {
+                Self.log.error(
+                    """
+                    ADR-0048 §10: reclaimed the identity-key slot for account \
+                    \(accountID, privacy: .public) — the previously registered key had been silent \
+                    past the dormancy window, so this device is now the registered one. Old wraps \
+                    stay unopenable (nothing resurrects them); what is restored is the ability to \
+                    RECEIVE, so the Option B recovery pass below can re-wrap what the vault reaches.
+                    """)
+                provisioned[accountID] = .provisioned
+                return .provisioned
+            }
+
             Self.log.error(
                 """
                 ADR-0048 Stage 0: this device is NOT the registered identity device for account \
-                \(accountID, privacy: .public). Skipping the Option B recovery pass so we do not \
+                \(accountID, privacy: .public), and the registered key is still live (a reclaim was \
+                refused inside the dormancy window). Skipping the Option B recovery pass so we do not \
                 overwrite the registered device's group-key wraps (#880). Sign-in stands; Clicks \
-                will not open on this device until it claims the account or Stages 1+2 land.
+                will not open on this device until the other device goes quiet or Stages 1+2 land.
                 """)
             provisioned[accountID] = .secondaryDevice
             return .secondaryDevice
         }
+
+        // 2d. ADR-0048 §10 — WE ARE the registered device, so say so. This is what keeps the dormancy
+        // window open for this phone, and it is the reason a reclaim can never displace a device that
+        // is actually in use. Best-effort: a liveness stamp must never fail a sign-in. `AuthSessionModel`
+        // repeats it on every foreground, because launches alone are too rare to be honest.
+        try? await api.assertIdentityKey(pubkeyBase64: myPubkeyBase64)
 
         // Durability recovery (ADR-0019 Option B) used to run here before return. It is now invoked
         // by `AuthSessionModel` AFTER the sign-in gate dismisses — the pass is best-effort and must

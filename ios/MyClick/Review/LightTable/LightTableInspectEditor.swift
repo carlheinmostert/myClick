@@ -1581,10 +1581,22 @@ struct LightTableInspectEditor: View {
             // was not observed on). Everywhere else it IS `editFaces`, unchanged. Deliberately un-animated —
             // the boxes step at the surface's 30Hz observer cadence, because smoothing would make the marker
             // lag the blur it is describing.
-            ForEach(displayFaces) { face in
+            ForEach(Array(displayFaces.enumerated()), id: \.element.id) { index, face in
                 // Erased faces are gone from the photo — never draw a marker over the inpainted hole.
                 if !face.isRemoved {
                     let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
+                    #if DEBUG
+                    // A-B rig read hook: expose each face's recognised subject as a stable a11y element, ALWAYS present
+                    // (independent of the Face-Markers stroke toggle) so the driver can read the recognised/stranger
+                    // verdict off the tree. Label mirrors caption(for:)'s name logic; "stranger" for a non-match.
+                    Color.clear
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("lighttable.marker.subject.\(index)")
+                        .accessibilityLabel(markerSubjectLabel(for: face))
+                        .allowsHitTesting(false)
+                    #endif
                     // THE MARKERS TOGGLE (fail-closed). `session.showMarkers` gates whether the marker STROKE
                     // draws — the obscuring FOOTPRINT only. It NEVER touches a face's `isHidden`, and the
                     // obscured render (`blurRects` = hidden faces, refreshed independently) is unaffected by it,
@@ -2398,6 +2410,15 @@ struct LightTableInspectEditor: View {
         // (e.g. "mary anne (0.46)") via the shared composer; release builds return the name alone.
         return RecognitionMarkerCaption.compose(name: base, score: face.similarity)
     }
+
+    #if DEBUG
+    /// A-B rig: the CLEAN recognised-subject label for a face's a11y element — the person name for a
+    /// kept, detected, matched face (the same predicate `caption(for:)` uses for its base name), or
+    /// "stranger" for everything else (obscured / manual / head fallback). No dev score suffix.
+    private func markerSubjectLabel(for face: ReviewFace) -> String {
+        (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : "stranger"
+    }
+    #endif
 
     // MARK: chrome
 

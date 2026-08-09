@@ -125,6 +125,7 @@ declare
     v_licref uuid;
     v_n      int;
     v_raised boolean;
+    v_msg    text;
 begin
     insert into auth.users (id, email) values
         (v_admin, 'sp-admin@test.local'), (v_par, 'sp-parent@test.local'),
@@ -306,12 +307,79 @@ begin
     v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
     perform pg_temp.become(v_par);
     perform public.join_click(v_ctok);
+    --    THE ADMIN ADMITS THE PARENT, and that step is load-bearing — do not remove it.
+    --    join_click lands them 'pending', and since migration 0101 accept_capture refuses a
+    --    pending member outright (accepting a ROLE is no longer a way to gain MEMBERSHIP: the
+    --    old side entrance bypassed admit_member's admin gate, the group-key distribution and
+    --    the admitted_at stamp). Left pending, this case still went green — on the WRONG
+    --    refusal. It would have stayed green with the product predicate ripped back out of
+    --    _licence_applies_to_click, which is the entire escalation it exists to catch. Hence
+    --    the admit, and hence the assertion on the refusal TEXT below.
+    perform pg_temp.become(v_admin);
+    perform public.admit_member(v_click, v_par);
+    perform pg_temp.become(v_par);
+    select count(*) into v_n from public.membership m
+      where m.click_id = v_click and m.account_id = v_par and m.state = 'active';
+    assert v_n = 1,
+        'G PRECONDITION: the parent is not an ACTIVE member, so accept_capture refuses on '
+        'membership and the streaming-seat escalation is never actually tested';
     v_raised := false;
     begin
         perform public.accept_capture(v_click);
-    exception when others then v_raised := true;
+    exception when others then v_raised := true; v_msg := sqlerrm;
     end;
     assert v_raised, 'G: a sponsored parent self-granted capture from a streaming seat';
+    --    TWO HALVES GUARD THIS CASE AND BOTH ARE LOAD-BEARING. DO NOT TIDY EITHER AWAY.
+    --
+    --    This case was once GREEN FOR THE WRONG REASON, and that was proven rather than
+    --    suspected: it was run with the streaming-seat capture escalation deliberately
+    --    reintroduced (the `product` predicate dropped from _licence_applies_to_click's paid
+    --    arm) and it still reported a pass. It was refusing on MEMBERSHIP the whole time, so
+    --    the escalation it exists to catch walked straight through it.
+    --
+    --      (a) THE BACKDATE ABOVE makes the subject genuinely lapsed. Every account in this
+    --          file is minted seconds earlier and holds an in-window signup licence, which
+    --          post-ADR-0042 applies to ANY Click. Without it the trial arm answers the gate,
+    --          accept_capture SUCCEEDS, and this case can never go green at all — it fails
+    --          while the protection it names is perfectly intact. The backdate is what lets
+    --          the case reach the licence arm; it is not what makes the case honest.
+    --      (b) THE ASSERTION BELOW is what makes it honest. It proves the refusal came from
+    --          the LICENCE and not from the membership or principal checks. Without it the
+    --          case passes on whichever refusal fires first, which is exactly how it went
+    --          blind: left PENDING, accept_capture refuses on MEMBERSHIP, and a bare
+    --          `assert v_raised` reports a pass with the escalation wide open.
+    --
+    --    THIS IS MEASURED, NOT ASSERTED. Running case G against a deliberately reintroduced
+    --    escalation (the `product` predicate dropped from _licence_applies_to_click's paid
+    --    arm) gives, on this exact construction:
+    --
+    --      escalation live, member ADMITTED   -> accept_capture SUCCEEDS, no raise
+    --                                            -> `assert v_raised` fails, case RED. Caught.
+    --      escalation live, member PENDING    -> refuses on MEMBERSHIP
+    --                                            -> a bare `assert v_raised` PASSES. FALSE GREEN.
+    --                                            -> this text assertion fails. Caught.
+    --      gate correct,   member PENDING     -> refuses on MEMBERSHIP
+    --                                            -> bare assert passes, text assertion fails.
+    --                                               Right answer, wrong reason. Caught.
+    --      no backdate (either gate)          -> accept_capture SUCCEEDS, case RED regardless.
+    --
+    --    So (a) and (b) guard DIFFERENT failures and neither substitutes for the other: (a)
+    --    stops a permanent false RED that would get the case deleted as flaky, (b) stops the
+    --    false GREEN that actually happened. Remove either and a proven hole re-opens. An
+    --    assertion that cannot pass, or one that passes on a different refusal than the one it
+    --    names, is worse than one that fails: it reports safety that was never measured.
+    --
+    --    ON THE SUBSTRING. It tracks accept_capture's current sentence, which was rewritten
+    --    when the old copy ("no applicable licence ... free_personal is family-only") went
+    --    wrong twice over under ADR-0042. Its discriminating power was VERIFIED, not assumed:
+    --    checked against all three of accept_capture's raises, '%no licence grants capture%'
+    --    matches the LICENCE refusal and matches NEITHER the membership refusal ('caller is
+    --    not an active member of %') NOR the principal one ('no authenticated principal').
+    --    If the copy is rewritten again, re-point this and re-check it the same way.
+    assert v_msg like '%no licence grants capture%',
+        'G: accept_capture refused, but not on the LICENCE — got: ' || coalesce(v_msg, '<null>')
+        || '. A refusal for any other reason (membership, principal) leaves the streaming-seat '
+        'escalation untested.';
     assert not exists (select 1 from public.membership m
                         where m.click_id = v_click and m.account_id = v_par and m.can_capture),
         'G: can_capture was set despite the raise';

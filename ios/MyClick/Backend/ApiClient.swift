@@ -66,6 +66,36 @@ final class ApiClient {
         try await callVoid("publish_identity_key", params: PublishIdentityKeyParams(pubkeyBase64: pubkeyBase64))
     }
 
+    /// ADR-0048 §10 — tell the server this device still holds the account's registered identity key.
+    ///
+    /// The liveness input to the dormancy gate. Called on launch and on foreground, NOT only when this
+    /// device does crypto: a phone in daily use must never look dormant, and crypto work is far rarer
+    /// than opening the app. Stamps only when the key byte-equals the stored one, so a device that is
+    /// NOT the registered one cannot hold someone else's window open.
+    ///
+    /// Returns `stamped` | `not-registered` | `no-key-on-account`. Being un-registered is an ordinary
+    /// Stage 0 state, so the server reports it rather than raising.
+    @discardableResult
+    func assertIdentityKey(pubkeyBase64: String) async throws -> String {
+        try await callReturning(
+            "assert_identity_key", params: PublishIdentityKeyParams(pubkeyBase64: pubkeyBase64))
+    }
+
+    /// ADR-0048 §10 — take the identity-key slot from a device that has gone quiet.
+    ///
+    /// NOT `claim_identity_key(p_force:)`, which ADR-0048 §3 rejected and which stays uncalled: that
+    /// one destroys a LIVE device's access on demand. This succeeds only once the registered key has
+    /// not been asserted for the dormancy window (30 days, server-side), so a phone in use can never be
+    /// displaced — any single launch resets the clock. THROWS when the incumbent is still live, and
+    /// that throw is the expected path for a genuine second device, not an error to shout about.
+    ///
+    /// Returns `registered` | `unchanged` | `reclaimed`.
+    @discardableResult
+    func reclaimIdentityKey(pubkeyBase64: String) async throws -> String {
+        try await callReturning(
+            "reclaim_identity_key", params: PublishIdentityKeyParams(pubkeyBase64: pubkeyBase64))
+    }
+
     /// Store this device's APNs routing token for the signed-in account. Self-scoped via auth.uid()
     /// inside `upsert_push_token`; the token is an Apple address only, never content.
     @discardableResult
@@ -305,6 +335,17 @@ final class ApiClient {
     /// ADR-0012) — left in place untouched. The way the photographer role is actually granted in the
     /// beta is the request-and-approve flow below (migration 0058 / ADR-0025), which is decoupled from
     /// billing and does not consult the licence gate.
+    ///
+    /// GRANTS THE ROLE ONLY, NEVER MEMBERSHIP (migration 0101). It **raises** unless the caller is
+    /// already an ACTIVE member: it used to accept a pending member and write `state = 'active'`
+    /// alongside the grant, which made it a second, ungated admission path — no `is_admin` check, no
+    /// group-key distribution (ADR-0011 / PROTOCOL.md §6.2, which the admin device performs *before*
+    /// admitting), no `member-request-approved` notification, and no `admitted_at` re-stamp, so a
+    /// re-joining member came back active, keyless, and holding the Stream join window of their
+    /// original admission. It also now stamps `capture_request_state = .selfGranted` in the same
+    /// statement as the grant, so the grant and its provenance can never come apart, and it is a no-op
+    /// for a member who already holds the role (so an existing `.approved` provenance is never
+    /// rewritten).
     func acceptCapture(clickID: UUID) async throws {
         try await callVoid("accept_capture", params: AcceptCaptureParams(clickID: clickID))
     }

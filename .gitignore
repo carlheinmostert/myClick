@@ -109,6 +109,11 @@ ios/.build-sim/
 ios/MyClick/Models/LaMa512.mlmodelc/
 ios/MyClick/Models/LaMa512.mlpackage/
 
+# A-B rig sim-UDID dotfile (machine-local; used by C5). No tokens are ever
+# persisted to disk -- mint-session.mjs prints the bare token hash to stdout
+# only (all human-facing context goes to stderr).
+scripts/ab-rig/.sims.env
+
 # Supabase CLI local scratch state
 supabase/.branches/
 supabase/.temp/

@@ -17,7 +17,7 @@
 
 A local test bench for validating the myClick face-recognition pipeline. It runs sample photos through both the **viewfinder** (realtime, `VNDetectFaceRectanglesRequest`) and **post-shutter** (precise, `VNDetectFaceLandmarksRequest`) pipelines, draws bounding boxes on the output images, writes JSON sidecars with recognition decisions, and serves a static HTML harness where you can browse results and record ground-truth verdicts. Accumulated verdicts power a CI regression flag that exits non-zero on any pipeline change that breaks expected behaviour.
 
-This bench uses Carl's dev-account embedding as the single known face. Every other detected face is labelled `stranger`.
+This bench recognises against the roster exported from the device (`fixtures/roster.json`) — the same multi-person, multi-pose shape the app carries. Every detected face that does not match anyone on it is labelled `stranger`. A single dev-account embedding (`fixtures/embedding.json`) is the legacy one-person fallback from before the device could export a roster at all; it is read only when `roster.json` cannot serve.
 
 ---
 
@@ -26,8 +26,10 @@ This bench uses Carl's dev-account embedding as the single known face. Every oth
 ```
 ios/testbench/
   input/               Drop sample photos here (.jpg / .heic / .png)
-  fixtures/            Dev-account embedding + reference frames (gitignored)
-    embedding.json     512-float array — see below for how to generate
+  fixtures/            Recognition roster + reference frames (gitignored)
+    roster.json        THE roster: a device export, `[EnrolledPerson]` with id / name / captures
+    embedding.json     LEGACY single-person fallback — 512-float array; read only when
+                       roster.json is absent, empty, or malformed
     embedding.json.example  Zero-filled example showing expected format
   runs/                Per-run output folders (gitignored)
     <timestamp>/
@@ -47,7 +49,8 @@ ios/testbench/
 ## Setup
 
 1. Clone the repo and open a terminal at the repo root.
-2. Copy `ios/testbench/fixtures/embedding.json.example` to `ios/testbench/fixtures/embedding.json` and replace the zero array with your real dev-account embedding (see [Generating your dev-account embedding](#generating-your-dev-account-embedding)).
+2. **Get a roster in.** Export one from the device (Settings → Developer → Export roster), AirDrop it across, and put it at `ios/testbench/fixtures/roster.json` — or run `scripts/sync-bench-roster.sh`. This is the normal path and it is all you need.
+   *Only if you have no roster yet:* copy `ios/testbench/fixtures/embedding.json.example` to `ios/testbench/fixtures/embedding.json` and replace the zero array with your real dev-account embedding (see [Generating your dev-account embedding](#generating-your-dev-account-embedding)). That file is the LEGACY single-person fallback and is read only when `roster.json` cannot serve — it is not a precondition for a run, and you do not need a zero-filled copy of it sitting next to a working roster. With neither source present the runner fails loud and says so, rather than recognising against nobody and calling every face a stranger.
 3. Drop one or more sample photos (`.jpg`, `.png`, or `.heic`) into `ios/testbench/input/`.
 
 Requirements: macOS 12+, Xcode 14+ (for the Swift toolchain), Python 3 (for the HTTP server).
@@ -66,7 +69,7 @@ The single argument is the path to the testbench root (the directory containing 
 The runner will:
 - Walk `input/` for `.jpg`, `.png`, `.heic` files
 - Run each photo through both the viewfinder and post-shutter pipelines
-- Crop each detected face and embed it with RecognitionKit's real MobileFaceNet model, then match against `fixtures/embedding.json` (cosine similarity, threshold 0.7)
+- Crop each detected face and embed it with RecognitionKit's real MobileFaceNet model, then match against the roster from `fixtures/roster.json` (cosine similarity; the threshold is `Matcher.defaultThreshold` — RecognitionKit's single source of truth, which the app's `RecognitionConfig.matchThreshold` derives from too, so the bench tracks the app rather than a constant copied into this file)
 - Write treated images and JSON sidecars to `runs/<timestamp>/`
 - Write `runs/<timestamp>/manifest.json`
 
