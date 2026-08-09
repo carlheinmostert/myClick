@@ -1,0 +1,72 @@
+schema_version: 1
+id: refusal-notice-placement-claimed-but-untested
+contract: light-table-editing
+fact: refusal-shows-where-you-are
+load_bearing: true
+state: resolved
+summary: >-
+  A load-bearing fact published as proven exactly what its own cited test wrote down as unproven.
+  `refusal-shows-where-you-are` asserted where a refusal is drawn - over the table on the film strip, over the
+  photo in the loupe - and that a Publish notice arriving alongside it no longer covers it or takes it away
+  early. Its single piece of test evidence, LightTableNoticeTests.swift, opens with a written list headed "WHAT
+  THIS FILE DOES NOT CATCH", and those two claims are items 1 and 2 on that list. The statement also claimed the
+  message fades in and out rather than snapping, which is a `.transition` and an `.animation` in a SwiftUI view
+  and is not on the disclaimer list at all. Nothing is wrong with the behaviour and nothing is wrong with the
+  test; what was wrong is the contract, which drew a wider circle than the evidence beneath it. That matters
+  more here than in an ordinary fact, because this contract is the projection Help is written from, and a
+  refusal a photographer never sees is the failure this whole feature exists to prevent.
+code_behavior_evidence:
+- ios/MyClick/Review/LightTable/LightTableSession.swift
+- ios/MyClick/Review/LightTable/LightTableView.swift
+- ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+- ios/MyClick/Review/help-contract.yaml
+tests:
+- ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+claims:
+- source: ios/MyClick/Review/help-contract.yaml
+  claim: A refused edit says so on the surface you are actually on - over the table on the film strip, over the
+    photo in the loupe - it fades in and out rather than snapping, and a Publish notice arriving alongside it
+    no longer covers it or takes it away early.
+  observed_ref: fix/help-contract-corrections-post-2217 at 5cec47d4
+- source: ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+  claim: "It does NOT prove any VIEW mounts the banner. The Light Table is not simulator-renderable and
+    `MyClickTests` is a `bundle.unit-test` target with no XCUITest sibling, so a future render site that reads
+    `session.lastError` WITHOUT gating on `noticeSurface` would pass every test in this file."
+  observed_ref: fix/help-contract-corrections-post-2217 at 5cec47d4
+- source: ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+  claim: "It does NOT prove the Publish flash no longer wipes a refusal. That fix is the ABSENCE of a `.task` in
+    a SwiftUI view plus an injected `onDismiss`, and no unit test can observe either."
+  observed_ref: fix/help-contract-corrections-post-2217 at 5cec47d4
+- source: ios/MyClick/Review/LightTable/LightTableView.swift
+  claim: The table's notices are one VStack in `noticeLayer`, gated by `tableOwnsNotice`, with the refusal taking
+    the top slot and the Publish status below it. Both `tableOwnsNotice` and `noticeLayer` are private, appear
+    nowhere outside this file, and are named by no test.
+  observed_ref: fix/help-contract-corrections-post-2217 at 5cec47d4
+- source: ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+  claim: The loupe draws its own banner in `loupeRefusalBanner`, gated on `session.noticeSurface == .loupe`. It
+    was promoted to loupe level by C49 from inside the erase-brush overlay; no test names it either.
+  observed_ref: fix/help-contract-corrections-post-2217 at 5cec47d4
+resolution:
+  decision: >-
+    The statement is narrowed to what LightTableNoticeTests genuinely proves, which is all model-side - that
+    every refusal, whatever the item and whatever tool is armed, raises a message carrying exactly one countdown;
+    that the reading time is taken from the surface presenting at raise time and the loupe's is longer than the
+    table's; that opening or closing the loupe re-points ownership without re-stamping or shortening a live
+    message; that clearing one retires its clock with it; and that the same string raised twice gets a strictly
+    later raise rather than the remains of the first. The three view-layer claims - where the banner mounts, the
+    Publish notice standing clear of it, and the fade - are removed from the statement rather than reworded,
+    because none of them is observable from a `bundle.unit-test` target. THE BEHAVIOUR IS REAL AND IS NOT BEING
+    WITHDRAWN. It shipped in C49 and is device-verified only; what is owed is the test. THE OWED TEST, recorded
+    here so it is not lost - MyClickTests has no XCUITest sibling and the Light Table is not simulator-
+    renderable, so closing this needs either a UI-test target that can assert the two banners mount and suppress
+    each other correctly, or, as a cheaper interim, a source-reading test of the kind
+    StripPlateTapTargetTests.test_theTapHandler_hitTestsPlateFaces_andNeverThePosterSet already uses, pinning
+    that `noticeLayer` gates on `tableOwnsNotice`, that `loupeRefusalBanner` gates on `noticeSurface == .loupe`,
+    and that neither render site carries a `.task` that clears `session.lastError`. Until one of those exists,
+    the three claims stay out of the load-bearing statement. Filed RESOLVED rather than OPEN deliberately, and
+    the state is the load-bearing part - an open record with load_bearing true blocks `activation-check` and
+    therefore every pull request in the repo, and there is nothing here left for a human to decide - the
+    narrowing is the decision, and the owed test is written down above rather than held open as a gate.
+  linked_commit: myClick fix/help-contract-corrections-post-2217 (narrowed the statement and filed this record);
+    the behaviour itself shipped in C49, which moved the refusal's lifetime onto LightTableSession and promoted
+    the loupe's banner out of the erase-brush overlay
