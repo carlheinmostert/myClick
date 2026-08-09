@@ -802,7 +802,11 @@ begin
     --    Both seats must come back, and the sponsorship on the streaming one must
     --    be released — otherwise the school keeps paying for somebody it removed
     --    while that person keeps receiving every photo, and the removed staffer's
-    --    publishes keep debiting the school's Flow pool.
+    --    publishes keep drawing on the school's prepaid Flow pack. (The wording is
+    --    the 2026-08-09 amendment's: there is no organisation Flow POOL any more.
+    --    An organisation seat now means the school funds that photographer's
+    --    OVERFLOW out of the shared pack, and _flow_pool_for_publisher answers
+    --    "which organisation, if any" rather than "where does the write go".)
     perform pg_temp.become(v_admin);
     v_tok := public.create_organisation_invitation(
         v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
@@ -838,10 +842,10 @@ begin
     assert v_n = 1, 'N: removal owed ' || v_n || ' notices, expected exactly one';
 
     --    And the photographer seat really is free: the removed staffer no longer
-    --    resolves onto the organisation's Flow pool, so their publishes would go
-    --    back to their own allowance rather than the school's.
+    --    resolves onto the organisation at all, so their overflow would no longer
+    --    be funded by the school's prepaid pack.
     assert public._flow_pool_for_publisher(v_staff) is null,
-        'N: a removed staffer still draws on the organisation Flow pool';
+        'N: a removed staffer''s overflow would still be funded by the school''s Flow pack';
 
     -- O. AN ACTIVE ORGANISATION MEMBERSHIP IS A PRECONDITION FOR A SEAT (founder
     --    decision D8). Case N freed both of the staffer's seats. D8 is what turns
@@ -1003,8 +1007,13 @@ begin
     assert v_n = 0, 'Q: a suspended organisation still returned its roster, got ' || v_n;
     select count(*) into v_n from public.list_organisation_invitations(v_org);
     assert v_n = 0, 'Q: a suspended organisation still returned its invitations, got ' || v_n;
-    select count(*) into v_n from public.get_organisation_flow_pool(v_org);
-    assert v_n = 0, 'Q: a suspended organisation still returned its Flow gauge, got ' || v_n;
+    --    The two reads that replaced the Flow gauge in the 2026-08-09 wave carry
+    --    the same posture, and they are the console's WHOLE read surface now, so a
+    --    suspended organisation going quiet depends entirely on them.
+    select count(*) into v_n from public.get_organisation_dashboard(v_org);
+    assert v_n = 0, 'Q: a suspended organisation still returned its dashboard, got ' || v_n;
+    select count(*) into v_n from public.list_organisation_member_rows(v_org);
+    assert v_n = 0, 'Q: a suspended organisation still returned its members table, got ' || v_n;
 
     --    Restore, and check the surface came back with it — nothing above was a
     --    one-way door, and the later cases need an active organisation.
