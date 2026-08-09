@@ -1,6 +1,8 @@
 import SwiftUI
 import Combine
 import CoreImage
+import AVFoundation
+import CoreMedia
 
 /// The Light Table's model: a persistent, pocket-backed session. No camera, no
 /// view chrome. Power on/off is view presentation; this owns the frames + decisions.
@@ -408,6 +410,168 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
+    // MARK: - Video items (video / Live-Photo spine, Stage B)
+
+    /// Any video whose obscured render movie is still being produced in the background (`.rendering`). The view
+    /// shows a "finishing video" placeholder affordance while this is non-empty; the background worker flips each
+    /// item to `.undecided` (a normal reviewable obscured poster) as its render completes.
+    var renderingVideoFrames: [LightTableFrame] {
+        frames.filter { $0.state == .rendering && !pendingShred.contains($0.id) }
+    }
+    var hasRenderingVideos: Bool { renderingVideoFrames.isEmpty == false }
+
+    /// Whether a frame is a playable video (a video whose render is already produced — `.rendering` items are not
+    /// yet playable). Drives the in-loupe play affordance.
+    func isPlayableVideo(_ id: UUID) -> Bool {
+        frames.first(where: { $0.id == id }).map { $0.isVideo && !$0.isRendering } ?? false
+    }
+
+    /// Append a just-captured VIDEO as a `.rendering` placeholder frame (the store already sealed its original
+    /// movie via `putRenderingVideo`). It shows the content-free `placeholder` tile and is EXCLUDED from the
+    /// interactive negatives / kept sets — so it can never be kept, developed, published, or opened — until the
+    /// background render worker produces its obscured poster and calls `applyVideoRender` to flip it to
+    /// `.undecided`. Counted in `onTableCount` (`visibleFrames`) the instant it lands, so the badge reflects the
+    /// in-flight video. Mirrors `appendPersisted`'s thumbnail-only, no-reload discipline.
+    func appendRenderingVideo(id: UUID, placeholder: CGImage, createdAt: Date = Date(),
+                              displayOrder: Double? = nil, clickRefs: [UUID] = [],
+                              isLivePhoto: Bool = false) {
+        let order = displayOrder
+            ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
+        let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: placeholder),
+                              state: .rendering, createdAt: createdAt, faces: [], displayOrder: order,
+                              clickRefs: clickRefs, styleToken: nil, isVideo: true,
+                              isLivePhoto: isLivePhoto)
+        frames.append(LightTableFrame(item))
+        frames.sort { $0.displayOrder < $1.displayOrder }
+        clampIndex()
+    }
+
+    /// Flip a `.rendering` video frame to `.undecided` once the background worker has produced its obscured render
+    /// (the store is already updated by `setVideoRender`). The frame adopts the obscured POSTER's thumbnail + the
+    /// face set and enters the reviewable negatives strip; its full render + render movie are fetched on demand
+    /// from the pocket. A no-op if the frame is gone (shredded while rendering). @MainActor: mutates `frames`.
+    func applyVideoRender(id: UUID, poster: CGImage, faces: [FaceRecord],
+                          timeline: VideoTrackTimeline? = nil) {
+        guard let i = frames.firstIndex(where: { $0.id == id }) else { return }
+        frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: poster)
+        frames[i].faces = faces
+        frames[i].state = .undecided
+        frames[i].render = nil   // the full render + render movie hydrate on demand from the pocket
+        if let timeline { frames[i].videoTracks = timeline }
+        clampIndex()
+    }
+
+    /// Loupe key-photo pick for a Live Photo (#669 / D15). Scrubs the OBSCURED clip — never the original.
+    /// `timeSeconds == nil` restores the default full-res shutter still when one exists. Updates the
+    /// in-memory frame + pocket sidecar; the next develop uses the new key still (movie-res when picked).
+    ///
+    /// Does NOT overwrite the pocket `renderBlob` (full-res obscured shutter / poster) — develop extracts
+    /// a movie-res frame when `keyPhotoTimeSeconds` is set, so restoring the shutter default stays cheap.
+    @discardableResult
+    func setKeyPhoto(id: UUID, timeSeconds: Double?) -> Bool {
+        guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isLivePhoto else { return false }
+        do {
+            try store.setKeyPhoto(id: id, timeSeconds: timeSeconds)
+            frames[i].keyPhotoTimeSeconds = timeSeconds
+            frames[i].keyPhotoIsFullResShutter = (timeSeconds == nil)
+            // Preview only: show the scrubbed movie frame (or clear back to pocket poster on shutter restore).
+            if let timeSeconds {
+                if let still = try? keyStillFromRenderMovie(id: id, at: timeSeconds) {
+                    frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: still)
+                    frames[i].render = still
+                }
+            } else {
+                // Restore loupe preview from the preserved full-res render blob.
+                frames[i].render = nil
+                if let poster = try? store.decryptRender(id) {
+                    frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: poster)
+                    frames[i].render = poster
+                }
+            }
+            return true
+        } catch {
+            lastError = "Couldn't set the key photo. Nothing was changed."
+            print("[LightTable] setKeyPhoto failed for \(id): \(error)")
+            return false
+        }
+    }
+
+    /// Show-anyway = A on a video track (#669): editorial whole-clip reveal for develop-to-Photos (stills
+    /// parity). Does NOT assert roster identity — Stream publish re-obscures (Layer-2 consent hard).
+    /// Persists the updated timeline and re-enqueues a re-render from the sealed original when a worker
+    /// is available; otherwise updates the poster faces only (tests / headless).
+    @discardableResult
+    func showAnywayTrack(id: UUID, trackID: UUID, reRender: ((UUID) -> Void)? = nil) -> Bool {
+        guard let i = frames.firstIndex(where: { $0.id == id }),
+              var timeline = frames[i].videoTracks else { return false }
+        timeline = timeline.applyingEditorialReveal(trackID: trackID)
+        do {
+            try store.setVideoTracks(id: id, timeline: timeline)
+            frames[i].videoTracks = timeline
+            // Update poster faces immediately so the loupe reflects the editorial reveal.
+            let faces = timeline.tracks.compactMap { track -> FaceRecord? in
+                guard track.id == trackID || track.editorialReveal == true || track.verdict == .keep else {
+                    return frames[i].faces.first(where: { $0.id == track.id })
+                }
+                let first = track.observations.min(by: { $0.frameIndex < $1.frameIndex })
+                guard let obs = first else { return nil }
+                let editorial = track.editorialReveal == true
+                return FaceRecord(id: track.id, rect: obs.rect, isMatch: !editorial && track.verdict == .keep,
+                                  isHidden: false, source: "detected", shape: "rect",
+                                  name: editorial ? nil : track.personName,
+                                  personID: editorial ? nil : track.personID,
+                                  editorialReveal: editorial ? true : nil)
+            }
+            // Merge: replace matching track faces, keep others.
+            var byID = Dictionary(uniqueKeysWithValues: frames[i].faces.compactMap { f -> (UUID, FaceRecord)? in
+                guard let id = f.id else { return nil }
+                return (id, f)
+            })
+            for f in faces {
+                if let id = f.id { byID[id] = f }
+            }
+            frames[i].faces = Array(byID.values)
+            reRender?(id)
+            return true
+        } catch {
+            lastError = "Couldn't apply Show anyway on that clip. Nothing was changed."
+            print("[LightTable] showAnywayTrack failed for \(id): \(error)")
+            return false
+        }
+    }
+
+    /// Extract an upright still from the OBSCURED render movie at `timeSeconds` (key-photo scrub).
+    private func keyStillFromRenderMovie(id: UUID, at timeSeconds: Double) throws -> CGImage {
+        let data = try store.decryptRenderVideo(id)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("key-\(id).mov")
+        try data.write(to: tmp, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: tmp))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        let time = CMTime(seconds: timeSeconds, preferredTimescale: 600)
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<CGImage, Error>!
+        generator.generateCGImageAsynchronously(for: time) { image, _, error in
+            if let image { outcome = .success(image) }
+            else { outcome = .failure(error ?? StoreError.codec) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the
+    /// sealed original (privacy / fail-closed). The caller plays it and deletes the temp on dismiss. Throws loud
+    /// if the frame is not a rendered video (no render movie yet) or the decrypt fails.
+    func renderMovieTempFileURL(for id: UUID) throws -> URL {
+        let data = try store.decryptRenderVideo(id)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(id).mov")
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
     // Mutators persist via the store, then patch the in-memory `frames` array in place rather than
     // calling `load()` — `load()` re-decrypts and re-decodes every frame on the main actor (O(table
     // size) per gesture). Patching keeps the visible state in sync without touching the disk-backed
@@ -509,9 +673,17 @@ final class LightTableSession: ObservableObject {
     /// Keepers leave the table (originals shredded); undecided frames stay.
     /// Burn collapses each developed item's edit history (ADR-0035) — the store shreds the sidecar,
     /// so we only drop the in-memory maps here.
-    func develop(using saver: PhotoSaving) async throws {
+    ///
+    /// VIDEO / LIVE PHOTO (video/Live-Photo spine + #669): a stamped Live Photo develops via
+    /// `livePhotoSaver` (obscured still + paired movie); a stamped plain video via `videoSaver`
+    /// (obscured render movie only — never the sealed original). Savers default from the still saver
+    /// when it conforms (`PhotoLibrarySaver` does both). Missing savers fail loud in the store.
+    func develop(using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                 livePhotoSaver: LivePhotoSaving? = nil) async throws {
         let burned = frames.filter { $0.state == .stamped }.map(\.id)
-        try await store.commit(using: saver)
+        try await store.commit(using: saver,
+                               videoSaver: videoSaver ?? (saver as? VideoSaving),
+                               livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving))
         // Commit develops the stamped frames and shreds their originals; undecided frames stay — so
         // dropping the stamped frames from `frames` mirrors the store without a full reload.
         frames.removeAll { $0.state == .stamped }
@@ -525,9 +697,12 @@ final class LightTableSession: ObservableObject {
     /// returned bool; the caller surfaces the loud caption). The provenance stamp is written on-device.
     /// Edit history is NOT cleared here — the encrypted original remains, so further pre-shred undo is
     /// still honest. History collapses on `develop` (stamped commit + shred) and on discard shred.
-    func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving) async -> Bool {
+    func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                        livePhotoSaver: LivePhotoSaving? = nil) async -> Bool {
         do {
-            try await store.saveOneToPhotos(id, using: saver)
+            try await store.saveOneToPhotos(id, using: saver,
+                                            videoSaver: videoSaver ?? (saver as? VideoSaving),
+                                            livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving))
             return true
         } catch {
             lastError = "Couldn't save that photo to My Photos. Nothing was written."

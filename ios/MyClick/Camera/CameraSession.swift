@@ -29,6 +29,11 @@ protocol CameraSessionDelegate: AnyObject {
     /// Legacy fail-loud signal (no reason). Retained so probes / older callers compile unchanged. New
     /// code should implement `cameraSession(_:didFailInputWith:)` instead. Default no-op.
     func cameraSessionDidFailInput(_ s: CameraSession)
+    /// A video recording finished writing to `url` (video/Live-Photo spine, Stage B). Delivered on
+    /// AVFoundation's background queue. `error` is non-nil on a failed/interrupted recording — the owner
+    /// then discards the (unusable) file rather than sealing it. Default no-op so non-video callers are
+    /// unchanged. On the simulator this never fires (recording is a device-only no-op).
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?)
 }
 
 extension CameraSessionDelegate {
@@ -39,6 +44,7 @@ extension CameraSessionDelegate {
         cameraSessionDidFailInput(s)
     }
     func cameraSessionDidFailInput(_ s: CameraSession) {}
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?) {}
 }
 
 /// True when the process is hosting an XCTest bundle. The unit-test target uses the app as its
@@ -87,6 +93,14 @@ final class CameraSession: NSObject {
     let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    /// The VIDEO recorder for the video/Live-Photo spine (Stage B — the TEMP recording trigger). It writes an
+    /// `AVAssetWriter` fed by the EXISTING `videoOutput` sample-buffer stream (the same `CMSampleBuffer`s already
+    /// delivered to the capture delegate for preview + recognition). This REPLACES `AVCaptureMovieFileOutput`,
+    /// which cannot coexist with an `AVCaptureVideoDataOutput` on a single-camera iOS session — `canAddOutput`
+    /// refused it, so the movie output had no connection and `startVideoRecording` silently no-oped. Every method
+    /// on the recorder is called on the sample-buffer `queue`, so its writer state is only ever touched from one
+    /// serial queue. DEVICE-ONLY: on the Simulator / under XCTest recording is a no-op (no camera, no buffers).
+    private let recorder = VideoSampleRecorder()
     /// The PREVIEW queue. Carries the throttled video-data-output delegate frames (`setSampleBufferDelegate(self,
     /// queue:)` -> `captureOutput` decode) and the session-graph reconfiguration work (configure / swap / recover).
     /// It must NOT also carry `capturePhoto` dispatch — see `captureQueue` below.
@@ -368,6 +382,9 @@ final class CameraSession: NSObject {
         videoOutput.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
+        // No separate movie output (video/Live-Photo spine, Stage B): `AVCaptureMovieFileOutput` cannot coexist
+        // with `videoOutput` (an `AVCaptureVideoDataOutput`) on a single-camera session, so recording is done by
+        // `recorder` (an `AVAssetWriter`) fed from the SAME `videoOutput` sample-buffer stream — see `captureOutput`.
         configureResponsiveCapture()
         pinConnectionMirroringOff()
         session.commitConfiguration()
@@ -943,6 +960,70 @@ final class CameraSession: NSObject {
         }
     }
 
+    // MARK: - Video recording (video/Live-Photo spine, Stage B — DEVICE-ONLY trigger)
+
+    /// Whether a video recording is currently in progress. Read by the owner so the background render worker can
+    /// suspend while the camera is recording (the worker never runs concurrently with a capture recording).
+    /// Reflects the `AVAssetWriter`'s live state (lock-guarded inside the recorder so this is safe to read off the
+    /// camera `queue`).
+    var isRecording: Bool { recorder.isRecording }
+
+    /// Map the un-mirrored capture orientation (`captureOrientation(for:position:)`) to the `AVAssetWriterInput`
+    /// display transform, so a portrait recording is not stored sideways. The sample buffers arrive in the camera's
+    /// native landscape orientation; instead of re-rendering each frame we set the writer input's `transform` to the
+    /// rotation that makes the movie upright on playback. Portrait -> `.right` -> 90deg CW; the two landscapes map to
+    /// `.up`/`.down` (0deg / 180deg). Capture is never mirrored (#287), so no mirrored cases arise here.
+    static func recordingTransform(for orientation: CGImagePropertyOrientation) -> CGAffineTransform {
+        switch orientation {
+        case .up:    return .identity
+        case .right: return CGAffineTransform(rotationAngle: .pi / 2)
+        case .down:  return CGAffineTransform(rotationAngle: .pi)
+        case .left:  return CGAffineTransform(rotationAngle: -.pi / 2)
+        default:     return .identity   // capture is never mirrored; any mirrored value is treated as upright
+        }
+    }
+
+    /// Start recording video to `url` (video/Live-Photo spine). SIM-SAFE: on the Simulator (no camera) and under
+    /// XCTest this is a NO-OP — exactly like `capturePhoto`'s seeded path — so nothing crashes and no callback
+    /// fires. On device it records into `url` (an `NSFileProtectionComplete` temp the owner provides) via an
+    /// `AVAssetWriter` fed from the live `videoOutput` sample-buffer stream (see `captureOutput`);
+    /// `cameraSession(_:didFinishRecordingTo:error:)` fires when writing completes. Fails loud (a log + no callback)
+    /// if there is no active video connection or the writer cannot be created. Runs on the sample-buffer `queue` so
+    /// the recorder's writer state is only ever touched from the one queue that also appends the buffers, and the
+    /// orientation read (`captureUprightOrientation()`) is race-free with a concurrent flip (which also runs there).
+    func startVideoRecording(to url: URL) {
+        if SimRig.active || CameraSession.isHostedTest { return }   // camera-less host — no-op, like still capture
+        queue.async {
+            guard !self.recorder.isRecording else { return }
+            guard let connection = self.videoOutput.connection(with: .video), connection.isActive else {
+                self.log.error("camera: startVideoRecording with no active video connection — ignoring (session not video-capable)")
+                return
+            }
+            // Display transform from the CURRENT capture orientation so the movie plays upright (not sideways).
+            let transform = Self.recordingTransform(for: self.captureUprightOrientation())
+            if !self.recorder.start(to: url, transform: transform) {
+                // Fail LOUD (project rule: no silent fallbacks). The recorder logs the specific reason; we do not
+                // fire the finished callback, so the owner never seals a non-existent clip.
+                self.log.error("camera: video recorder failed to start writing to \(url.lastPathComponent, privacy: .public) — not recording")
+            }
+        }
+    }
+
+    /// Stop the in-flight video recording; `cameraSession(_:didFinishRecordingTo:error:)` then delivers the file.
+    /// SIM-SAFE / idempotent: a no-op if nothing is recording. Runs on the sample-buffer `queue` to mirror the start
+    /// path. `finish` finalises the `AVAssetWriter` and fires the completion (on AVFoundation's writer queue) with
+    /// the url + any writer error, which we forward through the existing delegate contract.
+    func stopVideoRecording() {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        queue.async {
+            guard self.recorder.isRecording else { return }
+            self.recorder.finish { [weak self] url, error in
+                guard let self else { return }
+                self.delegate?.cameraSession(self, didFinishRecordingTo: url, error: error)
+            }
+        }
+    }
+
     /// Orientation that makes the LIVE PREVIEW frame upright for the CURRENT device orientation.
     /// Setting rotation on the connection proved unreliable for the video-data output, so we rotate
     /// the IMAGE deterministically via `.oriented(...)` and only let the CHOSEN orientation depend on
@@ -1274,6 +1355,13 @@ final class CameraSession: NSObject {
 extension CameraSession: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ o: AVCaptureOutput, didOutput buffer: CMSampleBuffer,
                        from c: AVCaptureConnection) {
+        // VIDEO SPINE (Stage B): feed the recorder the FULL-RATE sample buffers, BEFORE the ~18fps preview
+        // throttle, so a recording is smooth rather than capped to the preview cadence. A no-op unless a recording
+        // is active (guarded inside `append`). This runs on the sample-buffer `queue`, the same queue
+        // `startVideoRecording`/`stopVideoRecording` route the recorder's start/finish onto, so its writer state is
+        // never touched from two queues. It does NOT block the preview: `append` only hands the buffer to the
+        // writer input when it is ready, otherwise drops it.
+        recorder.append(buffer)
         let now = CACurrentMediaTime()
         guard now - lastFrameTime >= minFrameInterval else { return }
         lastFrameTime = now
@@ -1346,5 +1434,137 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
             }
         }
         return .compressed(data: data, orientation: orientation, depthPayload: depthPayload)
+    }
+}
+
+/// The VIDEO recorder for the video/Live-Photo spine (Stage B). It writes an `AVAssetWriter` fed by the EXISTING
+/// `AVCaptureVideoDataOutput` sample-buffer stream — the same `CMSampleBuffer`s `CameraSession` already delivers to
+/// the capture delegate for preview + recognition. This replaces `AVCaptureMovieFileOutput`, which cannot coexist
+/// with an `AVCaptureVideoDataOutput` on a single-camera iOS session (the movie output could not be added, so it had
+/// no connection and recording silently no-oped).
+///
+/// VIDEO-ONLY: this slice records the video track only — no audio.
+/// TODO: record audio track (spine follow-up).
+///
+/// THREADING CONTRACT: every method here is called on the camera sample-buffer `queue` (the queue the
+/// `AVCaptureVideoDataOutputSampleBufferDelegate` fires on). `CameraSession` routes `start`/`finish` and `append`
+/// all onto that one serial queue, so the writer + input are only ever touched from a single queue and need no
+/// internal locking — EXCEPT the public `isRecording`, which the owner may read from another thread and which is
+/// therefore lock-guarded. `finish`'s completion fires on the writer's own queue.
+private final class VideoSampleRecorder {
+    private let log = Logger(subsystem: "camera.myclick", category: "recorder")
+
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var outputURL: URL?
+    private var transform: CGAffineTransform = .identity
+    /// Whether the writer session has been started (at the first buffer's PTS). The input is lazily configured from
+    /// the first sample buffer's format description, so the session start is deferred to that first `append`.
+    private var sessionStarted = false
+
+    /// Guards the public `isRecording` flag only (the owner reads it off-queue). All other state is queue-confined.
+    private let stateLock = NSLock()
+    private var _isRecording = false
+    var isRecording: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _isRecording }
+    private func setRecording(_ v: Bool) { stateLock.lock(); _isRecording = v; stateLock.unlock() }
+
+    /// Begin a recording to `url` with the given display `transform`. Creates the `AVAssetWriter` (which needs only
+    /// the url + file type); the video input is configured lazily on the first appended buffer, from that buffer's
+    /// real dimensions. Returns `false` (and stays not-recording) if a writer is already live or the writer cannot
+    /// be created — the caller then fails LOUD (no silent fallback). Call on the sample-buffer queue.
+    func start(to url: URL, transform: CGAffineTransform) -> Bool {
+        guard writer == nil else {
+            log.error("recorder: start called while already recording — ignoring")
+            return false
+        }
+        do {
+            let w = try AVAssetWriter(outputURL: url, fileType: .mov)
+            writer = w
+            outputURL = url
+            self.transform = transform
+            sessionStarted = false
+            input = nil
+            setRecording(true)
+            return true
+        } catch {
+            log.error("recorder: could not create AVAssetWriter: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// Append a video sample buffer to the writer (video track only). On the FIRST buffer it configures the video
+    /// input from the buffer's format description (H.264 at the real frame dimensions), adds it to the writer, and
+    /// starts the writing session at that buffer's PTS. Respects `isReadyForMoreMediaData` — a not-ready or
+    /// non-ready-data buffer is dropped rather than blocking the preview. A no-op unless a recording is active.
+    /// Call on the sample-buffer queue.
+    func append(_ sampleBuffer: CMSampleBuffer) {
+        guard isRecording, let writer else { return }
+        guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+
+        if input == nil {
+            guard let fmt = CMSampleBufferGetFormatDescription(sampleBuffer) else { return }
+            let dims = CMVideoFormatDescriptionGetDimensions(fmt)
+            let settings: [String: Any] = [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: Int(dims.width),
+                AVVideoHeightKey: Int(dims.height),
+            ]
+            let inp = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            inp.expectsMediaDataInRealTime = true
+            inp.transform = transform   // rotate the movie upright on playback (portrait not stored sideways)
+            guard writer.canAdd(inp) else {
+                // Fail LOUD and stop this recording cleanly so we never keep a dead writer around.
+                log.error("recorder: writer refused the video input — aborting recording")
+                setRecording(false)
+                return
+            }
+            writer.add(inp)
+            input = inp
+            guard writer.startWriting() else {
+                log.error("recorder: startWriting failed: \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+                setRecording(false)
+                return
+            }
+            writer.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+            sessionStarted = true
+        }
+
+        guard let input, input.isReadyForMoreMediaData else { return }
+        input.append(sampleBuffer)
+    }
+
+    /// Finalise the recording and deliver the url + any writer error to `completion` (fired on the writer's own
+    /// queue). Marks the input finished and calls `finishWriting`. If the writer never started (no buffers ever
+    /// arrived), reports a loud error with the url rather than pretending a clip exists. Call on the sample-buffer
+    /// queue; idempotent-safe because the caller guards on `isRecording`.
+    func finish(completion: @escaping (URL, Error?) -> Void) {
+        setRecording(false)
+        guard let writer, let url = outputURL else { return }
+
+        guard sessionStarted, writer.status == .writing else {
+            // No buffers were ever appended (or the writer failed to start), so there is nothing to finalise.
+            let err = writer.error ?? NSError(
+                domain: "camera.myclick.recorder", code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Recording captured no video frames."])
+            log.error("recorder: finish with no started session — reporting error")
+            reset()
+            completion(url, err)
+            return
+        }
+
+        input?.markAsFinished()
+        writer.finishWriting { [weak self] in
+            let err = writer.error
+            self?.reset()
+            completion(url, err)
+        }
+    }
+
+    /// Drop all writer references so a subsequent recording starts clean. Call after a finish completes / aborts.
+    private func reset() {
+        writer = nil
+        input = nil
+        outputURL = nil
+        sessionStarted = false
     }
 }

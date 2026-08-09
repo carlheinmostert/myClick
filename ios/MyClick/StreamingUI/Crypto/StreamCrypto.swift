@@ -129,9 +129,16 @@ struct StreamCrypto {
     /// stays in `seal`, above, never inside an offloaded closure.
     nonisolated static func sealWithGroupKey(jpeg: Data, faceRegions: Data,
                                              groupKey: SymmetricKey, groupKeyVersionID: UUID) throws -> SealedBlob {
+        try sealWithGroupKey(plaintext: jpeg, faceRegions: faceRegions,
+                             groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+    }
+
+    /// Media-neutral symmetric seal. The payload remains JPEG for stills and MOV for rendered videos.
+    nonisolated static func sealWithGroupKey(plaintext: Data, faceRegions: Data,
+                                             groupKey: SymmetricKey, groupKeyVersionID: UUID) throws -> SealedBlob {
         // Fresh per-blob content key — one lock per published copy (PROTOCOL.md §11.3). Never reused.
         let contentKey = SymmetricKey(size: .bits256)
-        let ciphertext = try BlobCrypto.seal(jpeg, with: contentKey)
+        let ciphertext = try BlobCrypto.seal(plaintext, with: contentKey)
         let wrapped = try BlobCrypto.wrap(contentKey, under: groupKey)
         // The sidecar is sealed under the GROUP key, not the per-blob key, so any member can re-blur a
         // withdrawn child without first obtaining the per-blob key (PROTOCOL.md §11.3 monotone-region rule).

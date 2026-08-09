@@ -59,6 +59,29 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(render.height, 40)
     }
 
+    func test_sealableStill_preservesStyleAndDoFMetadata() throws {
+        let store = try makeStore()
+        let render = solid(24, 180)
+        let id = try store.putUndecided(
+            original: solid(24, 40),
+            render: render,
+            faces: [],
+            styleToken: "mosaic.square"
+        )
+        try store.update(id, render: render, faces: [],
+                         styleToken: "mosaic.square", dof: true)
+
+        switch try store.sealableReviewedCopy(for: id) {
+        case let .image(jpeg, faces, styleToken, dof):
+            XCTAssertFalse(jpeg.isEmpty)
+            XCTAssertTrue(faces.isEmpty)
+            XCTAssertEqual(styleToken, "mosaic.square")
+            XCTAssertTrue(dof)
+        case .video:
+            XCTFail("A still must remain on the JPEG publish path")
+        }
+    }
+
     func test_decryptRender_afterShred_throws() throws {
         let store = try makeStore()
         let id = try store.putUndecided(original: solid(8, 1), render: solid(8, 2), faces: [])

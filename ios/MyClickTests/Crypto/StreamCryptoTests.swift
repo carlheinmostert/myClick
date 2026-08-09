@@ -74,6 +74,28 @@ final class StreamCryptoTests: XCTestCase {
         XCTAssertEqual(try FaceRegionSidecar.decode(sidecarPT), sidecar)
     }
 
+    func test_mediaNeutralSeal_roundTripsMovieBytes() throws {
+        let movie = Data([0x00, 0x00, 0x00, 0x14])
+            + Data("ftypqt  rendered-movie-payload".utf8)
+        let faceRegions = Data("[]".utf8)
+        let groupKey = SymmetricKey(size: .bits256)
+        let version = UUID()
+
+        let sealed = try StreamCrypto.sealWithGroupKey(
+            plaintext: movie,
+            faceRegions: faceRegions,
+            groupKey: groupKey,
+            groupKeyVersionID: version
+        )
+        let wrapped = try XCTUnwrap(Data(base64Encoded: sealed.wrappedBlobKeyB64))
+        let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
+
+        XCTAssertEqual(try BlobCrypto.open(sealed.ciphertext, with: contentKey), movie)
+        XCTAssertEqual(sealed.groupKeyVersionID, version)
+        let sidecar = try XCTUnwrap(Data(base64Encoded: sealed.faceRegionsCiphertextB64))
+        XCTAssertEqual(try BlobCrypto.open(sidecar, with: groupKey), faceRegions)
+    }
+
     // MARK: - a member holding a WRONG group key fails CLOSED (never junk pixels)
 
     func test_open_withWrongGroupKey_failsClosed() async throws {

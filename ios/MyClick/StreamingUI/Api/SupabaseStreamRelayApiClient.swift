@@ -289,25 +289,46 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         //     is already a recovered `SymmetricKey` here. `pocket` is `@unchecked Sendable`; `groupKey`/`Data`/
         //     ids are Sendable; we build a fresh `StreamSharedCopy()` inside rather than capture `self`.
         let sealed: StreamCrypto.SealedBlob = try await Task.detached(priority: .userInitiated) {
-            // 1. The reviewed obscured copy + its face set + its persisted style (no Photos write, no shred).
+            // 1. Read the reviewed rendition. A video returns its rendered movie, never its poster.
             let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
-            // The frame's effective style — the same texture the reviewed copy used. Absent token (a legacy
-            // record) falls back to the app default, never Gaussian (fail-closed). So the seal-time consent
-            // re-blur matches the on-screen lens (spec section 7.3 corollary).
-            let style = reviewed.styleToken.flatMap(ObscureStyle.init(token:))
-                ?? AppSettings.storedObscureStyle()
-            // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed), in the
-            //    copy's STYLE (spec section 7.3 corollary — texture matches the rest of the copy).
-            let shared = try StreamSharedCopy().build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
-                                                      distributeByPerson: distribute, style: style,
-                                                      dofApplied: reviewed.dof)
-            // 3. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
-            let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
+            let plaintext: Data
+            let faces: [FaceRecord]
+            let blurredPersonIDs: Set<UUID>
+            switch reviewed {
+            case let .image(jpeg, reviewedFaces, styleToken, dof):
+                // Preserve the baseline still contract: consent re-blur uses the persisted obscure style and
+                // DoF region policy. Missing legacy style falls back to the app default, never Gaussian.
+                let style = styleToken.flatMap(ObscureStyle.init(token:))
+                    ?? AppSettings.storedObscureStyle()
+                let shared = try StreamSharedCopy().build(
+                    reviewedJPEG: jpeg,
+                    faces: reviewedFaces,
+                    distributeByPerson: distribute,
+                    style: style,
+                    dofApplied: dof
+                )
+                plaintext = shared.jpeg
+                faces = reviewedFaces
+                blurredPersonIDs = shared.blurredPersonIDs
+            case let .video(movie, reviewedFaces, timeline):
+                let shared = try VideoStreamSharedCopy().build(
+                    reviewedMovie: movie,
+                    timeline: timeline,
+                    distributeByPerson: distribute
+                )
+                plaintext = shared.movie
+                faces = reviewedFaces
+                blurredPersonIDs = shared.blurredPersonIDs
+            }
+            // 2. The complete subject sidecar matches the media bytes selected above.
+            let sidecar = FaceRegionSidecar.from(faces: faces, blurredPersonIDs: blurredPersonIDs)
             let faceRegions = try sidecar.encoded()
-            // 4. Seal: fresh per-blob key, JPEG under it, the key wrapped under the (already-recovered) group
-            //    key, sidecar under the group key. Pure symmetric crypto — byte-identical to the inline path.
-            return try StreamCrypto.sealWithGroupKey(jpeg: shared.jpeg, faceRegions: faceRegions,
-                                                     groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+            return try StreamCrypto.sealWithGroupKey(
+                plaintext: plaintext,
+                faceRegions: faceRegions,
+                groupKey: groupKey,
+                groupKeyVersionID: groupKeyVersionID
+            )
         }.value
 
         // (d) Signed upload slot from the edge fn, then upload the ciphertext to the bucket. The upload reports

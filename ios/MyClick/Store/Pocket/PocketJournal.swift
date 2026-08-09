@@ -41,7 +41,6 @@ struct FaceRecord: Codable, Equatable {
     /// unidentified face that stays blurred in any shared copy. Privacy-inert opaque id riding inside the
     /// already-encrypted per-item sidecar; no name, no biometric, no server boundary crossed.
     var personID: UUID? = nil
-
     /// Whether this stranger was ERASED from the photo by the removal option (Obscure Styles design spec
     /// section 4.2). Persisted so a removal survives a relaunch and the develop-time provenance stamp can count
     /// it. OPTIONAL/defaulted false so legacy sidecars decode cleanly via synthesized `decodeIfPresent`: a
@@ -54,6 +53,12 @@ struct FaceRecord: Codable, Equatable {
     /// field MUST be an Optional to let legacy sidecars decode. `nil` reads as "not removed"; the bridge persists
     /// `true` only, keeping a non-removed face's sidecar unchanged.
     var isRemoved: Bool? = nil
+
+    /// Show-anyway = A (#669): photographer editorial reveal for develop-to-Photos (stills parity). When true,
+    /// the face is clear in the reviewed / developed render WITHOUT an identified roster person. Stream
+    /// publish MUST re-obscure these (Layer-2 distribution consent is hard — no person id to clear). OPTIONAL
+    /// (`nil` = false) so legacy sidecars decode cleanly via `decodeIfPresent`.
+    var editorialReveal: Bool? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record
@@ -130,13 +135,70 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// rides inside the already-encrypted per-item sidecar; no new key material.
     var editOps: [EditOp]? = nil
 
+    /// The encrypted UNOBSCURED ORIGINAL MOVIE blob (`<id>.origvid.enc`) for a VIDEO pocket item — the
+    /// exact video analogue of `originalBlob` for a still (video/Live-Photo spine, Stage A). Present ONLY
+    /// on video items; `nil` on every still (and on legacy sidecars written before video existed, which
+    /// decode cleanly via the synthesized `decodeIfPresent` — the same pattern `thumbnailBlob`/`mode`/
+    /// `clickRefs` use). It is the load-bearing blob for a video item — the unobscured source is the MOVIE,
+    /// not a still — so a `.rendering` item (render not yet produced) is kept by `reconcile` as long as THIS
+    /// blob is on disk. Sealed under the item's per-item content key exactly like every other blob; crypto-
+    /// shred (dropping the sidecar + deleting the blobs) destroys it with the rest. NEVER developed to Apple
+    /// Photos — only the obscured `renderVideoBlob` is (privacy invariant: the original movie stays sealed
+    /// ciphertext, in memory only when re-review needs it via `decryptOriginalVideo`).
+    var originalVideoBlob: String? = nil
+
+    /// The encrypted OBSCURED RENDER MOVIE blob (`<id>.rendervid.enc`) for a VIDEO pocket item — the video
+    /// analogue of `renderBlob` (which, on a video item, holds the obscured POSTER still). Produced by
+    /// `setVideoRender` once the render movie exists; `nil` while the item is still `.rendering` and `nil`
+    /// on every still. This is the ONLY movie blob ever developed to Apple Photos (via `VideoSaving`), and
+    /// its presence is what marks a record as a developable video. OPTIONAL/defaulted so legacy + still
+    /// sidecars decode unchanged.
+    var renderVideoBlob: String? = nil
+
+    /// The Pass-1 per-track decision map for a VIDEO pocket item (#665 / PROTOCOL §8.15) — compact
+    /// observations + whole-clip keep/obscure verdicts, persisted so loupe corrections can target a whole
+    /// track and the attention badge can surface unresolved-hidden tracks. OPTIONAL (defaulted nil) so
+    /// legacy / still / pre-#665 video sidecars decode cleanly via `decodeIfPresent`. Privacy-inert review
+    /// metadata (opaque person ids + geometry, no embeddings) inside the already-encrypted sidecar.
+    var videoTracks: VideoTrackTimeline? = nil
+
+    /// Whether this video item is a LIVE PHOTO (#669 / PROTOCOL §8.18) — develop writes a re-paired
+    /// obscured still + obscured paired movie, not a plain `.video` asset. OPTIONAL (`nil` = false) so
+    /// legacy / still / plain-video sidecars decode cleanly via `decodeIfPresent`.
+    var isLivePhoto: Bool? = nil
+
+    /// Shared Live Photo content identifier (UUID string) stamped onto the still MakerApple note and the
+    /// QuickTime `com.apple.quicktime.content.identifier` at develop (#669). Nil until first develop pairing
+    /// (or minted at seal for Live items). OPTIONAL so non-Live sidecars decode unchanged.
+    var livePhotoContentIdentifier: String? = nil
+
+    /// Key-photo presentation time on the OBSCURED render movie timeline, in seconds (#669 / D12/D15).
+    /// Nil = default key photo (full-res shutter still when present, else movie frame at t=0). A loupe
+    /// re-pick stores a movie-timeline time; that frame is movie-resolution (Apple parity). OPTIONAL.
+    var keyPhotoTimeSeconds: Double? = nil
+
+    /// Whether the current key photo is the full-resolution obscured shutter still (true) or a
+    /// movie-resolution frame extracted from the render clip (false). `nil` = true (default shutter).
+    /// OPTIONAL so legacy sidecars decode cleanly.
+    var keyPhotoIsFullResShutter: Bool? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
     var effectiveOrder: Double { displayOrder ?? createdAt.timeIntervalSince1970 }
 }
 
-enum PocketState: String, Codable { case undecided, stamped }
+/// A pocket item's lifecycle state.
+/// - `.undecided` — sealed, obscured render present, awaiting a keep/take-back decision (reviewable).
+/// - `.stamped` — kept; `commit` develops it to Apple Photos and shreds it.
+/// - `.rendering` — a VIDEO item whose original movie is sealed but whose obscured render movie is NOT yet
+///   produced. It is NOT reviewable and NOT developable — `commit` (which only touches `.stamped`) skips it,
+///   and the reviewable/kept sets (which key off `.undecided`/`.stamped`) exclude it. `setVideoRender` flips
+///   it to `.undecided` once the render exists. Added for the video/Live-Photo spine (Stage A).
+///
+/// String-raw + `Codable`: adding `.rendering` is backward-compatible for DECODE — existing sidecars only ever
+/// hold "undecided"/"stamped", which decode unchanged; a new `.rendering` encodes to "rendering".
+enum PocketState: String, Codable { case undecided, stamped, rendering }
 
 /// The encrypted metadata index — one sealed SIDECAR per item (`<id>.meta.enc`), not one shared journal file
 /// (ADR-0008). Each sidecar is whole-file AES-256-GCM under the SAME device store key and the SAME `BlobCrypto`

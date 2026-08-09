@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import CoreImage
 @testable import MyClick
 
 final class StreamSharedCopyStyleTests: XCTestCase {
@@ -12,6 +13,10 @@ final class StreamSharedCopyStyleTests: XCTestCase {
                      style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
             seenStyles.append(style); seenQualities.append(quality); return image
         }
+    }
+
+    private struct NoPersonMasker: PersonInstanceMasking {
+        func keptUnionMask(in image: CGImage, keptFaceRects: [CGRect]) -> CIImage? { nil }
     }
 
     private func blankJPEG(_ side: Int) throws -> Data {
@@ -60,5 +65,29 @@ final class StreamSharedCopyStyleTests: XCTestCase {
         XCTAssertTrue(result.blurredPersonIDs.isEmpty)
         XCTAssertTrue(obscurer.seenStyles.isEmpty)
         XCTAssertEqual(result.jpeg, reviewed)
+    }
+
+    func test_build_dofCopy_usesWholePersonPathInPersistedStyle() throws {
+        let off = UUID()
+        let faceOnly = RecordingObscurer()
+        let wholeBodyFacePass = RecordingObscurer()
+        let wholeBody = WholePersonObscurer(
+            masker: NoPersonMasker(),
+            faceObscurer: wholeBodyFacePass
+        )
+        let copy = StreamSharedCopy(obscurer: faceOnly, wholePerson: wholeBody)
+
+        _ = try copy.build(
+            reviewedJPEG: blankJPEG(120),
+            faces: [face(off)],
+            distributeByPerson: [:],
+            style: .mosaic(.crystal),
+            dofApplied: true
+        )
+
+        XCTAssertTrue(faceOnly.seenStyles.isEmpty,
+                      "DoF Stream copies must not fall back to face-only masking")
+        XCTAssertEqual(wholeBodyFacePass.seenStyles, [.mosaic(.crystal)])
+        XCTAssertEqual(wholeBodyFacePass.seenQualities, [.develop])
     }
 }

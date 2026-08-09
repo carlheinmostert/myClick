@@ -60,6 +60,9 @@ struct DestinationRender {
             case member
             /// Already blurred at review time (user hid it) — nothing for the lens to add. OBSCURE (no new rect).
             case hiddenAtReview = "hidden"
+            /// Photographer-only Show-anyway reveal: clear locally, but distribution consent remains hard.
+            /// RE-BLUR for every Click destination; there is deliberately no person id to authorize it.
+            case editorialReveal = "editorial"
             /// A stranger / manual blur — already obscured in the reviewed render. OBSCURE (no new rect).
             case strangerAtReview = "stranger"
             /// Recognised match but NO resolvable server person id (`personID == nil`) — consent cannot be
@@ -100,6 +103,10 @@ struct DestinationRender {
             if face.isHidden {
                 // Already blurred in the reviewed render — the lens adds nothing.
                 decision = .obscure; reason = .hiddenAtReview
+            } else if face.editorialReveal == true {
+                // Show-anyway is local editorial permission, never distribution consent. Re-blur in both the
+                // on-screen destination lens and Stream seal path (which delegates to this same verdict).
+                decision = .obscure; reason = .editorialReveal; addsRect = true
             } else if !face.isMatch {
                 // A stranger / manual face — already obscured in the reviewed render.
                 decision = .obscure; reason = .strangerAtReview

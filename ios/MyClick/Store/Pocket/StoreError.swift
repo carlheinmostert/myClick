@@ -14,4 +14,11 @@ enum StoreError: Error, Equatable {
     /// being reported as success (ADR-0007 / issue #267 — shred fails loud, fail closed). Carries the
     /// ids that could not be confirmed shredded.
     case shredIncomplete([UUID])
+    /// A video pocket item was asked to develop its obscured render movie to Apple Photos, but no `VideoSaving`
+    /// conformer was supplied. Fail loud rather than silently skip the develop (no silent fallbacks). Carries
+    /// the item id. Added for the video/Live-Photo spine (Stage A).
+    case videoSaverUnavailable(UUID)
+    /// A Live Photo pocket item was asked to develop, but no `LivePhotoSaving` conformer was supplied (#669).
+    /// Fail loud — never silently fall back to plain video or still-only develop.
+    case livePhotoSaverUnavailable(UUID)
 }

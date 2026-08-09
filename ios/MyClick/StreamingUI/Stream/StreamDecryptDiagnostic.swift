@@ -29,6 +29,7 @@ import os
 enum StreamDisplayDecryptError: Error {
     case noPlaintext
     case downsampleFailed
+    case unplayableVideo
 }
 
 enum StreamDecryptDiagnostic {

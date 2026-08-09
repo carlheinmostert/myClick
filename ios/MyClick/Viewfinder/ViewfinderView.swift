@@ -233,22 +233,34 @@ struct ViewfinderView: View {
     }
 
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
-    /// bar and the landscape trailing bar share it.
+    /// bar and the landscape trailing bar share it. Drawn via `ShutterModeIcon` so it mirrors the pill's
+    /// mode miniatures (#666 / D14 — the two always-on signals stay one visual family).
     @ViewBuilder private var shutterButton: some View {
+        let showStopChrome = model.isRecordingVideo
+            && CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: model.captureMode.rawValue)
         Button {
-            // The TACTILE shutter cue fires INSIDE `model.shutter()` through the single `ShutterFeedback`
-            // seam (issue #153 item 55 revert) — not here — so there is exactly ONE haptic trigger, fired
-            // synchronously at the press. The audible cue is iOS's own `capturePhoto` shutter sound, which the
-            // model grabs SYNCHRONOUSLY at the press (the proven path), so it tracks the press and never trails.
-            // The button just commits the press; the model owns the cue and the synchronous grab.
-            model.shutter()
+            model.shutterPressed()
         } label: {
-            Circle().fill(.white).frame(width: 72, height: 72)
-                .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
+            ShutterModeIcon(mode: model.captureMode,
+                            size: 72,
+                            isRecording: showStopChrome)
         }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
         // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
         // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
         .accessibilityIdentifier("viewfinder.shutter")
+        .accessibilityLabel(model.captureMode.accessibilityName)
+        .accessibilityHint({
+            switch model.captureMode {
+            case .live:
+                return "Captures a Live Photo"
+            case .video:
+                return showStopChrome ? "Stops recording" : "Starts recording"
+            case .photo:
+                return "Takes a photo"
+            }
+        }())
     }
 
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the
@@ -631,6 +643,19 @@ struct ViewfinderView: View {
             // RingNavShell's right-edge PeanutHandle (always visible, #329) — NOT on the floating tool bar. The
             // earlier "drill-IN handle on the bar" was itself removed in #12, so there is exactly ONE entry point
             // and it lives on the ring's edge. The corner overlay (and its `reviewPill` builder) are removed.
+        }
+        // Video-only elapsed timer. Live auto-stops and intentionally keeps still-like chrome.
+        .overlay(alignment: .top) {
+            if !model.showReview,
+               model.isRecordingVideo,
+               CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureMode.rawValue),
+               let started = model.recordingStartedAt {
+                RecordingElapsedTimer(startedAt: started)
+                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("viewfinder.recording.timer")
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
@@ -1024,6 +1049,9 @@ struct ViewfinderView: View {
                         systemControls: viewfinderSystemControls,
                         chrome: PillChromeBuilders.viewfinder(
                             captureMode: model.captureMode,
+                            isRecording: model.isRecordingVideo
+                                && CaptureModeRouting.showsRecordingStopAffordance(
+                                    modeRawValue: model.captureMode.rawValue),
                             micEnabled: { settings.micEnabled },
                             onMicToggle: { settings.micEnabled.toggle() },
                             onSelectMode: { model.captureMode = $0 },
@@ -1153,5 +1181,23 @@ struct ViewfinderView: View {
         } message: {
             Text("myClick needs the camera to take photos. Turn it on in Settings.")
         }
+    }
+}
+
+/// Apple Camera-like elapsed timer. Its host mounts it only for Video, never Live.
+private struct RecordingElapsedTimer: View {
+    let startedAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+            let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
+            Text(String(format: "%02d:%02d", elapsed / 60, elapsed % 60))
+                .font(.system(.body, design: .monospaced).weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.black.opacity(0.55), in: Capsule())
+        }
+        .accessibilityLabel("Recording time")
     }
 }

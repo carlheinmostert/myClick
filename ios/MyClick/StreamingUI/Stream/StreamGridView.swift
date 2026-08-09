@@ -1416,14 +1416,8 @@ struct StreamGridCellCore: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(
                     Group {
-                        if let img = model.decryptedImage(entry.id) {
-                            Image(uiImage: img).resizable().scaledToFill()
-                        } else if model.bytesEncrypted {
-                            EncryptedScenePlaceholder(
-                                big: isFeed,
-                                loading: model.displayDecrypting.contains(entry.id),
-                                failed: model.displayDecryptDidFail(entry.id),
-                                onRetry: { model.retryDisplayDecrypt(entry.id) })
+                        if model.bytesEncrypted {
+                            StreamProtectedMediaContent(model: model, id: entry.id, big: isFeed)
                         } else {
                             ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: isFeed)
                         }

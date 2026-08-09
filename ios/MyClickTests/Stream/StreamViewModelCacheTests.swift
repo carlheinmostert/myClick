@@ -3,6 +3,7 @@ import Combine
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 @testable import MyClick
 
 /// Regression tests for the Stream-speed wiring on `StreamViewModel`:
@@ -196,6 +197,83 @@ final class StreamViewModelCacheTests: XCTestCase {
         XCTAssertNotNil(try cache.read(id))
     }
 
+    // MARK: VIDEO RECEIVE
+
+    func test_videoPayload_materializesProtectedMovie_notJPEGCache() async throws {
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: [entry(id, click: click)],
+                                    plaintext: try syntheticMovie())
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { vm.decryptedVideoURL(id) != nil }
+
+        let url = try XCTUnwrap(vm.decryptedVideoURL(id))
+        XCTAssertNil(vm.decryptedImage(id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertFalse(cache.has(id, version: 0))
+        let values = try url.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+        let asset = AVURLAsset(url: url)
+        let playable = try await asset.load(.isPlayable)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertTrue(playable)
+        XCTAssertFalse(videoTracks.isEmpty)
+
+        vm.discardTemporaryVideos()
+        XCTAssertNil(vm.decryptedVideoURL(id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func test_nonImageNonVideoPayload_failsLoudly() async throws {
+        let click = UUID()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click)],
+                                    plaintext: Data([0x01, 0x02]))
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(),
+                                 displayCache: try makeCache())
+        await vm.load()
+
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { vm.displayDecryptDidFail(id) }
+
+        XCTAssertTrue(vm.displayDecryptDidFail(id))
+        XCTAssertNil(vm.decryptedImage(id))
+        XCTAssertNil(vm.decryptedVideoURL(id))
+    }
+
+    func test_discardTemporaryVideos_invalidatesInFlightMovieDecrypt() async throws {
+        let click = UUID()
+        let id = UUID()
+        let prefix = "stream-receive-\(id.uuidString)-"
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+        let api = CountingFakeRelay(
+            entries: [entry(id, click: click)],
+            plaintext: try syntheticMovie(),
+            fetchDelayNanoseconds: 100_000_000
+        )
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(),
+                                 displayCache: try makeCache())
+        await vm.load()
+
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { api.fetchCount == 1 }
+        vm.discardTemporaryVideos()
+        try await waitFor { !vm.displayDecrypting.contains(id) }
+
+        XCTAssertFalse(vm.displayDecrypting.contains(id))
+        XCTAssertNil(vm.decryptedVideoURL(id))
+        let leftovers = try FileManager.default.contentsOfDirectory(
+            at: temporaryDirectory,
+            includingPropertiesForKeys: nil
+        ).filter { $0.lastPathComponent.hasPrefix(prefix) }
+        XCTAssertTrue(leftovers.isEmpty,
+                      "A movie finishing after Stream exit must shred its protected temp")
+    }
+
     // MARK: RETRACT — crypto-shreds the cache + drops the in-memory image
 
     func test_retract_shredsCache_andDropsMemory() async throws {
@@ -332,6 +410,50 @@ final class StreamViewModelCacheTests: XCTestCase {
                        "reload seeds the aspect from disk so the first paint is true-aspect (no decrypt needed)")
     }
 
+    private func syntheticMovie() throws -> Data {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let size = CGSize(width: 32, height: 24)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: Int(size.width),
+                AVVideoHeightKey: Int(size.height)
+            ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: Int(size.width),
+                kCVPixelBufferHeightKey as String: Int(size.height)
+            ])
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? NSError(domain: "StreamVideoReceive", code: 1)
+        }
+        writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else {
+            throw NSError(domain: "StreamVideoReceive", code: 2)
+        }
+        var buffer: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+              let buffer else {
+            throw NSError(domain: "StreamVideoReceive", code: 3)
+        }
+        adaptor.append(buffer, withPresentationTime: .zero)
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "StreamVideoReceive", code: 4)
+        }
+        return try Data(contentsOf: url)
+    }
+
     // MARK: helper — poll a condition
 
     private func waitFor(timeout: TimeInterval = 2.0, _ cond: () -> Bool) async throws {
@@ -353,13 +475,16 @@ final class StreamViewModelCacheTests: XCTestCase {
 final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     private let entries: [StreamEntry]
     private let plaintext: Data?
+    private let fetchDelayNanoseconds: UInt64
     private(set) var fetchCount = 0
     private(set) var fetchedIDs: Set<BlobID> = []
     private var retracted: Set<BlobID> = []
 
-    init(entries: [StreamEntry], plaintext: Data? = nil) {
+    init(entries: [StreamEntry], plaintext: Data? = nil,
+         fetchDelayNanoseconds: UInt64 = 0) {
         self.entries = entries
         self.plaintext = plaintext
+        self.fetchDelayNanoseconds = fetchDelayNanoseconds
     }
 
     func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
@@ -375,6 +500,9 @@ final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         fetchCount += 1
         fetchedIDs.insert(blobID)
+        if fetchDelayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: fetchDelayNanoseconds)
+        }
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: "fake://\(blobID)", decryptedJPEG: plaintext)
     }
     func retractStreamBlob(blobID: BlobID, expectedVersion: Int) async throws { retracted.insert(blobID) }

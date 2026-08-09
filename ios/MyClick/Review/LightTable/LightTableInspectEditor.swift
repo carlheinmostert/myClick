@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 /// The full-screen LOUPE — the Light Table's inspect + manual face-fix surface for one persisted frame.
 ///
@@ -285,6 +286,8 @@ struct LightTableInspectEditor: View {
     /// the profile write failed (storage, named as such). PROTOCOL §4.7 — refusals are surfaced, never silently
     /// swallowed. Identical copy to `ReviewView`, so the two surfaces read as one.
     @State private var correctionNote: (title: String, message: String)?
+    /// Plain-video playback is embedded directly in the loupe aperture. Live uses its key-photo scrub.
+    @StateObject private var videoSurface = EmbeddedRenderMovieController()
 
     // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
 
@@ -435,6 +438,9 @@ struct LightTableInspectEditor: View {
     private var displayedImageSize: CGSize {
         CGSize(width: displayedImage.width, height: displayedImage.height)
     }
+    private var isEmbeddedVideo: Bool {
+        frame.isVideo && !frame.isLivePhoto && !frame.isRendering
+    }
 
     /// True while the interactive dismiss is in progress (a pinch shrank the whole frame below 1).
     private var dismissing: Bool { frameScale < frameFitScale - 0.001 }
@@ -505,6 +511,29 @@ struct LightTableInspectEditor: View {
                 // a no-op centre-in-itself.
                 trueGlass(screen: screen, region: region, geo: geo)
 
+                // X8: the loupe itself is the plain-video playback surface. No sheet or AVKit transport view.
+                if isEmbeddedVideo, videoSurface.isReady {
+                    Button { videoSurface.togglePlayPause() } label: {
+                        Image(systemName: videoSurface.isPlaying
+                              ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: videoSurface.isPlaying ? 44 : 54))
+                            .foregroundStyle(.white.opacity(videoSurface.isPlaying ? 0.55 : 0.9))
+                            .shadow(radius: 6)
+                    }
+                    .accessibilityIdentifier(videoSurface.isPlaying
+                                             ? "loupe.video.pause" : "loupe.video.play")
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+
+                    VStack {
+                        Spacer()
+                        EmbeddedVideoPlaybackControls(controller: videoSurface)
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, max(safeArea.bottom, 12) + 64)
+                    }
+                    .frame(width: screen.width, height: screen.height)
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                }
+
                 // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
                 // Only at fit: a band rack mounted under a pixel-peeked photo would crowd the pan; at full zoom
                 // the loupe suppresses the publish flick anyway (the bands stay reachable when zoomed out). It is
@@ -558,6 +587,9 @@ struct LightTableInspectEditor: View {
             // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame. Subsequent
             // zoom changes flow through `.onChange(of: zoom)` below.
             loupeZoomBinding?.wrappedValue = zoom
+        }
+        .onDisappear {
+            videoSurface.tearDown()
         }
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
@@ -692,6 +724,24 @@ struct LightTableInspectEditor: View {
             // while the photo is zoomed. Both ride above the frame, trailing-aligned against the TRUE glass width
             // (the chrome HStack's `Spacer()` now runs to `screen.width`, not the phantom geo width).
             chrome
+
+            // Live Photo key-photo scrub (#669 / D15) — ONLY for Live Photo items; scrubs the OBSCURED clip.
+            // TEMP: compact bottom control until #667 absorbs this into the self-expanding pill row.
+            if frame.isLivePhoto && !frame.isRendering {
+                VStack {
+                    Spacer()
+                    LivePhotoKeyPhotoScrub(
+                        frameID: frame.id,
+                        session: session,
+                        currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                        isFullResShutter: frame.keyPhotoIsFullResShutter)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 28)
+                }
+                .frame(width: region.size.width, height: region.size.height)
+                .position(x: region.midX, y: region.midY)
+                .allowsHitTesting(true)
+            }
         }
         // THE CONTAINER IS THE TRUE GLASS (item 22), NOT `geo.size`. Sizing the inner stack to `screen` here — and
         // establishing the named space + gestures + reporters on THIS sized stack below, before the `.position` —
@@ -888,6 +938,13 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
+                        .opacity(isEmbeddedVideo && videoSurface.isReady ? 0 : 1)
+                    if isEmbeddedVideo, let player = videoSurface.player {
+                        EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
+                            .frame(width: fit.width, height: fit.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     // K17 — WHILE MOVING / RESIZING a manual blur, reveal the face UNDER it so the element can be
                     // placed accurately: the unobscured original, clipped to the live dashed ellipse, drawn over
                     // the baked-in blur render for exactly the duration of the handle drag. It clears the instant
@@ -2575,10 +2632,25 @@ struct LightTableInspectEditor: View {
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
+    private func loadEmbeddedVideoSurface() {
+        guard isEmbeddedVideo else {
+            videoSurface.tearDown()
+            return
+        }
+        do {
+            let url = try session.renderMovieTempFileURL(for: frame.id)
+            videoSurface.load(url: url, frameID: frame.id)
+        } catch {
+            videoSurface.tearDown()
+            print("[LightTable] loupe embedded video: could not decrypt render movie for \(frame.id): \(error)")
+        }
+    }
+
     /// Seed the working copy + decrypt the original (loud on failure), then build the first edit render.
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
     /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
     private func seed() {
+        videoSurface.tearDown()
         handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
         feedHaptics.prepare()     // AH26/#277 — warm the sustained feed-buzz engine so the up-feed shred is felt with no spin-up
         display = nil
@@ -2602,6 +2674,14 @@ struct LightTableInspectEditor: View {
         // half-painted stroke or a stale confirm never carries across a page.
         removalBrush = PersonBrushMask()
         pendingRemoval = nil
+        if isEmbeddedVideo {
+            // The video original is a movie, not a still editing source. Keep the persisted poster under the
+            // embedded obscured render movie and make this a playback-only loupe.
+            decryptFailed = true
+            dofBrush = PersonBrushMask()
+            loadEmbeddedVideoSurface()
+            return
+        }
         do {
             let decrypted = try session.original(of: frame.id)
             original = decrypted
@@ -2844,6 +2924,46 @@ private struct MarkerShape: View {
         }
         .frame(width: rect.width, height: rect.height, alignment: .top)
         .position(x: rect.midX, y: rect.midY)
+    }
+}
+
+/// In-loupe seek bar for the embedded obscured movie. Exclusive touch keeps it out of the photo-pan lane.
+private struct EmbeddedVideoPlaybackControls: View {
+    @ObservedObject var controller: EmbeddedRenderMovieController
+    @State private var scrubSeconds: Double = 0
+    @State private var isScrubbing = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ExclusiveScrubSlider(
+                value: $scrubSeconds,
+                range: 0...max(controller.durationSeconds, 0.01),
+                onEditingChanged: { editing in
+                    isScrubbing = editing
+                    controller.setScrubbing(editing)
+                },
+                onValueChanged: { controller.seek(to: $0) }
+            )
+            .frame(height: 36)
+
+            HStack {
+                Text(String(format: "%.1fs", scrubSeconds))
+                Spacer()
+                Text(String(format: "%.1fs", controller.durationSeconds))
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.8))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.5), in: Capsule())
+        .accessibilityIdentifier("loupe.video.scrub")
+        .onChange(of: controller.currentSeconds) { _, seconds in
+            if !isScrubbing { scrubSeconds = seconds }
+        }
+        .onChange(of: controller.loadedFrameID) { _, _ in
+            scrubSeconds = 0
+        }
     }
 }
 

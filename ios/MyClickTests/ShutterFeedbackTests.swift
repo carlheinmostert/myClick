@@ -59,6 +59,53 @@ final class ShutterFeedbackTests: XCTestCase {
         XCTAssertEqual(feedback.count, 1)
     }
 
+    // MARK: - Live Photo press parity with Photo
+
+    @MainActor
+    func test_model_liveCapture_firesPhotoShutterFeedbackOnce() {
+        let feedback = RecordingShutterFeedback()
+        let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
+        model.captureMode = .live
+        let flashBefore = model.shutterFlash
+
+        model.shutterPressed()
+
+        XCTAssertEqual(feedback.count, 1)
+        XCTAssertEqual(model.shutterFlash, flashBefore &+ 1)
+        model.stopVideoRecording()
+    }
+
+    @MainActor
+    func test_model_videoStartStop_doesNotFirePhotoShutterFeedback() {
+        let feedback = RecordingShutterFeedback()
+        let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
+        model.captureMode = .video
+        let flashBefore = model.shutterFlash
+
+        model.shutterPressed()
+        model.shutterPressed()
+
+        XCTAssertEqual(feedback.count, 0)
+        XCTAssertEqual(model.shutterFlash, flashBefore)
+    }
+
+    @MainActor
+    func test_model_liveEarlyStop_doesNotFireAgain() {
+        let feedback = RecordingShutterFeedback()
+        let model = ViewfinderModel(store: tempStore(), shutterFeedback: feedback)
+        model.captureMode = .live
+
+        model.shutterPressed()
+        XCTAssertEqual(feedback.count, 1)
+        XCTAssertTrue(model.isRecordingVideo)
+        let flashAfterStart = model.shutterFlash
+
+        model.shutterPressed()
+
+        XCTAssertEqual(feedback.count, 1)
+        XCTAssertEqual(model.shutterFlash, flashAfterStart)
+    }
+
     // MARK: - The pure timing law (the contract a rig asserts)
 
     /// Build a timeline from a compact script of (kind, atSeconds) so each case reads like a story.

@@ -44,6 +44,22 @@ struct LightTableFrame: Identifiable {
     /// The durable pre-develop edit op-list (ADR-0035), seeded from the sidecar on load so undo
     /// depth survives relaunch. Runtime checkpoints are NOT held on the frame.
     var editOps: [EditOp]
+    /// Whether this frame is a VIDEO (video/Live-Photo spine). Drives the in-loupe playback affordance and, with
+    /// `isRendering`, the `.rendering` placeholder tile. `false` for stills.
+    var isVideo: Bool
+    /// Whether this video frame is a Live Photo (#669) — key-photo loupe control + Live develop path.
+    var isLivePhoto: Bool
+    /// Loupe key-photo time on the obscured render movie (nil = default full-res shutter / t=0).
+    var keyPhotoTimeSeconds: Double?
+    /// Whether the current key photo is the full-res shutter still (vs a movie-res scrub pick).
+    var keyPhotoIsFullResShutter: Bool
+    /// Pass-1 track timeline for video corrections / Show-anyway (#669). Nil for stills.
+    var videoTracks: VideoTrackTimeline?
+
+    /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
+    /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
+    /// `.undecided` (the poster + render movie now exist).
+    var isRendering: Bool { state == .rendering }
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
@@ -52,6 +68,11 @@ struct LightTableFrame: Identifiable {
         styleToken = item.styleToken
         dofApplied = item.dof
         editOps = item.editOps
+        isVideo = item.isVideo
+        isLivePhoto = item.isLivePhoto
+        keyPhotoTimeSeconds = item.keyPhotoTimeSeconds
+        keyPhotoIsFullResShutter = item.keyPhotoIsFullResShutter
+        videoTracks = item.videoTracks
     }
 
     #if DEBUG
@@ -64,6 +85,11 @@ struct LightTableFrame: Identifiable {
         self.styleToken = nil
         self.dofApplied = false
         self.editOps = []
+        self.isVideo = false
+        self.isLivePhoto = false
+        self.keyPhotoTimeSeconds = nil
+        self.keyPhotoIsFullResShutter = true
+        self.videoTracks = nil
     }
     #endif
 
@@ -99,7 +125,8 @@ enum FaceBridge {
                    // Persist the removal flag (true ONLY when erased — nil otherwise, like name/personID) so an
                    // erased stranger stays erased across a relaunch and the develop-time provenance stamp counts
                    // them (Obscure Styles spec section 4.2).
-                   isRemoved: f.isRemoved ? true : nil)
+                   isRemoved: f.isRemoved ? true : nil,
+                   editorialReveal: f.editorialReveal ? true : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -115,6 +142,7 @@ enum FaceBridge {
                    // leaves obscured, fail-closed). Separate from the review `id` restored just above.
                    personID: r.personID,
                    // Restore the removal flag (legacy nil -> false) so a reopened frame keeps its erased strangers.
-                   isRemoved: r.isRemoved ?? false)
+                   isRemoved: r.isRemoved ?? false,
+                   editorialReveal: r.editorialReveal == true)
     }
 }
