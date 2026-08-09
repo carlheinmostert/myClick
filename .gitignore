@@ -6,7 +6,6 @@
 
 # Xcode
 build/
-DerivedData/
 # XcodeBuildMCP writes its derived data to a per-worktree `.derived-*` directory
 # (a session default that overrides the per-call path), which `DerivedData/` misses.
 # ~1.3 GB regrows on every build in a worktree, so it must never be committable.
@@ -20,11 +19,20 @@ xcuserdata/
 # inside `ios/` only covers `ios/`, and a `-derivedDataPath` pointed at the worktree root put ~289 MB of build
 # output one `git add -A` away from being staged. Ignored HERE, at the root, rather than by moving every build
 # command: the ignore is what makes the trap unspringable, and a build path is a thing anyone can retype.
-DerivedDataDevice/
-DerivedDataSim/
+# A glob, not the two names this started as. A rig names the directory after whatever it
+# is testing, so the next one is always a name nobody listed — DerivedDataA35/ turned up
+# uncommitted months later. The pattern has to be the rule (it covers plain
+# DerivedData/ too, which is why that entry is gone from the Xcode block above).
+DerivedData*/
 
 # Xcode device build cache (local only)
 ios/.build-device/
+
+# Ad-hoc build-rig output at the worktree root: .build-abrig/, .build-abrig-rel/,
+# .build-abrig-device/, .build-au/. Same trap as DerivedData* — the rig names the
+# directory after the run, so only a pattern holds. Subsumes the two ios/ entries
+# either side of it; those are kept because their comments say why they exist.
+.build-*/
 
 # xcodegen-generated project (regenerated from project.yml, never committed)
 ios/MyClick.xcodeproj/
@@ -112,3 +120,20 @@ ios/MyClick/Models/LaMa512.mlpackage/
 # Supabase CLI local scratch state
 supabase/.branches/
 supabase/.temp/
+
+# Vercel local link state (web/.vercel/)
+.vercel/
+
+# Process-id files written by local dev servers (wave board, preview rigs)
+*.pid
+
+# Timestamped local backups of settings files, e.g.
+# .claude/settings.local.json.bak-20260719-180519
+*.bak
+*.bak-*
+
+# Cursor scratch. Diagnostic screenshots and findings notes get dropped here during a
+# device chase and are never worth committing — one worktree was carrying 24 of them.
+# `.cursor/rules/` IS tracked, so the negation has to follow the exclusion.
+.cursor/*
+!.cursor/rules/
