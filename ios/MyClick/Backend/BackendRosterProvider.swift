@@ -451,7 +451,7 @@ struct BackendRosterProvider {
         /// roster. Stays in the "Here" section, shown muted (item #3): mute is a separate axis from geo.
         case mutedHere
         /// Geo-eligible here (or unrestricted) but it contributed NOBODY — nobody is opted into its
-        /// recognition roster yet (or, for a non-capturer member, it simply has no roster to contribute).
+        /// recognition roster yet (or, for a member without photographer rights, it has no roster to contribute).
         /// Still "Here" by place; the row says "no people yet" rather than implying the wrong place.
         case hereNoRoster
         /// Placed, but the device is NOT inside any of its active premises right now — the honest
@@ -471,7 +471,7 @@ struct BackendRosterProvider {
     /// One Click's placement for the My Clicks hub (item #3): its reason + the active premises label (the
     /// "pin") when it is at a place, and whether it is UNRESTRICTED (always-on, "Anywhere" — the warned,
     /// cautionary case). Computed for every ACTIVE non-family Click the account is in (NOT just capturable
-    /// ones — a non-capturer member still wants to see where a Click applies), de-duplicated by Click id.
+    /// ones — a member without photographer rights still wants to see where a Click applies), de-duplicated by id.
     /// `premisesLabel` is nil for an unrestricted Click (it has no place) or when the read failed. All of
     /// this is ON-DEVICE correlation over `list_my_premises` rows the client already holds — no new server
     /// read, no server learning the device's location.
@@ -1119,7 +1119,8 @@ struct BackendRosterProvider {
 
     /// Compute the per-Click PLACEMENT for the My Clicks hub (item #3) — PURE, fully unit-testable, the
     /// same on-device geo correlation the recognition union runs, projected onto EVERY active non-family
-    /// Click (not just the capturable ones a non-capturer member is still shown where their Clicks apply).
+    /// Click (not just the capturable ones — a member without photographer rights is still shown where their
+    /// Clicks apply).
     ///
     /// For each active non-family Click:
     ///   * UNRESTRICTED (no premises rows) ⇒ always "Here" by place ("Anywhere", the warned case). Then

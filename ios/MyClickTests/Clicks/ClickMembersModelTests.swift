@@ -261,18 +261,18 @@ final class ClickMembersModelTests: XCTestCase {
         XCTAssertEqual(members.filter { $0.isSelf }.count, 1, "exactly the viewer's own row is marked self")
     }
 
-    func test_load_sortsAdminsThenCapturersThenId() async {
+    func test_load_sortsAdminsThenPhotographersThenId() async {
         let api = FakeMembersApi()
         let plain = row("Plain", id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!)
-        let capturer = row("Cap", id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, canCapture: true)
+        let photographer = row("Cap", id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, canCapture: true)
         let admin = row("Admin", id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, isAdmin: true)
-        api.members = .success([plain, capturer, admin])
+        api.members = .success([plain, photographer, admin])
         let m = model(api: api)
 
         await m.load()
 
         guard case .loaded(let members) = m.state else { return XCTFail("expected loaded") }
-        XCTAssertEqual(members.map(\.name), ["Admin", "Cap", "Plain"], "admins first, then capturers, then the rest")
+        XCTAssertEqual(members.map(\.name), ["Admin", "Cap", "Plain"], "admins first, then photographers, then the rest")
     }
 
     // MARK: - Admin governance (admin viewer only)
