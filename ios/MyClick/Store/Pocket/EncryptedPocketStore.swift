@@ -562,6 +562,24 @@ final class EncryptedPocketStore: @unchecked Sendable {
         return record.videoTracks
     }
 
+    /// EVERY sealed Pass-1 timeline in the pocket, oldest first — the input to the dev-only sweep-cadence
+    /// replay (`VideoSweepCadenceDump`), and the ONLY reason this method exists.
+    ///
+    /// READ-ONLY AND METADATA-ONLY. It decrypts the small per-item sidecars (`<id>.meta.enc`) and nothing
+    /// else: no original, no render, not even a thumbnail. That is why it does not simply call `loadAll`,
+    /// which decodes a thumbnail image per item — a cost, and a decryption, that a numbers-only diagnostic
+    /// has no business paying. It writes nothing and mutates nothing.
+    ///
+    /// Items with NO timeline (every still, a legacy clip, a clip whose Pass 1 has not finished) are absent
+    /// from the result rather than present with a nil, so a caller counts only clips it can actually replay.
+    func sealedVideoTimelines() throws -> [(id: UUID, createdAt: Date, timeline: VideoTrackTimeline)] {
+        try journal.load()
+            .compactMap { record in
+                record.videoTracks.map { (id: record.id, createdAt: record.createdAt, timeline: $0) }
+            }
+            .sorted { $0.createdAt < $1.createdAt }
+    }
+
     /// A69/A13 — WRITE DOWN THE RENDER FAILURE THIS CLIP JUST ENDED ON, and say whether it is now terminal.
     ///
     /// Returns the repeat count AFTER this failure: 1 for a first (or newly-different) failure, 2+ when the SAME

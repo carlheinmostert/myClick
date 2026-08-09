@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import CryptoKit
 @testable import MyClick
 
 final class EncryptedPocketStoreTests: XCTestCase {
@@ -258,6 +259,52 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(receipt.mode, committed.mode)
         XCTAssertEqual(receipt.clickRefs, committed.clickRefs)
         XCTAssertEqual(receipt.styleToken, committed.styleToken)
+    }
+
+    // MARK: - Sealed Pass-1 timelines (the sweep-cadence replay's input)
+
+    /// THE PREMISE THE SWEEP-CADENCE REPLAY RESTS ON, checked mechanically rather than by reading the code:
+    /// sealing a render does NOT discard a track's per-frame observations. If `setVideoRender` ever started
+    /// storing only the whole-clip verdicts, the replay would silently have nothing to replay — and its
+    /// report would read as "no faces are ever lost", the most misleading possible failure.
+    func test_sealedVideoTimelines_returnPerFrameObservations_afterASealAndAReopen() throws {
+        // ONE key across both instances — `InMemoryStoreKeyProvider()` mints a fresh random key per instance,
+        // so a reopen with the default provider cannot decrypt what the first instance wrote.
+        let key = SymmetricKey(size: .bits256)
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider(key: key))
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(8, 1))
+        let observations = [3, 4, 9].map {
+            VideoTrackObservation(frameIndex: $0, rect: CGRect(x: 10, y: 20, width: 31, height: 39),
+                                  isMatch: false, similarity: 0.1, personID: nil, personName: nil,
+                                  associationAmbiguous: false)
+        }
+        let timeline = VideoTrackTimeline(tracks: [
+            VideoTrack(id: UUID(), observations: observations, personID: nil, personName: nil, verdict: .obscure),
+        ])
+        try store.setVideoRender(id: id, renderMovie: Data(repeating: 2, count: 64),
+                                 posterRender: solid(8, 2), faces: [], videoTracks: timeline)
+
+        // A SECOND store over the same directory, so this reads what is actually on disk rather than
+        // anything the writing instance might still be holding.
+        let reopened = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider(key: key))
+        let sealed = try reopened.sealedVideoTimelines()
+        XCTAssertEqual(sealed.count, 1)
+        XCTAssertEqual(sealed.first?.id, id)
+        XCTAssertEqual(sealed.first?.timeline.tracks.first?.observations.map(\.frameIndex), [3, 4, 9],
+                       "the per-frame observations must survive the seal — the whole replay reads them")
+        XCTAssertEqual(sealed.first?.timeline.tracks.first?.observations.first?.rect.width, 31,
+                       "and each observation must keep its box, which is where the face width comes from")
+    }
+
+    /// Stills, and a video whose Pass 1 has not finished, carry no timeline and must be absent rather than
+    /// present-with-nothing — a caller counts clips it can actually replay.
+    func test_sealedVideoTimelines_omitsStillsAndUnrenderedVideo() throws {
+        let store = try makeStore()
+        _ = try store.putUndecided(original: solid(16, 50), render: solid(16, 200), faces: [])
+        _ = try store.putRenderingVideo(originalMovie: Data(repeating: 3, count: 16),
+                                        placeholderThumbnail: solid(8, 1))
+        XCTAssertTrue(try store.sealedVideoTimelines().isEmpty)
     }
 
     func test_sealableReviewedCopy_rejectsUnrenderedVideoForStream() throws {
