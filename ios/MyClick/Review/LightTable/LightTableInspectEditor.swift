@@ -939,6 +939,17 @@ struct LightTableInspectEditor: View {
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
                         .opacity(isEmbeddedVideo && videoSurface.isReady ? 0 : 1)
+                    if frame.isLivePhoto && !frame.isRendering {
+                        LivePhotoLongPressPreview(
+                            frameID: frame.id,
+                            poster: shown,
+                            session: session,
+                            isActive: true,
+                            contentMode: .fit
+                        )
+                        .frame(width: fit.width, height: fit.height)
+                        .id(frame.id)
+                    }
                     if isEmbeddedVideo, let player = videoSurface.player {
                         EmbeddedRenderMovieLayer(player: player, videoGravity: .resizeAspect)
                             .frame(width: fit.width, height: fit.height)

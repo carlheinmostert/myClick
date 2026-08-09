@@ -5,6 +5,36 @@ import XCTest
 @testable import MyClick
 
 final class LivePhotoPairingTests: XCTestCase {
+    func test_previewMaterial_protectsResourcesAndCleanupRemovesThem() throws {
+        let sourceDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("live-preview-source-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sourceDirectory) }
+        let sourceMovie = sourceDirectory.appendingPathComponent("source.mov")
+        try Self.writeTinyMovie(to: sourceMovie)
+
+        let material = try LivePhotoPreviewMaterial.make(
+            obscuredStill: Self.solidImage(),
+            obscuredMovie: Data(contentsOf: sourceMovie),
+            keyPhotoTimeSeconds: 0
+        )
+        let directory = material.directoryURL
+        XCTAssertEqual(material.resourceURLs.count, 2)
+        XCTAssertTrue(material.resourceURLs.allSatisfy {
+            FileManager.default.fileExists(atPath: $0.path)
+        })
+        for resource in material.resourceURLs {
+            let attributes = try FileManager.default.attributesOfItem(atPath: resource.path)
+            XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .complete)
+        }
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup,
+                       true)
+
+        material.cleanup()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
     func test_pairing_writesSharedIdentifierAndStillImageTime() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("live-pair-\(UUID().uuidString)", isDirectory: true)

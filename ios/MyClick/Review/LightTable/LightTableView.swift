@@ -2212,7 +2212,7 @@ var body: some View {
                             LivePhotoStripPeek(frameID: frame.id,
                                                poster: frame.displayRender,
                                                session: session,
-                                               isActive: true)
+                                               isActive: inspecting == nil)
                             if session.showMarkers {
                                 StripMarkerLayer(
                                     faces: frame.faces,

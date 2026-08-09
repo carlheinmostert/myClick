@@ -56,6 +56,33 @@ final class LivePhotoPocketItemTests: XCTestCase {
         XCTAssertTrue(item.keyPhotoIsFullResShutter)    // default = full-res shutter
     }
 
+    @MainActor
+    func test_previewSource_usesObscuredStillAndMovie_notSealedOriginal() throws {
+        let store = try makeStore()
+        let sealedOriginal = Data([1, 2, 3, 4])
+        let obscuredMovie = Data([9, 8, 7, 6])
+        let id = try store.putRenderingVideo(
+            originalMovie: sealedOriginal,
+            placeholderThumbnail: solid(8, 100),
+            isLivePhoto: true
+        )
+        try store.setVideoRender(
+            id: id,
+            renderMovie: obscuredMovie,
+            posterRender: solid(20, 180),
+            faces: []
+        )
+        let session = LightTableSession(store: store)
+        try session.load()
+
+        let source = try session.livePhotoPreviewSource(for: id)
+
+        XCTAssertEqual(source.obscuredMovie, obscuredMovie)
+        XCTAssertNotEqual(source.obscuredMovie, sealedOriginal)
+        XCTAssertEqual(source.obscuredStill.width, 20)
+        XCTAssertEqual(source.obscuredStill.height, 20)
+    }
+
     func test_livePhoto_develop_usesLiveSaver_notVideoSaver_thenShredsOnCommit() async throws {
         let store = try makeStore()
         let originalMovie = Data([1, 2, 3, 4])

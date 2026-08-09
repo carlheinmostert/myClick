@@ -589,6 +589,23 @@ final class LightTableSession: ObservableObject {
         return try outcome.get()
     }
 
+    /// The only source X5 may use to build an in-app `PHLivePhoto`: the persisted
+    /// OBSCURED still and OBSCURED render movie. The sealed original movie is not
+    /// represented by this return type, so the preview path cannot accidentally
+    /// select it. Rendering placeholders and non-Live videos fail closed.
+    func livePhotoPreviewSource(for id: UUID) throws -> LivePhotoPreviewSource {
+        guard let frame = frames.first(where: { $0.id == id }),
+              frame.isLivePhoto,
+              !frame.isRendering else {
+            throw StoreError.itemNotFound(id)
+        }
+        return LivePhotoPreviewSource(
+            obscuredStill: frame.render ?? (try store.decryptRender(id)),
+            obscuredMovie: try store.decryptRenderVideo(id),
+            keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds
+        )
+    }
+
     /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the
     /// sealed original (privacy / fail-closed). The caller plays it and deletes the temp on dismiss. Throws loud
     /// if the frame is not a rendered video (no render movie yet) or the decrypt fails.
