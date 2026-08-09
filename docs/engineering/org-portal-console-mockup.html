@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Organisation console — mockup</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #111111;
+    --muted: #6b6b6b;
+    --line: #e6e6e6;
+    --fill: #111111;
+    --accent: #2f6bff;
+    --on-accent: #ffffff;
+    --accent-text: #2f6bff;
+    --tint: #c6d7ff;
+    --tint-edge: #aec7ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b0b0c;
+      --fg: #f4f4f5;
+      --muted: #9a9a9f;
+      --line: #232326;
+      --fill: #f4f4f5;
+      --accent: #2f6bff;
+      --on-accent: #ffffff;
+      --accent-text: #6f9bff;
+      --tint: #1d2c55;
+      --tint-edge: #2b3f70;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+  }
+
+  .switcher {
+    border-bottom: 1px dashed var(--line);
+    padding: 14px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .switcher span {
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-right: 8px;
+  }
+  .switcher button {
+    font: inherit;
+    font-size: 13px;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 5px 11px;
+    cursor: pointer;
+  }
+  .switcher button[aria-pressed="true"] {
+    color: var(--bg);
+    background: var(--fill);
+    border-color: var(--fill);
+  }
+
+  .construction {
+    background: var(--tint);
+    border-bottom: 1px solid var(--tint-edge);
+    color: var(--fg);
+    padding: 11px 24px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+  }
+
+  .wrap { max-width: 760px; margin: 0 auto; padding: 56px 24px 96px; }
+  .screen { display: none; }
+  .screen.on { display: block; }
+
+  h1 { font-size: 28px; font-weight: 500; letter-spacing: -0.02em; margin: 0 0 8px; }
+  h2 {
+    font-size: 11px; font-weight: 500; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--muted);
+    margin: 44px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line);
+  }
+  p.lede { color: var(--muted); margin: 0 0 32px; }
+
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 7px; }
+  input[type=email] {
+    font: inherit; width: 100%; padding: 11px 13px;
+    background: transparent; color: var(--fg);
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  input[type=email]:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 26%, transparent); }
+  .btn {
+    font: inherit; font-size: 15px; font-weight: 500; margin-top: 16px;
+    background: var(--accent); color: var(--on-accent);
+    border: 1px solid var(--accent); border-radius: 8px;
+    padding: 11px 20px; cursor: pointer;
+  }
+  .btn:disabled { opacity: 0.55; cursor: default; }
+  .btn.quiet { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 400; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 14px; }
+
+  .notice, .fail {
+    display: flex; gap: 14px; align-items: flex-start;
+    background: var(--tint); border: 1px solid var(--tint-edge);
+    border-radius: 10px; padding: 16px 18px; margin-top: 22px;
+  }
+  .notice .mark, .fail .mark {
+    flex: 0 0 auto; width: 22px; height: 22px; margin-top: 2px;
+    background: var(--accent); color: var(--on-accent);
+    border-radius: 50%; font-size: 13px; font-weight: 500;
+    line-height: 22px; text-align: center;
+  }
+  .notice strong, .fail strong { font-weight: 500; }
+  .notice p, .fail p { margin: 5px 0 0; color: var(--muted); font-size: 14px; }
+
+  .spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid color-mix(in srgb, var(--on-accent) 35%, transparent); border-top-color: var(--on-accent); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .orglist { list-style: none; padding: 0; margin: 0; }
+  .orglist li { border-bottom: 1px solid var(--line); }
+  .orglist button {
+    font: inherit; width: 100%; text-align: left; cursor: pointer;
+    background: transparent; color: var(--fg); border: 0; padding: 18px 4px;
+    display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+  }
+  .orglist button:hover .name { color: var(--accent-text); }
+  .orglist .name::after { content: " \203A"; color: var(--accent-text); font-weight: 500; }
+  .orglist .meta { font-size: 13px; color: var(--muted); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th {
+    text-align: left; font-weight: 400; font-size: 11px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--muted);
+    padding: 0 12px 10px 0; border-bottom: 1px solid var(--line);
+  }
+  td { padding: 13px 12px 13px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  td.spare { color: var(--muted); }
+
+  .gauge { margin-top: 6px; }
+  .gauge .track { height: 8px; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .gauge .fill { height: 100%; background: var(--fill); width: 24%; }
+  .gauge .nums { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .gauge .big { font-size: 26px; color: var(--fg); letter-spacing: -0.02em; }
+
+
+  .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; }
+  .role { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<div class="switcher">
+  <span>Mockup states</span>
+  <button data-go="signin" aria-pressed="true">Sign in</button>
+  <button data-go="waiting" aria-pressed="false">Waiting for Face ID</button>
+  <button data-go="nocred" aria-pressed="false">No passkey</button>
+  <button data-go="exchange" aria-pressed="false">Exchange failed</button>
+  <button data-go="picker" aria-pressed="false">Picker</button>
+  <button data-go="org" aria-pressed="false">Organisation</button>
+  <button data-go="degraded" aria-pressed="false">Flow unreadable</button>
+</div>
+
+<div class="construction">Under construction &mdash; this console is not finished and is not open to the public.</div>
+
+<div class="wrap">
+
+  <section class="screen on" id="signin">
+    <h1>Organisation console</h1>
+    <p class="lede">Sign in with the passkey on your device.</p>
+    <label for="e1">Email address</label>
+    <input id="e1" type="email" placeholder="you@example.org" autocomplete="username webauthn" />
+    <div><button class="btn">Continue</button></div>
+    <p class="hint">Your email tells us which passkey to ask for. Nothing is sent to you.</p>
+  </section>
+
+  <section class="screen" id="waiting">
+    <h1>Organisation console</h1>
+    <p class="lede">Sign in with the passkey on your device.</p>
+    <label for="e2">Email address</label>
+    <input id="e2" type="email" value="admin@greenfield.example" />
+    <div><button class="btn" disabled><span class="spinner"></span>Waiting for your device</button></div>
+    <p class="hint">Confirm with Face ID, Touch ID or your security key. If your passkey is on your phone, your browser will offer a code to scan.</p>
+  </section>
+
+  <section class="screen" id="nocred">
+    <h1>Organisation console</h1>
+    <p class="lede">Sign in with the passkey on your device.</p>
+    <label for="e3">Email address</label>
+    <input id="e3" type="email" value="someone@elsewhere.example" />
+    <div><button class="btn">Continue</button></div>
+    <div class="notice" style="margin-top:22px"><div class="mark">!</div><div><strong>No passkey is registered for this device.</strong>
+      <p>If you have an account, sign in on the device that holds your passkey. If you do not, ask whoever runs your Organisation to invite you.</p></div></div>
+  </section>
+
+  <section class="screen" id="exchange">
+    <h1>Organisation console</h1>
+    <p class="lede">Sign in with the passkey on your device.</p>
+    <label for="e4">Email address</label>
+    <input id="e4" type="email" value="admin@greenfield.example" />
+    <div><button class="btn">Try again</button></div>
+    <div class="fail" style="margin-top:22px"><div class="mark">!</div><div><strong>Your device was verified, but we could not finish signing you in.</strong>
+      <p>The sign-in ticket was refused. Nothing is wrong with your passkey. Try again &mdash; if it keeps happening, tell us, because this is the step we are still proving.</p></div></div>
+  </section>
+
+  <section class="screen" id="picker">
+    <h1>Your Organisations</h1>
+    <p class="lede">You administer more than one. Pick one to continue.</p>
+    <ul class="orglist">
+      <li><button><span class="name">Greenfield Preparatory</span><span class="meta">Admin &middot; 84 members</span></button></li>
+      <li><button><span class="name">Rondebosch Junior</span><span class="meta">Admin &middot; 212 members</span></button></li>
+      <li><button><span class="name">Camps Bay Academy</span><span class="meta">Member &middot; 41 members</span></button></li>
+    </ul>
+    <p class="hint">When you administer only one Organisation this step is skipped entirely.</p>
+  </section>
+
+  <section class="screen" id="org">
+    <div class="topbar">
+      <h1>Greenfield Preparatory</h1>
+      <span class="role">Admin</span>
+    </div>
+    <p class="lede">84 members &middot; 5 seats</p>
+
+    <h2>Seats</h2>
+    <table>
+      <thead><tr><th>Seat</th><th>Type</th><th>Held by</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Photographer</td><td class="id">a4f81c22-9e05-4b7a-8f31-6cd0e2b41577</td></tr>
+        <tr><td>2</td><td>Photographer</td><td class="id">7b02de91-3a44-4c18-b6e9-11f8ac93d204</td></tr>
+        <tr><td>3</td><td>Photographer</td><td class="spare">Spare</td></tr>
+        <tr><td>4</td><td>Streaming</td><td class="id">e91c7f30-88b2-4d55-9a07-c3be5217f8aa</td></tr>
+        <tr><td>5</td><td>Streaming</td><td class="spare">Spare</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Flow</h2>
+    <div class="gauge">
+      <div class="big">152.7 GB remaining</div>
+      <div class="track"><div class="fill"></div></div>
+      <div class="nums">
+        <span>47.3 GB used of 200 GB</span>
+        <span>1 July &ndash; 1 August</span>
+      </div>
+    </div>
+
+    <div style="margin-top:48px"><button class="btn quiet">Sign out</button></div>
+  </section>
+
+  <section class="screen" id="degraded">
+    <div class="topbar">
+      <h1>Greenfield Preparatory</h1>
+      <span class="role">Admin</span>
+    </div>
+    <p class="lede">84 members &middot; 5 seats</p>
+
+    <h2>Seats</h2>
+    <table>
+      <thead><tr><th>Seat</th><th>Type</th><th>Held by</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Photographer</td><td class="id">a4f81c22-9e05-4b7a-8f31-6cd0e2b41577</td></tr>
+        <tr><td>2</td><td>Photographer</td><td class="id">7b02de91-3a44-4c18-b6e9-11f8ac93d204</td></tr>
+        <tr><td>3</td><td>Photographer</td><td class="spare">Spare</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Flow</h2>
+    <div class="fail"><div class="mark">!</div><div><strong>We could not read your Flow allowance.</strong>
+      <p>Nothing is shown rather than a number that might be wrong. Reload to try again.</p></div></div>
+
+    <div style="margin-top:48px"><button class="btn quiet">Sign out</button></div>
+  </section>
+
+</div>
+
+<script>
+  var buttons = document.querySelectorAll('.switcher button');
+  var screens = document.querySelectorAll('.screen');
+  buttons.forEach(function (b) {
+    b.addEventListener('click', function () {
+      buttons.forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      screens.forEach(function (s) { s.classList.toggle('on', s.id === b.dataset.go); });
+      window.scrollTo(0, 0);
+    });
+  });
+</script>
+
+</body>
+</html>

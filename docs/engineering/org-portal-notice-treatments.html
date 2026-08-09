@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Notice treatment — Organisation console</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #111111;
+    --muted: #6b6b6b;
+    --line: #e6e6e6;
+    --accent: #2f6bff;
+    --on-accent: #ffffff;
+    --accent-text: #2f6bff;
+    --t1: #f2f6ff;
+    --t2: #e7eeff;
+    --t3: #d9e4ff;
+    --t4: #c6d7ff;
+    --edge1: #e2ebff;
+    --edge2: #d3e0ff;
+    --edge3: #c2d4ff;
+    --edge4: #aec7ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b0b0c;
+      --fg: #f4f4f5;
+      --muted: #9a9a9f;
+      --line: #232326;
+      --accent: #2f6bff;
+      --on-accent: #ffffff;
+      --accent-text: #6f9bff;
+      --t1: #101728;
+      --t2: #141d34;
+      --t3: #182444;
+      --t4: #1d2c55;
+      --edge1: #1b2540;
+      --edge2: #1f2c4e;
+      --edge3: #24355e;
+      --edge4: #2b3f70;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 16px; line-height: 1.6;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 52px 24px 120px; }
+  h1 { font-size: 26px; font-weight: 500; letter-spacing: -0.02em; margin: 0 0 10px; }
+  .lede { color: var(--muted); margin: 0 0 4px; }
+
+  .toggle {
+    border: 1px dashed var(--line); border-radius: 8px;
+    padding: 12px 16px; margin: 26px 0 0;
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  }
+  .toggle span { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .toggle button {
+    font: inherit; font-size: 13px; cursor: pointer;
+    background: transparent; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px;
+  }
+  .toggle button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+
+  .caption {
+    font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--muted); margin: 52px 0 14px;
+  }
+  .caption b { font-weight: 500; color: var(--fg); }
+
+  .notice {
+    display: flex; gap: 14px; align-items: flex-start;
+    border-radius: 10px; padding: 16px 18px;
+  }
+  .notice .mark {
+    flex: 0 0 auto; width: 22px; height: 22px; margin-top: 2px;
+    background: var(--accent); color: var(--on-accent);
+    border-radius: 50%; font-size: 13px; font-weight: 500;
+    line-height: 22px; text-align: center;
+  }
+  .notice .t { font-weight: 500; }
+  .notice .b { color: var(--muted); font-size: 14px; margin: 5px 0 0; }
+
+  .v1 { background: var(--t1); border: 1px solid var(--edge1); }
+  .v2 { background: var(--t2); border: 1px solid var(--edge2); }
+  .v3 { background: var(--t3); border: 1px solid var(--edge3); }
+  .v4 { background: var(--t4); border: 1px solid var(--edge4); }
+
+  .btnrow { margin-top: 16px; }
+  .btn {
+    font: inherit; font-size: 15px; font-weight: 500;
+    background: var(--accent); color: var(--on-accent);
+    border: 1px solid var(--accent); border-radius: 8px;
+    padding: 11px 20px; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>Notice treatment</h1>
+  <p class="lede">E and F combined &mdash; a filled block with a mark beside the text &mdash; tinted in the brand blue.</p>
+  <p class="lede">Each one sits above a real Continue button. If a tint reads as pressable, that pairing is where it shows.</p>
+
+  <div class="toggle">
+    <span>Message</span>
+    <button data-msg="fail" aria-pressed="true">Something failed</button>
+    <button data-msg="calm" aria-pressed="false">Just telling you</button>
+  </div>
+
+  <p class="caption"><b>1</b> &nbsp; Barely there</p>
+  <div class="notice v1"><div class="mark">!</div><div><div class="t"></div><p class="b"></p></div></div>
+  <div class="btnrow"><button class="btn">Continue</button></div>
+
+  <p class="caption"><b>2</b> &nbsp; Light</p>
+  <div class="notice v2"><div class="mark">!</div><div><div class="t"></div><p class="b"></p></div></div>
+  <div class="btnrow"><button class="btn">Continue</button></div>
+
+  <p class="caption"><b>3</b> &nbsp; Present</p>
+  <div class="notice v3"><div class="mark">!</div><div><div class="t"></div><p class="b"></p></div></div>
+  <div class="btnrow"><button class="btn">Continue</button></div>
+
+  <p class="caption"><b>4</b> &nbsp; Strong</p>
+  <div class="notice v4"><div class="mark">!</div><div><div class="t"></div><p class="b"></p></div></div>
+  <div class="btnrow"><button class="btn">Continue</button></div>
+
+</div>
+
+<script>
+  var MSG = {
+    fail: {
+      t: 'We could not read your Flow allowance.',
+      b: 'Nothing is shown rather than a number that might be wrong. Reload to try again.'
+    },
+    calm: {
+      t: 'This console is still being built.',
+      b: 'Some things are missing and some will change. Nothing you see here is final.'
+    }
+  };
+  function paint(k) {
+    var m = MSG[k];
+    document.querySelectorAll('.notice .t').forEach(function (n) { n.textContent = m.t; });
+    document.querySelectorAll('.notice .b').forEach(function (n) { n.textContent = m.b; });
+  }
+  document.querySelectorAll('[data-msg]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('[data-msg]').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      paint(b.dataset.msg);
+    });
+  });
+  paint('fail');
+</script>
+</body>
+</html>
