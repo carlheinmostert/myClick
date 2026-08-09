@@ -1,0 +1,899 @@
+-- 0108_organisation_sponsored_receive.test.sql
+--
+-- Contract under test:
+--   A. An org admin holding an unassigned STREAMING seat can sponsor a parent:
+--      the parent's entitlement becomes active/school_sponsored, and the seat
+--      is assigned to them.
+--   B. A NON-ADMIN cannot sponsor. This is the cross-account write, so it is
+--      the assertion that matters most.
+--   C. An admin cannot sponsor using a PHOTOGRAPHER seat.
+--   D. Precedence: sponsorship does NOT overwrite an existing own_subscription.
+--   E. Withdrawal RESTORES the pre-sponsorship state, frees the seat, and leaves
+--      exactly ONE owed notice naming the organisation and the actor. The parent
+--      here never started a trial, so they go back to the LATENT arm — 'none'
+--      with a null trial_started_at — and the delivery gate still admits them.
+--      Hard-coding 'lapsed' here would burn a free trial the school never gave
+--      them (founder decision D2).
+--   E3. The other two restore paths: a trial still in window comes back as
+--      'trial', and a trial that has genuinely expired comes back as 'lapsed'.
+--   F. Withdrawal does NOT lapse a parent who has their own subscription, and
+--      owes them NO notice.
+--   F2. TWO ORGANISATIONS, ONE PARENT (founder decision D3). Siblings at
+--      different schools. Each school withdraws in turn: the first withdrawal
+--      leaves the parent active and re-points the entitlement at the surviving
+--      sponsor, and only the second one releases anything.
+--   G. ESCALATION: a sponsored parent holds a paid STREAMING seat. Admitted to a
+--      Click, they must still be REFUSED capture. Without the product predicate
+--      in _licence_applies_to_click this passes silently and R49 buys R99.
+--   H. SEAT-RETURN via revoke_licence lapses the previous assignee.
+--   I. transfer_licence REFUSES an organisation streaming seat, leaves the seat
+--      and the sponsorship untouched, still moves a PHOTOGRAPHER seat, and does
+--      not lapse an entitlement a DIFFERENT seat funds — plus the structural check
+--      that the release call is in the shipped definition.
+--   J. The same three halves for assign_licence.
+--   K. propose_capture REFUSES a streaming seat as the offered licence, and
+--      leaves the seat unassigned. Today it assigns it silently.
+--   L. propose_capture still assigns a PHOTOGRAPHER seat, re-points it, and does
+--      NOT lapse a sponsored receive entitlement that a DIFFERENT seat funds —
+--      plus a structural check that the release call is actually in the shipped
+--      definition. See the note above case L for why that half is structural.
+--   M. The owed-notice outbox is deny-all and its enqueue helper is ungranted.
+--   N. SEAT RETURN via remove_organisation_member (founder decision D1). Removing
+--      a member unassigns EVERY organisation seat they hold and releases the
+--      sponsorship riding on a streaming one: the streaming seat comes back
+--      unassigned AND the entitlement is restored per D2, and a photographer seat
+--      comes back unassigned too. This is the case the design document and the
+--      plan used to disagree about.
+--   O. AN ACTIVE ORGANISATION MEMBERSHIP IS A PRECONDITION FOR A SEAT (founder
+--      decision D8). The member removed in case N cannot be re-sponsored and
+--      cannot be handed an organisation seat until an admin reinstates them by
+--      name — which is what turns D1 from a one-shot sweep into an invariant.
+--      The personal (non-organisation) arm of assign_licence still works.
+--   P. STRUCTURAL: every function that reads licence.assignee_id and then writes
+--      it holds the row lock across both, and the release helper locks the
+--      entitlement row it is about to write. Write skew needs two sessions and
+--      this file has one, so the shipped text is what is asserted.
+--   Q. A SUSPENDED ORGANISATION IS REFUSED BY EVERY GATED FUNCTION (founder
+--      decision D7). Case E of 0104 asserts the predicate itself; this is the
+--      other half of D7's claim — that ONE predicate removes the whole write
+--      surface — and it can only be asserted where the whole surface exists.
+--      Sponsoring, assigning, withdrawing, inviting and the subscription reconcile
+--      all raise; a token minted while the organisation was still active is
+--      refused at accept time by that function's own state guard; and all four
+--      admin reads go quiet rather than raising. It runs in the body between O and
+--      M for that reason, and restores 'active' before either of them.
+
+begin;
+
+create or replace function pg_temp.become(p uuid) returns void
+language sql as $$
+    select set_config('request.jwt.claim.sub', p::text, true);
+    select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
+$$;
+
+do $$
+declare
+    v_admin  uuid := gen_random_uuid();
+    v_par    uuid := gen_random_uuid();
+    v_payer  uuid := gen_random_uuid();
+    v_other  uuid := gen_random_uuid();
+    v_trial  uuid := gen_random_uuid();
+    v_stale  uuid := gen_random_uuid();
+    v_sib    uuid := gen_random_uuid();
+    v_staff  uuid := gen_random_uuid();
+    -- Never a member of any organisation in this file. Case Q needs an account
+    -- that an accept could otherwise legitimately admit.
+    v_out    uuid := gen_random_uuid();
+    v_org    uuid;
+    v_org2   uuid;
+    -- The seat inventory, materialised ONCE and then indexed. See the comment at
+    -- the point of use: every seat below must be a DISTINCT licence row.
+    v_seats  uuid[];
+    v_photos uuid[];
+    v_seat   uuid;
+    v_seat2  uuid;
+    v_seat3  uuid;
+    v_seat4  uuid;
+    v_seat5  uuid;
+    v_seat6  uuid;
+    v_seat7  uuid;
+    v_seat8  uuid;
+    v_seat9  uuid;
+    v_seat_a  uuid;
+    v_seat_b  uuid;
+    v_photo  uuid;
+    v_photo2 uuid;
+    v_photo3 uuid;
+    v_photo4 uuid;
+    v_pers   uuid;
+    v_click  uuid;
+    v_ctok   text;
+    v_tok    text;
+    v_status public.stream_entitlement_status;
+    v_source public.stream_entitlement_source;
+    v_prestat public.stream_entitlement_status;
+    v_started timestamptz;
+    v_sporg  uuid;
+    v_assg   uuid;
+    v_actor  uuid;
+    v_licref uuid;
+    v_n      int;
+    v_raised boolean;
+begin
+    insert into auth.users (id, email) values
+        (v_admin, 'sp-admin@test.local'), (v_par, 'sp-parent@test.local'),
+        (v_payer, 'sp-payer@test.local'), (v_other, 'sp-other@test.local'),
+        (v_trial, 'sp-trial@test.local'), (v_stale, 'sp-stale@test.local'),
+        (v_sib,   'sp-sibling@test.local'), (v_staff, 'sp-staff@test.local'),
+        (v_out,   'sp-outsider@test.local');
+    perform pg_temp.become(v_admin); perform public.create_account('sp-admin@test.local');
+    perform pg_temp.become(v_par);   perform public.create_account('sp-parent@test.local');
+    perform pg_temp.become(v_payer); perform public.create_account('sp-payer@test.local');
+    perform pg_temp.become(v_other); perform public.create_account('sp-other@test.local');
+    perform pg_temp.become(v_trial); perform public.create_account('sp-trial@test.local');
+    perform pg_temp.become(v_stale); perform public.create_account('sp-stale@test.local');
+    perform pg_temp.become(v_sib);   perform public.create_account('sp-sibling@test.local');
+    perform pg_temp.become(v_staff); perform public.create_account('sp-staff@test.local');
+    perform pg_temp.become(v_out);   perform public.create_account('sp-outsider@test.local');
+
+    perform pg_temp.become(v_admin);
+    v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
+    perform public.sync_organisation_subscription(v_org, 'web-sponsor-001', 4, 12, 'org', null);
+
+    -- EVERY ACCOUNT THIS SCHOOL SEATS IS FIRST A MEMBER OF IT (founder decision
+    -- D8). sponsor_stream_seat and the organisation arm of assign_licence both
+    -- require an ACTIVE organisation_membership row, so the parents have to come
+    -- in through an invitation before any seat can reach them. One REUSABLE cohort
+    -- invitation (max_uses null) carries the whole group, which is the flow the
+    -- design describes for a school inviting four hundred parents.
+    v_tok := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
+    perform pg_temp.become(v_par);   perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_payer); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_trial); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_stale); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_sib);   perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_other); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+
+    -- BIND EVERY SEAT VARIABLE TO A DISTINCT LICENCE ROW, ONCE, UP FRONT.
+    --
+    -- This is not tidiness. All sixteen of this organisation's seats are minted by
+    -- a SINGLE bulk `insert ... from generate_series(...)` inside
+    -- sync_organisation_subscription, so licence.created_at is the transaction
+    -- timestamp for every one of them and an ordering of `created_at, id` collapses
+    -- to `id` alone. Re-querying "the first unassigned seat" after an earlier seat
+    -- has been freed therefore hands back the SAME minimum-id row every time, and
+    -- six of the variables below would silently alias onto one licence — after
+    -- which a case asserting that seat X is unassigned reads a row some other case
+    -- has since assigned, and the file fails for a reason that has nothing to do
+    -- with the behaviour under test. Materialising the inventory in a stable order
+    -- and indexing it is what makes each case below independent of every other.
+    select array_agg(l.id order by l.id) into v_seats
+      from public.licence l
+     where l.organisation_id = v_org and l.product = 'streaming';
+    assert coalesce(array_length(v_seats, 1), 0) = 12,
+        'setup: expected 12 streaming seats, got ' || coalesce(array_length(v_seats, 1), 0);
+    select array_agg(l.id order by l.id) into v_photos
+      from public.licence l
+     where l.organisation_id = v_org and l.product = 'photographer';
+    assert coalesce(array_length(v_photos, 1), 0) = 4,
+        'setup: expected 4 photographer seats, got ' || coalesce(array_length(v_photos, 1), 0);
+
+    v_seat   := v_seats[1];    -- A, then re-sponsored in L
+    v_seat2  := v_seats[2];    -- D, the self-paying parent
+    v_seat3  := v_seats[3];    -- H, revoke_licence
+    v_seat4  := v_seats[4];    -- I, transfer_licence
+    v_seat5  := v_seats[5];    -- J, assign_licence
+    v_seat6  := v_seats[6];    -- E3, the mid-trial parent
+    v_seat7  := v_seats[7];    -- E3, the expired-trial parent
+    v_seat_a := v_seats[8];    -- F2, Greenfield's half of the two-school case
+    v_seat8  := v_seats[9];    -- N and O, the staffer
+    v_seat9  := v_seats[10];   -- Q, never assigned, so only the D7 gate can refuse it
+    v_photo  := v_photos[1];   -- C and L
+    v_photo2 := v_photos[2];   -- N and O
+    v_photo3 := v_photos[3];   -- I
+    v_photo4 := v_photos[4];   -- J
+
+    -- Guard against a VACUOUS case B. An exception handler cannot tell "denied"
+    -- from "function does not exist", so B would pass in the red phase for the
+    -- wrong reason. Assert the function is actually there first.
+    assert to_regprocedure('public.sponsor_stream_seat(uuid, uuid)') is not null,
+        'B: sponsor_stream_seat is missing; case B would pass vacuously';
+
+    -- B: a non-admin must not be able to do this.
+    perform pg_temp.become(v_par);
+    v_raised := false;
+    begin
+        perform public.sponsor_stream_seat(v_seat, v_par);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'B: a non-admin sponsored a seat';
+    assert not exists (select 1 from public.stream_entitlement e
+                        where e.account_id = v_par and e.status = 'active'),
+        'B: a non-admin call still granted an entitlement';
+
+    -- A. The admin sponsors.
+    perform pg_temp.become(v_admin);
+    perform public.sponsor_stream_seat(v_seat, v_par);
+    select e.status, e.source into v_status, v_source
+      from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active', 'A: sponsored parent is not active';
+    assert v_source = 'school_sponsored', 'A: source is not school_sponsored';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat;
+    assert v_assg = v_par, 'A: seat not assigned to the parent';
+    assert public._stream_entitlement_admits(v_par), 'A: gate does not admit the sponsored parent';
+
+    -- C. A photographer seat cannot sponsor.
+    v_raised := false;
+    begin
+        perform public.sponsor_stream_seat(v_photo, v_payer);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'C: a photographer seat was used to sponsor receive';
+
+    -- D. Precedence: an own subscription is not overwritten.
+    perform pg_temp.become(v_payer);
+    perform public.sync_stream_subscription(
+        'apple_iap'::public.subscription_provider, 'storekit-sp-payer', 'stream', null, null);
+    perform pg_temp.become(v_admin);
+    perform public.sponsor_stream_seat(v_seat2, v_payer);
+    select e.source into v_source from public.stream_entitlement e where e.account_id = v_payer;
+    assert v_source = 'own_subscription', 'D: sponsorship overwrote an own subscription';
+
+    -- G. ESCALATION. The parent holds a paid STREAMING seat (case A). Put them in
+    --    a SCHOOL Click so the free_personal arm cannot mask the result, and
+    --    assert accept_capture REFUSES. Before the product predicate landed in
+    --    _licence_applies_to_click this succeeded: kind='paid' was the whole test.
+    perform pg_temp.become(v_admin);
+    v_click := public.create_click(encode('greenfield-3b'::bytea, 'base64'), 'school');
+    v_ctok  := public.create_invite(v_click, now() + interval '1 day', null);
+    perform pg_temp.become(v_par);
+    perform public.join_click(v_ctok);
+    v_raised := false;
+    begin
+        perform public.accept_capture(v_click);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'G: a sponsored parent self-granted capture from a streaming seat';
+    assert not exists (select 1 from public.membership m
+                        where m.click_id = v_click and m.account_id = v_par and m.can_capture),
+        'G: can_capture was set despite the raise';
+
+    -- E. Withdrawal RESTORES the pre-sponsorship state, frees the seat, owes ONE
+    --    notice. v_par had NO entitlement row before case A sponsored them, so
+    --    the state being restored is the LATENT-TRIAL arm: status 'none' with
+    --    trial_started_at still null. _stream_entitlement_admits admits exactly
+    --    that, and denies 'lapsed' — which is why hard-coding 'lapsed' here would
+    --    have left the parent WORSE OFF than if the school had never touched
+    --    them, with no way back except paying. That is founder decision D2, and
+    --    this pair of assertions is what pins it.
+    perform pg_temp.become(v_admin);
+    perform public.withdraw_stream_sponsorship(v_seat);
+    select e.status, e.source, e.trial_started_at, e.sponsoring_organisation_id,
+           e.pre_sponsorship_status
+      into v_status, v_source, v_started, v_sporg, v_prestat
+      from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'none',
+        'E: withdrawal did not restore the latent state, got ' || v_status;
+    assert v_source is null, 'E: withdrawal left a stale source behind';
+    assert v_started is null, 'E: withdrawal invented a trial start';
+    assert v_sporg is null, 'E: withdrawal left the sponsoring organisation set';
+    assert v_prestat is null, 'E: withdrawal did not clear the pre-sponsorship snapshot';
+    assert public._stream_entitlement_admits(v_par),
+        'E: the delivery gate no longer admits a parent restored to the latent arm';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat;
+    assert v_assg is null, 'E: seat not returned to the pool';
+
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_n = 1, 'E: expected exactly one owed notice, got ' || v_n;
+    select d.actor_account_id, d.licence_id into v_actor, v_licref
+      from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_actor = v_admin, 'E: the owed notice does not name who did it';
+    assert v_licref = v_seat, 'E: the owed notice does not name the seat';
+    assert exists (select 1 from public.account_notice_delivery d
+                    where d.target_account_id = v_par
+                      and d.kind = 'sponsorship-withdrawn'
+                      and d.channel = 'email'
+                      and d.organisation_id = v_org),
+        'E: the owed notice is not routed to email for this organisation';
+
+    -- E2. A second withdrawal on the same, now-unassigned seat is a no-op and
+    --     owes nothing further.
+    perform public.withdraw_stream_sponsorship(v_seat);
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_n = 1, 'E2: an idempotent re-withdrawal owed a second notice, count = ' || v_n;
+
+    -- E3. The other two restore paths, so all three of D2's outcomes are covered
+    --     rather than only the latent one.
+    --
+    --     v_trial is mid-trial when the school sponsors them. Their trial clock is
+    --     untouched by sponsorship — sponsor_stream_seat never writes
+    --     trial_started_at or trial_expires_at — so withdrawal must hand them back
+    --     the trial they still had, not lapse them out of it.
+    perform pg_temp.become(v_admin);
+    insert into public.stream_entitlement
+        (account_id, status, source, trial_started_at, trial_expires_at, updated_at)
+    values
+        (v_trial, 'trial', 'trial', now() - interval '2 days', now() + interval '28 days', now());
+    perform public.sponsor_stream_seat(v_seat6, v_trial);
+    select e.status, e.pre_sponsorship_status into v_status, v_prestat
+      from public.stream_entitlement e where e.account_id = v_trial;
+    assert v_status = 'active', 'E3: sponsorship did not activate the mid-trial parent';
+    assert v_prestat = 'trial', 'E3: the snapshot did not record the trial, got ' || v_prestat;
+    perform public.withdraw_stream_sponsorship(v_seat6);
+    select e.status, e.source into v_status, v_source
+      from public.stream_entitlement e where e.account_id = v_trial;
+    assert v_status = 'trial',
+        'E3: an in-window trial was not restored, got ' || v_status;
+    assert v_source = 'trial', 'E3: the restored trial has the wrong source, got ' || v_source;
+    assert public._stream_entitlement_admits(v_trial),
+        'E3: the delivery gate does not admit a restored in-window trial';
+
+    --     v_stale started a trial that has since expired. The snapshot says
+    --     'trial' but the clock says otherwise, so the honest restore is 'lapsed'
+    --     — the sponsorship is undone, not improved on. Deriving from the snapshot
+    --     alone would hand them a dead trial; deriving from the clock alone would
+    --     be right here and WRONG for a row that was already lapsed with no trial
+    --     ever started, which is why both are read.
+    insert into public.stream_entitlement
+        (account_id, status, source, trial_started_at, trial_expires_at, updated_at)
+    values
+        (v_stale, 'trial', 'trial', now() - interval '40 days', now() - interval '10 days', now());
+    perform public.sponsor_stream_seat(v_seat7, v_stale);
+    assert public._stream_entitlement_admits(v_stale),
+        'E3: sponsorship did not admit the expired-trial parent';
+    perform public.withdraw_stream_sponsorship(v_seat7);
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_stale;
+    assert v_status = 'lapsed',
+        'E3: an expired trial was not restored to lapsed, got ' || v_status;
+    assert not public._stream_entitlement_admits(v_stale),
+        'E3: the gate admits a parent whose trial genuinely expired';
+
+    -- F. Withdrawal leaves a self-paying account alone, and owes it NOTHING.
+    perform public.withdraw_stream_sponsorship(v_seat2);
+    select e.status, e.source into v_status, v_source
+      from public.stream_entitlement e where e.account_id = v_payer;
+    assert v_status = 'active' and v_source = 'own_subscription',
+        'F: withdrawal lapsed an account that pays for itself';
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_payer;
+    assert v_n = 0, 'F: a self-paying account was told its sponsorship lapsed';
+
+    -- F2. TWO ORGANISATIONS, ONE PARENT (founder decision D3). A family with
+    --     children at two schools. Both schools sponsor v_sib, both hold their own
+    --     assigned seat and both are billed. Withdrawing either one must leave the
+    --     parent active for as long as the other's seat is still assigned, and the
+    --     entitlement must end up pointing at the school that IS still paying —
+    --     otherwise the column names a former sponsor and the next withdrawal
+    --     reasons from a lie.
+    perform pg_temp.become(v_other);
+    v_org2 := public.create_organisation('Riverside School', 'billing@riverside.test');
+    perform public.sync_organisation_subscription(v_org2, 'web-sponsor-002', 0, 2, 'org', null);
+    --     The sibling joins Riverside too: D8 scopes the membership requirement to
+    --     the organisation whose seat is being handed over, so being a Greenfield
+    --     parent does not admit them to a Riverside seat.
+    v_tok := public.create_organisation_invitation(
+        v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_sib); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_other);
+    --     Only ONE Riverside seat is ever taken, so a single ordered pick is
+    --     unambiguous here in a way that repeated picks from Greenfield were not.
+    select l.id into v_seat_b from public.licence l
+      where l.organisation_id = v_org2 and l.product = 'streaming' and l.assignee_id is null
+      order by l.id limit 1;
+
+    perform pg_temp.become(v_admin);
+    perform public.sponsor_stream_seat(v_seat_a, v_sib);
+    select e.sponsoring_organisation_id, e.pre_sponsorship_status
+      into v_sporg, v_prestat
+      from public.stream_entitlement e where e.account_id = v_sib;
+    assert v_sporg = v_org, 'F2: the first sponsorship did not name Greenfield';
+    assert v_prestat = 'none', 'F2: the first sponsorship snapshot is wrong, got ' || v_prestat;
+
+    perform pg_temp.become(v_other);
+    perform public.sponsor_stream_seat(v_seat_b, v_sib);
+    select e.status, e.sponsoring_organisation_id, e.pre_sponsorship_status
+      into v_status, v_sporg, v_prestat
+      from public.stream_entitlement e where e.account_id = v_sib;
+    assert v_status = 'active', 'F2: the second sponsorship disturbed the entitlement';
+    assert v_sporg = v_org2, 'F2: the second sponsorship did not take the pointer';
+    assert v_prestat = 'none',
+        'F2: the second sponsorship overwrote the snapshot with its own state, got ' || v_prestat;
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat_a;
+    assert v_assg = v_sib, 'F2: the second sponsorship stole the first school''s seat';
+    assert exists (select 1 from public.audit_log a
+                    where a.action = 'organisation.sponsorship_displaced_prior'
+                      and a.target_id = v_org2),
+        'F2: displacing a prior sponsor was not recorded';
+
+    --     Riverside withdraws first. Greenfield's seat is still assigned, so the
+    --     parent stays active and the pointer moves BACK to Greenfield. Nothing
+    --     lapsed, so nothing is owed.
+    perform public.withdraw_stream_sponsorship(v_seat_b);
+    select e.status, e.source, e.sponsoring_organisation_id, e.pre_sponsorship_status
+      into v_status, v_source, v_sporg, v_prestat
+      from public.stream_entitlement e where e.account_id = v_sib;
+    assert v_status = 'active',
+        'F2: the first withdrawal lapsed a parent the other school is still paying for';
+    assert v_source = 'school_sponsored', 'F2: the first withdrawal changed the source';
+    assert v_sporg = v_org,
+        'F2: the entitlement still names the school that stopped paying';
+    assert v_prestat = 'none', 'F2: the first withdrawal cleared the snapshot too early';
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_sib;
+    assert v_n = 0, 'F2: a parent who never lost access was told their sponsorship ended';
+
+    --     Greenfield withdraws second. Nothing funds them now, so the restore
+    --     fires and the notice is finally owed.
+    perform pg_temp.become(v_admin);
+    perform public.withdraw_stream_sponsorship(v_seat_a);
+    select e.status, e.sponsoring_organisation_id, e.pre_sponsorship_status
+      into v_status, v_sporg, v_prestat
+      from public.stream_entitlement e where e.account_id = v_sib;
+    assert v_status = 'none',
+        'F2: the last withdrawal did not restore the pre-sponsorship state, got ' || v_status;
+    assert v_sporg is null, 'F2: the last withdrawal left a sponsoring organisation';
+    assert v_prestat is null, 'F2: the last withdrawal did not clear the snapshot';
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_sib and d.state = 'pending';
+    assert v_n = 1, 'F2: expected exactly one owed notice after the last withdrawal, got ' || v_n;
+
+    -- H. SEAT RETURN via revoke_licence. Re-sponsor onto a fresh seat, then
+    --    revoke it as a plain seat operation. The entitlement must follow.
+    --    revoke_licence is deliberately NOT given the streaming refusal that
+    --    assign_licence and transfer_licence get in cases I and J: FREEING a seat
+    --    is not HANDING ONE OUT, and freeing one is exactly what has to keep
+    --    working for the entitlement to be able to follow it.
+    perform public.sponsor_stream_seat(v_seat3, v_par);
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active', 'H: re-sponsorship did not reactivate the parent';
+
+    perform public.revoke_licence(v_seat3);
+    select e.status, e.source, e.sponsoring_organisation_id
+      into v_status, v_source, v_sporg
+      from public.stream_entitlement e where e.account_id = v_par;
+    --    The seat-return assertion is that the SPONSORSHIP ended, not that the
+    --    parent landed on any particular tier — which tier is D2's business and
+    --    is asserted in E and E3. v_par never started a trial, so the restore puts
+    --    them back on the latent arm.
+    assert v_source is distinct from 'school_sponsored',
+        'H: revoke_licence left the previous assignee sponsored';
+    assert v_sporg is null, 'H: revoke_licence left the sponsoring organisation set';
+    assert v_status = 'none',
+        'H: revoke_licence did not restore the pre-sponsorship state, got ' || v_status;
+    -- One live notice per (account, organisation): the re-arm updates, never duplicates.
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_n = 1, 'H: the owed notice duplicated instead of re-arming, count = ' || v_n;
+    select d.licence_id into v_licref from public.account_notice_delivery d
+     where d.target_account_id = v_par and d.state = 'pending';
+    assert v_licref = v_seat3, 'H: the re-armed notice still names the old seat';
+
+    -- I. transfer_licence. A GENERIC seat path must not be able to hand out an
+    --    organisation STREAMING seat, because it writes licence.assignee_id and
+    --    nothing else: no entitlement is created, so the school pays for a seat
+    --    that funds nothing, the seat counts towards D4's assigned-seat pre-flight
+    --    so the school can no longer cancel it, and _release_sponsored_receive's
+    --    survivor probe counts it as a live funder. Nothing anywhere reconciles
+    --    "assigned streaming seat with no entitlement" — _stream_entitlement_admits
+    --    reads status alone and no read RPC joins the two. sponsor_stream_seat is
+    --    the only path that may assign one, and it writes both halves together.
+    perform public.sponsor_stream_seat(v_seat4, v_par);
+    v_raised := false;
+    begin
+        perform public.transfer_licence(v_seat4, v_other);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'I: transfer_licence handed out an organisation streaming seat';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat4;
+    assert v_assg = v_par, 'I: the refused transfer still moved the streaming seat';
+    select e.status, e.source into v_status, v_source
+      from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active' and v_source = 'school_sponsored',
+        'I: the refused transfer disturbed the sponsorship, got ' || v_status;
+
+    --    A PHOTOGRAPHER seat still transfers — the guard must not break what it is
+    --    meant to allow — and doing so does NOT lapse the receive entitlement that
+    --    v_seat4 is funding, because the helper reads the moved seat's own product.
+    perform public.assign_licence(v_photo3, v_par);
+    perform public.transfer_licence(v_photo3, v_other);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo3;
+    assert v_assg = v_other, 'I: transfer_licence did not re-point a photographer seat';
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active',
+        'I: transferring a photographer seat lapsed an entitlement a streaming seat funds';
+
+    --    STRUCTURAL, for the same reason as case L: with the refusal in place no
+    --    reachable input lets transfer_licence re-point a seat the helper acts on,
+    --    so the release call is defence in depth and is asserted against the
+    --    shipped definition rather than by weakening the guard to test it.
+    assert pg_get_functiondef(to_regprocedure('public.transfer_licence(uuid, uuid)'))
+             like '%_release_sponsored_receive%',
+        'I: transfer_licence does not route through the shared release helper';
+
+    --    Put v_seat4 back so the inventory is clean for the cases below.
+    perform public.withdraw_stream_sponsorship(v_seat4);
+
+    -- J. assign_licence, the same three halves. It has the same shape as
+    --    transfer_licence and therefore the same hole, and it is additionally the
+    --    path an admin would most naturally reach for when seating a parent.
+    perform public.sponsor_stream_seat(v_seat5, v_par);
+    v_raised := false;
+    begin
+        perform public.assign_licence(v_seat5, v_other);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'J: assign_licence handed out an organisation streaming seat';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat5;
+    assert v_assg = v_par, 'J: the refused assignment still moved the streaming seat';
+    select e.status, e.source into v_status, v_source
+      from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active' and v_source = 'school_sponsored',
+        'J: the refused assignment disturbed the sponsorship, got ' || v_status;
+
+    perform public.assign_licence(v_photo4, v_other);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo4;
+    assert v_assg = v_other, 'J: assign_licence did not assign a photographer seat';
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active',
+        'J: assigning a photographer seat lapsed an entitlement a streaming seat funds';
+
+    assert pg_get_functiondef(to_regprocedure('public.assign_licence(uuid, uuid)'))
+             like '%_release_sponsored_receive%',
+        'J: assign_licence does not route through the shared release helper';
+
+    --    Free v_seat5 and v_par's entitlement again, so case K and case L start from
+    --    the same place the original file left them.
+    perform public.withdraw_stream_sponsorship(v_seat5);
+    select e.status, e.source into v_status, v_source
+      from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'none' and v_source is null,
+        'J: withdrawing the last seat did not restore the parent, got ' || v_status;
+
+    -- K. propose_capture is the seat re-point path that looks least like one, and
+    --    its first fix is a hard refusal, the same one cases I and J assert for
+    --    transfer_licence and assign_licence. v_par is a member of v_click from
+    --    case G, and v_admin owns every org seat through is_licence_owner's
+    --    organisation arm, so today this call silently hands a receive-only R49
+    --    seat over as the licence half of a photographer offer. It must raise, and
+    --    leave the seat alone. v_seat3 is unassigned: case H revoked it and
+    --    nothing since has touched it.
+    perform pg_temp.become(v_admin);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat3;
+    assert v_assg is null, 'K: precondition — v_seat3 should be unassigned after case H';
+    v_raised := false;
+    begin
+        perform public.propose_capture(v_click, v_par, v_seat3);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'K: propose_capture offered a streaming seat as a capture licence';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat3;
+    assert v_assg is null, 'K: the refused offer still assigned the streaming seat';
+
+    -- L. The second fix. Two halves, and the note matters.
+    --
+    --    BEHAVIOURAL half: a PHOTOGRAPHER seat is still offerable (the guard must
+    --    not break what it is meant to allow), re-pointing it works, and doing so
+    --    does NOT lapse a sponsored receive entitlement that a DIFFERENT seat is
+    --    funding. That last assertion is the live consequence of routing through
+    --    the helper, which reads the seat's own product before it touches
+    --    anything.
+    --
+    --    STRUCTURAL half: with fix 1 in place a streaming seat can never reach
+    --    the update inside propose_capture, so there is no reachable input for
+    --    which the release call changes an entitlement. It is defence in depth —
+    --    against a third product, against a loosened guard, and against the
+    --    ADR-0050 accident of a later rebuild dropping the line. A behavioural
+    --    assertion would require deliberately weakening fix 1, which is testing a
+    --    bug. So the call is asserted against the SHIPPED definition instead.
+    --    That is honest, and it still fails in the red phase.
+    --
+    --    v_seat is unassigned: case E withdrew it. Re-sponsor v_par on it, so the
+    --    parent's live entitlement is funded by a STREAMING seat while the
+    --    PHOTOGRAPHER seat moves underneath them.
+    perform public.sponsor_stream_seat(v_seat, v_par);
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active', 'L: re-sponsorship did not reactivate the parent';
+
+    -- v_photo is still unassigned: case C only tried to SPONSOR from it, and that
+    -- raised. (v_photo3 and v_photo4 went to v_other in cases I and J; v_photo2 is
+    -- held back for cases N and O.)
+    perform public.propose_capture(v_click, v_par, v_photo);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
+    assert v_assg = v_par, 'L: propose_capture did not assign the photographer seat';
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active', 'L: assigning a photographer seat lapsed a streaming sponsorship';
+
+    -- Re-point it to somebody else. v_other joins the same Click on the reusable
+    -- invite from case G. The OLD assignee's sponsorship is funded by v_seat, a
+    -- different seat, and must survive.
+    perform pg_temp.become(v_other);
+    perform public.join_click(v_ctok);
+    perform pg_temp.become(v_admin);
+    perform public.propose_capture(v_click, v_other, v_photo);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
+    assert v_assg = v_other, 'L: propose_capture did not re-point the photographer seat';
+    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
+    assert v_status = 'active',
+        'L: re-pointing a photographer seat lapsed an entitlement a different seat funds';
+
+    assert pg_get_functiondef(to_regprocedure('public.propose_capture(uuid, uuid, uuid)'))
+             like '%_release_sponsored_receive%',
+        'L: propose_capture does not route through the shared release helper';
+
+    -- N. SEAT RETURN via remove_organisation_member (founder decision D1). This is
+    --    the case the design document asserted as a fact and the plan used to
+    --    decline to implement. v_staff joins the organisation, is given BOTH a
+    --    photographer seat and a sponsored streaming seat, and is then removed.
+    --    Both seats must come back, and the sponsorship on the streaming one must
+    --    be released — otherwise the school keeps paying for somebody it removed
+    --    while that person keeps receiving every photo, and the removed staffer's
+    --    publishes keep debiting the school's Flow pool.
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_staff);
+    perform public.accept_organisation_invitation(v_tok);
+
+    perform pg_temp.become(v_admin);
+    perform public.assign_licence(v_photo2, v_staff);
+    perform public.sponsor_stream_seat(v_seat8, v_staff);
+    select e.status, e.sponsoring_organisation_id into v_status, v_sporg
+      from public.stream_entitlement e where e.account_id = v_staff;
+    assert v_status = 'active' and v_sporg = v_org,
+        'N: precondition — the staffer should be sponsored before removal';
+
+    perform public.remove_organisation_member(v_org, v_staff);
+
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
+    assert v_assg is null, 'N: removal did not return the STREAMING seat to the pool';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
+    assert v_assg is null, 'N: removal did not return the PHOTOGRAPHER seat to the pool';
+
+    select e.status, e.source, e.sponsoring_organisation_id, e.pre_sponsorship_status
+      into v_status, v_source, v_sporg, v_prestat
+      from public.stream_entitlement e where e.account_id = v_staff;
+    assert v_source is distinct from 'school_sponsored',
+        'N: removal freed the seat but left the sponsorship riding on it';
+    assert v_sporg is null, 'N: removal left the sponsoring organisation set';
+    assert v_status = 'none',
+        'N: removal did not restore the pre-sponsorship state, got ' || v_status;
+    assert v_prestat is null, 'N: removal did not clear the pre-sponsorship snapshot';
+    select count(*) into v_n from public.account_notice_delivery d
+     where d.target_account_id = v_staff and d.state = 'pending';
+    assert v_n = 1, 'N: removal owed ' || v_n || ' notices, expected exactly one';
+
+    --    And the photographer seat really is free: the removed staffer no longer
+    --    resolves onto the organisation's Flow pool, so their publishes would go
+    --    back to their own allowance rather than the school's.
+    assert public._flow_pool_for_publisher(v_staff) is null,
+        'N: a removed staffer still draws on the organisation Flow pool';
+
+    -- O. AN ACTIVE ORGANISATION MEMBERSHIP IS A PRECONDITION FOR A SEAT (founder
+    --    decision D8). Case N freed both of the staffer's seats. D8 is what turns
+    --    that one-shot sweep into an invariant the schema holds: until an
+    --    administrator reinstates them BY NAME, the removed account cannot be
+    --    sponsored and cannot be handed an organisation seat at all. Without this
+    --    guard the very next call could put the same seat straight back onto the
+    --    same removed person, with no error, and the school would be paying for
+    --    somebody it had removed again by the end of the afternoon.
+    v_raised := false;
+    begin
+        perform public.sponsor_stream_seat(v_seat8, v_staff);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'O: a removed member was re-sponsored without being reinstated';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
+    assert v_assg is null, 'O: the refused sponsorship still assigned the seat';
+    select e.source into v_source from public.stream_entitlement e where e.account_id = v_staff;
+    assert v_source is distinct from 'school_sponsored',
+        'O: the refused sponsorship still wrote the entitlement';
+
+    v_raised := false;
+    begin
+        perform public.assign_licence(v_photo2, v_staff);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'O: a removed member was handed an organisation photographer seat';
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
+    assert v_assg is null, 'O: the refused assignment still moved the photographer seat';
+
+    --    Reinstatement is the named admin act that admits them again, and only
+    --    then do both seats become grantable.
+    perform public.reinstate_organisation_member(v_org, v_staff);
+    perform public.sponsor_stream_seat(v_seat8, v_staff);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
+    assert v_assg = v_staff, 'O: a reinstated member could not be re-seated';
+    select e.status, e.source into v_status, v_source
+      from public.stream_entitlement e where e.account_id = v_staff;
+    assert v_status = 'active' and v_source = 'school_sponsored',
+        'O: re-sponsoring a reinstated member did not light the entitlement, got ' || v_status;
+    perform public.assign_licence(v_photo2, v_staff);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
+    assert v_assg = v_staff, 'O: a reinstated member could not be handed a photographer seat';
+
+    --    AND THE PERSONAL ARM OF assign_licence IS UNTOUCHED. A personally-owned
+    --    seat has organisation_id null, so the membership guard cannot fire and the
+    --    behaviour is exactly what it is today. create_account mints one
+    --    free_personal seat per account, which is the seat used here.
+    select l.id into v_pers from public.licence l
+      where l.owner_id = v_other and l.organisation_id is null
+      order by l.created_at, l.id limit 1;
+    assert v_pers is not null, 'O: precondition — v_other has no personal seat to assign';
+    perform pg_temp.become(v_other);
+    perform public.assign_licence(v_pers, v_par);
+    select l.assignee_id into v_assg from public.licence l where l.id = v_pers;
+    assert v_assg = v_par,
+        'O: the membership guard broke the personal (non-organisation) arm of assign_licence';
+    perform pg_temp.become(v_admin);
+
+    -- Q. A SUSPENDED ORGANISATION IS REFUSED BY EVERY GATED FUNCTION (founder
+    --    decision D7). Case E of 0104 asserts the predicate itself. This is the
+    --    other half of the claim the deferral rests on — that ONE line in
+    --    is_organisation_admin removes the whole write surface, so slice 1 needs no
+    --    suspend_organisation RPC and no sweep — and it can only be asserted here,
+    --    where every gated function exists. There is no RPC that suspends an
+    --    organisation, so the column is stamped directly; that is the same device
+    --    case E uses, and it writes exactly the column the predicate reads.
+    --
+    --    The token is minted BEFORE the suspension on purpose. The accept path does
+    --    not go through is_organisation_admin — an invitee is not an admin — so it
+    --    carries its OWN state guard, and a live token in an outsider's hands is the
+    --    one way new membership could still reach a suspended school. v_out is a
+    --    member of nothing, so nothing but that guard can refuse them.
+    v_tok := public.create_organisation_invitation(
+        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+
+    update public.organisation set state = 'suspended' where id = v_org;
+
+    --    Every write refuses. Each call is one that would otherwise SUCCEED: the
+    --    seat is unassigned and v_par is an active member, v_photo2 is a
+    --    photographer seat held by a reinstated member, v_seat8 is genuinely
+    --    sponsored, and the reconcile asks for exactly the counts it already has.
+    --    So the only thing refusing any of them is the organisation's state.
+    v_raised := false;
+    begin
+        perform public.sponsor_stream_seat(v_seat9, v_par);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: a suspended organisation still sponsored a parent';
+
+    v_raised := false;
+    begin
+        perform public.assign_licence(v_photo2, v_par);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: a suspended organisation still handed out a seat';
+
+    v_raised := false;
+    begin
+        perform public.withdraw_stream_sponsorship(v_seat8);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: a suspended organisation still withdrew a sponsorship';
+
+    v_raised := false;
+    begin
+        perform public.create_organisation_invitation(
+            v_org, 'member'::public.organisation_role, now() + interval '1 day', 1);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: a suspended organisation still minted an invitation';
+
+    v_raised := false;
+    begin
+        perform public.sync_organisation_subscription(
+            v_org, 'web-sponsor-001', 4, 12, 'org', null);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: a suspended organisation still reconciled its subscription';
+
+    --    And no new member can walk in on a token minted while it was still active.
+    perform pg_temp.become(v_out);
+    v_raised := false;
+    begin
+        perform public.accept_organisation_invitation(v_tok);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: a token minted before suspension still admitted a new member';
+    assert not exists (select 1 from public.organisation_membership m
+                        where m.organisation_id = v_org and m.account_id = v_out),
+        'Q: the refused accept still wrote a membership row';
+
+    --    The admin READS go quiet rather than raising — they are gated inside their
+    --    own queries, which is what design section 4.5 claims for all four.
+    perform pg_temp.become(v_admin);
+    select count(*) into v_n from public.list_organisation_seats(v_org);
+    assert v_n = 0, 'Q: a suspended organisation still returned its seat inventory, got ' || v_n;
+    select count(*) into v_n from public.list_organisation_members(v_org);
+    assert v_n = 0, 'Q: a suspended organisation still returned its roster, got ' || v_n;
+    select count(*) into v_n from public.list_organisation_invitations(v_org);
+    assert v_n = 0, 'Q: a suspended organisation still returned its invitations, got ' || v_n;
+    select count(*) into v_n from public.get_organisation_flow_pool(v_org);
+    assert v_n = 0, 'Q: a suspended organisation still returned its Flow gauge, got ' || v_n;
+
+    --    Restore, and check the surface came back with it — nothing above was a
+    --    one-way door, and the later cases need an active organisation.
+    update public.organisation set state = 'active' where id = v_org;
+    assert public.is_organisation_admin(v_org),
+        'Q: reactivating the organisation did not restore its admin';
+    select count(*) into v_n from public.list_organisation_seats(v_org);
+    assert v_n = 16, 'Q: reactivating did not restore the seat inventory, got ' || v_n;
+
+    -- M. The outbox is deny-all and its enqueue helper is granted to nobody.
+    assert not has_table_privilege('authenticated', 'public.account_notice_delivery', 'SELECT'),
+        'M: authenticated can select account_notice_delivery directly';
+    assert not has_function_privilege('authenticated',
+             'public._enqueue_account_notice(uuid, text, text, uuid, uuid, uuid)', 'EXECUTE'),
+        'M: authenticated can call _enqueue_account_notice';
+    assert not has_function_privilege('authenticated',
+             'public._release_sponsored_receive(uuid, uuid)', 'EXECUTE'),
+        'M: authenticated can call _release_sponsored_receive';
+
+    -- P. STRUCTURAL: the row locks are in the shipped definitions, in the order the
+    --    plan's lock hierarchy names — ORGANISATION, then LICENCE, then
+    --    STREAM_ENTITLEMENT. A single transaction has one session, so write skew is
+    --    not expressible behaviourally here; asserting the shipped text is the
+    --    honest alternative and it is red until the locks are written. This is the
+    --    same device 0105 case P uses for the governance trio.
+    --
+    --    Every function below reads a column and then writes it, and each one is a
+    --    concrete failure without its lock: two admins sponsoring different parents
+    --    from the same free seat both clearing the "already assigned" guard, and
+    --    two concurrent withdrawals each seeing the other's seat and both
+    --    re-pointing, leaving an active school_sponsored entitlement funded by
+    --    nothing.
+    --
+    --    EACH PATTERN IS DERIVED FROM THE PLAN'S LOCK-HIERARCHY TABLE: one
+    --    'for update' for every level the function takes IN ITS OWN BODY, and the
+    --    message names those levels. A single-'for update' pattern on a two-lock
+    --    function is not a weaker check, it is a WRONG one — it passes with either
+    --    lock deleted. That is precisely how sponsor_stream_seat, the only
+    --    cross-account entitlement write in the slice, came to hold two locks under
+    --    an assertion that required one.
+    assert pg_get_functiondef(to_regprocedure('public._release_sponsored_receive(uuid, uuid)'))
+             like '%for update%',
+        'P: _release_sponsored_receive does not lock the STREAM_ENTITLEMENT row before its survivor probe';
+    --    sponsor_stream_seat takes all three levels: the ORGANISATION row (D8 reads
+    --    organisation_membership and then writes a seat and an entitlement, and the
+    --    removal sweep that changes that answer serialises on the organisation), the
+    --    LICENCE row (the "already assigned to another account" refusal), and the
+    --    STREAM_ENTITLEMENT row (the precedence read and write). The triple is what
+    --    stops any one of them being deleted silently.
+    assert pg_get_functiondef(to_regprocedure('public.sponsor_stream_seat(uuid, uuid)'))
+             like '%for update%for update%for update%',
+        'P: sponsor_stream_seat does not lock ORGANISATION, then LICENCE, then STREAM_ENTITLEMENT';
+    assert pg_get_functiondef(to_regprocedure('public.withdraw_stream_sponsorship(uuid)'))
+             like '%for update%',
+        'P: withdraw_stream_sponsorship reads licence.assignee_id without locking the LICENCE row';
+    assert pg_get_functiondef(to_regprocedure('public.revoke_licence(uuid)'))
+             like '%for update%',
+        'P: revoke_licence reads licence.assignee_id without locking the LICENCE row';
+    assert pg_get_functiondef(to_regprocedure('public.transfer_licence(uuid, uuid)'))
+             like '%for update%',
+        'P: transfer_licence reads licence.assignee_id without locking the LICENCE row';
+    --    assign_licence takes two: the ORGANISATION row for its D8 membership guard
+    --    — the organisation arm only, which is why the doubled pattern and not the
+    --    triple — and then the LICENCE row. Its entitlement lock is the helper's.
+    assert pg_get_functiondef(to_regprocedure('public.assign_licence(uuid, uuid)'))
+             like '%for update%for update%',
+        'P: assign_licence does not lock ORGANISATION for its D8 guard and then the LICENCE row';
+    assert pg_get_functiondef(to_regprocedure('public.propose_capture(uuid, uuid, uuid)'))
+             like '%for update%',
+        'P: propose_capture reads the offered licence without locking the LICENCE row';
+    --    remove_organisation_member needs BOTH — the ORGANISATION row for the
+    --    last-admin count it inherited from Task 2, and then the LICENCE rows its D1
+    --    sweep is about to unassign. The doubled pattern is what distinguishes
+    --    "still has the Task 2 lock" from "has the sweep lock too".
+    assert pg_get_functiondef(to_regprocedure('public.remove_organisation_member(uuid, uuid)'))
+             like '%for update%for update%',
+        'P: remove_organisation_member does not lock the ORGANISATION row and then the LICENCE rows its sweep unassigns';
+
+    raise notice '0108 organisation sponsored receive: all assertions passed';
+end $$;
+
+rollback;

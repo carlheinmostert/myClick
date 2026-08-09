@@ -1,0 +1,72 @@
+-- public.revoke_organisation_invitation
+--
+-- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
+
+-- ---------------------------------------------------------------------------
+-- revoke_organisation_invitation(token)
+-- Admin-gated kill switch. Idempotent: re-revoking matches zero rows, raises
+-- nothing, and preserves the ORIGINAL revoked_at stamp. A revoked invitation
+-- fails peek (silently) and accept (loudly).
+--
+-- KILLING A BEARER CREDENTIAL IS AUDITED, exactly as minting one is. Every other
+-- admin act in this task appends (created, member_joined, role_set,
+-- member_removed, member_reinstated); an earlier draft left revoke as the single
+-- unaudited one, so "was that leaked link ever killed, and by whom" was
+-- unanswerable — revoked_at records the instant but there is no revoked_by column
+-- and the audit log is the surface built for exactly that question. The append is
+-- gated on a row actually changing, so the idempotent second revoke records
+-- nothing, and the TOKEN IS NEVER IN THE DETAIL: the audit log is read by more
+-- eyes than the invitation is, and a logged bearer token is a live credential.
+-- The role and the redemption count are enough to identify which link was killed
+-- without handing anybody a working one.
+-- ---------------------------------------------------------------------------
+create or replace function public.revoke_organisation_invitation(p_invitation_token text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_org     uuid;
+    v_role    public.organisation_role;
+    v_used    integer;
+    v_revoked boolean := false;
+begin
+    if p_invitation_token is null
+       or p_invitation_token !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        raise exception 'revoke_organisation_invitation: invalid invitation';
+    end if;
+
+    select i.organisation_id, i.role, i.used_count
+      into v_org, v_role, v_used
+      from public.organisation_invitation i
+     where i.id = p_invitation_token::uuid;
+    if not found then
+        raise exception 'revoke_organisation_invitation: invalid invitation';
+    end if;
+    if not public.is_organisation_admin(v_org) then
+        raise exception 'revoke_organisation_invitation: caller is not an admin of %', v_org
+            using errcode = 'insufficient_privilege';
+    end if;
+
+    update public.organisation_invitation
+       set revoked_at = now()
+     where id = p_invitation_token::uuid
+       and revoked_at is null;   -- idempotent: re-revoke is a no-op
+
+    get diagnostics v_revoked = row_count;
+
+    if v_revoked then
+        perform public._audit_append(
+            null, 'organisation.invitation_revoked', 'organisation', v_org,
+            jsonb_build_object('role', v_role, 'used_count', v_used)
+        );
+    end if;
+end;
+$$;
+
+comment on function public.revoke_organisation_invitation(text) is
+    'ADR-0055 — revokes an organisation invitation (admin-gated, idempotent). Unlike the Click pair, mint and revoke carry the SAME gate, so nobody can create an invitation they cannot kill. Audited on a genuine revoke only, and never with the token in the detail.';
+
+revoke execute on function public.revoke_organisation_invitation(text) from public, anon;
+grant execute on function public.revoke_organisation_invitation(text)  to authenticated;
