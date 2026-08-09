@@ -560,12 +560,71 @@ final class CameraSession: NSObject {
                 photoOutput.isFastCapturePrioritizationEnabled = true
             }
         }
-        // Mode A depth-guided DoF: enable depth delivery when the active photo format supports it.
-        // Absence is normal (single-camera / unsupported format) — shutter still works; DoF falls back
-        // to segmentation. Never blocks configure.
-        if photoOutput.isDepthDataDeliverySupported {
-            photoOutput.isDepthDataDeliveryEnabled = true
+        // Mode A depth-guided DoF: arm depth delivery only when it does not collapse live zoom.
+        // Dual-wide (iPhone 12 / 12 mini) often point-locks `maxAvailableVideoZoomFactor` while depth
+        // stays enabled on the photo output — Variant G then no-ops. Prefer zoom; per-shot arming
+        // still tries for depth when the current factor is in a supported range (else segmentation).
+        reconcileSessionDepthDelivery()
+    }
+
+    /// Prefer Variant G live zoom over leaving depth armed when depth delivery collapses the
+    /// available zoom span. Call after configure / flip / a temporary per-shot arm. Session queue.
+    private func reconcileSessionDepthDelivery() {
+        guard photoOutput.isDepthDataDeliverySupported else { return }
+        guard let device = videoInput?.device else {
+            photoOutput.isDepthDataDeliveryEnabled = false
+            return
         }
+
+        photoOutput.isDepthDataDeliveryEnabled = true
+        let minZ = device.minAvailableVideoZoomFactor
+        let maxZ = device.maxAvailableVideoZoomFactor
+        let span = maxZ - minZ
+
+        var outsideSupported: Bool?
+        var hasContinuous: Bool?
+        if #available(iOS 17.2, *) {
+            let format = device.activeFormat
+            outsideSupported = format.zoomFactorsOutsideOfVideoZoomRangesForDepthDeliverySupported
+            let ranges = format.supportedVideoZoomRangesForDepthDataDelivery
+            hasContinuous = ranges.contains { $0.upperBound - $0.lowerBound > SessionDepthZoomPolicy.minimumUsableZoomSpan }
+        }
+
+        let keep = SessionDepthZoomPolicy.keepSessionDepthArmed(
+            zoomSpanWithDepthArmed: span,
+            outsideDepthRangesSupported: outsideSupported,
+            hasContinuousDepthZoomRange: hasContinuous)
+        if keep {
+            return
+        }
+        photoOutput.isDepthDataDeliveryEnabled = false
+        log.info("camera: session depth delivery disarmed for Variant G zoom (span \(String(format: "%.2f-%.2f", minZ, maxZ), privacy: .public))")
+    }
+
+    /// Temporarily arm photo-output depth for one still when session depth was left off for zoom.
+    /// Must run on the session `queue`. Returns whether `AVCapturePhotoSettings` may request depth.
+    private func armDepthDeliveryForCaptureIfPossible() -> Bool {
+        guard photoOutput.isDepthDataDeliverySupported else { return false }
+        if photoOutput.isDepthDataDeliveryEnabled { return true }
+        guard let device = videoInput?.device else { return false }
+
+        var ranges: [(lower: CGFloat, upper: CGFloat)] = []
+        var outsideSupported: Bool?
+        if #available(iOS 17.2, *) {
+            let format = device.activeFormat
+            outsideSupported = format.zoomFactorsOutsideOfVideoZoomRangesForDepthDeliverySupported
+            ranges = format.supportedVideoZoomRangesForDepthDataDelivery.map {
+                (lower: $0.lowerBound, upper: $0.upperBound)
+            }
+        }
+        guard SessionDepthZoomPolicy.canRequestDepthForCapture(
+            currentHardwareZoom: device.videoZoomFactor,
+            depthZoomRanges: ranges,
+            outsideDepthRangesSupported: outsideSupported) else {
+            return false
+        }
+        photoOutput.isDepthDataDeliveryEnabled = true
+        return true
     }
 
     /// Notification handler for device-orientation changes. Posted on the main thread.
@@ -999,6 +1058,8 @@ final class CameraSession: NSObject {
             // ORIENTATION DIAGNOSIS HARNESS (item 5): the diagnostic coordinator is bound to one device, so a
             // flip needs a fresh one — but only while diagnostics are on (a no-op otherwise).
             self.rebuildDiagnosticCoordinatorIfEnabled()
+            // Depth vs zoom can differ front/back — re-evaluate before publishing stops.
+            self.reconcileSessionDepthDelivery()
             // Variant G: re-query optical stops / clamp range after the lens swap (mid-zoom flip).
             self.publishZoomHardware()
 
@@ -1262,9 +1323,11 @@ final class CameraSession: NSObject {
             // The output's ceiling is already set to `.speed` in `configureResponsiveCapture()`, so this never asks
             // for more than the output reserves.
             settings.photoQualityPrioritization = .speed
-            // Opportunistic depth for Mode A depth-guided DoF. Only when the output still reports support
-            // (format can change); never fails the shutter if depth is unavailable.
-            if self.photoOutput.isDepthDataDeliverySupported {
+            // Opportunistic depth for Mode A depth-guided DoF. Session depth may be disarmed so
+            // Variant G zoom works on dual-wide; arm per-shot when the current factor is safe.
+            // Never fails the shutter if depth is unavailable (DoF → segmentation).
+            let requestDepth = self.queue.sync { self.armDepthDeliveryForCaptureIfPossible() }
+            if requestDepth {
                 settings.isDepthDataDeliveryEnabled = true
             }
             // Guard the completions-map INSERT: written on `captureQueue` here, read/removed on AVFoundation's
@@ -1744,6 +1807,8 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
                 let completion = self.photoCompletions.removeValue(forKey: photo.resolvedSettings.uniqueID)
                 self.photoCompletionsLock.unlock()
                 completion?(frame)
+                // Restore zoom-friendly depth policy after a per-shot arm (dual-wide).
+                self.queue.async { self.reconcileSessionDepthDelivery(); self.publishZoomHardware() }
             }
         }
     }
