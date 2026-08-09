@@ -123,6 +123,26 @@ resolution:
     test that raises after a dismiss and shows the retired generation cannot clear it, and a test that reads the
     second raise's dwell rather than only its instant.
 
+    CORRECTION TO (c), made in the pass that follows this one, and recorded because this record was briefly
+    wrong about its own subject. The pass that wrote (c) said the clause had been trimmed to its assertions.
+    It had not. "its own full turn" was replaced by "put up afresh, with a clock of its own, rather than
+    carrying on the first one's", which asserts the SAME unproven thing in different words - that the second
+    dwell is a fresh full one - while the record claimed it was gone. Both this record and the statement
+    therefore disagreed with each other for one commit. The statement now says only that the same sentence put
+    up a second time "goes up again at a later instant than the first", which is exactly what
+    test_repeatingTheSameStringRestartsTheDwell asserts and no more. The owed test above is unchanged and is
+    still owed: nothing yet reads the duration handed to `scheduleNoticeClear`, so the FULL-dwell half of the
+    behaviour remains true in code, untested, and deliberately absent from the load-bearing statement.
+
+    THE SECOND FALSE SENTENCE THIS RECORD'S OWN CORRECTION PASS INTRODUCED, fixed in the same commit as the
+    (c) correction. Honest limit 6 was written as "a tap on a clip on the film strip plays or pauses the clip".
+    A Live Photo is a clip in this corpus's language and has no tap-to-play at all - the same fact says so
+    plainly a few paragraphs above, and `mode-a-capture`'s own fact says a Live Photo plays on a long press.
+    So the contract contradicted itself inside one file. The limit now names a video for the play-or-pause
+    case and states the Live Photo case separately. Recorded rather than quietly amended because three
+    consecutive passes over this contract each removed a defect and introduced a new one, and that pattern is
+    itself the finding: a wording change to a load-bearing fact needs the same adversarial reading as code.
+
     THE CLAUSE THE FIRST PASS DROPPED WITHOUT RECORDING IT, which is the reason this block exists at all. The
     statement at 5cec47d4 ended "...and clears on a tap or on its own". Tap-to-dismiss left the statement in
     c1eb9cf1 and was named in no record - a true behaviour removed silently, which is the exact failure this

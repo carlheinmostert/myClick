@@ -566,7 +566,7 @@
           "statement": "On the Light Table, a recognised face's marker shows the match score (0 to 1) and a plain strength word after the person's name, and tapping it opens a short explanation of what the number means."
         },
         {
-          "hash": "d79365bdbcc1cd49598f77d0d2d42b884f32349a4a4e5c4c4bd3648c6a1d1fbf",
+          "hash": "ddefc8bc8b3331720c0f267ed9ab3bb671698f4cfc0cc0828e9426cfd65cc18a",
           "id": "refusal-shows-where-you-are",
           "load_bearing": true,
           "roles": [
@@ -576,7 +576,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "Where a refusal message on the Light Table carries a reading time of its own, that time is settled once — at the moment the message goes up, from the surface you were on then. On the film strip that is four seconds; in the loupe it is six, because there you are looking at a single photo. Opening the loupe while a message is up does not restart its time. Clearing a message retires its reading time along with it. The same sentence put up a second time is put up afresh, with a clock of its own, rather than carrying on the first one's. Closing the Light Table takes a message that is still up down with it. A message that is blank, or only spaces, is not put up at all, and asking for one clears whatever was already there."
+          "statement": "Where a refusal message on the Light Table carries a reading time of its own, that time is settled once — at the moment the message goes up, from the surface you were on then. On the film strip that is four seconds; in the loupe it is six, because there you are looking at a single photo. Opening the loupe while a message is up does not restart its time. Clearing a message retires its reading time along with it. The same sentence put up a second time goes up again at a later instant than the first. Closing the Light Table takes a message that is still up down with it. A message that is blank, or only spaces, is not put up at all, and asking for one clears whatever was already there."
         },
         {
           "hash": "de2f01aea0b8432f0c449b9c480fd0e845a8acfc8f02e99d79597b71ae49e5ed",
@@ -639,7 +639,7 @@
         "Tapping a face does not always open a menu, and face markers being switched off is not the only reason. A face you have erased offers no menu on either surface. In the loupe, neither does someone the app first saw partway through a clip — that tap only highlights them, and on a detected face the highlight looks no different, so it reads as a dead tap. An older clip, one whose face markers cannot be matched to the people the photo knows, can behave the same way there, or open nothing at all. The film strip is the more forgiving of the two on clips — it opens the menu and says plainly when there is nothing left to change.",
         "On the film strip only the frame in the middle takes a tap. Face markers are drawn on the frames either side of it as well, and a tap on one of those does nothing — those frames are there to be paged to, not tapped. A clip that is still developing takes no tap either, even while it sits in the middle.",
         "While an import is being picked, or a menu, an alert or another panel is up over the Light Table, a tap on the table is ignored altogether — no face menu, no blur placed. In the loupe the same holds while the erase tool or a touch-up brush is armed — the brush owns the taps, so a dab paints rather than placing a blur or opening a face menu.",
-        "A refusal does not always say so. With Blur mode left on, a tap on a clip on the film strip plays or pauses the clip rather than saying that a blur cannot be placed on a clip at all.",
+        "A refusal does not always say so. With Blur mode left on, a tap on a video on the film strip plays or pauses it rather than saying that a blur cannot be placed on a clip at all. A Live Photo has no tap-to-play, so the same tap there simply does nothing and says nothing.",
         "myClick does not obscure sound. There is no voice masking and no mute-on-publish — a clip goes out with the audio it was recorded with, or with none if the microphone was muted when it was taken. The only way a published clip carries no voices is to have recorded none.",
         "Publishing cannot retract copies already delivered to another person's Photos.",
         "Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that already received it. The retry offered with the failure re-sends only the destinations that missed out."
