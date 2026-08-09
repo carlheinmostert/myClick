@@ -565,6 +565,10 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// EVERY sealed Pass-1 timeline in the pocket, oldest first — the input to the dev-only sweep-cadence
     /// replay (`VideoSweepCadenceDump`), and the ONLY reason this method exists.
     ///
+    /// Its one non-test caller is `#if DEBUG && MYCLICK_DEVELOPER`, so in Release and in ReleaseDev (the
+    /// dev-TestFlight config) nothing in the app calls this at all. The method itself stays ungated: it is an
+    /// ordinary read on the store, and gating it would put a `#if` between the tests and the thing they prove.
+    ///
     /// READ-ONLY AND METADATA-ONLY. It decrypts the small per-item sidecars (`<id>.meta.enc`) and nothing
     /// else: no original, no render, not even a thumbnail. That is why it does not simply call `loadAll`,
     /// which decodes a thumbnail image per item — a cost, and a decryption, that a numbers-only diagnostic

@@ -1,6 +1,7 @@
 import Foundation
 import os
 
+#if DEBUG
 #if MYCLICK_DEVELOPER
 /// The on-device half of the sweep-cadence replay: read every sealed Pass-1 timeline out of the encrypted
 /// pocket, run `VideoSweepCadenceReplay` over all of them at a set of cadences, and write one text file that
@@ -11,13 +12,26 @@ import os
 /// is no export, no server copy, and no way to reconstruct one from a rendered movie. The measurement has to
 /// happen where the data is.
 ///
-/// **DEV-ONLY, exactly the way this project does dev-only** (ADR-0047): gated on `MYCLICK_DEVELOPER`, and
-/// reached only from the Settings > Developer section, which is itself collapsed behind a triple-tap on the
-/// Build row and re-collapses every time Settings is reopened. `MYCLICK_DEVELOPER` is present in Release
-/// builds by design — the tools are hidden at runtime rather than compiled out — so the honest statement is
-/// that a real user cannot reach this without deliberately performing the reveal gesture on a screen they
-/// have no reason to visit. Nothing in the app calls it on its own; there is no timer, no launch hook, and no
-/// automatic run.
+/// **DEV-ONLY, AND DELIBERATELY STRICTER THAN ITS NEIGHBOURS: `#if DEBUG` ON TOP OF `#if MYCLICK_DEVELOPER`.**
+/// Every other tool in the Settings > Developer section is gated on `MYCLICK_DEVELOPER` alone, which under
+/// ADR-0047 SHIPS in Release — those tools are hidden at runtime behind the triple-tap-on-Build reveal, not
+/// compiled out. This one is different on purpose, and the inconsistency with its neighbours is the decision,
+/// not an oversight:
+///
+/// - It decrypts the metadata sidecar of EVERY clip in the pocket in a SINGLE action, and writes face geometry
+///   to a PLAINTEXT file. That is a broader read than any neighbouring dev tool — the others read one record,
+///   one journal line, or one counter.
+/// - The product's entire promise is that this data does not leave the device in the clear. A tool whose whole
+///   job is to put a bulk projection of it into a readable file is the one place where "hidden at runtime" is
+///   not a strong enough guarantee: being hidden is not the same as being ABSENT FROM THE BINARY.
+/// - So for this one, the stronger guarantee is worth the inconsistency. In Release — and in `ReleaseDev`, the
+///   dev-TestFlight configuration, which inherits Release and therefore has no `DEBUG` — this type does not
+///   exist at all. The measurement runs from a local Debug device build, which is where it was always going to
+///   be run from.
+///
+/// Beyond the compile gate it is still reached only from the Settings > Developer section, itself collapsed
+/// behind a triple-tap on the Build row and re-collapsed every time Settings is reopened. Nothing in the app
+/// calls it on its own; there is no timer, no launch hook, and no automatic run.
 ///
 /// **IT READS. IT DOES NOT WRITE TO THE POCKET.** `EncryptedPocketStore.sealedVideoTimelines()` decrypts
 /// sidecars and returns values; no method here mutates a timeline, a record, or a render. The only thing
@@ -80,4 +94,5 @@ enum VideoSweepCadenceDump {
         return Outcome(url: url, clipCount: clips.count, trackCount: trackCount)
     }
 }
+#endif
 #endif
