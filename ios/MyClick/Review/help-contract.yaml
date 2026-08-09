@@ -316,10 +316,14 @@ implemented:
       a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face
       where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the
       menu opens so the person you named is still the person under your finger. With face markers switched off
-      there is no marker to tap, so no menu opens on either surface — the rest of the tap carries on as it
-      normally would, so on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A
-      blur you have just placed stays outlined and stays tappable even with markers off, so the one you are
-      working on is never something you can see but cannot touch.
+      there is no marker to tap, so no menu opens on either surface, and the rest of the tap carries on as it
+      normally would — which is not the same thing on both surfaces. On the film strip a tap plays or pauses a
+      video — the one in the middle, once myClick has finished obscuring it, and not while you are looking at
+      what a Click would get. A Live Photo has no tap-to-play at all — holding it is still how you watch one. In the
+      loupe a tap never starts or stops anything, whatever the item is; playing, pausing and scrubbing live in the
+      row along the bottom, so the middle of the picture stays the picture. With Blur mode on, a tap still places
+      a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so
+      the one you are working on is never something you can see but cannot touch.
     load_bearing: true
     roles:
     - photographer

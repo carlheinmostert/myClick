@@ -84,8 +84,11 @@ implemented:
       - ios/MyClickTests/Pill/PillCompositionTests.swift
       - ios/MyClickTests/Viewfinder/MicSessionClaimTests.swift
   - id: recording-countdown-stays-readable
-    statement: While a video is recording with the phone held sideways, the floating toolbar keeps out of the
-      countdown's way rather than resting on top of it, so you can still see how long you have been rolling.
+    statement: While a video is recording, the floating toolbar keeps out of the countdown's way rather than
+      resting on top of it, whichever way up you are holding the phone, so you can still see how long you have
+      been rolling. Expect the toolbar to step down the screen as recording starts and back to where it was
+      when it stops — that is the countdown being kept clear, not a glitch. Nothing about where the toolbar
+      rests changes outside a recording.
     load_bearing: false
     roles:
     - photographer
@@ -106,9 +109,9 @@ implemented:
     audio alone was built and then withdrawn, because the way it was done stopped video from recording at all.
   - Room is kept for the recording countdown at a fixed size. At very large text sizes the countdown can grow
     past the space reserved for it, and the toolbar will sit closer to it than intended.
-  - Held upright, the floating toolbar can still cover the recording countdown. Only the sideways case is
-    handled today; upright, the countdown sits behind the toolbar and you have to move the toolbar out of the
-    way to read it.
+  - The room kept is measured, not exact — it is modelled a little under where the countdown really ends, by
+    about a point. The toolbar rests well inside what is reserved, so it clears the countdown even when you
+    have dragged it hard to the top, but the margin is a known one rather than an infinite one.
   failures:
   - Unavailable premises or roster context is surfaced and recognition fails closed.
 planned:

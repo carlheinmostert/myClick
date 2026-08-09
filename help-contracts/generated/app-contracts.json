@@ -592,7 +592,7 @@
           "statement": "A clip with sound plays with the sound off until you ask for it, and you can ask from the film strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the photo to reach it. The choice is remembered for as long as the app is open and applies everywhere, so unmuting on the strip and then opening the photo does not mute it again. A clip that carries no sound at all shows a different, dimmed mark rather than an unmute that would do nothing, and while myClick is still checking whether a clip has sound it says so instead of guessing. Photos show no speaker at all, and the quick look you get by holding a Live Photo on the strip stays silent whatever you have chosen."
         },
         {
-          "hash": "91f2d089190f9612fb063a612644fb3f512cd37c3fa3116956014652d52226e8",
+          "hash": "63e944ee93f85a1b77adcf5a12c427778770214d29b0c9922972153ba4c00453",
           "id": "tapping-a-face-in-a-clip",
           "load_bearing": true,
           "roles": [
@@ -602,7 +602,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the menu opens so the person you named is still the person under your finger. With face markers switched off there is no marker to tap, so no menu opens on either surface — the rest of the tap carries on as it normally would, so on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so the one you are working on is never something you can see but cannot touch."
+          "statement": "Tapping a face in a clip opens the same menu the film strip offers, in the loupe too. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the menu opens so the person you named is still the person under your finger. With face markers switched off there is no marker to tap, so no menu opens on either surface, and the rest of the tap carries on as it normally would — which is not the same thing on both surfaces. On the film strip a tap plays or pauses a video — the one in the middle, once myClick has finished obscuring it, and not while you are looking at what a Click would get. A Live Photo has no tap-to-play at all — holding it is still how you watch one. In the loupe a tap never starts or stops anything, whatever the item is; playing, pausing and scrubbing live in the row along the bottom, so the middle of the picture stays the picture. With Blur mode on, a tap still places a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so the one you are working on is never something you can see but cannot touch."
         },
         {
           "hash": "25cc0897e3bb43354fa70a9b8b7b6c7f2673973b9b1784bdba1119857354636f",
@@ -1665,7 +1665,7 @@
           "statement": "When required online context is unavailable, the camera shows an explicit offline banner instead of silently changing recognition behavior."
         },
         {
-          "hash": "7825c9914ab3f32e2ff694faf8143678779c138f2d4e3527f9bdc8f4f0e307a0",
+          "hash": "4c40e9498236f81f205eba901c4f807991930f0b0dfcbda9f657185e3eeec126",
           "id": "recording-countdown-stays-readable",
           "load_bearing": false,
           "roles": [
@@ -1674,7 +1674,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "While a video is recording with the phone held sideways, the floating toolbar keeps out of the countdown's way rather than resting on top of it, so you can still see how long you have been rolling."
+          "statement": "While a video is recording, the floating toolbar keeps out of the countdown's way rather than resting on top of it, whichever way up you are holding the phone, so you can still see how long you have been rolling. Expect the toolbar to step down the screen as recording starts and back to where it was when it stops — that is the countdown being kept clear, not a glitch. Nothing about where the toolbar rests changes outside a recording."
         },
         {
           "hash": "987cb10abe24e86adbaf190beaa061d7fd87e06e2d74e701b83e7705c27f38ec",
@@ -1704,7 +1704,7 @@
         "The viewfinder model still publishes many properties from one object, so a view that observes it wholesale rather than observing the specific state it needs can still be repainted by unrelated camera changes.",
         "With the microphone On, myClick holds the phone's audio for recording the whole time the camera is open — in Photo mode too, where a still cannot record sound. So a mic left On pauses music or a podcast as soon as you open the camera. Switching the mic to Muted hands the audio straight back. Leaving Photo mode's audio alone was built and then withdrawn, because the way it was done stopped video from recording at all.",
         "Room is kept for the recording countdown at a fixed size. At very large text sizes the countdown can grow past the space reserved for it, and the toolbar will sit closer to it than intended.",
-        "Held upright, the floating toolbar can still cover the recording countdown. Only the sideways case is handled today; upright, the countdown sits behind the toolbar and you have to move the toolbar out of the way to read it."
+        "The room kept is measured, not exact — it is modelled a little under where the countdown really ends, by about a point. The toolbar rests well inside what is reserved, so it clears the countdown even when you have dragged it hard to the top, but the margin is a known one rather than an infinite one."
       ],
       "id": "viewfinder",
       "mental_model": "The Click chip reports the automatically resolved recognition context; it is not a manual shooting-mode picker.",
