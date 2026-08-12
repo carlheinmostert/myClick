@@ -108,10 +108,13 @@ test("the bar reads the bundle off the row rather than assuming the literal 200"
 test("a photographer metered against a SPENT seat is told why their denominator is zero", () => {
   // ADR-0055 section 2.3 (corrected 2026-08-12): a photographer licence funds 200 GB
   // per calendar month IN TOTAL, however many accounts hold it. The second holder of
-  // a seat inside one month is granted nothing from it and is in overflow on their
-  // first byte. "250 GB of their own 0 GB" is true and useless -- it reads as a
-  // broken row rather than as the thing the administrator can act on, which is a
-  // second seat or a pack top-up.
+  // a seat inside one month is granted nothing FROM THAT SEAT. Whether they are in
+  // overflow on their first byte depends on their own signup trial: an open one still
+  // funds them 200 GB, because a seat must never leave somebody worse off than no
+  // seat, and the row below is the case where it has lapsed and the bundle really is
+  // zero. "250 GB of their own 0 GB" is true and useless -- it reads as a broken row
+  // rather than as the thing the administrator can act on, which is a second seat or
+  // a pack top-up.
   const html = bar({
     licence_product: "photographer",
     flow_bundled_gb: 0,
@@ -120,7 +123,7 @@ test("a photographer metered against a SPENT seat is told why their denominator 
     flow_state: "critical",
   });
   assert.ok(!html.includes("of their own 0 GB"), `still printing a bare zero denominator:\n${html}`);
-  assert.ok(html.includes("this seat's 200 GB for the month was already used"), html);
+  assert.ok(html.includes("this seat's 200 GB for this month was already used"), html);
   // The pack draw is still named: it is the only allowance they actually had.
   assert.ok(html.includes("60 GB of the shared pack"), html);
   // And the numbers are unchanged -- this is copy, not arithmetic.
@@ -165,6 +168,16 @@ test("a zero bundle does not divide by zero -- NaN must never reach a style attr
 //   consumed  changes the COPY only        "-5 GB of their own 200 GB"
 //   bundle    changes the COPY only        "10 GB of their own -200 GB"
 //   drawn     changes the WIDTH only       own 66.67% where it should be 50%
+//
+// AND THE BUNDLE FLOOR NEEDS A ROW THAT REACHES THE DENOMINATOR, which is not the
+// same thing as a row with a negative bundle (2026-08-12). A negative bundle on a
+// PHOTOGRAPHER row takes the zero-bundle copy branch -- `bundle <= 0` is true at -200
+// exactly as it is at 0 -- so that branch prints the reason instead of the number and
+// the floor changes nothing a test can see. Deleting the floor left the whole suite
+// green while the case named for it passed. Only a row that reaches the else branch,
+// which means a NON-photographer product, renders the denominator itself, so that is
+// the row this case has to use. Verified by deleting `Math.max(0, ...)` from bundle:
+// green before, red now.
 // ---------------------------------------------------------------------------
 
 test("a negative consumption is floored, so the sentence never prints a negative", () => {
@@ -178,12 +191,29 @@ test("a negative consumption is floored, so the sentence never prints a negative
 });
 
 test("a negative bundle is floored, so the denominator is never printed as a negative", () => {
+  // THE ROW THAT CAN SEE THE FLOOR. A photographer row with a negative bundle takes
+  // the zero-bundle copy branch and never prints the denominator at all, so it cannot
+  // tell a floored bundle from an unfloored one -- that is the half of this case that
+  // was guarding nothing until 2026-08-12. A row on any other product renders
+  // "of their own N GB" straight from the number, which is where the floor shows.
+  const other = renderFlowBar({
+    ...PHOTOGRAPHER,
+    licence_product: "streaming",
+    flow_bundled_gb: -200,
+    flow_consumed_gb: 10,
+    flow_pack_drawn_gb: 0,
+  });
+  assert.ok(
+    other.includes("10 GB of their own 0 GB"),
+    `a negative bundle reached the denominator unfloored:\n${other}`,
+  );
+  assert.ok(!/-\d/.test(other), "a negative number reached the screen");
+
+  // AND THE PHOTOGRAPHER ROW STILL MUST NOT PRINT ONE. What it says changed on
+  // 2026-08-12 -- it names the reason (this seat's month is already spent) instead of
+  // a bare "of their own 0 GB", which reads as a broken row -- but no denominator is
+  // printed as a negative either way, which is the whole case.
   const html = bar({ flow_bundled_gb: -200, flow_consumed_gb: 10, flow_pack_drawn_gb: 0 });
-  // WHAT THIS EXPECTS MOVED ON 2026-08-12 AND THE CONTRACT DID NOT. The floor is
-  // unchanged: -200 becomes 0. What changed is what a photographer row with a bundle
-  // of ZERO now says -- it names the reason (this seat's month is already spent)
-  // instead of printing a bare "of their own 0 GB", which reads as a broken row.
-  // Either way no denominator is printed as a negative, which is the whole case.
   assert.ok(
     html.includes("with none of their own"),
     `a negative bundle reached the copy unfloored:\n${html}`,

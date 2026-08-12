@@ -122,6 +122,10 @@ declare
     v_aa    uuid := gen_random_uuid();
     v_ab    uuid := gen_random_uuid();
     v_ac    uuid := gen_random_uuid();
+    -- Case 20: the console's own read of a bundle nobody has recorded yet.
+    v_ad    uuid := gen_random_uuid();
+    v_ae    uuid := gen_random_uuid();
+    v_af    uuid := gen_random_uuid();
     v_org   uuid;
     v_org2  uuid;
     v_org3  uuid;
@@ -135,6 +139,7 @@ declare
     v_org11 uuid;
     v_org12 uuid;
     v_org13 uuid;
+    v_org14 uuid;
     v_int   integer;
     -- The seats cases 15-19 follow by identity: which licence funded what.
     v_seat  uuid;
@@ -173,7 +178,8 @@ begin
         (v_w, 'ppf-w@test.local'),         (v_x, 'ppf-x@test.local'),
         (v_y, 'ppf-y@test.local'),         (v_z, 'ppf-z@test.local'),
         (v_aa, 'ppf-aa@test.local'),       (v_ab, 'ppf-ab@test.local'),
-        (v_ac, 'ppf-ac@test.local');
+        (v_ac, 'ppf-ac@test.local'),       (v_ad, 'ppf-ad@test.local'),
+        (v_ae, 'ppf-ae@test.local'),       (v_af, 'ppf-af@test.local');
     perform pg_temp.become(v_admin); perform public.create_account('ppf-admin@test.local');
     perform pg_temp.become(v_a);     perform public.create_account('ppf-a@test.local');
     perform pg_temp.become(v_b);     perform public.create_account('ppf-b@test.local');
@@ -203,6 +209,9 @@ begin
     perform pg_temp.become(v_aa);    perform public.create_account('ppf-aa@test.local');
     perform pg_temp.become(v_ab);    perform public.create_account('ppf-ab@test.local');
     perform pg_temp.become(v_ac);    perform public.create_account('ppf-ac@test.local');
+    perform pg_temp.become(v_ad);    perform public.create_account('ppf-ad@test.local');
+    perform pg_temp.become(v_ae);    perform public.create_account('ppf-ae@test.local');
+    perform pg_temp.become(v_af);    perform public.create_account('ppf-af@test.local');
 
     -- ------------------------------------------------------------------
     -- Organisation one: three photographers, NO pack.
@@ -1708,6 +1717,85 @@ begin
     assert public._flow_bundled_gb(v_ac, c_period) = 200,
         '19: a seat that has granted nothing this month funded its first holder '
         || public._flow_bundled_gb(v_ac, c_period) || ' GB';
+
+    -- ==================================================================
+    -- 20. THE CONSOLE RESOLVES AN UNRECORDED BUNDLE LIVE, AND IT RESOLVES IT FOR
+    --     THIS MONTH.
+    --
+    --     list_organisation_member_rows falls back to _flow_bundled_gb for a
+    --     photographer who has published NOTHING this month, because such a person has
+    --     no flow_usage_period row to read a denominator off. Every other assertion in
+    --     this file reaches that column through a row that already exists, so the
+    --     coalesce short-circuits and the live arm is never exercised: the period
+    --     argument passed there could name ANY month and this suite stayed green
+    --     (measured 2026-08-12 by pointing it at date_trunc('month', now()) - 1 month,
+    --     51 files passing).
+    --
+    --     It is the live arm that makes the seat rule visible in the console at all. A
+    --     seat's remaining share is a per-CALENDAR-MONTH quantity, so the same call
+    --     against last month answers 200 GB for somebody who has nothing this month --
+    --     the console would tell an administrator that a photographer on a spent seat
+    --     has a full allowance, which is the exact fault ADR-0055 section 2.3's
+    --     correction of 2026-08-12 exists to make visible.
+    --
+    --     TWO MEMBERS, NEITHER OF WHOM HAS PUBLISHED, so the assertion cannot pass by
+    --     printing a constant: one holding a seat this month's spending has already
+    --     taken (0 GB) and one holding a seat nobody has drawn on (200 GB).
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org14 := public.create_organisation('Wexford School', 'billing@wexford.test');
+    perform public.sync_organisation_subscription(v_org14, 'ppf-014', 2, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org14, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_ad); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org14, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_ae); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org14, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_af); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    --     Every signup trial lapsed, so the seat is the only thing that can fund
+    --     anybody and the numbers below are the seat's alone.
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_ad, v_ae, v_af) and kind = 'free_personal' and product = 'photographer';
+
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org14 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
+    perform public.assign_licence(v_seat, v_ad);
+    perform public._flow_debit(v_ad, 250 * c_gb);
+    --     The seat moves to somebody who has published nothing at all.
+    perform public.revoke_licence(v_seat);
+    perform public.assign_licence(v_seat, v_ae);
+    --     And a second, untouched seat goes to a third member, also silent.
+    select l.id into v_seat2 from public.licence l
+     where l.organisation_id = v_org14 and l.product = 'photographer' and l.assignee_id is null
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_seat2 is not null, '20: precondition -- Wexford should hold a second, unspent seat';
+    perform public.assign_licence(v_seat2, v_af);
+
+    assert not exists (select 1 from public.flow_usage_period f
+                        where f.account_id in (v_ae, v_af)),
+        '20: precondition -- neither member may have a usage period, or the console reads the '
+        || 'stored bundle and the live arm this case exists for is never reached';
+
+    select m.flow_bundled_gb into v_gb
+      from public.list_organisation_member_rows(v_org14) m
+     where m.row_kind = 'member' and m.account_id = v_ae;
+    assert v_gb = 0,
+        '20: the console printed ' || coalesce(v_gb::text, 'null') || ' GB for the second holder of '
+        || 'a seat this month''s spending has already taken; the live answer is ZERO and 200 means '
+        || 'the bundle was resolved against some other calendar month';
+
+    select m.flow_bundled_gb into v_gb
+      from public.list_organisation_member_rows(v_org14) m
+     where m.row_kind = 'member' and m.account_id = v_af;
+    assert v_gb = 200,
+        '20: the console printed ' || coalesce(v_gb::text, 'null') || ' GB for the holder of a seat '
+        || 'nobody has drawn on; the live arm must still answer 200 for an unspent seat, or the '
+        || 'assertion above passes by printing a constant';
 
     raise notice '0113 per-photographer flow arithmetic: all assertions passed';
 end $$;

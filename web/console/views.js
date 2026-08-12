@@ -396,15 +396,30 @@ export function renderFlowBar(row) {
   // A ZERO DENOMINATOR IS NOT A BUG AND MUST NOT READ AS ONE (ADR-0055 section 2.3,
   // corrected 2026-08-12). A photographer licence funds 200 GB per calendar month IN
   // TOTAL, however many accounts hold it, so somebody handed a seat whose 200 GB was
-  // already spent on a departed colleague is metered against nothing and is in
-  // overflow from their first byte. "250 GB of their own 0 GB" is true and useless:
+  // already spent on a departed colleague is granted nothing by that seat -- and once
+  // their own signup trial has lapsed too, which is the only way the bundle actually
+  // reaches zero, they are metered against nothing and are in overflow from their
+  // first byte. "250 GB of their own 0 GB" is true and useless:
   // an administrator reads it as a broken row rather than as the thing they can act
   // on, which is buying a second seat or topping up the pack. The row already carries
-  // licence_product, so the reason can be said without a new server column.
+  // licence_product, so the PRODUCT can be gated on without a new server column.
+  //
+  // WHAT THIS SENTENCE CANNOT SEE, MEASURED 2026-08-12 AND OPEN. It keys on the
+  // allowance the period RECORDED, and calls that the seat's -- but the row is a
+  // record of the month so far and the seat can have changed since. Move a
+  // photographer whose month recorded zero onto a wholly unspent seat and
+  // list_organisation_member_rows still returns 0 (its coalesce takes the stored
+  // zero and never reaches the live figure), so this line goes on saying the seat's
+  // 200 GB is used up while the seat they now hold has granted nobody anything.
+  // Measured on a from-zero database: live grant 200 GB, console 0 GB. It corrects
+  // itself on their next delivery. Saying it truthfully needs the seat's LIVE
+  // remainder beside the recorded allowance and a third sentence for the state in
+  // between -- new user-facing copy, and a founder call rather than a defect fix, so
+  // it is recorded here rather than guessed at.
   const ownWords =
     bundle <= 0 && row.licence_product === "photographer"
       ? `${escapeHtml(gb(consumed))} GB${packWords}, with none of their own: ` +
-        `this seat's 200 GB for the month was already used`
+        `this seat's 200 GB for this month was already used`
       : `${escapeHtml(gb(consumed))} GB of their own ${escapeHtml(gb(bundle))} GB${packWords}`;
 
   return `<div class="flowbar">
