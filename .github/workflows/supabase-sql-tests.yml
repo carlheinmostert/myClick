@@ -39,10 +39,76 @@ name: SQL tests
 # Despite the name used in #375 / #429 / #419, these tests are NOT pgTAP. There is no pgtap
 # extension and no pg_prove anywhere in the repo — 0080_biometric_verification_record.test.sql
 # says so in its own header. Every file in supabase/tests/ is a plain psql script that opens a
-# transaction, asserts with plpgsql `assert` / `raise exception`, and rolls back. So:
-#   - the runner is `psql -f`, one invocation per file, exit code = pass/fail;
-#   - because every file rolls back, all of them run against ONE migrated database with no state
-#     leaking between them and no reset in between.
+# transaction, asserts with plpgsql `assert` / `raise exception`, and rolls back. So the runner is
+# `psql -f`, one invocation per file, exit code = pass/fail.
+#
+# THE COLD REBUILD IS NOT TRADED AWAY. READ THIS BEFORE CHANGING THE ORDER OF ANYTHING.
+#
+# This job used to apply the chain and then run all 45 test files against that ONE database. It
+# now applies the chain to that same database, snapshots it into a Postgres TEMPLATE, and gives
+# every test file its own database created from the template.
+#
+# The from-zero guarantee is AMORTISED, NOT ABANDONED. The template is built by exactly the steps
+# below, in exactly the order below: stack up empty, the three deviations, all 112 migrations
+# applied explicitly in filename order, then the canonical function set on top (ADR-0050). The
+# snapshot is taken AFTER all of that. Every run of this job still builds a database from nothing.
+#
+# That matters because the cold rebuild has caught real faults twice, and both were invisible to
+# staging: a migration calling a helper that exists only as a canonical function file applies
+# cleanly to a live database that already has the helper, and aborts any from-zero replay. If a
+# future edit here ever makes the template survive between runs, or seeds it from a dump, that
+# detector is gone and this paragraph is a lie. It is not currently a lie.
+#
+# WHY PER-TEST DATABASES, WHEN ROLLBACK ALREADY ISOLATED THEM
+#
+# The old arrangement was safe only because every test file happens to wrap itself in
+# begin/rollback. Audited 2026-08-12: 45 of 45 files, one BEGIN, one ROLLBACK, no COMMIT anywhere,
+# and no executable statement outside the envelope. Nothing enforces that, and nothing warns when
+# it stops being true — a test that forgets the envelope, or one that legitimately needs to
+# commit, would start feeding state to whatever ran next, and this repo has already found three
+# tests that passed while guarding nothing. Template-per-test removes the hazard instead of
+# depending on it. Verified 2026-08-12: all 45 still pass with real isolation, so no test was
+# leaning on another's leftovers.
+#
+# It costs this job nothing, and that is the honest claim — not that it is faster.
+# CREATE DATABASE ... TEMPLATE is a file copy of a 15 MB database, measured at 0.11s, and per-test
+# databases can be run in parallel, which one shared database cannot. The two effects roughly
+# cancel. Two paired runs back to back on the same machine, 2026-08-12: 61.8s old / 56.5s new,
+# then 53.2s old / 52.8s new. Treat that as "the same within noise", because it is.
+#
+# The speedup this change actually buys is not here — it is in scripts/sql-test-rig.sh, where the
+# same template collapses a mutation proof from 128.9s to 1.2s. This job gets the isolation.
+#
+# WHAT POSTGRES IMPOSES HERE, AND WHY THE SNAPSHOT STEP LOOKS THE WAY IT DOES
+#
+#   - The chain is applied to `postgres` and nowhere else. Migration 0050 runs
+#     `create extension if not exists pg_cron`, and pg_cron refuses creation outside the database
+#     named in cron.database_name (= postgres): "can only create extension in database postgres".
+#     So the template CANNOT be built by applying the chain into a fresh database. It has to be a
+#     snapshot of `postgres`, taken after the chain. Do not "simplify" this by building into a
+#     side database; it fails at 0050.
+#   - CREATE DATABASE ... TEMPLATE src refuses while ANY session is connected to src, and must be
+#     issued from some OTHER database. `template1` is the control database: always present, allows
+#     connections, unused by this stack.
+#   - The stack keeps PostgREST (2 connections) and storage-api (1) permanently attached to
+#     `postgres` and both reconnect on a loop, so terminating them alone races the copy. The
+#     snapshot therefore sets datallowconn=false FIRST, then terminates, then copies, then
+#     re-opens. Both services reconnect on their own; the SQL tests never use either of them.
+#   - Those statements need superuser, and `postgres` is not one here (rolsuper = f). The snapshot
+#     runs as supabase_admin, which is.
+#   - Each per-test database is created OWNER postgres. This is load-bearing, not tidiness: the
+#     `public` schema is owned by the role pg_database_owner, which resolves to the owner of the
+#     CURRENT database. Created without an explicit owner, a clone belongs to supabase_admin,
+#     `postgres` silently loses CREATE on public, and any test that creates an object dies with
+#     "permission denied for schema public" while every catalogue row still looks identical to the
+#     source. Caught exactly that way on 2026-08-12.
+#
+# THE SAME RECIPE, FOR AGENTS, LOCALLY: scripts/sql-test-rig.sh
+#
+# That script builds this same template on a developer machine and then runs one named test, or
+# one mutation proof, against a fresh clone of it. Measured: a full break/run/restore/run proof
+# costs 1.2s there against 128.9s doing it by rebuilding from zero each time. If you are about to
+# prove a test can fail, use it rather than re-running this workflow.
 
 on:
   pull_request:
@@ -73,8 +139,16 @@ jobs:
       # production (wmfunnzchykqkkeuqmev).
       DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
       # supabase_admin is the ONLY superuser in the local stack; `postgres` is not
-      # (rolsuper = f). Needed for the one grant below.
+      # (rolsuper = f). Needed for the one grant below, and for the template snapshot, which has
+      # to close `postgres` to connections and terminate the stack's clients.
       SUPER_URL: postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres
+      # CREATE DATABASE cannot be issued from the database being copied, so every snapshot and
+      # every per-test clone is issued from template1 — always present, allows connections, and
+      # nothing in this stack uses it.
+      CTL_URL: postgresql://supabase_admin:postgres@127.0.0.1:54322/template1
+      # Connection prefix for the throwaway per-test databases (name appended at run time).
+      OWNER_BASE: postgresql://postgres:postgres@127.0.0.1:54322
+      TEMPLATE_DB: myclick_tmpl
 
     steps:
       - uses: actions/checkout@v4
@@ -361,6 +435,55 @@ jobs:
           done
           echo "Applied $count canonical function files (ADR-0050 apply-order)."
 
+      # ---------------------------------------------------------------------------------------
+      # SNAPSHOT THE BUILT DATABASE INTO A TEMPLATE
+      #
+      # This is the ONLY point in the sequence where the snapshot is correct: the chain has been
+      # applied from zero AND the canonical function set has been re-applied on top of it
+      # (ADR-0050). Snapshot before the canonical apply and the template is wrong in precisely the
+      # way the from-zero run exists to catch — it would carry migration bodies for functions the
+      # deploy overwrites, so a canonical-only gate fix (SB1 / AN16) would be invisible.
+      #
+      # The three deviations are already inside the database at this point, so they are inside the
+      # template, and no test has to re-apply them.
+      # ---------------------------------------------------------------------------------------
+      - name: Snapshot the built database into a template
+        if: steps.detect.outputs.sql_changed == 'true'
+        run: |
+          set -euo pipefail
+          # Shut the door BEFORE terminating: PostgREST and storage-api reconnect on a loop, so a
+          # bare terminate races them and CREATE DATABASE intermittently fails with "source
+          # database is being accessed by other users".
+          psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c 'alter database postgres with allow_connections false;'
+          psql "$CTL_URL" -v ON_ERROR_STOP=1 -t -A -c \
+            "select pg_terminate_backend(pid) from pg_stat_activity where datname='postgres' and pid <> pg_backend_pid();" > /dev/null
+          # OWNER postgres: `public` is owned by pg_database_owner, which resolves to the owner of
+          # the current database. Without this the template belongs to supabase_admin and every
+          # clone silently denies `postgres` CREATE on public.
+          psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c "create database ${TEMPLATE_DB} template postgres owner postgres;"
+          psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c 'alter database postgres with allow_connections true;'
+          psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c "alter database ${TEMPLATE_DB} with is_template true;"
+
+          # A clone must be indistinguishable from what it was copied from, and it is NOT
+          # automatically so. Prove it on one throwaway clone before trusting 45 of them.
+          psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c "create database tmpl_canary template ${TEMPLATE_DB} owner postgres;"
+          can_create="$(psql "$OWNER_BASE/tmpl_canary" -t -A -c "select has_schema_privilege('postgres','public','CREATE');")"
+          src_tables="$(psql "$DB_URL" -t -A -c "select count(*) from pg_tables where schemaname='public';")"
+          cln_tables="$(psql "$OWNER_BASE/tmpl_canary" -t -A -c "select count(*) from pg_tables where schemaname='public';")"
+          src_funcs="$(psql "$DB_URL" -t -A -c "select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','private');")"
+          cln_funcs="$(psql "$OWNER_BASE/tmpl_canary" -t -A -c "select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','private');")"
+          psql "$CTL_URL" -q -c "drop database tmpl_canary;"
+          if [ "$can_create" != "t" ] || [ "$src_tables" != "$cln_tables" ] || [ "$src_funcs" != "$cln_funcs" ]; then
+            echo "TEMPLATE CANARY FAILED."
+            echo "  postgres can CREATE in public on a clone: $can_create (want t)"
+            echo "  public tables  source=$src_tables clone=$cln_tables"
+            echo "  functions      source=$src_funcs clone=$cln_funcs"
+            echo "A clone does not match the database it was copied from. Every test result after"
+            echo "this point would be measuring the wrong database, so refusing to run them."
+            exit 1
+          fi
+          echo "Template ${TEMPLATE_DB} built and verified: $src_tables public tables, $src_funcs functions."
+
       - name: Run supabase/tests
         if: steps.detect.outputs.sql_changed == 'true'
         id: run_tests
@@ -374,38 +497,82 @@ jobs:
             exit 1
           fi
 
-          mkdir -p /tmp/sql-test-logs
-          passed=0
-          failed=0
-          : > /tmp/sql-test-results.tsv
+          mkdir -p /tmp/sql-test-logs /tmp/sql-test-results
 
-          for t in "${tests[@]}"; do
+          # Each file gets its OWN database, cloned from the template. Parallel workers write one
+          # result file each rather than appending to a shared file, because concurrent appends
+          # interleave and would corrupt the summary table.
+          # NOTE: the per-test `::group::` folds are gone on purpose. Parallel workers interleave
+          # their output, so a fold would close around another test's lines and read as a lie.
+          # Failing tests still print their whole log inline, and every log is uploaded as an
+          # artifact by the step below.
+          export TEMPLATE_DB CTL_URL OWNER_BASE
+          jobs="$(nproc)"
+          echo "Running ${#tests[@]} test files, one database each, -P $jobs."
+
+          printf '%s\n' "${tests[@]}" | xargs -P "$jobs" -I{} bash -c '
+            t="$1"
             name="$(basename "$t" .test.sql)"
-            echo "::group::$name"
-            # Every test file opens its own transaction and rolls back, so they share one
-            # database safely and in any order. ON_ERROR_STOP makes a failed plpgsql `assert`
-            # or `raise exception` (how these tests assert) a non-zero exit.
-            if psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$t" > "/tmp/sql-test-logs/$name.log" 2>&1; then
+            # Test names are long and contain characters that are awkward in an identifier, so the
+            # database name is a hash. Nothing reads it back; it is dropped seconds later.
+            db="t_$(printf "%s" "$name" | cksum | cut -d" " -f1)_$$"
+            log="/tmp/sql-test-logs/$name.log"
+            res="/tmp/sql-test-results/$name"
+
+            # OWNER postgres — see the header. Without it the clone denies postgres CREATE on public.
+            if ! psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c "create database $db template $TEMPLATE_DB owner postgres;" > "$log" 2>&1; then
+              echo "CLONE FAILED $name"; cat "$log"
+              printf "%s\tFAIL\tcould not clone the template\n" "$name" > "$res"
+              exit 0
+            fi
+
+            # ON_ERROR_STOP makes a failed plpgsql `assert` or `raise exception` (how these tests
+            # assert) a non-zero exit.
+            if psql "$OWNER_BASE/$db" -v ON_ERROR_STOP=1 -f "$t" >> "$log" 2>&1; then
               echo "PASS $name"
-              printf '%s\tPASS\t\n' "$name" >> /tmp/sql-test-results.tsv
-              passed=$((passed + 1))
+              printf "%s\tPASS\t\n" "$name" > "$res"
             else
               echo "FAIL $name"
-              cat "/tmp/sql-test-logs/$name.log"
-              # Surface the assertion text itself so the summary is diagnosable without
-              # opening the artifact.
-              reason="$(grep -m1 -oE 'ERROR:.*' "/tmp/sql-test-logs/$name.log" | head -c 300 || true)"
-              printf '%s\tFAIL\t%s\n' "$name" "${reason:-see log}" >> /tmp/sql-test-results.tsv
+              cat "$log"
+              # Surface the assertion text itself so the summary is diagnosable without opening
+              # the artifact.
+              reason="$(grep -m1 -oE "ERROR:.*" "$log" | head -c 300 || true)"
+              printf "%s\tFAIL\t%s\n" "$name" "${reason:-see log}" > "$res"
+            fi
+            psql "$CTL_URL" -q -c "drop database $db;" > /dev/null 2>&1 || true
+          ' _ {}
+
+          # Collate. A missing result file means a worker died without recording a verdict, which
+          # is a failure — never let an absent answer read as a pass.
+          : > /tmp/sql-test-results.tsv
+          passed=0
+          failed=0
+          for t in "${tests[@]}"; do
+            name="$(basename "$t" .test.sql)"
+            if [ ! -s "/tmp/sql-test-results/$name" ]; then
+              printf '%s\tFAIL\tworker produced no verdict\n' "$name" >> /tmp/sql-test-results.tsv
+              failed=$((failed + 1))
+              continue
+            fi
+            cat "/tmp/sql-test-results/$name" >> /tmp/sql-test-results.tsv
+            if cut -f2 < "/tmp/sql-test-results/$name" | grep -q '^PASS$'; then
+              passed=$((passed + 1))
+            else
               failed=$((failed + 1))
             fi
-            echo "::endgroup::"
           done
 
           {
             echo "## SQL tests (supabase/tests)"
             echo
             echo "Replayed the full migration chain from zero, re-applied"
-            echo "\`supabase/schema/functions/\` (ADR-0050), then ran ${#tests[@]} test files."
+            echo "\`supabase/schema/functions/\` (ADR-0050), snapshotted the result into a Postgres"
+            echo "template, then ran ${#tests[@]} test files — **each in its own database cloned from that"
+            echo "template**, so no test can see another's state."
+            echo
+            echo "The from-zero build still happens on every run; it is amortised across the suite,"
+            echo "not skipped. Locally the same template is built by \`scripts/sql-test-rig.sh\`,"
+            echo "which runs a single test or a mutation proof against a fresh clone in about a second."
             echo
             echo "| Test | Result | Failing assertion |"
             echo "|------|--------|-------------------|"
