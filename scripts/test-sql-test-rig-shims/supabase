@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Fake `supabase` CLI for test-sql-test-rig.sh. Never talks to docker."""
+import json
+import os
+import sys
+
+STATE = os.environ["RIG_TEST_STATE"]
+
+
+def load():
+    with open(STATE) as fh:
+        return json.load(fh)
+
+
+def save(st):
+    with open(STATE, "w") as fh:
+        json.dump(st, fh)
+
+
+args = sys.argv[1:]
+st = load()
+
+if args[:1] == ["status"]:
+    if st.get("status_url"):
+        sys.stdout.write('DB_URL="%s"\n' % st["status_url"])
+        sys.exit(0)
+    sys.stderr.write("supabase start is not running.\n")
+    sys.exit(1)
+
+if args[:1] == ["start"]:
+    if st.get("start_fails"):
+        sys.stderr.write("failed to start docker container\n")
+        sys.exit(1)
+    st["status_url"] = st["boot_url"]
+    st["alive_ports"] = st.get("alive_ports", []) + [st["port"]]
+    st["containers"] = [{"name": "supabase_db_" + st["project"], "port": st["port"], "project": st["project"]}]
+    save(st)
+    sys.stdout.write("Started supabase local development setup.\n")
+    sys.exit(0)
+
+if args[:1] == ["stop"]:
+    st["status_url"] = None
+    st["alive_ports"] = []
+    st["containers"] = []
+    st["dbs"] = ["postgres", "template0", "template1"]
+    save(st)
+    sys.stdout.write("Stopped supabase local development setup.\n")
+    sys.exit(0)
+
+sys.exit(0)

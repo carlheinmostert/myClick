@@ -107,8 +107,13 @@ name: SQL tests
 #
 # That script builds this same template on a developer machine and then runs one named test, or
 # one mutation proof, against a fresh clone of it. Measured: a full break/run/restore/run proof
-# costs 1.2s there against 128.9s doing it by rebuilding from zero each time. If you are about to
-# prove a test can fail, use it rather than re-running this workflow.
+# costs 1-2s there against 128.9s doing it by rebuilding from zero each time. (For a canonical-
+# function edit specifically, applying the broken file and then the pristine one onto an
+# already-built shared database is also correct and costs ~0.4s; what the rig adds over that is
+# that nothing is left dirty when a restore is skipped, and that a MIGRATION edit is cheap too.)
+# If you are about to prove a test can fail, use it rather than re-running this workflow.
+#
+# The rig has its own tests — scripts/test-sql-test-rig.sh, run by the `rig-tests` job below.
 
 on:
   pull_request:
@@ -126,6 +131,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # scripts/sql-test-rig.sh runs `drop database` and `supabase stop --no-backup` on a machine that
+  # routinely has a dozen Supabase stacks alive at once. It shipped with two ways to destroy a
+  # database belonging to a different project, and the reason both got through is that nothing
+  # ever ran it: the gate below talks to psql directly and never invokes the script. This job is
+  # the gate for the script itself. It needs no stack and no Docker — the rig's dangerous surface
+  # is entirely "strings handed to psql/supabase/docker", so the tests substitute all three — and
+  # it finishes in well under a minute. It is deliberately NOT gated on `sql_changed`: a change to
+  # the rig is not a change under supabase/.
+  rig-tests:
+    name: sql-test-rig self-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the rig's own tests
+        run: scripts/test-sql-test-rig.sh
+
   sql-tests:
     name: SQL tests (supabase/tests)
     runs-on: ubuntu-latest

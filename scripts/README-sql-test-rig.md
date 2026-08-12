@@ -7,9 +7,12 @@
 3. [The loop](#the-loop)
 4. [Proving a test can fail](#proving-a-test-can-fail)
 5. [After editing a migration](#after-editing-a-migration)
-6. [Measured](#measured)
-7. [Why it is built this way](#why-it-is-built-this-way)
-8. [What this does not cover](#what-this-does-not-cover)
+6. [Stopping it](#stopping-it)
+7. [What it refuses to do](#what-it-refuses-to-do)
+8. [Measured](#measured)
+9. [Why it is built this way](#why-it-is-built-this-way)
+10. [What this does not cover](#what-this-does-not-cover)
+11. [The rig's own tests](#the-rigs-own-tests)
 
 ---
 
@@ -20,9 +23,9 @@ every test its own copy. A copy costs about a tenth of a second.
 
 ```
 scripts/sql-test-rig.sh up            # once: stack + chain from zero + template   (~50s)
-scripts/sql-test-rig.sh run 0097      # one test, its own fresh database           (~0.4s)
+scripts/sql-test-rig.sh run 0097      # one test, its own fresh database           (~0.7s)
 scripts/sql-test-rig.sh run           # all 45, each isolated                      (~9s)
-scripts/sql-test-rig.sh run -j 8      # same, in parallel                          (~5s)
+scripts/sql-test-rig.sh run -j 4      # same, in parallel                          (~4s)
 ```
 
 `.github/workflows/supabase-sql-tests.yml` builds the identical template the identical way. This
@@ -43,9 +46,17 @@ replays all 112 migrations in filename order, applies the 187-file canonical fun
 (ADR-0050), and snapshots the result into the template `myclick_tmpl`. It also keeps a second
 snapshot, `myclick_base`, of the freshly booted database — that is what makes `rebuild` fast.
 
-The last thing `up` does is mint a throwaway clone and check it against the source. If a clone ever
-stops matching what it was copied from, you are told immediately rather than after a day of results
+The last thing `up` does is mint a throwaway clone and check it against the source: that `postgres`
+can still CREATE in `public`, that the table and function counts match, and that every custom
+setting (`app.settings.jwt_secret` and friends) reads back the same value on the clone as on the
+source. If any of those stops matching you are told immediately rather than after a day of results
 from the wrong database.
+
+One thing is deliberately reported rather than asserted. `CREATE DATABASE ... TEMPLATE` does not
+copy the DATABASE-level ACL, and unlike the settings it cannot be promoted to cluster scope, so a
+clone's `datacl` is the Postgres default rather than the source's. Nothing in `supabase/tests/`
+connects as the roles that ACL names, so it is inert — the canary prints it so it is never a
+surprise, and does not pretend a clone is identical in that one respect.
 
 ## The loop
 
@@ -58,8 +69,10 @@ scripts/sql-test-rig.sh drop --all             # bin every scratch database
 scripts/sql-test-rig.sh status
 ```
 
-Names are loose: `0097`, `0097_publish_stream_blob_streaming_enabled_gate`, or the full path all
-select the same file.
+Names are a prefix of the file's basename: `0097`, `0097_publish_stream_blob_streaming_enabled_gate`,
+or the full path all select the same file. It is a prefix, not a pattern — `00.7` matches nothing
+and is refused rather than quietly running two unrelated files. Naming the same file twice runs it
+once.
 
 ## Proving a test can fail
 
@@ -79,8 +92,8 @@ scripts/sql-test-rig.sh run 0097                                 # must report P
 noticed. A test that still passes with the guard removed reports
 `FAIL (still passes — the mutation did not bite)`, which is the finding you were looking for.
 
-`--with-changed` picks up every modified file under `supabase/schema/functions/`, staged or not, so
-you rarely have to name it.
+`--with-changed` picks up every changed file under `supabase/schema/functions/` — unstaged, staged
+and untracked, each applied once — so you rarely have to name it. A brand-new function file counts.
 
 ## After editing a migration
 
@@ -88,12 +101,54 @@ A migration changes the chain, so the template is stale and has to be rebuilt. T
 need a stack restart:
 
 ```
-scripts/sql-test-rig.sh rebuild     # ~15s
+scripts/sql-test-rig.sh rebuild     # 15-30s, depending on how loaded the machine is
 ```
 
 It restores `postgres` from the cold `myclick_base` snapshot, asserts it is empty, replays the whole
 chain and the canonical set, and re-snapshots. Still a genuine from-zero build — it just skips the
-28 seconds of Docker.
+30 seconds of Docker. (The SQL itself is most of the remaining time; what `rebuild` saves is the
+boot around it, not the chain.)
+
+Before it drops anything, `rebuild` mints a throwaway database from `myclick_base` and checks it is
+cold. If there is no base snapshot — the state `down` leaves behind — it says so and stops, with
+`postgres` untouched.
+
+## Stopping it
+
+```
+scripts/sql-test-rig.sh down
+```
+
+`down` is `supabase stop --no-backup`, which **deletes the database volume**, and `myclick_base` and
+`myclick_tmpl` go with it. `rebuild` needs `myclick_base`, so after `down` the next command is `up`,
+not `rebuild`. `down` prints that, prints which project it is stopping, and counts the containers
+before and after so it cannot report success for stopping nothing.
+
+## What it refuses to do
+
+This machine routinely runs a dozen Supabase stacks at once, one per agent worktree, and the CLI's
+default port 54322 belongs to whichever stack booted first. The rig drops databases, so:
+
+- **It never guesses a connection.** If `DB_URL` is unset, this checkout has no cached URL that
+  still answers, and `supabase status` reports nothing, it refuses and tells you to run `up`. There
+  is no fallback port.
+- **It proves the stack is this checkout's before it acts.** Whatever URL it resolves, it checks
+  that the container publishing that port carries `com.supabase.cli.project=<project_id>` from this
+  checkout's `supabase/config.toml`. Answering on a port is not the same as being yours — ports get
+  recycled. `MYCLICK_RIG_ASSUME_OWNED=1` overrides it and says so every time.
+- **It proves a replacement exists before destroying anything** (see `rebuild`, above).
+- **`drop` takes a bare `rig_` name or nothing.** It is not a general database-deleting tool, and
+  `MYCLICK_TEMPLATE_DB` / `MYCLICK_BASE_DB` are validated the same way.
+- **Everything it keeps outside the checkout is per-checkout** — parked migrations, the
+  `config.toml` backup, the logs, the URL cache. Two worktrees running at once cannot swap each
+  other's git-tracked files, and a park directory belonging to another checkout is refused rather
+  than adopted.
+- **Any exit puts the working tree back.** `supabase/migrations/` is moved aside while the stack
+  boots empty; one handler restores it (and `config.toml`) on success, on failure and on Ctrl-C, and
+  says where the files were.
+- **A stack left closed mid-snapshot is repaired on the way in.** `datallowconn=false` lives in the
+  catalogue and survives a restart, so a process killed inside the snapshot window used to leave a
+  stack the CLI could not boot at all. Every command now notices and re-opens it.
 
 ## Measured
 
@@ -102,21 +157,32 @@ swung between 4 and 16, so these are ranges over repeated runs, not single readi
 
 | | current approach | this rig |
 |---|---|---|
-| build the chain, cold | 44–54s | 42–51s |
-| build the chain, stack already up | not possible without a restart | 13.5–15.6s (`rebuild`) |
-| one test file, nothing built yet | 47–54s, then 0.09s | 48–51s, then 0.27s |
-| one test file, chain already built | 0.09s (shared database) | 0.27–0.46s (own database) |
+| build the chain, cold | 44–54s | 42–53s |
+| build the chain, stack already up | not possible without a restart | 15–30s (`rebuild`) |
+| one test file, nothing built yet | 47–54s, then 0.09s | 46–53s, then 0.7s |
+| one test file, chain already built | 0.09s (shared database) | 0.5–0.9s (own database) |
 | whole suite, sequential | 5.6–9.6s (shared) | 8.9–13.9s (isolated) |
-| whole suite, `-j 8` | not possible on one database | 3.4–10.1s |
-| **break, run, restore, run** | **128.9s** | **1.2s** |
+| whole suite, `-j 4`–`-j 8` | not possible on one database | 3.4–10.1s |
+| **break, run, restore, run** | **128.9s** rebuilding from zero, or **~0.4s** in place | **1.2–1.4s** |
 
-**Read the last row, and ignore the rest.** Per-test isolation costs a clone each and buys
-parallelism back; the two roughly cancel. Two paired end-to-end runs of the CI job's local
-equivalent, back to back: 61.8s old / 56.5s new, then 53.2s old / 52.8s new. That is the same
-within noise, and it is not why this exists.
+**Read the last row, and read both of its baselines.** Rebuilding from zero for every proof costs
+over two minutes, and against that the rig is a hundredfold win. But for a canonical-function edit
+you never had to rebuild: applying the broken file and then the pristine one straight onto the
+already-built shared database is a correct proof and costs about 0.4s, so on that one case the rig
+is roughly twice as slow as the cheapest thing that already worked.
 
-This exists because the mutation proof went from over two minutes to about one second. A session
-with thirty proofs in it goes from an hour of waiting to under a minute.
+What the rig buys over the in-place trick is worth having anyway: nothing is left dirty if the
+restore is skipped or the process dies, proofs can run in parallel, and a **migration** edit — where
+the in-place trick does not work at all — costs `rebuild` rather than a cold boot.
+
+Per-test isolation costs a clone each and buys parallelism back; the two roughly cancel, so the
+whole-suite figures are a wash, and that is not why this exists. In CI it is also a wash: the real
+runner reports `nproc` = 2, so there is little parallelism to repay the clone cost, and the job went
+from a median of 132s to 135s.
+
+Timings are from an 8-core M-series Mac with other agents' stacks running alongside. The ownership
+check adds one `docker ps` (~50ms) per invocation — that is the difference between the 1.2s the
+first version of this file claimed and the 1.2–1.4s measured now.
 
 ## Why it is built this way
 
@@ -143,3 +209,22 @@ Three constraints, all discovered the hard way. The script's own header carries 
 Only `supabase/tests/*.test.sql`. The console suite under `tests/console/` is plain Node and has
 nothing to do with this rig — the repo has no `package.json` anywhere, so run those the way their
 own workflow does, with the glob form rather than a bare directory path.
+
+## The rig's own tests
+
+```
+scripts/test-sql-test-rig.sh        # ~25s, no stack, no Docker, no Postgres
+```
+
+The rig can drop a database, so it has its own regression suite, run by the `rig-tests` job in
+`.github/workflows/supabase-sql-tests.yml` on every PR. Everything dangerous the rig does is a
+string it hands to `psql`, `supabase` or `docker`, and it finds all three on `PATH`, so the tests
+put fakes there that record the statements and never open a socket. Each test builds a throwaway
+repo under `mktemp` and copies the rig into it, so the rig cannot reach a real checkout.
+
+The two assertions that would have caught the defects this suite was written for are properties,
+not string matches, so they survive rewording: **every URL the rig emits must carry a host:port the
+fixture supplied** (with nothing resolvable the transcript must be empty — refuse before touching
+anything), and **no statement that destroys X may appear before one proving X's replacement
+exists**. Every refusal test is paired with an anti-vacuity control, because a script that refused
+everything would otherwise pass.
