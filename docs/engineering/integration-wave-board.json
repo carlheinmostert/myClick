@@ -3365,6 +3365,11 @@
               "id": "A-T89",
               "text": "REGRESSION - the Loupe is untouched. Double-tap into the Loupe on a Live Photo, press and hold. PASS: it plays while held and stops the moment you lift. The strip and the Loupe share one controller, so this proves the strip fix did not reach across. [A84]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T90",
+              "text": "Reshoot the crossing clip - two faces roughly a quarter of the frame height, both facing camera, slow walk, overlapping for a beat. Let it render, then Settings > triple-tap Build > Association-metric probe (dev). PASS: the status line names 8 clips and says control PASSED. [A83]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4144,7 +4149,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "836fc50d",
+      "tip": "fd1d6a64",
       "deviceBuild": null
     }
   ],
