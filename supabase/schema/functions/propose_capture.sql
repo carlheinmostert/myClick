@@ -31,7 +31,7 @@
 --      product = 'photographer' — and silently assigning it burns a seat the
 --      organisation is paying to give a parent. Fail loud instead.
 --
---   2. THE ENTITLEMENT FOLLOWS THE SEAT. This is one of the seven writers of
+--   2. THE ENTITLEMENT FOLLOWS THE SEAT. This is one of the eight writers of
 --      licence.assignee_id, and it was the one most easily missed: it does not
 --      look like a seat function, and the assignment is a three-line side effect
 --      of an offer. Its only seat gate is is_licence_owner, which ADR-0055 widens
@@ -77,6 +77,7 @@ as $$
 declare
     v_product  public.licence_product;
     v_previous uuid;
+    v_held     uuid;
 begin
     if not public.is_admin(p_click_id) then
         raise exception 'propose_capture: caller is not an admin of %', p_click_id;
@@ -99,8 +100,8 @@ begin
         -- Lock order: LICENCE, then STREAM_ENTITLEMENT inside the helper. The row
         -- is locked by the same statement that reads assignee_id, so the previous
         -- assignee handed to the helper is the one this offer actually displaced.
-        select l.product, l.assignee_id
-          into v_product, v_previous
+        select l.product, l.assignee_id, l.held_for_invitation_id
+          into v_product, v_previous, v_held
           from public.licence l
          where l.id = p_licence_offer
            for update;
@@ -119,8 +120,24 @@ begin
             raise exception 'propose_capture: offered licence % is already assigned to another account; use transfer_licence to move it deliberately', p_licence_offer;
         end if;
 
+        -- AND A SEAT HELD FOR A LIVE INVITATION IS REFUSED (0117), for the reason
+        -- the guard above exists: without it here, the defence in assign_licence is
+        -- defeated by calling this RPC instead. An organisation admin is a licence
+        -- owner (is_licence_owner), so an organisation seat -- the only kind that
+        -- can carry a reservation -- is reachable through this offer. A LAPSED
+        -- reservation is not defended, and its dead pointer is cleared below.
+        if v_held is not null and public._organisation_invitation_is_live(v_held) then
+            raise exception 'propose_capture: offered licence % is being held for somebody who has been invited but has not joined yet; release that reservation first', p_licence_offer
+                using errcode = 'insufficient_privilege';
+        end if;
+
+        -- held_for_invitation_id is nulled in the SAME statement that sets the
+        -- assignee: licence_assignee_or_reservation (0117) forbids both being set,
+        -- so offering a seat whose reservation has lapsed would otherwise throw a
+        -- constraint violation instead of working.
         update public.licence
-           set assignee_id = p_account_id
+           set assignee_id            = p_account_id,
+               held_for_invitation_id = null
          where id = p_licence_offer;
 
         if v_previous is distinct from p_account_id then

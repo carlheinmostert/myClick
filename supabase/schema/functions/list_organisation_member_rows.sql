@@ -147,6 +147,22 @@ as $$
          where l.organisation_id = p_organisation_id
            and l.assignee_id is not null
     ),
+    held as (
+        -- Seats RESERVED for somebody who has been invited and has not arrived
+        -- (0117). Gated on liveness through the one shared predicate, so a seat
+        -- whose invitation was cancelled or has expired shows on NO row: that seat
+        -- went back to the pool the instant the invitation died, and printing a
+        -- product beside "Cancelled" would promise a seat the person no longer has.
+        -- licence_one_seat_per_invitation makes this at most one row per invitation,
+        -- so the join below cannot multiply the members table.
+        select l.held_for_invitation_id as invitation_id,
+               l.id                     as licence_id,
+               l.product
+          from public.licence l
+         where l.organisation_id = p_organisation_id
+           and l.held_for_invitation_id is not null
+           and public._organisation_invitation_is_live(l.held_for_invitation_id)
+    ),
     flow_raw as (
         select f.account_id,
                f.consumed_gb,
@@ -263,8 +279,16 @@ as $$
                i.created_at                                      as invited_at,
                i.expiry                                          as invitation_expiry,
                null::boolean                                     as has_identity_key,
-               null::uuid                                        as licence_id,
-               null::public.licence_product                      as licence_product,
+               -- THE HELD SEAT, ON THE ROW OF THE PERSON IT IS HELD FOR (0117).
+               -- These two were hard-coded null here, which is what made the
+               -- invited row's licence control say "None - set one once they join".
+               -- A seat can now be allocated before somebody arrives, so the row
+               -- names the seat and its product, and the console renders it as held
+               -- with a note that it goes live when they get here.
+               h.licence_id,
+               h.product                                         as licence_product,
+               -- Still 0: one invitation may hold at most one seat
+               -- (licence_one_seat_per_invitation), so there is never an extra.
                0                                                 as extra_licence_count,
                null::numeric                                     as flow_bundled_gb,
                null::numeric                                     as flow_consumed_gb,
@@ -273,6 +297,7 @@ as $$
                null::timestamptz                                 as flow_exhausted_at,
                null::timestamptz                                 as flow_grace_expires_at
           from public.organisation_invitation i
+          left join held h on h.invitation_id = i.id
          cross join gate g
          where i.organisation_id  = p_organisation_id
            and i.addressee_email is not null

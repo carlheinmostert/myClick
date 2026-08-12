@@ -1,0 +1,68 @@
+-- 0118_reservable_seat_read_surfaces.sql
+--
+-- THREE DROPS AND NOTHING ELSE, so the reservable seat of 0117 can be COUNTED.
+--
+-- A held seat is out of the pool the instant it is reserved. Three read surfaces
+-- report how much of the inventory is out, and all three need a new column to say
+-- how much of it is HELD rather than assigned:
+--
+--   get_organisation_dashboard   + photographer_seats_held, + streaming_seats_held
+--   list_organisation_seats      + held_for_invitation_id
+--   list_my_organisations        + held_seat_count
+--
+-- ===========================================================================
+-- WHY EACH GROWS A COLUMN INSTEAD OF CHANGING WHAT AN EXISTING ONE MEANS
+-- ===========================================================================
+-- photographer_seats_assigned could simply start including held seats, and nothing
+-- in the tree would fail to compile. That is precisely the failure 0116 exists to
+-- remember: a column whose meaning changed without its name changing, which every
+-- reader went on reporting under the old word. "Assigned" means assigned to an
+-- account, and a held seat is not that -- so HELD is its own number, ASSIGNED keeps
+-- meaning assigned, and a screen says "N handed out, M held" in two clauses because
+-- they are two facts.
+--
+-- THE ADDITIVE SHAPE IS ALSO THE SAFE ONE FOR A SERVER-ONLY CHANGE. Renaming
+-- photographer_seats_assigned would break the console's availability and stepper
+-- floor loudly, and the console half of this feature is not in this change. Adding
+-- a column leaves every existing reader working exactly as it does today. Until the
+-- console reads the new numbers it will believe a held seat is still available --
+-- and the SERVER refuses to hand it out anyway, loudly, through _take_spare_seat.
+-- The interim failure is therefore a legible refusal, never an over-allocation.
+-- Every count that actually GUARDS the inventory -- the spare pick, the stepper
+-- floor in request_organisation_seat_change, the D4 downgrade pre-flight and the
+-- surplus reclaim in sync_organisation_subscription -- is server-side and is fixed
+-- in this same change.
+--
+-- ===========================================================================
+-- WHY THIS MIGRATION IS DROPS AND NOTHING ELSE
+-- ===========================================================================
+-- CREATE OR REPLACE cannot change a function's return type, and
+-- scripts/sql_functions.py `lint` refuses a DROP inside a canonical file -- so the
+-- drops cannot live in supabase/schema/functions/ and have to be here. Same shape
+-- and same reason as 0113 and 0116.
+--
+-- NONE OF THE THREE IS RECREATED HERE. All three are canonical-only functions,
+-- created by the ADR-0050 apply that runs AFTER migrations in both CI and deploy,
+-- and each restates its own revoke/grant posture at the foot of its file, so the ACL
+-- a DROP discards is restored by the CREATE moments later. Carrying a body here
+-- would put a second definition in the tree -- exactly the duplication ADR-0050
+-- exists to end -- and on a from-zero replay get_organisation_dashboard would fail
+-- outright, because the helpers it calls (_organisation_flow_pack_available,
+-- _organisation_flow_grace_window) are canonical-only too and do not exist yet at
+-- this point in the chain.
+--
+-- THE CONSEQUENCE, STATED RATHER THAN HIDDEN: between this migration and the
+-- canonical apply, none of the three exists and the console's opening read fails.
+-- The function-apply runner follows migrations on the same deploy, so the window is
+-- that gap and no longer -- the same one 0113 and 0116 accepted.
+--
+-- LIST_ORGANISATION_MEMBER_ROWS NEEDS NO DROP and is deliberately absent: licence_id
+-- and licence_product are already in its return type and are merely null on
+-- invitation rows today, so carrying the held seat there is a body change only.
+--
+-- `drop function if exists` resolves nothing and is safe on a from-zero replay,
+-- where the functions have simply not been created yet.
+
+drop function if exists public.get_organisation_dashboard(uuid);
+drop function if exists public.list_organisation_seats(uuid);
+drop function if exists public.list_my_organisations();

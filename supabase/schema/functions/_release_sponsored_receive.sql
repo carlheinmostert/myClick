@@ -13,10 +13,17 @@
 -- touched stream_entitlement, there is no trigger on public.licence, and
 -- _stream_entitlement_admits gates on status alone — so revoke-then-re-sponsor
 -- let ONE billed seat back an unlimited number of live entitlements, and a
--- transfer left the old assignee entitled. sponsor_stream_seat is the SEVENTH
--- writer of licence.assignee_id and does not call this: it refuses a seat already
--- assigned to somebody else, so it never has a previous assignee to release.
--- Six callers, seven writers. The same two numbers are in the SQL COMMENT at the
+-- transfer left the old assignee entitled. TWO writers of licence.assignee_id do
+-- NOT call this, and both for the same reason — they can never have a previous
+-- assignee to release:
+--   * sponsor_stream_seat, which refuses a seat already assigned to somebody else;
+--   * accept_organisation_invitation, whose 0117 redemption bind moves a seat from
+--     HELD-for-an-invitation to assigned-to-the-arriving-account. A reserved seat
+--     has no assignee by construction (licence_assignee_or_reservation forbids it
+--     holding both), so there is nothing to release, and a reserved STREAMING seat
+--     has lit no entitlement either — the entitlement is written at redemption,
+--     through _light_sponsored_receive.
+-- Six callers, EIGHT writers. The same two numbers are in the SQL COMMENT at the
 -- foot of this file, in the lock note further down this header, and in the plan's
 -- invariant table; if this block and any of those three disagree, the enumeration
 -- a reviewer is meant to check against is the thing that has drifted.
@@ -121,7 +128,7 @@
 -- correctly sees the other seat already unassigned, so exactly one of the two
 -- performs the restore and exactly one notice is enqueued. It is STREAM_ENTITLEMENT,
 -- the LAST level of the lock hierarchy, and every caller already holds the seat's
--- LICENCE lock before calling, so the order is never inverted. A seventh caller
+-- LICENCE lock before calling, so the order is never inverted. A SEVENTH CALLER
 -- added later must take the licence lock first; that is the one rule a reviewer has
 -- to enforce by reading, because nothing here can check it.
 --
@@ -253,6 +260,6 @@ end;
 $$;
 
 comment on function public._release_sponsored_receive(uuid, uuid) is
-    'ADR-0055 — internal helper: the single place a sponsored receive entitlement follows its seat. Called by withdraw_stream_sponsorship, revoke_licence, transfer_licence, assign_licence, propose_capture and remove_organisation_member — six paths, one implementation. Locks the account''s entitlement row before its survivor probe, so concurrent releases serialise instead of both re-pointing. Any surviving assigned streaming seat, from ANY organisation, keeps the entitlement active and re-points it at that organisation; only when none remains does it RESTORE the pre-sponsorship state from the snapshot — never a hard-coded ''lapsed'' — and enqueue the owed email notice.';
+    'ADR-0055 — internal helper: the single place a sponsored receive entitlement follows its seat. Called by withdraw_stream_sponsorship, revoke_licence, transfer_licence, assign_licence, propose_capture and remove_organisation_member — six paths, one implementation. Six callers, EIGHT writers of licence.assignee_id: sponsor_stream_seat and accept_organisation_invitation''s 0117 redemption bind do not call this, because neither can have a previous assignee to release — the first refuses an occupied seat, and the second moves a seat that was HELD for an invitation and by construction had no assignee. Locks the account''s entitlement row before its survivor probe, so concurrent releases serialise instead of both re-pointing. Any surviving assigned streaming seat, from ANY organisation, keeps the entitlement active and re-points it at that organisation; only when none remains does it RESTORE the pre-sponsorship state from the snapshot — never a hard-coded ''lapsed'' — and enqueue the owed email notice.';
 
 revoke execute on function public._release_sponsored_receive(uuid, uuid) from public, anon, authenticated;

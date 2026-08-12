@@ -59,6 +59,7 @@ declare
     v_previous uuid;
     v_org      uuid;
     v_product  public.licence_product;
+    v_held     uuid;
 begin
     if not public.is_licence_owner(p_licence_id) then
         raise exception 'transfer_licence: caller does not own licence %', p_licence_id;
@@ -67,8 +68,8 @@ begin
         raise exception 'transfer_licence: new assignee account % does not exist', p_new_assignee;
     end if;
 
-    select l.assignee_id, l.organisation_id, l.product
-      into v_previous, v_org, v_product
+    select l.assignee_id, l.organisation_id, l.product, l.held_for_invitation_id
+      into v_previous, v_org, v_product, v_held
       from public.licence l
      where l.id = p_licence_id
        for update;
@@ -77,7 +78,27 @@ begin
         raise exception 'transfer_licence: licence % is an organisation streaming seat; use sponsor_stream_seat, which assigns the seat and lights the receive entitlement together', p_licence_id;
     end if;
 
-    update public.licence set assignee_id = p_new_assignee where id = p_licence_id;
+    -- A HELD SEAT IS REFUSED EVEN HERE, AND THIS IS THE ONE PLACE THAT NEEDS SAYING
+    -- WHY (0117). This function is deliberately unguarded on the OCCUPIED slot —
+    -- re-pointing a seat somebody holds is its entire job, and assign_licence sends
+    -- callers here to do it deliberately. A RESERVATION is not an assignment: it is
+    -- a seat an admin allocated to somebody who has been invited and has not
+    -- arrived, and there is a named path to release it
+    -- (set_organisation_invitation_licence with no product). Letting a transfer eat
+    -- it silently would leave the invitee joining to nothing, with no record of the
+    -- seat they were promised — the very displacement this function makes explicit
+    -- for accounts. So the takeover stays deliberate and the reservation is refused
+    -- rather than absorbed. A LAPSED reservation is not defended and its dead
+    -- pointer is cleared by the UPDATE below.
+    if v_held is not null and public._organisation_invitation_is_live(v_held) then
+        raise exception 'transfer_licence: seat % is being held for somebody who has been invited but has not joined yet; release that reservation first', p_licence_id
+            using errcode = 'insufficient_privilege';
+    end if;
+
+    update public.licence
+       set assignee_id            = p_new_assignee,
+           held_for_invitation_id = null
+     where id = p_licence_id;
 
     if v_previous is distinct from p_new_assignee then
         perform public._release_sponsored_receive(p_licence_id, v_previous);
@@ -86,7 +107,7 @@ end;
 $$;
 
 comment on function public.transfer_licence(uuid, uuid) is
-    'data-model.md §7.8 / ADR-0055 — re-assigns a licence seat to a new account (is_licence_owner-gated). Refuses an organisation streaming seat outright, because handing one out without the matching entitlement write bills the organisation for a seat that funds nothing; sponsor_stream_seat is the only path that may assign one. Locks the seat row before reading its assignee, and the previous assignee''s sponsored receive entitlement is released with the seat.';
+    'data-model.md §7.8 / ADR-0055 — re-assigns a licence seat to a new account (is_licence_owner-gated). Refuses an organisation streaming seat outright, because handing one out without the matching entitlement write bills the organisation for a seat that funds nothing; sponsor_stream_seat is the only path that may assign one. Locks the seat row before reading its assignee, and the previous assignee''s sponsored receive entitlement is released with the seat. Deliberately UNGUARDED on the occupied slot — re-pointing a seat somebody holds is its whole job — but it still REFUSES a seat HELD for a live invitation (0117): a reservation is not an assignment, it has a named release path, and absorbing it silently would leave the invitee joining to nothing. A lapsed reservation is cleared by the transfer.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.transfer_licence(uuid, uuid)   from public, anon;

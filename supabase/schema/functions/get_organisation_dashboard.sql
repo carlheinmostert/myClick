@@ -31,10 +31,22 @@
 -- the amendment reverses. What IS organisation-wide is the pack and the total
 -- consumed, and those are here.
 --
--- THE COUNTS ARE OWNED AND ASSIGNED, NOT OWNED AND SPARE. The console subtracts,
--- so it can render "3 of 8 handed out" and the stepper floor in one pass without a
--- second read. A stepper cannot go below assigned, which is why assigned has to be
--- on this row rather than derived from the members table.
+-- THE COUNTS ARE OWNED, ASSIGNED AND HELD, NOT OWNED AND SPARE. The console
+-- subtracts, so it can render the handed-out line and the stepper floor in one pass
+-- without a second read. A stepper cannot go below assigned + held, which is why
+-- both have to be on this row rather than derived from the members table.
+--
+-- HELD IS A THIRD NUMBER RATHER THAN A WIDER SECOND ONE (0117/0118). A seat can now
+-- be reserved for somebody who has been invited and has not arrived, and it leaves
+-- the pool the instant it is reserved — otherwise an admin can over-allocate and the
+-- "no seats left" rule this console is built on becomes a lie. photographer_seats_
+-- assigned could simply have started including those, and nothing would have failed
+-- to compile. That is exactly the failure 0116 exists to remember: a column whose
+-- meaning changed without its name changing, which every reader went on reporting
+-- under the old word. ASSIGNED still means assigned to an ACCOUNT; HELD is held for
+-- an invitation; availability is owned - assigned - held; and a screen says the two
+-- in two clauses because they are two facts about two different people — one who is
+-- here and one who is not.
 --
 -- photographers_over_bundle AND photographers_paused ARE THE HEADLINE FLOW SIGNAL.
 -- With allowances private, an aggregate gauge cannot answer "who is about to run
@@ -88,8 +100,10 @@ returns table (
     invited_count               integer,
     photographer_seats_owned    integer,
     photographer_seats_assigned integer,
+    photographer_seats_held     integer,
     streaming_seats_owned       integer,
     streaming_seats_assigned    integer,
+    streaming_seats_held        integer,
     pack_settled_balance_gb     numeric,
     pack_period_opening_gb      numeric,
     pack_available_gb           numeric,
@@ -124,23 +138,37 @@ as $$
             and m.state = 'active'),
         -- Live addressed invitations only. An expired or cancelled one is a row in
         -- the members table with a word explaining itself, not a number here.
+        -- The SAME predicate the held seat is released by, so the invited count and
+        -- the reservation can never disagree about what "live" means (0117).
         (select count(*)::integer
            from public.organisation_invitation i
           where i.organisation_id = o.id
             and i.addressee_email is not null
-            and i.revoked_at is null
-            and i.expiry >= now()
-            and i.used_count = 0),
+            and public._organisation_invitation_is_live(i.id)),
         (select count(*)::integer from public.licence l
           where l.organisation_id = o.id and l.product = 'photographer'),
         (select count(*)::integer from public.licence l
           where l.organisation_id = o.id and l.product = 'photographer'
             and l.assignee_id is not null),
+        -- HELD IS ITS OWN NUMBER, and *_assigned above still means assigned to an
+        -- ACCOUNT (0117/0118). A held seat is out of the pool the instant it is
+        -- reserved, so availability is owned - assigned - held and the stepper floor
+        -- is assigned + held; but a screen that called a held seat "handed out"
+        -- would be describing a person who has not arrived. Two facts, two columns —
+        -- the lesson 0116 exists to remember.
+        (select count(*)::integer from public.licence l
+          where l.organisation_id = o.id and l.product = 'photographer'
+            and l.held_for_invitation_id is not null
+            and public._organisation_invitation_is_live(l.held_for_invitation_id)),
         (select count(*)::integer from public.licence l
           where l.organisation_id = o.id and l.product = 'streaming'),
         (select count(*)::integer from public.licence l
           where l.organisation_id = o.id and l.product = 'streaming'
             and l.assignee_id is not null),
+        (select count(*)::integer from public.licence l
+          where l.organisation_id = o.id and l.product = 'streaming'
+            and l.held_for_invitation_id is not null
+            and public._organisation_invitation_is_live(l.held_for_invitation_id)),
         -- THE MONEY ON THE PACK, read straight off the row. It is what the school
         -- has, it is what a screen may honestly call a balance, and it does not go
         -- to zero when the runway lapses — which is exactly why the figure below
@@ -203,7 +231,7 @@ as $$
 $$;
 
 comment on function public.get_organisation_dashboard(uuid) is
-    'The Organisation console''s opening read: what the Organisation owns, how much of it is handed out, its prepaid Flow pack position, how many of its photographers are over their own bundle or paused, and the newest open seat-change request. THE PACK IS THREE DISTINCT NUMBERS (0116): pack_settled_balance_gb is organisation_flow_pack.balance_gb — the money on the pack, moved only by a credit and surviving expiry; pack_period_opening_gb is the headroom THIS period opens with, which is zero once the runway has lapsed; pack_available_gb is that less what this period has already over-drawn. The first two were one column named pack_balance_gb that carried the second meaning, so the console printed a lapsed pack''s zero under the word "bought". Always EXACTLY ONE row for an admin of an ACTIVE Organisation, including before anything has been bought or published; ZERO rows for everybody else, admin-gated inside the query rather than by raising. Replaces get_organisation_flow_pool, dropped in 0113. It deliberately returns NO summed allowance: under ADR-0055 §2.3 as amended there is no organisation-wide Flow allowance, only per-photographer ones plus the shared pack, and a sum rendered as a denominator would recreate the pooled reading the amendment reverses.';
+    'The Organisation console''s opening read: what the Organisation owns, how much of it is handed out or HELD, its prepaid Flow pack position, how many of its photographers are over their own bundle or paused, and the newest open seat-change request. THE PACK IS THREE DISTINCT NUMBERS (0116): pack_settled_balance_gb is organisation_flow_pack.balance_gb — the money on the pack, moved only by a credit and surviving expiry; pack_period_opening_gb is the headroom THIS period opens with, which is zero once the runway has lapsed; pack_available_gb is that less what this period has already over-drawn. The first two were one column named pack_balance_gb that carried the second meaning, so the console printed a lapsed pack''s zero under the word "bought". SEATS ARE THREE NUMBERS PER PRODUCT (0117): owned, assigned to an account, and HELD for somebody invited who has not arrived. A held seat is out of the pool immediately, so availability is owned - assigned - held and the stepper floor is assigned + held; held is a separate column rather than a widened "assigned" for 0116''s reason exactly - changing what a column means without changing its name leaves every reader compiling and reporting the wrong quantity. Always EXACTLY ONE row for an admin of an ACTIVE Organisation, including before anything has been bought or published; ZERO rows for everybody else, admin-gated inside the query rather than by raising. Replaces get_organisation_flow_pool, dropped in 0113. It deliberately returns NO summed allowance: under ADR-0055 §2.3 as amended there is no organisation-wide Flow allowance, only per-photographer ones plus the shared pack, and a sum rendered as a denominator would recreate the pooled reading the amendment reverses.';
 
 revoke execute on function public.get_organisation_dashboard(uuid) from public, anon;
 grant  execute on function public.get_organisation_dashboard(uuid)  to authenticated;

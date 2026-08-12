@@ -75,19 +75,27 @@ begin
       where o.id = p_organisation_id
         for update;
 
+    -- THE FLOOR IS SEATS OUT OF THE POOL, NOT SEATS ASSIGNED (0117). A seat HELD for
+    -- somebody who has been invited is out of the pool exactly as an assigned one
+    -- is, so it has to raise the floor too. Counting only assignees would let an
+    -- admin request fewer seats than there are reservations, and the request would
+    -- then be unfulfillable without quietly cancelling somebody's invitation --
+    -- which is the same over-allocation this floor exists to prevent, arriving by
+    -- the other door. _seat_is_spare is the ONE definition of "still in the pool",
+    -- so this count and the spare pick can never drift apart.
     select count(*) filter (where l.product = 'photographer'),
            count(*) filter (where l.product = 'streaming')
       into v_assigned_photographer, v_assigned_streaming
       from public.licence l
      where l.organisation_id = p_organisation_id
-       and l.assignee_id is not null;
+       and not public._seat_is_spare(l.assignee_id, l.held_for_invitation_id);
 
     if p_photographer_seats < v_assigned_photographer then
-        raise exception 'request_organisation_seat_change: % photographer seats are handed out, so the request cannot be for fewer than %. Take a seat back from somebody first.',
+        raise exception 'request_organisation_seat_change: % photographer seats are handed out or held for somebody who has been invited, so the request cannot be for fewer than %. Take a seat back from somebody first, or cancel a reservation.',
             v_assigned_photographer, v_assigned_photographer;
     end if;
     if p_streaming_seats < v_assigned_streaming then
-        raise exception 'request_organisation_seat_change: % streaming seats are handed out, so the request cannot be for fewer than %. Take a seat back from somebody first.',
+        raise exception 'request_organisation_seat_change: % streaming seats are handed out or held for somebody who has been invited, so the request cannot be for fewer than %. Take a seat back from somebody first, or cancel a reservation.',
             v_assigned_streaming, v_assigned_streaming;
     end if;
 

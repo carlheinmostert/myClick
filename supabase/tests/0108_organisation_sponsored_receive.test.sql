@@ -1057,15 +1057,37 @@ begin
     assert pg_get_functiondef(to_regprocedure('public._release_sponsored_receive(uuid, uuid)'))
              like '%for update%',
         'P: _release_sponsored_receive does not lock the STREAM_ENTITLEMENT row before its survivor probe';
-    --    sponsor_stream_seat takes all three levels: the ORGANISATION row (D8 reads
-    --    organisation_membership and then writes a seat and an entitlement, and the
-    --    removal sweep that changes that answer serialises on the organisation), the
-    --    LICENCE row (the "already assigned to another account" refusal), and the
-    --    STREAM_ENTITLEMENT row (the precedence read and write). The triple is what
-    --    stops any one of them being deleted silently.
+    --    sponsor_stream_seat takes the first TWO levels in its own body: the
+    --    ORGANISATION row (D8 reads organisation_membership and then writes a seat
+    --    and an entitlement, and the removal sweep that changes that answer
+    --    serialises on the organisation) and the LICENCE row (the "already assigned
+    --    to another account" refusal, and since 0117 the held-seat refusal too).
+    --
+    --    IT USED TO TAKE THREE, AND THE THIRD DID NOT DISAPPEAR — IT MOVED. 0117's
+    --    reservable seat gave the entitlement half a SECOND caller: a reserved
+    --    streaming seat binds inside accept_organisation_invitation, whose caller is
+    --    the INVITEE and therefore cannot pass sponsor_stream_seat's admin gate. The
+    --    precedence rule, the snapshot and the STREAM_ENTITLEMENT lock moved verbatim
+    --    into _light_sponsored_receive rather than being written a second time, which
+    --    is the one duplication this codebase refuses — it is the single place a
+    --    self-funding subscriber can be silently displaced. So the level is asserted
+    --    on the function that now takes it, immediately below. Loosening this pattern
+    --    to two without adding that assertion would be exactly the WRONG check this
+    --    block's own header warns about: it would pass with the entitlement lock
+    --    deleted outright.
     assert pg_get_functiondef(to_regprocedure('public.sponsor_stream_seat(uuid, uuid)'))
-             like '%for update%for update%for update%',
-        'P: sponsor_stream_seat does not lock ORGANISATION, then LICENCE, then STREAM_ENTITLEMENT';
+             like '%for update%for update%',
+        'P: sponsor_stream_seat does not lock ORGANISATION and then LICENCE';
+    assert pg_get_functiondef(to_regprocedure('public._light_sponsored_receive(uuid, uuid, uuid)'))
+             like '%for update%',
+        'P: _light_sponsored_receive does not lock the STREAM_ENTITLEMENT row before the precedence read';
+    --    accept_organisation_invitation takes the INVITATION row (so single-use is a
+    --    real claim rather than a check and a hope) and, since 0117, the LICENCE row
+    --    of the seat being bound. Chain: ORGANISATION -> INVITATION -> LICENCE ->
+    --    STREAM_ENTITLEMENT, extended without inverting.
+    assert pg_get_functiondef(to_regprocedure('public.accept_organisation_invitation(text)'))
+             like '%for update%for update%',
+        'P: accept_organisation_invitation does not lock INVITATION and then the LICENCE row it binds';
     assert pg_get_functiondef(to_regprocedure('public.withdraw_stream_sponsorship(uuid)'))
              like '%for update%',
         'P: withdraw_stream_sponsorship reads licence.assignee_id without locking the LICENCE row';

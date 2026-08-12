@@ -36,17 +36,20 @@
 -- actually needs to read. It is also what replaces the console's client-side
 -- stale-row rewrite: a legible server sentence beats a browser guessing.
 --
--- NO SPARE SEAT IS A PLAIN RAISE, NOT SQLSTATE 40001. republish_stream_blob uses
--- 40001 because its caller is meant to re-read and retry automatically. The opposite
--- is wanted here: when two admins hand out the last two seats and one loses, the
--- loser must NOT retry — a machine that auto-retries this is a machine handing out a
--- seat the Organisation does not have. Same reasoning assign_licence's occupied-slot
--- refusal already carries.
+-- THE SPARE-SEAT PICK MOVED TO _take_spare_seat (0117), AND SO DID ITS REASONING.
+-- The `for update skip locked` idiom, the definition of "spare", and the plain-raise-
+-- not-40001 no-spare sentence all live there now, shared verbatim with the invited
+-- row's control (set_organisation_invitation_licence). They moved rather than being
+-- copied because a second hand-written pick is exactly how the pool comes to be
+-- counted one way for a member and another way for an invitation — which is the
+-- over-allocation the reservable seat exists to prevent. This function still takes
+-- the ORGANISATION lock first and still calls the helper with it held; the helper
+-- deliberately takes no lock of its own, so the slice's lock order is decided in one
+-- place.
 --
--- `for update skip locked` ON THE SPARE-SEAT PICK IS DELIBERATE. Two admins handing
--- out the last TWO seats concurrently must each get one, not serialise onto the same
--- row and have one of them fail. skip locked is what makes the inventory the
--- constraint rather than the lock queue.
+-- SPARE NOW MEANS "NOT ASSIGNED AND NOT HELD". A seat reserved for somebody who has
+-- been invited is out of the pool, so this control will not hand it to a member —
+-- the invitee's seat cannot be taken by the next person an admin clicks on.
 --
 -- SETTING A PRODUCT THE MEMBER ALREADY HOLDS WRITES NOTHING AND RAISES NOTHING. The
 -- control is a three-state select; re-selecting the current value must be a no-op,
@@ -117,21 +120,14 @@ begin
         return;
     end if;
 
-    -- A spare seat of the wanted product. skip locked so two admins handing out the
-    -- last two seats each get one.
-    select l.id into v_spare
-      from public.licence l
-     where l.organisation_id = p_organisation_id
-       and l.product         = p_product
-       and l.assignee_id is null
-     order by l.created_at, l.id
-     limit 1
-       for update skip locked;
-
-    if v_spare is null then
-        raise exception 'set_organisation_member_licence: this Organisation has no spare % seat to give out. Request more seats from the dashboard, or take one back from somebody who is not using it.',
-            p_product;
-    end if;
+    -- A spare seat of the wanted product. LOCK ORDER STEP 2 — LICENCE — happens
+    -- inside the helper, which is called with the organisation row already locked
+    -- above. The pick, its `skip locked`, its definition of spare and its no-spare
+    -- sentence all live in _take_spare_seat, shared verbatim with the invited row's
+    -- control (set_organisation_invitation_licence). Two hand-written copies of that
+    -- pick is how the pool would come to be counted one way for a member and another
+    -- for an invitation — which is the over-allocation 0117 exists to prevent.
+    v_spare := public._take_spare_seat(p_organisation_id, p_product);
 
     if p_product = 'streaming' then
         -- Assigns the seat AND lights the receive entitlement in one call. It is
@@ -145,7 +141,7 @@ end;
 $$;
 
 comment on function public.set_organisation_member_licence(uuid, uuid, public.licence_product) is
-    'The Organisation console''s three-state licence control — None / Streaming / Photographer — as ONE transaction. Admin-gated; refuses a member who is not active with a sentence about the person rather than about a seat. Releases every seat of the wrong product through revoke_licence or withdraw_stream_sponsorship and takes a spare of the right one through assign_licence or sponsor_stream_seat, so those functions'' gates, the D8 membership guard, the self-funded precedence rule and every audit row stay in one copy. Selecting the product a member already holds writes nothing. Takes the slice''s lock order — organisation, then seat, then entitlement — and picks the spare seat with skip locked, so two admins handing out the last two seats each get one. No spare raises a plain error, not a serialisation failure: the loser must not retry.';
+    'The Organisation console''s three-state licence control — None / Streaming / Photographer — as ONE transaction. Admin-gated; refuses a member who is not active with a sentence about the person rather than about a seat. Releases every seat of the wrong product through revoke_licence or withdraw_stream_sponsorship and takes a spare of the right one through assign_licence or sponsor_stream_seat, so those functions'' gates, the D8 membership guard, the self-funded precedence rule and every audit row stay in one copy. Selecting the product a member already holds writes nothing. Takes the slice''s lock order — organisation, then seat, then entitlement — and picks the spare seat through _take_spare_seat (0117), which is shared verbatim with the invited row''s control so the pool cannot be counted one way for a member and another for an invitation. Spare there means not assigned AND not held for a live invitation, so this control will not hand a member the seat an admin reserved for somebody who has been invited. No spare raises a plain error, not a serialisation failure: the loser must not retry.';
 
 revoke execute on function public.set_organisation_member_licence(uuid, uuid, public.licence_product) from public, anon;
 grant  execute on function public.set_organisation_member_licence(uuid, uuid, public.licence_product)  to authenticated;

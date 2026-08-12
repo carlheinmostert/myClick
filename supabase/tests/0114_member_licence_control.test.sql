@@ -22,16 +22,23 @@
 --      product's release path, so the seat returns to the pool, the entitlement
 --      follows it, and the audit row still fires.
 --   F. None hands everything back.
---   G. A LICENCE CANNOT BE HELD FOR SOMEBODY WHO IS NOT YET ACTIVE, AND THIS IS
---      THE ONE PLACE THE SHIPPED BEHAVIOUR IS NARROWER THAN THE DECISION IT CAME
---      FROM. The decision was that a licence assigned before a member is Active is
---      HELD for them and goes live the moment they become Active. Holding was NOT
---      built (the reservation would touch every seat reader and every seat
---      writer), so what ships instead is a REFUSAL with a sentence about the
---      person, and the licence takes effect the moment it is set on an ACTIVE
---      member. That is one extra press, and it is true rather than a promise the
---      data cannot keep. This case asserts the shipped behaviour on both sides of
---      the join: refused while invited, immediate once active.
+--   G. THIS FUNCTION TAKES AN ACCOUNT, SO IT STILL REFUSES SOMEBODY WHO IS NOT AN
+--      ACTIVE MEMBER — BUT THAT IS NO LONGER THE WHOLE STORY, AND THE DIFFERENCE
+--      MATTERS. Holding a seat for somebody who has not arrived IS built now
+--      (founder decision 2026-08-09, migration 0117): the seat is reserved against
+--      the INVITATION, because an invited person has no membership row to point a
+--      seat at, and the control that does it is
+--      set_organisation_invitation_licence — proved in full by
+--      0117_reservable_seat.test.sql.
+--
+--      What this case asserts is the boundary between the two controls. THIS
+--      function is the MEMBERS table's control; it is keyed on an account_id and an
+--      active membership, and handing it somebody who has only been invited must
+--      still raise a sentence about the PERSON rather than silently doing nothing.
+--      An earlier version of this case asserted that the refusal was the whole of
+--      the shipped behaviour and that holding "was not built"; that framing is dead,
+--      and the assertions below survive it because refusing an account that is not a
+--      member is still exactly right for a function that only ever takes accounts.
 --   H. A REMOVED member cannot be given a seat either — the console's "reinstate
 --      them first" has to be backed by a server refusal.
 --   I. A non-admin cannot move anybody's licence.
@@ -249,10 +256,11 @@ begin
         'E: the move to streaming did not light the receive entitlement, got ' || v_status;
 
     -- ==================================================================
-    -- G. A LICENCE CANNOT BE HELD FOR SOMEBODY WHO IS NOT YET ACTIVE. See the
-    --    header: holding was not built, so this is the shipped behaviour rather
-    --    than the decision as originally drawn, and the difference is asserted
-    --    here rather than left for somebody to discover.
+    -- G. THE BOUNDARY BETWEEN THE TWO LICENCE CONTROLS. See the header: seats CAN
+    --    now be held for somebody who has not arrived (0117), but that is
+    --    set_organisation_invitation_licence's job, keyed on the INVITATION. THIS
+    --    function is keyed on an ACCOUNT and an active membership, so an invited
+    --    person is still refused here, with a sentence about the person.
     -- ==================================================================
     select i.invitation_id into v_inv
       from public.invite_organisation_members_by_email(v_org, array['lic-m4@test.local']) i;
@@ -261,7 +269,11 @@ begin
     select r.member_status, r.licence_product into v_state, v_prod
       from public.list_organisation_member_rows(v_org) r where r.invitation_id = v_inv;
     assert v_state = 'invited', 'G: the invited person is not shown as invited, got ' || v_state;
-    assert v_prod is null, 'G: an invitation row was given a licence to hold';
+    --    NOTHING HAS BEEN RESERVED FOR THEM YET, so the row carries no product. This
+    --    is no longer "an invitation row cannot hold a licence" — it can, through
+    --    set_organisation_invitation_licence — it is simply that nobody has given
+    --    this one a seat. 0117_reservable_seat.test.sql asserts the other side.
+    assert v_prod is null, 'G: an invitation row reported a licence nobody reserved for it';
 
     v_raised := false; v_msg := '';
     begin perform public.set_organisation_member_licence(v_org, v_m4, 'photographer');
@@ -277,9 +289,13 @@ begin
         'G: the refusal is the delegate''s seat-shaped message rather than this function''s person-shaped one: ' || v_msg;
 
     --    AND IT CONSUMED NOTHING. A refusal that quietly took the seat out of the
-    --    pool would leave the Organisation paying for an empty chair.
+    --    pool would leave the Organisation paying for an empty chair. Counted with
+    --    _seat_is_spare rather than `assignee_id is null` (0117): after this change
+    --    those two differ, and it is the POOL this assertion is about, so it must
+    --    ask the question the pool asks.
     select count(*) into v_n from public.licence l
-     where l.organisation_id = v_org and l.product = 'photographer' and l.assignee_id is null;
+     where l.organisation_id = v_org and l.product = 'photographer'
+       and public._seat_is_spare(l.assignee_id, l.held_for_invitation_id);
     assert v_n = 1, 'G: the refused assignment consumed a spare seat anyway, spare = ' || v_n;
 
     --    The moment they are Active, the same call works and the seat is live
