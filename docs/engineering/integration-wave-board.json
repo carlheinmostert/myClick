@@ -3370,6 +3370,11 @@
               "id": "A-T90",
               "text": "Reshoot the crossing clip - two faces roughly a quarter of the frame height, both facing camera, slow walk, overlapping for a beat. Let it render, then Settings > triple-tap Build > Association-metric probe (dev). PASS: the status line names 8 clips and says control PASSED. [A83]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T91",
+              "text": "Open the crossing clip (you hiding behind your wife, shot 12 Aug) on the Light Table after the fix re-renders it from its sealed original. Watch your wife the entire way through. PASS: she is blurred in essentially every frame - a brief flicker at the exact handoff instant is tolerated, anything longer is a FAIL. You stay clear wherever you are clearly seen. [A87]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4149,7 +4154,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fd1d6a64",
+      "tip": "9422fc94",
       "deviceBuild": null
     }
   ],
