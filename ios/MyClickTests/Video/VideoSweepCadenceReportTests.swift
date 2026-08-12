@@ -9,6 +9,11 @@ import CoreGraphics
 /// indistinguishable from a wrong measurement. These tests check the two halves separately: that a human can
 /// read the answer out of the table, and that the machine-readable lines carry every cadence's verdict for
 /// every track so the same run can be charted without re-running it.
+///
+/// The `FRAGMENTATION` tests at the bottom cover a THIRD block that rides along in the same file (A82): how
+/// badly the tracker splits one person into several tracks. It is not a cadence measurement — it is the
+/// BEFORE number for the tracker rewrite, taken from clips already shot, because the per-render diag line
+/// cannot produce one (a re-render is handed its stored timeline and never re-runs Pass 1).
 final class VideoSweepCadenceReportTests: XCTestCase {
 
     private let epoch = Date(timeIntervalSince1970: 1_760_000_000)
@@ -138,6 +143,179 @@ final class VideoSweepCadenceReportTests: XCTestCase {
                                                  generatedAt: epoch, buildNumber: nil)
         XCTAssertTrue(text.contains("clips with a sealed timeline   1"))
         XCTAssertTrue(text.contains("CLIP "))
+    }
+
+    // MARK: - The fragmentation block (A82)
+
+    /// A clip with ONE long track — nobody was split — and a clip the tracker cut into three, one of them a
+    /// single observation, with one adjacent handoff and one three-frame gap. The long clip is what makes the
+    /// pooled-versus-per-clip median distinction visible: its twenty observations drag the pool.
+    private func unfragmentedClip() -> VideoSweepCadenceReport.ClipInput {
+        VideoSweepCadenceReport.ClipInput(
+            id: UUID(), createdAt: epoch,
+            timeline: VideoTrackTimeline(tracks: [track((0...19).map { obs($0, w: 100) })]))
+    }
+
+    private func fragmentedClip() -> VideoSweepCadenceReport.ClipInput {
+        VideoSweepCadenceReport.ClipInput(
+            id: UUID(), createdAt: epoch,
+            timeline: VideoTrackTimeline(tracks: [
+                track((0...2).map { obs($0, w: 100) }),      // obs=3, frames 0..2
+                track([obs(3, w: 100)]),                     // obs=1, frames 3..3   -> gap 3 to the next
+                track((7...8).map { obs($0, w: 100) }),      // obs=2, frames 7..8   -> no successor
+            ]))
+    }
+
+    /// The block exists, says what it measures, and states the one thing nobody must "fix" later.
+    func test_fragmentationBlock_statesThatTheHandoffRuleIsPurelyTemporal() {
+        let text = VideoSweepCadenceReport.build(clips: [unfragmentedClip(), fragmentedClip()], cadences: [1],
+                                                 generatedAt: epoch, buildNumber: nil)
+        XCTAssertTrue(text.contains("FRAGMENTATION (A82)"))
+        XCTAssertTrue(text.contains("THE DEFINITION IS PURELY TEMPORAL"),
+                      "the preamble must say so, or the next reader couples the meter to geometry")
+        XCTAssertTrue(text.contains("successor.first - T.last - 1"),
+                      "the gap arithmetic must be stated, not left to be re-derived")
+    }
+
+    /// **THE ROW AND THE TOTAL, CELL BY CELL.** Asserted on the whitespace-split cells rather than on a
+    /// padded substring, so a column-width change is not a test failure but a wrong NUMBER always is.
+    func test_fragmentationBlock_perClipRowsAndAPooledTotal() throws {
+        let text = VideoSweepCadenceReport.build(clips: [unfragmentedClip(), fragmentedClip()],
+                                                 cadences: [1], generatedAt: epoch, buildNumber: nil)
+        let rows = text.split(separator: "\n").map(String.init)
+
+        func cells(_ line: String) -> [String] { line.split(separator: " ").map(String.init) }
+
+        let header = try XCTUnwrap(rows.first { $0.contains("clip") && $0.contains("handoffs") })
+        XCTAssertEqual(cells(header), ["clip", "tracks", "obs1", "obs2to5", "obs6to30", "obs31plus",
+                                       "handoffs", "zeroGap", "medGap", "medObs"])
+
+        // Row order follows `clips`, so the un-fragmented clip is the first data row after the header. The
+        // leading cell is the clip's short id, which is a fresh UUID per run — dropped, not asserted.
+        let headerIndex = try XCTUnwrap(rows.firstIndex(of: header))
+        XCTAssertEqual(Array(cells(rows[headerIndex + 1]).dropFirst()),
+                       ["1", "0", "0", "1", "0", "0", "0", "-", "20.0"],
+                       "one 20-observation track: no handoff at all, so the median gap is \"-\", not 0")
+        XCTAssertEqual(Array(cells(rows[headerIndex + 2]).dropFirst()),
+                       ["3", "1", "2", "0", "0", "2", "1", "1.5", "2.0"],
+                       "three tracks, one seen once, two handoffs of which one is zero-gap (gaps 0 and 3)")
+
+        // `first == "TOTAL"`, not `contains("TOTAL")` — the cadence report's own `TOTALS` heading sits above
+        // this block and would match a substring test.
+        let total = try XCTUnwrap(rows.first { $0.split(separator: " ").first == "TOTAL" })
+        XCTAssertEqual(cells(total),
+                       ["TOTAL", "4", "1", "2", "1", "0", "2", "1", "1.5", "2.5"],
+                       "the totals are the two clips' distributions POOLED, not a re-walk of a merged timeline")
+    }
+
+    /// **BOTH MEDIANS, BECAUSE THEY DISAGREE.** The 20-observation single-track clip drags the pooled figure
+    /// (2.5) while the mean of per-clip medians lets it count once (11.0). Printing only one of the two is how
+    /// an argument about which number the file meant starts.
+    func test_fragmentationBlock_printsPooledMedianAndMeanOfPerClipMedians() {
+        let text = VideoSweepCadenceReport.build(clips: [unfragmentedClip(), fragmentedClip()],
+                                                 cadences: [1], generatedAt: epoch, buildNumber: nil)
+        XCTAssertTrue(text.contains("observations per track: pooled median 2.5"
+                                    + "   mean of per-clip medians 11.0"
+                                    + "   (2 of 2 clips have a track)"),
+                      "got:\n\(text)")
+        XCTAssertTrue(text.contains("handoff gap:            pooled median 1.5"
+                                    + "   mean of per-clip medians 1.5"
+                                    + "   (1 of 2 clips have a handoff)"),
+                      "only the fragmented clip has a handoff, so only it contributes a per-clip median")
+        XCTAssertTrue(text.contains("non-zero handoff gaps (frames): 3"))
+    }
+
+    /// A pocket of clips that never fragment must not read like a pocket that fragments with adjacent
+    /// handoffs. Zero handoffs says so in words rather than printing a median of zero.
+    func test_fragmentationBlock_noHandoffsSaysSo_ratherThanPrintingAZeroMedian() {
+        let text = VideoSweepCadenceReport.build(clips: [unfragmentedClip()], cadences: [1],
+                                                 generatedAt: epoch, buildNumber: nil)
+        XCTAssertTrue(text.contains("no handoffs: no track in any clip is followed by a later-starting track"))
+        XCTAssertFalse(text.contains("non-zero handoff gaps"))
+    }
+
+    /// A pocket with no clips reports an empty fragmentation table rather than a clean-looking result.
+    func test_fragmentationBlock_withNoClips_reportsNothingCounted() throws {
+        let text = VideoSweepCadenceReport.build(clips: [], cadences: [15],
+                                                 generatedAt: epoch, buildNumber: nil)
+        let rows = text.split(separator: "\n").map(String.init)
+        let total = try XCTUnwrap(rows.first { $0.split(separator: " ").first == "TOTAL" })
+        XCTAssertEqual(total.split(separator: " ").map(String.init),
+                       ["TOTAL", "0", "0", "0", "0", "0", "0", "0", "-", "-"])
+        XCTAssertTrue(text.contains("(0 of 0 clips have a track)"))
+    }
+
+    /// **THE PRE-REWRITE FAILURE SIGNATURE, WHICH IS THE WHOLE REASON THE BLOCK EXISTS.** Device clip
+    /// `2a1dcc0b` — one person walking toward the camera, cut into six tracks, every successor starting the
+    /// very frame after its predecessor ended — has handoffs but NOT ONE non-zero gap, so it takes a branch
+    /// no other fixture reaches. It has to say so in words: an empty list after "non-zero handoff gaps:"
+    /// reads like a clean clip, and this is the least clean clip in the baseline.
+    func test_fragmentationBlock_everyHandoffZeroGap_saysSo_ratherThanPrintingAnEmptyList() {
+        // The real fragmentation of 2a1dcc0b: 6 tracks, 5 handoffs, all of them adjacent.
+        let allAdjacent = VideoSweepCadenceReport.ClipInput(
+            id: UUID(), createdAt: epoch,
+            timeline: VideoTrackTimeline(tracks: [
+                track((17...22).map { obs($0, w: 38) }),
+                track((23...27).map { obs($0, w: 66) }),
+                track((28...33).map { obs($0, w: 107) }),
+                track([obs(34, w: 223)]),
+                track([obs(35, w: 276)]),
+                track([obs(36, w: 386)]),
+            ]))
+        let text = VideoSweepCadenceReport.build(clips: [allAdjacent], cadences: [1],
+                                                 generatedAt: epoch, buildNumber: nil)
+
+        XCTAssertTrue(text.contains("every handoff is zero-gap: each successor began the very frame after "
+                                    + "its predecessor"),
+                      "the all-adjacent case must be named; got:\n\(text)")
+        XCTAssertFalse(text.contains("non-zero handoff gaps"),
+                       "there are none, so the list must not be printed empty")
+        XCTAssertFalse(text.contains("no handoffs:"), "there are five — that is the other branch entirely")
+    }
+
+    /// **THE CAP TRUNCATES, AND SAYS HOW MUCH IT TRUNCATED.** One pathological pocket must not make the line
+    /// unreadable, and the count after "and ... more" is the reader's only signal that anything was left out
+    /// — an off-by-a-whole-list there (printing the total rather than the remainder) reads as forty missing
+    /// gaps that are in fact listed right above it.
+    func test_fragmentationBlock_capsTheNonZeroGapList_andCountsOnlyTheRemainder() throws {
+        // 42 single-observation tracks, one every third frame: 41 handoffs, every gap 2, one over the cap.
+        let many = VideoSweepCadenceReport.ClipInput(
+            id: UUID(), createdAt: epoch,
+            timeline: VideoTrackTimeline(tracks: (0..<42).map { track([obs($0 * 3, w: 40)]) }))
+        let text = VideoSweepCadenceReport.build(clips: [many], cadences: [1],
+                                                 generatedAt: epoch, buildNumber: nil)
+        let line = try XCTUnwrap(text.split(separator: "\n").map(String.init)
+            .first { $0.contains("non-zero handoff gaps") })
+
+        let listed = line.replacingOccurrences(of: "  non-zero handoff gaps (frames): ", with: "")
+            .components(separatedBy: " ... and ")
+        XCTAssertEqual(listed.first?.components(separatedBy: ", ").count,
+                       VideoSweepCadenceReport.nonZeroGapListCap,
+                       "exactly the cap is listed in full; got:\n\(line)")
+        XCTAssertEqual(listed.last, "1 more",
+                       "41 gaps against a cap of 40 leaves ONE unlisted — a count of 41 here would be the "
+                       + "whole distribution reported as omitted; got:\n\(line)")
+    }
+
+    /// The report's decimals are C-locale, exactly as the diag line's are, and pinned the same way and for the
+    /// same reason: whether an assertion on the report TEXT can see a device-locale formatter depends on the
+    /// region the host is set to (a default en_US simulator prints a dot under the bug; a ZA-region one prints
+    /// a comma), and a verdict that changes with the machine is not a verdict. The locale is named so it can
+    /// be asserted, and `dec` must honour the one it is handed so the named default is provably the one in use.
+    func test_fragmentationBlock_decimalsAreCLocale_whateverTheDeviceRegion() {
+        XCTAssertNil(VideoSweepCadenceReport.decimalLocale,
+                     "a device-locale default writes medObs 13,5 on a European phone and breaks the "
+                     + "machine-readable half of this file")
+        XCTAssertEqual(VideoSweepCadenceReport.dec(13.5), "13.5")
+        XCTAssertEqual(VideoSweepCadenceReport.dec(nil), "-", "an absent distribution is not a zero")
+        XCTAssertEqual(VideoSweepCadenceReport.dec(13.5, locale: Locale(identifier: "de_DE")), "13,5",
+                       "a comma locale must reach the output — otherwise the constant above is asserting on "
+                       + "a value the formatter never reads")
+
+        let text = VideoSweepCadenceReport.build(clips: [unfragmentedClip(), fragmentedClip()],
+                                                 cadences: [1], generatedAt: epoch, buildNumber: nil)
+        XCTAssertTrue(text.contains("pooled median 2.5"), "and the block is formatted by it")
+        XCTAssertFalse(text.contains("pooled median 2,5"))
     }
 
     func test_report_isDeterministic_forTheSameInput() {

@@ -153,7 +153,8 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     }
 
     /// How often the detector dropped a track it was mid-way through following — the size of the A67
-    /// fail-open, measured rather than assumed. Diagnostic only: nothing renders off these numbers.
+    /// fail-open, measured rather than assumed — and (A82) how badly the tracker splits ONE person into
+    /// several tracks. Diagnostic only: nothing renders off any of these numbers.
     struct MissedFrameStats: Equatable, Sendable {
         /// Tracks in the timeline.
         var trackCount = 0
@@ -173,15 +174,123 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         /// (track, frame) pairs the A67 hold puts a box on — the blast radius of the fix. Larger than
         /// `missedTrackFrames` by the frames held just past a track's last observation.
         var heldTrackFrames = 0
+
+        // --- A82: FRAGMENTATION ---
+        //
+        // A DIFFERENT DEFECT FROM EVERYTHING ABOVE, AND THE NUMBERS ABOVE ARE BLIND TO IT. PROTOCOL §8.15
+        // gives ONE keep-or-obscure verdict per TRACK and applies it to every frame that track appears in. A
+        // person the tracker splits into fragments therefore collects INDEPENDENT verdicts, and can be blurred
+        // in one fragment and clear in the next with nothing flagging it. `missedTrackFrames` and `longestGap`
+        // cannot see that at all: they measure holes INSIDE one track's span, and fragmentation is precisely
+        // the case where the track ENDED instead of gapping. On the worst-fragmenting clip in the five-clip
+        // device baseline — one person walking toward the camera, cut into six tracks, five handoffs, every
+        // successor starting the very next frame — both of those read ZERO.
+        //
+        // TWO SORTED LISTS RATHER THAN A HANDFUL OF COUNTERS. Every headline number below is a computed
+        // property over these two, so a counter cannot drift away from the distribution it summarises, and a
+        // caller holding several clips' stats can POOL them by concatenating the lists and re-running the same
+        // computed properties (`VideoSweepCadenceReport`'s totals row) instead of re-deriving any arithmetic.
+        // The lists are NOT what gets printed on a diag line — the fixed buckets are. See `observationBuckets`.
+
+        /// Observations per track, ASCENDING. One entry per track that has at least one observation.
+        ///
+        /// A track with NO observations contributes nothing here and nothing to `handoffGaps` — it has no span
+        /// to place — so this can be shorter than `trackCount`. `VideoTrackAnalyser` cannot produce such a
+        /// track (every construction site appends an observation immediately) and the A67 frame walk already
+        /// skips it; this only says what happens if one ever appears.
+        var observationCounts: [Int] = []
+
+        /// One entry per HANDOFF, ASCENDING: the frames between a track ending and its successor beginning.
+        ///
+        /// A track's SUCCESSOR is the track in the SAME timeline whose first frame is the smallest value
+        /// strictly greater than this track's last frame. The gap is `successor.first - track.last - 1`, so
+        /// ZERO means the successor began the very frame after this track ended — the signature of one person
+        /// cut in two. A track with no later-starting track has no successor and contributes no entry.
+        ///
+        /// PURELY TEMPORAL, AND DELIBERATELY SO. It does NOT check that the two boxes are anywhere near each
+        /// other. This meter exists to compare a tracker BEFORE and AFTER a rewrite; coupling it to the
+        /// geometry that rewrite is about to change is the one way to destroy the comparability it is for.
+        ///
+        /// OVERLAPS FOLLOW THE SAME RULE. A track that starts and ends INSIDE another track's span still hands
+        /// off to the next track that starts after IT ends, and one track can be the successor of several
+        /// predecessors. Nothing is double-counted: exactly one entry per track that has any later-starting
+        /// track, however the spans overlap.
+        var handoffGaps: [Int] = []
+
+        /// Tracks the detector reported exactly ONCE — the headline fragmentation number. This IS bucket 1 of
+        /// `observationBuckets`: one fact, counted in one place, so the headline and the histogram cannot
+        /// disagree and nothing has to print it twice.
+        var singleObservationTracks: Int { observationCounts.filter { $0 == 1 }.count }
+        var tracksWith2to5Observations: Int { observationCounts.filter { (2...5).contains($0) }.count }
+        var tracksWith6to30Observations: Int { observationCounts.filter { (6...30).contains($0) }.count }
+        var tracksWith31PlusObservations: Int { observationCounts.filter { $0 >= 31 }.count }
+
+        /// The observations-per-track histogram in printing order: `obs1`, `obs2to5`, `obs6to30`, `obs31plus`.
+        ///
+        /// FIXED BUCKETS, not percentiles and not the per-track list. The one reader that matters is
+        /// `videorender-diag.txt`, whose entire purpose is that two device runs diff field-by-field, and a line
+        /// whose field COUNT varies between runs cannot be diffed at all. Always four entries, so an all-zero
+        /// histogram still prints every bucket. Same shape and same reasoning as
+        /// `VideoSweepCadenceReplay.widthHistogram`.
+        var observationBuckets: [Int] {
+            [singleObservationTracks, tracksWith2to5Observations,
+             tracksWith6to30Observations, tracksWith31PlusObservations]
+        }
+
+        /// Human-readable bucket labels, in the same order as `observationBuckets`.
+        static let observationBucketLabels = ["obs1", "obs2to5", "obs6to30", "obs31plus"]
+
+        /// Tracks that are followed by a later-starting track. Read against `trackCount`: on an unfragmented
+        /// clip one person is one track and there is nothing to hand off to.
+        var handoffCount: Int { handoffGaps.count }
+
+        /// Handoffs whose successor began the VERY NEXT frame. The number that says "this is one person cut
+        /// up", rather than two people passing through shot minutes apart.
+        var zeroGapHandoffs: Int { handoffGaps.filter { $0 == 0 }.count }
+
+        /// Median handoff gap, or NIL when there were no handoffs at all.
+        ///
+        /// Nil rather than zero, and that distinction is the whole point of this instrument. A clip that never
+        /// fragments and a clip that fragments constantly with perfectly adjacent handoffs would BOTH report a
+        /// zero median; if the tracker rewrite works, every clip lands in the first case, and a meter that
+        /// cannot tell the two apart would report success and failure identically.
+        var medianHandoffGap: Double? { Self.median(sorted: handoffGaps) }
+
+        /// Median observations per track, or nil when no track has an observation.
+        var medianObservations: Double? { Self.median(sorted: observationCounts) }
+
+        /// Median of an ALREADY-SORTED array: the middle value, or the mean of the two middles for an even
+        /// count (so a genuine `.5` survives instead of being rounded into a whole track that never existed).
+        /// Nil for empty — an absent distribution and a distribution of zeroes are not the same fact.
+        ///
+        /// Deliberately NOT `VideoSweepCadenceReplay.median(sorted:)`, which is the same arithmetic over
+        /// `[Double]`: that type is a dev-tool reader OF this one, and a core model type reaching into it
+        /// would invert the dependency. Any caller that needs to pool several clips uses THIS one.
+        static func median(sorted values: [Int]) -> Double? {
+            guard !values.isEmpty else { return nil }
+            let mid = values.count / 2
+            return values.count.isMultiple(of: 2)
+                ? Double(values[mid - 1] + values[mid]) / 2
+                : Double(values[mid])
+        }
     }
 
-    /// Walk the sealed timeline and count missed frames. O(tracks x frames) with set lookups.
+    /// Walk the sealed timeline and count missed frames (A67) and track fragmentation (A82).
+    /// O(tracks x frames) with set lookups, plus O(tracks^2) for the handoffs.
     func missedFrameStats() -> MissedFrameStats {
         guard let maxFrame = maxFrameIndex else { return MissedFrameStats() }
         var stats = MissedFrameStats(trackCount: tracks.count, frameCount: maxFrame + 1)
+        // A82 — each track's (first, last) frame, collected in the pass this function ALREADY makes over
+        // `tracks`, so the fragmentation numbers cost one tuple per track and no second traversal.
+        var spans: [(first: Int, last: Int)] = []
         for track in tracks {
             let seen = track.frameIndices
             guard let firstSeen = seen.min(), let lastSeen = seen.max() else { continue }
+            spans.append((first: firstSeen, last: lastSeen))
+            // OBSERVATIONS, not distinct frames. `seen` is a Set and would collapse a repeat; the question
+            // A82 asks is how many times the detector actually reported this track, which is what makes
+            // "one-observation track" mean what it says.
+            stats.observationCounts.append(track.observations.count)
             let holds = track.verdict == .obscure && track.editorialReveal != true
             var lastObserved: Int?
             var run = 0
@@ -208,6 +317,21 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 }
             }
         }
+        // A82 — HANDOFFS. For each track, the smallest first-frame in the timeline strictly greater than that
+        // track's last frame; the gap is the frames between the two. Verdict-independent by construction — it
+        // reads spans only — which is what keeps the meter still while A70 changes what gets recognised.
+        //
+        // `first(where:)` over the SORTED first-frames is O(tracks) per track and so O(tracks^2) overall.
+        // That is nothing beside the O(tracks x frames) walk above at any track count a clip produces (the
+        // device baseline's worst clip is 8 tracks over 409 frames), and it keeps the rule readable as the
+        // one sentence it is.
+        let firstFrames = spans.map(\.first).sorted()
+        for span in spans {
+            guard let successorFirst = firstFrames.first(where: { $0 > span.last }) else { continue }
+            stats.handoffGaps.append(successorFirst - span.last - 1)
+        }
+        stats.observationCounts.sort()
+        stats.handoffGaps.sort()
         return stats
     }
 

@@ -10,6 +10,15 @@ import Foundation
 /// place this data exists — the timelines live inside the encrypted pocket — so a run that produced only a
 /// picture would have to be repeated to produce numbers.
 ///
+/// A SECOND MEASUREMENT RIDES ALONG: the `FRAGMENTATION` block (A82). It has nothing to do with cadence — it
+/// reads the same sealed timelines to say how badly the tracker splits ONE person into several tracks, which
+/// PROTOCOL §8.15 turns into several independent keep-or-obscure verdicts on one human. It lives here because
+/// this is the only reader that sees EVERY clip's timeline at once, and because the tracker rewrite needs a
+/// BEFORE number from clips already shot: the per-render `videorender-diag.txt` line cannot supply one, since
+/// a re-render of an existing clip is handed its stored timeline and never re-runs Pass 1. That file's `A82F`
+/// section is the AFTER instrument; this block is the BEFORE instrument, and both are computed by
+/// `VideoTrackTimeline.missedFrameStats()` so the two numbers are measured the same way.
+///
 /// PURE. Every input is a parameter, including the clock, so the whole report is unit-testable and two runs
 /// over the same clips produce the same bytes apart from the timestamp line.
 enum VideoSweepCadenceReport {
@@ -82,6 +91,8 @@ enum VideoSweepCadenceReport {
                                                 clips: clips, outcomes: perCadence[n] ?? []))
             out.append("")
         }
+        out.append(contentsOf: fragmentationBlock(clips: clips))
+        out.append("")
         out.append(contentsOf: machineLines(clips: clips, cadences: cadences,
                                             summaries: summaries, perCadence: perCadence))
         out.append("")
@@ -231,6 +242,108 @@ enum VideoSweepCadenceReport {
         return lines
     }
 
+    // MARK: - Fragmentation (A82)
+
+    /// How many non-zero handoff gaps are listed in full. Every gap is inside the medians and the counts
+    /// regardless, so the cap costs no measurement — it only stops one pathological clip making the line
+    /// unreadable.
+    static let nonZeroGapListCap = 40
+
+    /// Column widths for the fragmentation table, each INCLUDING its leading gap, so the header row and the
+    /// value rows are laid out by the same numbers and cannot drift apart — same discipline, and the same
+    /// reason, as `summaryColumnWidths`.
+    private static let fragmentationColumnWidths = [10, 8, 7, 9, 10, 11, 10, 9, 8, 8]
+
+    private static func fragmentationRow(_ cells: [String]) -> String {
+        zip(cells, fragmentationColumnWidths).map { pad($0, $1) }.joined()
+    }
+
+    private static let fragmentationPreamble = [
+        "FRAGMENTATION (A82) — how badly the tracker splits ONE person into several tracks.",
+        "  PROTOCOL §8.15 gives ONE keep-or-obscure verdict per TRACK and applies it to every frame that track",
+        "  appears in. A person split into fragments therefore collects INDEPENDENT verdicts, and can be blurred",
+        "  in one fragment and clear in the next with nothing flagging it. This is the measurement the tracker",
+        "  rewrite is judged against: the same numbers, before and after.",
+        "",
+        "  A HANDOFF is one track ending and the next one beginning. For a track T, its SUCCESSOR is the track",
+        "  in the SAME clip whose first frame is the smallest value strictly greater than T's last frame, and",
+        "  the gap is successor.first - T.last - 1. A track with no later-starting track has no successor and",
+        "  contributes no handoff. A ZERO-GAP handoff — the successor beginning the very frame after T ended —",
+        "  is the signature of one person cut in two, rather than two people passing through minutes apart.",
+        "",
+        "  THE DEFINITION IS PURELY TEMPORAL, AND DELIBERATELY SO. It does NOT check that the two boxes are",
+        "  anywhere near each other. Coupling this meter to the geometry the tracker rewrite is about to change",
+        "  would destroy exactly the before/after comparability the measurement exists for. Do not \"improve\" it",
+        "  by adding a proximity test.",
+        "",
+        "  OVERLAPS FOLLOW THE SAME RULE. A track that starts and ends INSIDE another track's span still hands",
+        "  off to the next track that starts after IT ends, and one track can be the successor of several",
+        "  predecessors. Exactly one handoff per track that has any later-starting track; nothing is counted",
+        "  twice.",
+        "",
+        "  obs1 / obs2to5 / obs6to30 / obs31plus are the observations-per-track histogram. obs1 IS the",
+        "  single-observation track count — a track the detector reported ONCE. medGap and medObs are medians;",
+        "  \"-\" means there was no such distribution at all, which is not the same fact as a median of zero.",
+    ]
+
+    private static func fragmentationBlock(clips: [ClipInput]) -> [String] {
+        let perClip = clips.map { $0.timeline.missedFrameStats() }
+        var lines = fragmentationPreamble
+        lines.append("")
+        lines.append(fragmentationRow(["clip", "tracks", "obs1", "obs2to5", "obs6to30", "obs31plus",
+                                       "handoffs", "zeroGap", "medGap", "medObs"]))
+        for (clip, s) in zip(clips, perClip) {
+            lines.append(fragmentationRow([short(clip.id), "\(s.trackCount)"]
+                + s.observationBuckets.map(String.init)
+                + ["\(s.handoffCount)", "\(s.zeroGapHandoffs)",
+                   dec(s.medianHandoffGap), dec(s.medianObservations)]))
+        }
+
+        // THE TOTALS ROW IS POOLED, NOT RE-WALKED. A handoff is defined WITHIN a clip, so merging every clip's
+        // tracks into one timeline and re-running `missedFrameStats()` would invent handoffs between the last
+        // track of one clip and the first track of the next. Concatenating the two distributions the per-clip
+        // walks already produced and reading the SAME computed properties over them is the only spelling that
+        // cannot do that — and it means there is one implementation of every number here, not two.
+        let pooled = VideoTrackTimeline.MissedFrameStats(
+            trackCount: perClip.reduce(0) { $0 + $1.trackCount },
+            observationCounts: perClip.flatMap(\.observationCounts).sorted(),
+            handoffGaps: perClip.flatMap(\.handoffGaps).sorted())
+        lines.append(fragmentationRow(["TOTAL", "\(pooled.trackCount)"]
+            + pooled.observationBuckets.map(String.init)
+            + ["\(pooled.handoffCount)", "\(pooled.zeroGapHandoffs)",
+               dec(pooled.medianHandoffGap), dec(pooled.medianObservations)]))
+        lines.append("")
+
+        // BOTH MEDIANS, AND THIS IS NOT REDUNDANCY. One long single-track clip drags the pooled figure — a
+        // 152-observation track is 152 entries' worth of nothing-went-wrong in a pool whose other clips are
+        // fragments — while the mean of per-clip medians lets that clip count once. The two answer different
+        // questions and printing both ends the argument about which one the file meant.
+        let clipMedianObs = perClip.compactMap(\.medianObservations)
+        let clipMedianGaps = perClip.compactMap(\.medianHandoffGap)
+        lines.append("  observations per track: pooled median \(dec(pooled.medianObservations))"
+                     + "   mean of per-clip medians \(dec(mean(clipMedianObs)))"
+                     + "   (\(clipMedianObs.count) of \(clips.count) clips have a track)")
+        lines.append("  handoff gap:            pooled median \(dec(pooled.medianHandoffGap))"
+                     + "   mean of per-clip medians \(dec(mean(clipMedianGaps)))"
+                     + "   (\(clipMedianGaps.count) of \(clips.count) clips have a handoff)")
+
+        // NAME THE NON-ZERO GAPS. A median of zero over thirteen handoffs says nothing about the three that
+        // were not zero, and those are the ones that say "this was a re-acquisition after a real absence"
+        // rather than a split. Listing them is what makes the two readings separable by eye.
+        let nonZero = pooled.handoffGaps.filter { $0 > 0 }
+        if pooled.handoffCount == 0 {
+            lines.append("  no handoffs: no track in any clip is followed by a later-starting track")
+        } else if nonZero.isEmpty {
+            lines.append("  every handoff is zero-gap: each successor began the very frame after its predecessor")
+        } else {
+            let listed = nonZero.prefix(nonZeroGapListCap).map(String.init).joined(separator: ", ")
+            let more = nonZero.count > nonZeroGapListCap
+                ? " ... and \(nonZero.count - nonZeroGapListCap) more" : ""
+            lines.append("  non-zero handoff gaps (frames): \(listed)\(more)")
+        }
+        return lines
+    }
+
     // MARK: - Machine-readable
 
     private static func machineLines(clips: [ClipInput],
@@ -286,7 +399,8 @@ enum VideoSweepCadenceReport {
 
     /// A pixel measurement to one decimal, or "-" when there is no measurement. `String(format:)` with no
     /// locale argument formats in the C locale, so the decimal separator is a dot on every device — a comma
-    /// would break the machine-readable half on a European phone.
+    /// would break the machine-readable half on a European phone. Same property `decimalLocale` names for
+    /// `dec`; spelled without the parameter here because this one carries no A82 median a test drives.
     private static func px(_ value: Double?) -> String {
         guard let value else { return "-" }
         return String(format: "%.1f", value)
@@ -297,6 +411,37 @@ enum VideoSweepCadenceReport {
     private static func intOrDash(_ value: Double?) -> String {
         guard let value else { return "-" }
         return String(Int(value.rounded()))
+    }
+
+    /// THE LOCALE EVERY DECIMAL IN THIS REPORT IS FORMATTED IN: none, i.e. the C locale, so the separator is a
+    /// dot on every device. Same fact, same reason and same spelling as `VideoRenderWorker.diagDecimalLocale`
+    /// — including why it is a NAMED CONSTANT rather than an unwritten property of the format call: whether a
+    /// device-locale formatter shows up in the text depends on the region the host is set to (a default en_US
+    /// simulator prints a dot either way; this project's own ZA-region devices print a comma), and a test may
+    /// not rest on a host setting. Naming it makes it assertable, and `dec` taking it as a parameter it must
+    /// honour makes a hard-coded locale in the body assertable too.
+    ///
+    /// It is duplicated here rather than read off `VideoRenderWorker` deliberately: this file is a dev-tool
+    /// READER, and pointing it at the render lane for a formatting constant is a dependency the other way
+    /// round from the one that belongs. Same call the `median` comment in `VideoTrackTimeline` makes.
+    static let decimalLocale: Locale? = nil
+
+    /// A one-decimal statistic, or "-" when the distribution was empty. Same arithmetic as `px` and the same
+    /// C-locale reasoning, under its own name because the A82 block's medians are TRACKS and FRAMES, not
+    /// pixels — and unlike `intOrDash` they keep the `.5`, because the median of an even-sized set of frame
+    /// counts genuinely is a half and rounding it away invents a number nobody measured.
+    ///
+    /// `locale` defaults to `decimalLocale` and exists only so a test can prove this function honours the
+    /// locale it is given instead of reaching for the device's.
+    static func dec(_ value: Double?,
+                    locale: Locale? = VideoSweepCadenceReport.decimalLocale) -> String {
+        guard let value else { return "-" }
+        return String(format: "%.1f", locale: locale, value)
+    }
+
+    /// Arithmetic mean, or nil for an empty set — so "no clip had one" prints as "-" rather than as zero.
+    private static func mean(_ values: [Double]) -> Double? {
+        values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
     }
 
     /// The first 8 hex characters of a UUID — enough to find the item in a log, short enough to keep a line
