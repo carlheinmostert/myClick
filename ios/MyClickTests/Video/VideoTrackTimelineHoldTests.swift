@@ -20,6 +20,12 @@ import RecognitionKit
 /// THE DIRECTION CONSTRAINT is what most of this file is about. The hold is only allowed to make output MORE
 /// obscured. `test_keepTrack_*`, `test_editorialReveal_*` and `test_observedFrames_*` are the tests that fail
 /// if it ever starts obscuring LESS, or starts covering a face that was previously shown clear on purpose.
+///
+/// THE `A82` SECTION AT THE BOTTOM IS A DIFFERENT DEFECT, measured by the same function. A67 is about holes
+/// INSIDE a track's span; A82 is about the track ENDING and another one starting — one person split into
+/// fragments, each collecting its own PROTOCOL §8.15 verdict. `deviceBaseline()` is the real eighteen-track
+/// dump off Carl's phone, so the instrument is verifiable with no device at all, and
+/// `test_a82_theA67NumbersAreBlindToFragmentation` is the one that says why A67 could not have caught it.
 final class VideoTrackTimelineHoldTests: XCTestCase {
 
     private let personA = UUID()
@@ -256,6 +262,294 @@ final class VideoTrackTimelineHoldTests: XCTestCase {
     func test_missedFrameStats_emptyTimeline() {
         XCTAssertEqual(VideoTrackTimeline(tracks: []).missedFrameStats(),
                        VideoTrackTimeline.MissedFrameStats())
+    }
+
+    // MARK: - A82: fragmentation
+
+    /// A stranger track observed on every frame of `frames` except `missing`.
+    private func spanTrack(_ frames: ClosedRange<Int>, missing: Set<Int> = [],
+                           verdict: VideoTrackVerdict = .obscure) -> VideoTrack {
+        VideoTrack(id: UUID(),
+                   observations: frames.filter { !missing.contains($0) }.map { obs($0, box($0)) },
+                   personID: nil, personName: nil, verdict: verdict)
+    }
+
+    /// **THE REAL DEVICE BASELINE.** Five clips of ONE person, pulled off an iPhone 12 mini on build 2401 and
+    /// verified twice by hand against the raw dump. Eighteen tracks for one human is the defect A82 exists to
+    /// measure, and these are the exact numbers the tracker rewrite has to beat.
+    ///
+    /// WHAT IS MODELLED AND WHAT IS NOT. Each track carries its real first frame, last frame and observation
+    /// COUNT, because those three are everything the statistic reads. Boxes are synthetic — the meter is
+    /// purely temporal and `test_a82_handoff_isPurelyTemporal` is what pins that. One track (`1aa00c88`,
+    /// 28 observations over frames 380...408, which is 29 frames) genuinely has one interior frame missing;
+    /// the dump does not say WHICH, so frame 394 stands in. Nothing asserted here depends on that choice.
+    private func deviceBaseline() -> [(clip: String, timeline: VideoTrackTimeline)] {
+        [
+            (clip: "014d89f6", timeline: VideoTrackTimeline(tracks: [
+                spanTrack(0...151),                                     // 20e73697  obs=152
+            ])),
+            (clip: "66eb5a5d", timeline: VideoTrackTimeline(tracks: [
+                spanTrack(134...147),                                   // c9e1fa2f  obs=14
+                spanTrack(148...163),                                   // cf9f020b  obs=16
+                spanTrack(154...154),                                   // a949cd3e  obs=1, INSIDE cf9f020b
+                spanTrack(164...166),                                   // 2444c272  obs=3
+                spanTrack(167...179),                                   // 195f22c3  obs=13
+                spanTrack(180...250),                                   // 3cc62856  obs=71
+                spanTrack(345...345),                                   // a42d4f3c  obs=1
+                spanTrack(380...408, missing: [394]),                   // 1aa00c88  obs=28
+            ])),
+            (clip: "2a1dcc0b", timeline: VideoTrackTimeline(tracks: [   // the walk-toward-camera clip
+                spanTrack(17...22),                                     // 5a46d00a  obs=6
+                spanTrack(23...27),                                     // 1a5c3979  obs=5
+                spanTrack(28...33),                                     // f70e0d73  obs=6
+                spanTrack(34...34),                                     // 9f4df5aa  obs=1
+                spanTrack(35...35),                                     // d2c44d48  obs=1
+                spanTrack(36...36),                                     // d1dfa2b9  obs=1
+            ])),
+            (clip: "504a3456", timeline: VideoTrackTimeline(tracks: [
+                spanTrack(0...17),                                      // 438d9d80  obs=18
+                spanTrack(18...18),                                     // 4824b127  obs=1
+            ])),
+            (clip: "3994bcd7", timeline: VideoTrackTimeline(tracks: [
+                spanTrack(0...3),                                       // 1d534f89  obs=4
+            ])),
+        ]
+    }
+
+    /// The fixture has to be the footage before it can be evidence about the footage. Track count, frame
+    /// count and per-track observation counts are asserted against the dump BEFORE any statistic is read, so
+    /// a mistyped range fails here rather than quietly moving every number below it.
+    func test_a82_baselineFixture_matchesTheDeviceDump() {
+        let expected: [(clip: String, frames: Int, observations: [Int])] = [
+            ("014d89f6", 152, [152]),
+            ("66eb5a5d", 409, [14, 16, 1, 3, 13, 71, 1, 28]),
+            ("2a1dcc0b", 37, [6, 5, 6, 1, 1, 1]),
+            ("504a3456", 19, [18, 1]),
+            ("3994bcd7", 4, [4]),
+        ]
+        for (built, want) in zip(deviceBaseline(), expected) {
+            XCTAssertEqual(built.clip, want.clip)
+            XCTAssertEqual(built.timeline.tracks.count, want.observations.count,
+                           "clip \(want.clip): track count")
+            XCTAssertEqual((built.timeline.maxFrameIndex ?? -1) + 1, want.frames,
+                           "clip \(want.clip): frame count")
+            XCTAssertEqual(built.timeline.tracks.map(\.observations.count), want.observations,
+                           "clip \(want.clip): observations per track, in dump order")
+        }
+    }
+
+    /// **PER CLIP, AGAINST THE DEVICE.** Every handoff number in the dump, reproduced with no device at all.
+    func test_a82_reproducesTheDeviceBaseline_perClip() {
+        let expected: [(clip: String, tracks: Int, singleObs: Int, handoffs: Int,
+                        zeroGap: Int, gaps: [Int], medObs: Double)] = [
+            ("014d89f6", 1, 0, 0, 0, [], 152),
+            ("66eb5a5d", 8, 2, 7, 4, [0, 0, 0, 0, 9, 34, 94], 13.5),
+            ("2a1dcc0b", 6, 3, 5, 5, [0, 0, 0, 0, 0], 3),
+            ("504a3456", 2, 1, 1, 1, [0], 9.5),
+            ("3994bcd7", 1, 0, 0, 0, [], 4),
+        ]
+        for (built, want) in zip(deviceBaseline(), expected) {
+            let s = built.timeline.missedFrameStats()
+            XCTAssertEqual(s.trackCount, want.tracks, "clip \(want.clip): tracks")
+            XCTAssertEqual(s.singleObservationTracks, want.singleObs,
+                           "clip \(want.clip): one-observation tracks")
+            XCTAssertEqual(s.handoffCount, want.handoffs, "clip \(want.clip): handoffs")
+            XCTAssertEqual(s.zeroGapHandoffs, want.zeroGap, "clip \(want.clip): zero-gap handoffs")
+            XCTAssertEqual(s.handoffGaps, want.gaps, "clip \(want.clip): the gap distribution itself")
+            XCTAssertEqual(s.medianObservations ?? -1, want.medObs, accuracy: 0.0001,
+                           "clip \(want.clip): median observations per track")
+        }
+    }
+
+    /// **THE TOTALS.** 18 tracks for ONE person, six of them seen exactly once, thirteen handoffs of which ten
+    /// are zero-gap. Pooled by concatenating the per-clip distributions — a handoff is defined WITHIN a clip,
+    /// so merging the tracks into one timeline would invent handoffs across clip boundaries.
+    func test_a82_reproducesTheDeviceBaseline_totals() throws {
+        let perClip = deviceBaseline().map { $0.timeline.missedFrameStats() }
+        let pooled = VideoTrackTimeline.MissedFrameStats(
+            trackCount: perClip.reduce(0) { $0 + $1.trackCount },
+            observationCounts: perClip.flatMap(\.observationCounts).sorted(),
+            handoffGaps: perClip.flatMap(\.handoffGaps).sorted())
+
+        XCTAssertEqual(pooled.trackCount, 18, "eighteen tracks for one person, across five clips")
+        XCTAssertEqual(pooled.singleObservationTracks, 6)
+        XCTAssertEqual(pooled.handoffCount, 13)
+        XCTAssertEqual(pooled.zeroGapHandoffs, 10,
+                       "ten of the thirteen successors began the very frame after their predecessor ended")
+        XCTAssertEqual(pooled.handoffGaps.filter { $0 > 0 }, [9, 34, 94],
+                       "the only three handoffs with any daylight in them")
+        XCTAssertEqual(pooled.observationCounts,
+                       [1, 1, 1, 1, 1, 1, 3, 4, 5, 6, 6, 13, 14, 16, 18, 28, 71, 152])
+        XCTAssertEqual(pooled.observationBuckets, [6, 3, 7, 2],
+                       "obs1 / obs2to5 / obs6to30 / obs31plus, and they must sum to the track count")
+        XCTAssertEqual(pooled.observationBuckets.reduce(0, +), 18)
+        XCTAssertEqual(try XCTUnwrap(pooled.medianObservations), 5.5, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(pooled.medianHandoffGap), 0, accuracy: 0.0001)
+    }
+
+    /// **WHY A82 EXISTS AT ALL.** On the worst-fragmenting clip in the baseline — one person walking toward
+    /// the camera, cut into SIX tracks with five zero-gap handoffs — every A67 fragmentation number reads
+    /// ZERO. A67 measures holes INSIDE a track's span; fragmentation is the track ENDING instead of gapping,
+    /// so the old instrument is structurally blind to it. Delete A82 and this clip reports a clean bill.
+    func test_a82_theA67NumbersAreBlindToFragmentation() throws {
+        let clip = try XCTUnwrap(deviceBaseline().first { $0.clip == "2a1dcc0b" })
+        let s = clip.timeline.missedFrameStats()
+
+        XCTAssertEqual(s.missedTrackFrames, 0, "A67 sees no missed frame: every track is contiguous")
+        XCTAssertEqual(s.longestGap, 0, "A67 sees no gap at all")
+        XCTAssertEqual(s.trackCount, 6, "...while six tracks describe one person")
+        XCTAssertEqual(s.handoffCount, 5)
+        XCTAssertEqual(s.zeroGapHandoffs, 5,
+                       "every one of them started the very frame after the last one ended")
+    }
+
+    /// A single track cannot hand off to anything — there is no later-starting track.
+    func test_a82_singleTrackTimeline_hasNoHandoff() {
+        let s = VideoTrackTimeline(tracks: [spanTrack(0...151)]).missedFrameStats()
+        XCTAssertEqual(s.handoffCount, 0)
+        XCTAssertEqual(s.zeroGapHandoffs, 0)
+        XCTAssertEqual(s.handoffGaps, [])
+        XCTAssertNil(s.medianHandoffGap,
+                     "no handoffs is NOT a median gap of zero — a clip that never fragments and a clip that "
+                     + "fragments constantly with adjacent handoffs must not report the same number")
+        XCTAssertEqual(s.medianObservations, 152)
+    }
+
+    /// An empty timeline reports the default-constructed statistic: nothing counted, both medians absent.
+    func test_a82_emptyTimeline_reportsNothingRatherThanZeroes() {
+        let s = VideoTrackTimeline(tracks: []).missedFrameStats()
+        XCTAssertEqual(s, VideoTrackTimeline.MissedFrameStats())
+        XCTAssertEqual(s.observationCounts, [])
+        XCTAssertEqual(s.handoffGaps, [])
+        XCTAssertEqual(s.observationBuckets, [0, 0, 0, 0], "the histogram still prints every bucket")
+        XCTAssertNil(s.medianHandoffGap)
+        XCTAssertNil(s.medianObservations)
+    }
+
+    /// **THE OVERLAP CASE, ISOLATED.** Track `a949cd3e` in the real dump is a single observation at frame 154
+    /// that sits INSIDE `cf9f020b`'s 148...163 span. The successor rule is temporal and does not care: each
+    /// of the two hands off to the next track that starts after IT ends, so both point at 164, and the
+    /// overlapping track's gap is 9 while the enclosing track's is 0. One track being the successor of two
+    /// predecessors is counted once per PREDECESSOR — there are two handoffs here, not one and not three.
+    func test_a82_overlappingTrack_handsOffToTheNextTrackStartingAfterIt() {
+        let s = VideoTrackTimeline(tracks: [
+            spanTrack(148...163),
+            spanTrack(154...154),
+            spanTrack(164...166),
+        ]).missedFrameStats()
+
+        XCTAssertEqual(s.handoffCount, 2, "the last track has no successor and contributes none")
+        XCTAssertEqual(s.handoffGaps, [0, 9],
+                       "0 from 163 to 164; 9 from the enclosed single observation at 154 to 164")
+        XCTAssertEqual(s.zeroGapHandoffs, 1)
+    }
+
+    /// **ZERO MEANS ZERO — THE BOUNDARY, PINNED ON BOTH SIDES.** `zeroGapHandoffs` is the headline "one person
+    /// cut in two" number, and the only thing separating it from an ordinary re-acquisition is one frame. A
+    /// predicate widened by a single frame (`<= 1` instead of `== 0`) would report a detector blinking for one
+    /// frame as a split person, on the diag line AND in the report's zeroGap column, and every other assertion
+    /// in this file would still pass: no other fixture anywhere has a gap of exactly 1.
+    ///
+    /// The two timelines below differ by ONE blank frame and nothing else.
+    func test_a82_zeroGapHandoff_isExactlyZero_andAOneFrameGapIsNot() {
+        let adjacent = VideoTrackTimeline(tracks: [spanTrack(0...9), spanTrack(10...20)]).missedFrameStats()
+        XCTAssertEqual(adjacent.handoffGaps, [0], "10 follows 9 with nothing between them")
+        XCTAssertEqual(adjacent.zeroGapHandoffs, 1)
+
+        let oneFrameOfDaylight = VideoTrackTimeline(tracks: [spanTrack(0...9), spanTrack(11...20)])
+            .missedFrameStats()
+        XCTAssertEqual(oneFrameOfDaylight.handoffGaps, [1],
+                       "frame 10 has no observation on either track, so the gap is one frame wide")
+        XCTAssertEqual(oneFrameOfDaylight.handoffCount, 1, "it is still a handoff...")
+        XCTAssertEqual(oneFrameOfDaylight.zeroGapHandoffs, 0,
+                       "...but NOT a zero-gap one. A one-frame re-acquisition is not the signature of a "
+                       + "person cut in two, and counting it as one inflates the number the tracker rewrite "
+                       + "is judged against")
+    }
+
+    /// The LAST track in a clip has no successor and contributes no handoff, so N tracks in a simple chain
+    /// yield N-1 handoffs rather than N.
+    func test_a82_lastTrack_contributesNoHandoff() {
+        let s = VideoTrackTimeline(tracks: [spanTrack(0...4), spanTrack(5...9), spanTrack(10...14)])
+            .missedFrameStats()
+        XCTAssertEqual(s.trackCount, 3)
+        XCTAssertEqual(s.handoffCount, 2, "three tracks, two handoffs — the last one hands off to nothing")
+        XCTAssertEqual(s.handoffGaps, [0, 0])
+    }
+
+    /// **THE DEFINITION IS TEMPORAL AND MUST STAY TEMPORAL.** Two tracks in opposite corners of the frame
+    /// still count as a handoff. This is deliberate: the meter exists to compare a tracker BEFORE and AFTER a
+    /// rewrite, and coupling it to the geometry that rewrite is about to change would destroy exactly the
+    /// comparability it is for. A proximity test added here is a mutation this test must reject.
+    func test_a82_handoff_isPurelyTemporal() {
+        let farLeft = VideoTrack(id: UUID(),
+                                 observations: (0...4).map { obs($0, CGRect(x: 0, y: 0, width: 20, height: 20)) },
+                                 personID: nil, personName: nil, verdict: .obscure)
+        let farRight = VideoTrack(id: UUID(),
+                                  observations: (5...9).map { obs($0, CGRect(x: 1800, y: 1000, width: 20, height: 20)) },
+                                  personID: nil, personName: nil, verdict: .obscure)
+        let s = VideoTrackTimeline(tracks: [farLeft, farRight]).missedFrameStats()
+        XCTAssertEqual(s.handoffCount, 1)
+        XCTAssertEqual(s.handoffGaps, [0], "distance between the boxes is not part of the definition")
+    }
+
+    /// **THE METER MUST NOT MOVE WHEN A VERDICT DOES.** Fragmentation is a tracking property; keep-vs-obscure
+    /// is a recognition property. A run that recognises more people must produce the same fragmentation
+    /// numbers, or a before/after comparison measures two things at once and settles nothing.
+    func test_a82_isIndependentOfVerdict() {
+        let obscured = VideoTrackTimeline(tracks: [
+            spanTrack(0...4), spanTrack(5...9), spanTrack(20...20),
+        ]).missedFrameStats()
+        var keptTracks = [spanTrack(0...4, verdict: .keep), spanTrack(5...9, verdict: .keep),
+                          spanTrack(20...20, verdict: .keep)]
+        keptTracks[1].editorialReveal = true
+        let kept = VideoTrackTimeline(tracks: keptTracks).missedFrameStats()
+
+        XCTAssertEqual(obscured.handoffGaps, kept.handoffGaps)
+        XCTAssertEqual(obscured.observationCounts, kept.observationCounts)
+        XCTAssertEqual(obscured.handoffGaps, [0, 10], "and the numbers themselves are the expected ones")
+        XCTAssertEqual(obscured.singleObservationTracks, 1)
+        XCTAssertNotEqual(obscured.heldTrackFrames, kept.heldTrackFrames,
+                          "guard against a vacuous pass: the A67 hold DOES move with the verdict, so these "
+                          + "two timelines are genuinely different inputs")
+    }
+
+    /// A track with no observation at all has no span to place, so it is skipped by both distributions —
+    /// exactly as the A67 frame walk already skips it. `VideoTrackAnalyser` cannot produce one; this only
+    /// pins what happens if one ever appears, so it cannot become a phantom one-observation track.
+    func test_a82_trackWithNoObservations_contributesNothing() {
+        let empty = VideoTrack(id: UUID(), observations: [], personID: nil, personName: nil, verdict: .obscure)
+        let s = VideoTrackTimeline(tracks: [empty, spanTrack(0...4)]).missedFrameStats()
+        XCTAssertEqual(s.trackCount, 2, "it is still a track and is still counted as one")
+        XCTAssertEqual(s.observationCounts, [5], "...but it contributes no observation count")
+        XCTAssertEqual(s.handoffGaps, [], "and no handoff, in either direction")
+        XCTAssertEqual(s.singleObservationTracks, 0, "it must not read as a one-observation track")
+    }
+
+    /// The bucket edges, pinned. `obs1` is exactly one observation; the boundaries are 5/6 and 30/31.
+    func test_a82_observationBuckets_haveTheBoundariesTheyClaim() {
+        let s = VideoTrackTimeline(tracks: [
+            spanTrack(0...0),          // 1  -> obs1
+            spanTrack(2...3),          // 2  -> obs2to5
+            spanTrack(5...9),          // 5  -> obs2to5
+            spanTrack(11...16),        // 6  -> obs6to30
+            spanTrack(20...49),        // 30 -> obs6to30
+            spanTrack(60...90),        // 31 -> obs31plus
+        ]).missedFrameStats()
+        XCTAssertEqual(s.observationCounts, [1, 2, 5, 6, 30, 31])
+        XCTAssertEqual(s.observationBuckets, [1, 2, 2, 1])
+        XCTAssertEqual(VideoTrackTimeline.MissedFrameStats.observationBucketLabels,
+                       ["obs1", "obs2to5", "obs6to30", "obs31plus"])
+    }
+
+    /// The median keeps the half. An even-sized set of frame counts genuinely has a `.5` median and rounding
+    /// it away would report a number nobody measured; an empty set has no median at all.
+    func test_a82_median_keepsTheHalfAndIsNilForEmpty() throws {
+        XCTAssertNil(VideoTrackTimeline.MissedFrameStats.median(sorted: []))
+        XCTAssertEqual(VideoTrackTimeline.MissedFrameStats.median(sorted: [7]), 7)
+        XCTAssertEqual(try XCTUnwrap(VideoTrackTimeline.MissedFrameStats.median(sorted: [5, 6])),
+                       5.5, accuracy: 0.0001)
+        XCTAssertEqual(VideoTrackTimeline.MissedFrameStats.median(sorted: [1, 2, 3]), 2)
     }
 
     // MARK: - Reachable from Pass 1, not just from hand-built structs

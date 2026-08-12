@@ -102,9 +102,18 @@ public struct RecognizedFace: Sendable {
     /// face that SHOULD match but quietly fell back is a recall regression the score alone hides).
     public let eyesAligned: Bool?
 
+    /// Per-person best BARE-channel cosine, keyed by `EnrolledPerson.id` — `MatchResult.bareBests`
+    /// passed through verbatim. The corroboration evidence channel for video clearance (PROTOCOL 8.15
+    /// rule 1): Pass 1 of the video render retains it in memory and seals, per observation on a
+    /// promoted track, ONLY the one entry for the person the track was promoted to. `nil` when this
+    /// construction site supplies no per-person evidence (the embed-failure paths, and test doubles
+    /// built before the channel existed) — the analyser then seals no corroboration score and
+    /// render-time clearance falls back to the sealed reported similarity, the legacy channel.
+    public let bareBests: [UUID: Double]?
+
     public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double,
                 embedFailed: Bool = false, bestPersonName: String? = nil, bestScore: Double = -1,
-                eyesAligned: Bool? = nil, personID: UUID? = nil) {
+                eyesAligned: Bool? = nil, personID: UUID? = nil, bareBests: [UUID: Double]? = nil) {
         self.rect = rect
         self.isMatch = isMatch
         self.personName = personName
@@ -114,6 +123,7 @@ public struct RecognizedFace: Sendable {
         self.bestPersonName = bestPersonName
         self.bestScore = bestScore
         self.eyesAligned = eyesAligned
+        self.bareBests = bareBests
     }
 }
 
@@ -440,7 +450,9 @@ public struct RecognitionEngine {
         let result = pipeline.match(embedding, against: roster)
         // `personName`/`isMatch`/`similarity` stay exactly threshold-gated (production behaviour
         // unchanged). `bestPersonName`/`bestScore` carry the Matcher's UNCONDITIONAL best candidate
-        // for calibration telemetry — populated even sub-threshold, ignored by the app.
+        // for calibration telemetry — populated even sub-threshold, ignored by the app. `bareBests`
+        // is the per-person corroboration evidence channel the video render's Pass 1 retains
+        // (PROTOCOL 8.15 rule 1); everything else ignores it.
         return RecognizedFace(rect: box.rect,
                               isMatch: result.isMatch,
                               personName: result.isMatch ? result.person?.name : nil,
@@ -452,7 +464,8 @@ public struct RecognitionEngine {
                               // (mirrors `personName`): a stranger carries nil so the publish/distribute path
                               // treats it as unidentified → fail-closed obscured. `result.person` is the same
                               // `EnrolledPerson` whose `.id` is the server `person_id`.
-                              personID: result.isMatch ? result.person?.id : nil)
+                              personID: result.isMatch ? result.person?.id : nil,
+                              bareBests: result.bareBests)
     }
 
     // MARK: - Orientation

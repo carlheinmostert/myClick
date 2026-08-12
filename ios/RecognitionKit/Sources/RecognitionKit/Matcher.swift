@@ -1,3 +1,5 @@
+import Foundation
+
 /// Scores each person over their captures; a person QUALIFIES when at least one of its captures clears
 /// that capture's OWN bar, and the person with the highest QUALIFYING score wins. Ranking and the
 /// reported `similarity` use only QUALIFYING scores — a capture that failed its own (stricter) bar can
@@ -28,6 +30,38 @@ public struct Matcher {
     /// obscured (fail-closed). Single source of truth — app + bench + the still AND video capture paths
     /// all read this; there is no second home for the number.
     public static let defaultThreshold: Double = 0.47
+
+    /// **VIDEO_CLEAR_CORROBORATION_FLOOR** (PROTOCOL §8.15, amended 2026-08-12) — the corroboration score
+    /// an observation on a KEPT video track must itself carry to render clear. Evidence-local clearance:
+    /// the per-track verdict decides WHO a track is, but it no longer suffices, on its own, to show a frame
+    /// — a device-proven field failure (clip 2a7c955e, build 2405) showed one track holding two people
+    /// across an occlusion handoff, so a whole-track keep verdict shipped ~272 frames of an unconsented
+    /// face clear.
+    ///
+    /// A CALIBRATED CONSTANT, NOT A MAGIC NUMBER — AND CALIBRATED FOR ONE CHANNEL. It is the bench-measured
+    /// BARE-CHANNEL STRANGER CEILING — the highest bare-capture similarity any stranger observation reached
+    /// on the labelled recognition bench (0.32 as of bench run #104, the same run that calibrated
+    /// `defaultThreshold` above; the field clip's own 127 stranger observations peaked at 0.28, under it).
+    /// It moves only with a new bench calibration, under the same discipline as the recognition thresholds.
+    /// Deliberately BELOW `defaultThreshold` (0.47): the floor is not a second match bar — it asks "could
+    /// this observation plausibly be the person the track was promoted to?", and anything in the genuine
+    /// band (>= 0.47) or the gap between the bands clears it, while anything inside the stranger band does
+    /// not.
+    ///
+    /// WHAT MAY BE READ AGAINST IT (PROTOCOL §8.15 rule 1): only a score that is person-scoped AND
+    /// bare-channel — the sealed per-observation corroboration score, the observation's best cosine among
+    /// the PROMOTED person's bare captures (`MatchResult.bareBests`, scoped to one person). Never an
+    /// occluded / corrected cosine: those classes hold their match bars (0.55 / 0.57) ABOVE this floor
+    /// precisely because strangers false-accept against such templates at scores the bare channel never
+    /// produces. And never a roster-wide maximum: a max over every roster person grows with roster size,
+    /// so over an institutional roster a stranger's best score against SOMEONE routinely exceeds a ceiling
+    /// measured over a bench-sized one — and resemblance to some other person corroborates nothing about
+    /// the identity a track's verdict asserts.
+    ///
+    /// Lives here beside `defaultThreshold` because RecognitionKit is the single home for bench-calibrated
+    /// operating points — the app's verdict-application layer (`VideoTrack.shouldObscure`) and the tests
+    /// read this one number.
+    public static let videoClearCorroborationFloor: Double = 0.32
 
     /// The STRICTER bar an eyes-occluded capture (sunglasses / goggles) must clear to count as a match
     /// (spec §13, the sunglasses trust tier). Larger than `defaultThreshold` because an eyes-occluded
@@ -174,16 +208,28 @@ public struct Matcher {
         // Decision fold: the production rule, shared verbatim with the bench sweep via `decide`.
         let winner = decide(perPerson)
 
+        // Per-person BARE-channel bests — the corroboration evidence channel (see `MatchResult.bareBests`).
+        // Built from the same sufficient statistics the decision read, so the two cannot drift. Duplicate
+        // roster ids (the same person split across entries) keep the max — the evidence-true reading.
+        var bareBests: [UUID: Double] = [:]
+        bareBests.reserveCapacity(roster.count)
+        for (i, bests) in perPerson.enumerated() {
+            guard let bare = bests.bare else { continue }
+            bareBests[roster[i].id] = max(bareBests[roster[i].id] ?? bare, bare)
+        }
+
         // `bestPerson`/`bestScore` are UNCONDITIONAL telemetry (semantics unchanged from the pre-tier
         // matcher). `person`/`isMatch` are the production decision. `similarity` is the winner's best
         // QUALIFYING score when we matched — never a sub-bar cosine — else the overall best rawBest
-        // considered (telemetry for the no-match case).
+        // considered (telemetry for the no-match case; the video corroboration floor must never read
+        // it — it reads `bareBests` scoped to one person, PROTOCOL 8.15 rule 1).
         let similarity = winner?.qualifyingBest ?? overall.rawBest
         return MatchResult(person: winner.map { roster[$0.index] },
                            similarity: similarity,
                            isMatch: winner != nil,
                            bestPerson: roster[overall.index],
-                           bestScore: overall.rawBest)
+                           bestScore: overall.rawBest,
+                           bareBests: bareBests)
     }
 
     /// The decision fold: given each person's sufficient statistics (roster order), returns the index of

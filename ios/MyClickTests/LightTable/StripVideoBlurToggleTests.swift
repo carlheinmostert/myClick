@@ -38,9 +38,13 @@ final class StripVideoBlurToggleTests: XCTestCase {
     }
 
     private func track(rect: CGRect, verdict: VideoTrackVerdict) -> VideoTrack {
+        // A kept track's observation carries a genuine-band similarity: a matched observation scoring 0 is
+        // a record the analyser cannot produce, and under the A87 corroboration floor it would render
+        // obscured — which is not the surface these tests are about.
         VideoTrack(id: UUID(),
                    observations: [VideoTrackObservation(frameIndex: 0, rect: rect, isMatch: verdict == .keep,
-                                                        similarity: 0, personID: nil, personName: nil,
+                                                        similarity: verdict == .keep ? 0.62 : 0,
+                                                        personID: nil, personName: nil,
                                                         associationAmbiguous: false)],
                    personID: nil, personName: nil, verdict: verdict)
     }

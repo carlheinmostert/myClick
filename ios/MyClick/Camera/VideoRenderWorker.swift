@@ -122,13 +122,15 @@ final class RenderPauseGate: @unchecked Sendable {
 /// OBSCURED render movie via **two bounded streaming passes** (never a whole-clip decode in RAM):
 ///
 /// 1. **Pass 1 — analyse, track, decide.** Detect faces, associate person-tracks, match against the current
-///    roster, produce one keep-or-obscure verdict per track with provisional-obscure + backtrack correction.
-///    Writes only a compact `VideoTrackTimeline`.
+///    roster, produce one keep-or-obscure verdict per track (a keep needs at least
+///    `VideoTrackAnalyser.minPromotionMatches` matched observations). Writes only a compact
+///    `VideoTrackTimeline`, sealed exactly as recorded (A88 — no rewrite).
 /// 2. **Pass 2 — render.** Re-stream frames, blur every box the timeline says to obscure, write the obscured
 ///    movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).
 ///
-/// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
-/// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
+/// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A kept track clears a
+/// frame only on that observation's own evidence — the A87 corroboration floor in `VideoTrack.shouldObscure`,
+/// applied HERE at render time so already-sealed timelines get it on any re-render. Develop still only ever saves the RENDER movie — never the original.
 ///
 /// GOVERNANCE: SINGLE-FLIGHT + SUSPEND-WHILE-RECORDING. The suspension has TWO halves (A21): `kick()` will not
 /// START a render while a clip is recording, and `pauseGate` PARKS one already running at its next frame
@@ -383,6 +385,30 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// say. High against `P1[frames=]` means people are being dropped and re-acquired rather than
         /// followed, which is the reading that would argue for a longer horizon.
         var p1ExpiredTracks = 0
+        /// A82 — HOW BADLY THE TRACKER SPLIT PEOPLE INTO FRAGMENTS ON THIS CLIP, and the reason A67's numbers
+        /// beside them are not enough. PROTOCOL §8.15 gives ONE verdict per TRACK, so a person cut into
+        /// fragments collects independent verdicts and can be blurred in one fragment and clear in the next.
+        /// A67 measures holes INSIDE a track's span; fragmentation is the track ENDING instead of gapping, and
+        /// A67 reads ZERO on the worst-fragmenting clip in the device baseline.
+        ///
+        /// `p1HandoffCount` is how many tracks are followed by a later-starting track and `p1ZeroGapHandoffs`
+        /// how many of those successors began the very NEXT frame — the signature of a split person. The
+        /// medians are OPTIONAL: nil (printed `-`) means there was no such distribution at all, which is not
+        /// the same fact as a distribution of zeroes and must not print as one.
+        /// All of them are copied from one `VideoTrackTimeline.MissedFrameStats`; see `missedFrameStats()`
+        /// for the handoff rule and why it is purely temporal.
+        var p1TrackCount = 0
+        var p1Obs1Tracks = 0, p1Obs2to5Tracks = 0, p1Obs6to30Tracks = 0, p1Obs31PlusTracks = 0
+        var p1HandoffCount = 0, p1ZeroGapHandoffs = 0
+        var p1MedianHandoffGap: Double?
+        var p1MedianObservations: Double?
+        /// A87 — HOW HARD THE CORROBORATION FLOOR BIT ON THIS RENDER. `demoted` is observations on kept
+        /// tracks the floor demoted to blur (frames the whole-track verdict used to ship clear); `bridged`
+        /// is evidence-less observations the fail-closed bridge held clear (the 1–2 frame dips absorbed).
+        /// Copied from one `VideoTrackTimeline.clearanceStats()` at the Pass-2 boundary — AFTER the
+        /// timeline is resolved on BOTH paths, so a re-render of an already-sealed timeline (where the
+        /// floor bites without Pass 1 ever running) still reports them. Instrumentation only.
+        var a87FloorDemoted = 0, a87BridgeHeld = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
         /// A69: how many Pass-2 frames the obscurer FAILED on — returned nil. This sized the fail-open that
         /// used to write those frames into the render in the CLEAR; the render now THROWS on the first nil
@@ -1437,6 +1463,20 @@ final class VideoRenderWorker: @unchecked Sendable {
             diag.p1LongestGap = missStats.longestGap
             diag.p1HeldTrackFrames = missStats.heldTrackFrames
             diag.p1ExpiredTracks = analyser.expiredTrackCount
+            // A82 sizing, off the SAME sealed timeline. This is the one point in a render that sees every
+            // track for the clip at once, which is what a handoff is defined over — a per-frame or per-track
+            // hook could not compute it. It is the AFTER instrument for the tracker rewrite; the BEFORE
+            // number for clips already rendered comes from `VideoSweepCadenceReport`, because `kick()` hands
+            // an already-rendered clip a `timelineOverride` and Pass 1 never re-runs on it.
+            diag.p1TrackCount = missStats.trackCount
+            diag.p1Obs1Tracks = missStats.singleObservationTracks
+            diag.p1Obs2to5Tracks = missStats.tracksWith2to5Observations
+            diag.p1Obs6to30Tracks = missStats.tracksWith6to30Observations
+            diag.p1Obs31PlusTracks = missStats.tracksWith31PlusObservations
+            diag.p1HandoffCount = missStats.handoffCount
+            diag.p1ZeroGapHandoffs = missStats.zeroGapHandoffs
+            diag.p1MedianHandoffGap = missStats.medianHandoffGap
+            diag.p1MedianObservations = missStats.medianObservations
             Self.log.info("""
                 video render A67: tracks=\(missStats.trackCount, privacy: .public) \
                 frames=\(missStats.frameCount, privacy: .public) \
@@ -1444,6 +1484,12 @@ final class VideoRenderWorker: @unchecked Sendable {
                 longestGap=\(missStats.longestGap, privacy: .public) \
                 heldTrackFrames=\(missStats.heldTrackFrames, privacy: .public) \
                 expiredTracks=\(analyser.expiredTrackCount, privacy: .public)
+                """)
+            Self.log.info("""
+                video render A82: tracks=\(missStats.trackCount, privacy: .public) \
+                singleObsTracks=\(missStats.singleObservationTracks, privacy: .public) \
+                handoffs=\(missStats.handoffCount, privacy: .public) \
+                zeroGapHandoffs=\(missStats.zeroGapHandoffs, privacy: .public)
                 """)
             // PERSIST THE ANALYSIS THE MOMENT IT EXISTS, not at the end of the whole render.
             //
@@ -1460,6 +1506,14 @@ final class VideoRenderWorker: @unchecked Sendable {
             // not exist yet, so a mid-render timeline cannot make a clip look finished.
             onPass1Complete?(timeline)
         }
+
+        // A87 sizing — off the timeline Pass 2 will actually apply, on BOTH paths (fresh analysis and
+        // `timelineOverride`), because the floor is enforced at verdict-application time and so bites on
+        // re-renders of already-sealed timelines too. A82F above fills only when Pass 1 runs; this must not
+        // share that blind spot — the sealed-timeline re-render is exactly where the floor's work shows.
+        let clearance = timeline.clearanceStats()
+        diag.a87FloorDemoted = clearance.floorDemotedObservations
+        diag.a87BridgeHeld = clearance.bridgeHeldObservations
 
         // --- Pass 2: apply verdicts, write obscured movie (+ audio passthrough) ---
         let width = max(2, Int(naturalSize.width.rounded()) & ~1)
@@ -2311,6 +2365,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     //   P1[wall=<ms> recog=<ms> frames=<n> recogPerFrame=<ms>ms]
     //   A70R[fanOut=<ms> tiled=<ms> rot=<ms> merge=<ms> embed=<ms> failClosedFrames=<n>]
     //   A67[missedTrackFrames=<n> longestGap=<n> heldTrackFrames=<n> expiredTracks=<n>]
+    //   A82F[tracks=<n> obs1=<n> obs2to5=<n> obs6to30=<n> obs31plus=<n>
+    //        handoffs=<n> zeroGap=<n> medGap=<f|-> medObs=<f|->]
+    //   A87[demoted=<n> bridged=<n>]
     //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
     //   A69[obscureFailures=<n>]
     //   A70O[seg=<ms> graph=<ms> raster=<ms> boxes=<n> boxesPerFrame=<f> maxBoxW=<px> emptyBoxFrames=<n>]
@@ -2347,6 +2404,33 @@ final class VideoRenderWorker: @unchecked Sendable {
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
         return f
     }()
+
+    /// THE LOCALE EVERY DECIMAL ON THE DIAG LINE IS FORMATTED IN: none. `String(format:)` handed a nil locale
+    /// formats in the C locale, so the separator is a dot on every device. A locale-aware formatter would write
+    /// `medObs=13,5` and break every downstream diff of this file — and that is not a hypothetical about some
+    /// other continent: the region on this project's own simulator and phones is South Africa, which formats
+    /// decimals with a comma. `Locale.current` here ALREADY writes `13,5`.
+    ///
+    /// IT IS A NAMED CONSTANT BECAUSE THE OUTPUT ALONE CANNOT PROVE THE PROPERTY. Whether a device-locale
+    /// formatter is visible in the text depends entirely on the region the host happens to be set to — a
+    /// default en_US simulator (which is what CI runs) prints a dot either way, so "assert the line contains a
+    /// dot" would pass under the bug there while failing here. A test may not rest on a host setting. Naming
+    /// the choice makes it assertable directly (`XCTAssertNil`), and `diagDecimal` taking it as a parameter it
+    /// must HONOUR makes a hard-coded locale in the body assertable too. Both are checked, on any host, by
+    /// `test_a82f_medianUsesADotDecimalSeparator`.
+    static let diagDecimalLocale: Locale? = nil
+
+    /// A one-decimal statistic for the diag line, or `-` when there was no distribution at all — which is NOT
+    /// the same fact as a value of zero and must not print as one.
+    ///
+    /// One decimal because the median of an even-sized set of frame counts is genuinely a `.5`, and rounding it
+    /// away would invent a number nobody measured. `locale` defaults to `diagDecimalLocale` (nil, the C locale);
+    /// it is a parameter only so a test can prove the function honours it rather than reaching for the device's.
+    static func diagDecimal(_ value: Double?,
+                            locale: Locale? = VideoRenderWorker.diagDecimalLocale) -> String {
+        guard let value else { return "-" }
+        return String(format: "%.1f", locale: locale, value)
+    }
 
     /// The line itself, split out of the append so a test can read what a render WOULD write without going near
     /// Application Support. Pure — it formats `diag` and touches nothing else — which is the only reason a field
@@ -2385,6 +2469,28 @@ final class VideoRenderWorker: @unchecked Sendable {
         // EXPECTED reading (CoreImage is lazy); `emptyBoxFrames` are frames the obscurer early-returned on
         // and so are nearly free, and `maxBoxW` drives the feather radius and therefore two full-resolution
         // morphology + Gaussian chains.
+        // A82F — TRACK FRAGMENTATION, the instrument the A70 tracker rewrite is measured against. A67 above
+        // measures holes INSIDE a track's span; this measures the track ENDING and another one starting,
+        // which is what fragmentation actually is and what A67 reads as zero. `handoffs` is how many tracks
+        // are followed by a later-starting track; `zeroGap` is how many of those successors began the VERY
+        // NEXT frame, which is one person cut in two rather than two people minutes apart. `obs1` IS the
+        // single-observation track count — the same fact, so it is not printed twice.
+        //
+        // THE HANDOFF RULE IS PURELY TEMPORAL: it does not check the two boxes are near each other. Coupling
+        // this meter to the geometry the rewrite is about to change would destroy the before/after
+        // comparability it exists for. See `VideoTrackTimeline.MissedFrameStats.handoffGaps`.
+        let fragmentSection = "A82F[tracks=\(diag.p1TrackCount) obs1=\(diag.p1Obs1Tracks) "
+            + "obs2to5=\(diag.p1Obs2to5Tracks) obs6to30=\(diag.p1Obs6to30Tracks) "
+            + "obs31plus=\(diag.p1Obs31PlusTracks) handoffs=\(diag.p1HandoffCount) "
+            + "zeroGap=\(diag.p1ZeroGapHandoffs) medGap=\(Self.diagDecimal(diag.p1MedianHandoffGap)) "
+            + "medObs=\(Self.diagDecimal(diag.p1MedianObservations))]"
+        // A87 — the corroboration floor's work on this render: observations demoted to blur on kept tracks,
+        // and evidence-less dips the fail-closed bridge held clear. Filled at the Pass-2 boundary on BOTH the
+        // fresh-analysis and timeline-override paths (unlike A82F, which only Pass 1 fills), because the
+        // floor is applied at render time and bites on re-renders of sealed timelines. Both fields present
+        // on every line, including OUTCOME=FAILED — a render that failed before the Pass-2 boundary simply
+        // reads 0, which is the fixed-shape rule every section on this line follows.
+        let clearanceSection = "A87[demoted=\(diag.a87FloorDemoted) bridged=\(diag.a87BridgeHeld)]"
         let obscureSection = "A70O[seg=\(ms(diag.p2Segmentation)) graph=\(ms(diag.p2MaskGraph)) "
             + "raster=\(ms(diag.p2Rasterise)) boxes=\(diag.p2Boxes) "
             + "boxesPerFrame=\(mean(diag.p2Boxes, diag.p2Frames)) maxBoxW=\(px(diag.p2MaxBoxWidth)) "
@@ -2422,6 +2528,13 @@ final class VideoRenderWorker: @unchecked Sendable {
             // A67 — `longestGap` is capped by `VideoTrackAnalyser.trackExpiryFrames` by construction, so
             // `expiredTracks` is the field that says whether that horizon is biting. Read them together.
             + "A67[missedTrackFrames=\(diag.p1MissedTrackFrames) longestGap=\(diag.p1LongestGap) heldTrackFrames=\(diag.p1HeldTrackFrames) expiredTracks=\(diag.p1ExpiredTracks)] "
+            // A82F — fragmentation, immediately after A67 because it is the SAME sealed timeline read for the
+            // defect A67 cannot see. Read the two together: A67 all-zero with A82F handoffs non-zero is the
+            // shape that says "the tracker is not gapping, it is giving up and starting again".
+            + "\(fragmentSection) "
+            // A87 — beside A82F: fragmentation says how the tracker cut people up, this says how much of a
+            // kept track's clearance the corroboration floor took back at render time.
+            + "\(clearanceSection) "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
             // A69 — the obscure-failure count, in the SAME bracketed shape as A67 above so the two read alike.
             // It sits next to P2 because that is the pass it happened in. Now that the render THROWS on the

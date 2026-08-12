@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import SwiftUI
 @testable import MyClick
 
 /// feat/lt-overlay-band — the pure models behind the Light Table control band: the per-photo status dot, the
@@ -428,5 +429,252 @@ final class StripLivePlayOnceKeyPhotoTests: XCTestCase {
         controller.playbackDidEnd()
         XCTAssertFalse(controller.isPlaying)
         XCTAssertFalse(controller.isPressing)
+    }
+
+    // MARK: - A84 — the stuck film strip
+
+    // Carl, on device: long-press a Live Photo in the film strip to play it and the strip stops scrolling.
+    // Leave the surface and come back and it scrolls again. After it sticks, long-pressing does nothing either,
+    // and swiping UP is dead as well as swiping sideways — both axes, which is what proves the cause is the one
+    // shared `isPlaying` flag rather than a stale drag axis.
+    //
+    // The flag was cleared by exactly one thing: `PHLivePhotoView`'s end-of-playback callback. When that never
+    // landed the flag latched, and because the strip's pan was frozen ON that flag, the plate could not leave
+    // centre — so the page-change teardown that would have cleared it could never run. The trap sealed itself.
+    //
+    // Carl's call (2026-08-12) is CANCEL ON SWIPE, plus a time floor under the flag so it cannot latch even if
+    // the user never swipes. These tests pin both halves.
+
+    /// HALF 1, THE HEADLINE: a pan cancels the clip instead of being cancelled by it.
+    func test_stripPan_cancelsAnInFlightPlayOnce() {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending()
+        XCTAssertTrue(controller.isPlaying)
+
+        controller.cancelPlayThroughOnce()
+
+        XCTAssertFalse(controller.isPlaying, "a strip pan must stop the clip")
+        XCTAssertFalse(controller.isPressing)
+        XCTAssertFalse(controller.debugPlayOnceWatchdogIsArmed)
+        // And the cancel is complete, not partial: a later end callback finds nothing to do.
+        controller.playbackDidEnd()
+        XCTAssertFalse(controller.isPlaying)
+    }
+
+    /// HALF 1, THE OTHER SIDE: the strip can pan WHILE a play-once is in flight — the freeze is gone.
+    ///
+    /// `StripPanAvailability.mask` is the whole law, and the assertion that matters is the one you cannot see:
+    /// playback is not on its signature. Re-add it and this test stops compiling.
+    func test_stripPanMask_doesNotDependOnLivePlayback() {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending()
+        XCTAssertTrue(controller.isPlaying, "precondition: a play-once is in flight")
+
+        XCTAssertEqual(StripPanAvailability.mask(overlayBlocksUnderlyingHits: false, editToolArmed: false),
+                       .all,
+                       "the strip must still pan while a Live play-once is playing")
+        // The two real reasons to give the pan up are untouched by this change.
+        XCTAssertEqual(StripPanAvailability.mask(overlayBlocksUnderlyingHits: true, editToolArmed: false), .none)
+        XCTAssertEqual(StripPanAvailability.mask(overlayBlocksUnderlyingHits: false, editToolArmed: true),
+                       .subviews)
+        XCTAssertEqual(StripPanAvailability.mask(overlayBlocksUnderlyingHits: true, editToolArmed: true), .none)
+    }
+
+    /// THE LATCH ITSELF: five consecutive long-press-and-play cycles must all leave the strip pannable. A fix
+    /// that only clears the latch once passes a single-cycle test and fails this one.
+    func test_fiveConsecutivePlayOnceCycles_allLeaveTheStripPannable() {
+        let controller = LivePhotoApertureController()
+        for cycle in 1...5 {
+            controller.debugBeginPlayOncePending()
+            XCTAssertTrue(controller.isPlaying, "cycle \(cycle): long-press must start playback")
+            XCTAssertEqual(StripPanAvailability.mask(overlayBlocksUnderlyingHits: false, editToolArmed: false),
+                           .all,
+                           "cycle \(cycle): the strip must pan DURING playback")
+
+            // Alternate the two endings a user actually produces: a pan, then a clean play-through.
+            if cycle.isMultiple(of: 2) {
+                controller.playbackDidEnd()
+            } else {
+                controller.cancelPlayThroughOnce()
+            }
+
+            XCTAssertFalse(controller.isPlaying, "cycle \(cycle): the flag must not survive the cycle")
+            XCTAssertFalse(controller.isPressing, "cycle \(cycle)")
+            XCTAssertFalse(controller.debugPlayOnceWatchdogIsArmed, "cycle \(cycle): watchdog must be disarmed")
+            XCTAssertEqual(StripPanAvailability.mask(overlayBlocksUnderlyingHits: false, editToolArmed: false),
+                           .all,
+                           "cycle \(cycle): the strip must still pan after playback")
+        }
+    }
+
+    /// WHAT MUST NOT CHANGE: play-once still plays THROUGH a finger lift. The obvious-looking fix — copy the
+    /// loupe's lift-clear onto the strip catcher — would pass every latch test above and silently turn
+    /// play-once into play-while-held, which Carl did not ask for.
+    func test_playOnce_stillPlaysThroughAFingerLift() {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending(watchdogSeconds: 30)
+        controller.setPressing(false)          // the finger lifts mid-clip
+        XCTAssertTrue(controller.isPlaying, "finger lift must not cut strip play-once")
+        XCTAssertTrue(controller.debugPlayOnceWatchdogIsArmed,
+                      "the lift is not an ending, so the time floor stays armed")
+        controller.playbackDidEnd()
+        XCTAssertFalse(controller.isPlaying)
+        XCTAssertFalse(controller.debugPlayOnceWatchdogIsArmed)
+    }
+
+    // MARK: A84 half 2 — the time floor
+
+    /// The deadline is the clip's own length plus a margin, because a play-once cannot legitimately outlast the
+    /// clip it is playing. No duration (probe not landed, unreadable, indefinite) falls back to a flat backstop.
+    func test_playOnceWatchdogSeconds_keysOnTheRealMovieDuration() {
+        typealias C = LivePhotoApertureController
+        XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: 3.0),
+                       3.0 + C.playOnceWatchdogMargin, accuracy: 0.0001)
+        XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: nil), C.playOnceWatchdogBackstop)
+        XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: .nan), C.playOnceWatchdogBackstop)
+        XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: 0), C.playOnceWatchdogBackstop)
+        XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: -1), C.playOnceWatchdogBackstop)
+        XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: .infinity), C.playOnceWatchdogBackstop)
+    }
+
+    /// THE RECORD MUST DESCRIBE THE DEADLINE THAT WAS ARMED. `movieDurationKnown` used to be a separate
+    /// `duration != nil` test sitting four lines from the deadline's own `isFinite && > 0` test, so a movie
+    /// that loaded and declared an indefinite duration (NaN — not nil) armed the flat backstop while the fault
+    /// record said the duration was known. That field is the one thing the record exists to carry: an
+    /// unreadable paired-movie duration is the strongest hint the remux produced a movie `PHLivePhotoView`
+    /// could not play through, so mislabelling it points the investigation away from the likeliest cause.
+    /// One predicate now answers both, and this pins them to it.
+    func test_watchdogDurationKnown_andTheDeadline_readOnePredicate() throws {
+        typealias C = LivePhotoApertureController
+
+        XCTAssertNil(C.usableWatchdogDurationSeconds(nil), "no probe result is not a duration")
+        XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: nil), C.playOnceWatchdogBackstop)
+
+        // Present but unusable — every one of these must read as UNKNOWN and land on the backstop, never as a
+        // known duration next to a backstop deadline.
+        let unusable: [Double] = [.nan, 0, -1, -3.5, .infinity, -.infinity,
+                                  C.playOnceWatchdogDurationCeiling + 1, 1e18]
+        for seconds in unusable {
+            XCTAssertNil(C.usableWatchdogDurationSeconds(seconds),
+                         "\(seconds) is not a duration a deadline can be keyed on")
+            XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: seconds),
+                           C.playOnceWatchdogBackstop,
+                           "\(seconds) must fall back to the backstop")
+        }
+
+        // A real Live Photo pairing, and the ceiling's own edge, are usable and key the real deadline.
+        for seconds in [0.5, 3.0, C.playOnceWatchdogDurationCeiling] {
+            XCTAssertEqual(try XCTUnwrap(C.usableWatchdogDurationSeconds(seconds)), seconds, accuracy: 0.0001)
+            XCTAssertEqual(C.playOnceWatchdogSeconds(movieDurationSeconds: seconds),
+                           seconds + C.playOnceWatchdogMargin, accuracy: 0.0001)
+        }
+    }
+
+    /// `playThroughOnce` reads the duration the pairing probe resolved, so the deadline is the real one rather
+    /// than the backstop whenever the probe has landed.
+    func test_playThroughOnce_armsTheWatchdogFromTheProbedDuration() {
+        let controller = LivePhotoApertureController()
+        controller.debugSetPairedMovieDuration(2.5)
+        XCTAssertEqual(LivePhotoApertureController.playOnceWatchdogSeconds(movieDurationSeconds: 2.5),
+                       3.5, accuracy: 0.0001)
+        // Not ready / no PHLivePhoto, so the real entry point correctly refuses and arms nothing.
+        controller.playThroughOnce()
+        XCTAssertFalse(controller.isPlaying)
+        XCTAssertFalse(controller.debugPlayOnceWatchdogIsArmed)
+    }
+
+    /// THE LOST CALLBACK. `PHLivePhotoView` never reports `didEndPlaybackWith`, so nothing clears the flag —
+    /// which is the entire bug. The watchdog clears it, and does so LOUDLY: a fired watchdog is a real fault,
+    /// recorded as well as logged, because a silent recovery here would hide the defect for good.
+    @MainActor
+    func test_playOnceWatchdog_clearsALostEndCallback_andRecordsTheFault() async throws {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending(watchdogSeconds: 0.05)
+        XCTAssertTrue(controller.isPlaying)
+        XCTAssertTrue(controller.debugPlayOnceWatchdogIsArmed)
+        XCTAssertNil(controller.lastPlayOnceWatchdogFault)
+
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        XCTAssertFalse(controller.isPlaying, "the watchdog must clear a flag whose end callback never arrived")
+        XCTAssertFalse(controller.isPressing)
+        XCTAssertFalse(controller.debugPlayOnceWatchdogIsArmed)
+        let fault = try XCTUnwrap(controller.lastPlayOnceWatchdogFault,
+                                  "a fired watchdog must record the fault, not recover silently")
+        XCTAssertEqual(fault.deadlineSeconds, 0.05, accuracy: 0.0001)
+        XCTAssertFalse(fault.movieDurationKnown)
+
+        // And the surface is usable again: the next long-press plays.
+        controller.debugBeginPlayOncePending()
+        XCTAssertTrue(controller.isPlaying)
+    }
+
+    /// The watchdog must never report a fault for a play-once that ended normally — a late-firing timer from a
+    /// finished clip would cry wolf and make the error log worthless.
+    @MainActor
+    func test_playOnceWatchdog_recordsNoFault_whenPlaybackEndedNormally() async throws {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending(watchdogSeconds: 0.05)
+        controller.playbackDidEnd()
+
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        XCTAssertNil(controller.lastPlayOnceWatchdogFault)
+        XCTAssertFalse(controller.isPlaying)
+    }
+
+    /// THE LOUPE'S KEEP-OUT. The loupe shares this controller and its press-and-hold has no end callback to
+    /// wait for — the gesture's own lift clears it. The watchdog keys on `playOncePendingEnd`, which only
+    /// `playThroughOnce` sets and which the loupe's `setPressing(true)` clears, so a hold can never be cut
+    /// out from under a finger that is still down.
+    ///
+    /// The hold is started with the strip's timer STILL LIVE — deliberately hostile ordering. In production
+    /// `setPressing(true)` disarms it, so leaving the timer running here strips that first line of defence
+    /// away and leaves the fire path's own `playOncePendingEnd` guard as the only thing under test. Disarm
+    /// first and this test proves nothing: no timer means nothing to survive.
+    @MainActor
+    func test_playOnceWatchdog_doesNotCutTheLoupePressAndHold() async throws {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending(watchdogSeconds: 0.05)
+        controller.debugBeginLoupeHold()       // the loupe takes the controller over, timer still armed
+        XCTAssertTrue(controller.debugPlayOnceWatchdogIsArmed,
+                      "precondition: the deadline must actually be live, or this test is vacuous")
+
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        XCTAssertTrue(controller.isPlaying, "a loupe hold must survive a strip watchdog deadline")
+        XCTAssertTrue(controller.isPressing)
+        XCTAssertNil(controller.lastPlayOnceWatchdogFault)
+        controller.setPressing(false)
+        XCTAssertFalse(controller.isPlaying, "the loupe's lift still ends its own hold")
+    }
+
+    /// A watchdog armed for an EARLIER press must not cut a LATER one — the generation stamp, without which
+    /// five quick long-presses would kill each other's playback.
+    @MainActor
+    func test_playOnceWatchdog_fromAnEarlierPress_cannotCutALaterOne() async throws {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending(watchdogSeconds: 0.05)   // press 1: short deadline
+        controller.debugBeginPlayOncePending(watchdogSeconds: 30)     // press 2: long deadline
+
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        XCTAssertTrue(controller.isPlaying, "press 1's deadline must not end press 2's clip")
+        XCTAssertNil(controller.lastPlayOnceWatchdogFault)
+    }
+
+    /// Tearing the surface down disarms the watchdog, so leaving the Light Table mid-clip cannot fire a fault
+    /// at a controller that no longer has a pairing.
+    @MainActor
+    func test_tearDown_disarmsTheWatchdog() async throws {
+        let controller = LivePhotoApertureController()
+        controller.debugBeginPlayOncePending(watchdogSeconds: 0.05)
+        controller.tearDown()
+        XCTAssertFalse(controller.debugPlayOnceWatchdogIsArmed)
+
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        XCTAssertNil(controller.lastPlayOnceWatchdogFault)
+        XCTAssertFalse(controller.isPlaying)
     }
 }

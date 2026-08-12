@@ -3,8 +3,10 @@ import CoreGraphics
 import RecognitionKit
 @testable import MyClick
 
-/// Pass-1 decision logic (#665 / PROTOCOL §8.15) — association, provisional obscure, backtrack, fail-closed.
-/// Uses a scripted recognizer so these tests do not depend on Vision / CoreML.
+/// Pass-1 decision logic (#665 / PROTOCOL §8.15) — association, ambiguity sealed as raised (A88), the
+/// min-match promotion floor (A87), fail-closed. Uses a scripted recognizer so these tests do not depend
+/// on Vision / CoreML. Render-time clearance (the corroboration floor and its bridge) is owned by
+/// `VideoClearCorroborationFloorTests`.
 final class VideoTrackAnalyserTests: XCTestCase {
 
     private let personA = UUID()
@@ -61,8 +63,10 @@ final class VideoTrackAnalyserTests: XCTestCase {
     // MARK: - Keep known + IoU continuity
 
     func test_confidentMatch_keepsWholeTrack_includingEarlyNonMatchFrames() {
-        // Frame 0: stranger reading; frames 1–2: confident match on the same geometric track.
-        // Whole-clip verdict = keep → Pass 2 clears ALL frames of that track (backtrack).
+        // Frame 0: a non-matching reading at 0.8 — above the corroboration floor; frames 1–2: confident
+        // matches on the same geometric track. Verdict = keep, and every frame carries its own evidence,
+        // so all three render clear. (A sub-floor early frame would blur — that is A87's whole point, and
+        // `VideoClearCorroborationFloorTests` owns those cases.)
         let box0 = CGRect(x: 10, y: 10, width: 20, height: 20)
         let box1 = CGRect(x: 12, y: 11, width: 20, height: 20)
         let box2 = CGRect(x: 14, y: 12, width: 20, height: 20)
@@ -81,7 +85,8 @@ final class VideoTrackAnalyserTests: XCTestCase {
         XCTAssertEqual(track.verdict, .keep)
         XCTAssertEqual(track.personID, personA)
         XCTAssertEqual(track.personName, "Ada")
-        XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty, "backtrack must clear early provisional obscure")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty,
+                      "frame 0 clears on its own recorded evidence (0.8, above the floor) — nothing lifts it")
         XCTAssertTrue(timeline.blurBoxes(onFrame: 1).isEmpty)
         XCTAssertTrue(timeline.blurBoxes(onFrame: 2).isEmpty)
     }
@@ -113,37 +118,40 @@ final class VideoTrackAnalyserTests: XCTestCase {
         XCTAssertEqual(blur0[0].origin.x, stranger.origin.x, accuracy: 0.1)
     }
 
-    // MARK: - Crossing ambiguity + backtrack
+    // MARK: - Crossing ambiguity is sealed as raised (A88)
 
-    func test_crossingAmbiguity_provisionallyObscures_thenBacktrackOnKeep() {
-        // Two tracks approach; on the crossing frame both IoUs are near-tied → ambiguous.
-        // Later the surviving track matches → finalize clears the ambiguous flag (backtrack).
-        let left = CGRect(x: 10, y: 10, width: 20, height: 20)
-        let right = CGRect(x: 50, y: 10, width: 20, height: 20)
-        // Crossing: both detections sit between the two prior boxes with similar IoU.
-        let midL = CGRect(x: 28, y: 10, width: 20, height: 20)
-        let midR = CGRect(x: 32, y: 10, width: 20, height: 20)
-        let after = CGRect(x: 30, y: 10, width: 20, height: 20)
+    func test_crossingAmbiguity_staysObscured_andSealsAsRecorded() {
+        // Two tracks stand close enough (IoU 0.43 between their boxes) that a detection landing exactly
+        // between them is near-tied at IoU 0.667 against each → ambiguous. The winner then matches twice
+        // (the promotion floor) and is KEPT — but the ambiguous observation is sealed exactly as recorded
+        // and its frame stays covered. The pre-A88 backtrack rewrite turned it into a match at the track's
+        // best score, which falsified the record the corroboration floor reads.
+        let a = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let b = CGRect(x: 18, y: 10, width: 20, height: 20)
+        let between = CGRect(x: 14, y: 10, width: 20, height: 20)
 
         let script = ScriptedRecognizer(frames: [
-            [face(rect: left, match: false), face(rect: right, match: false)],
-            [face(rect: midL, match: false), face(rect: midR, match: false)],
-            [face(rect: after, match: true, id: personA, name: "Ada")],
+            [face(rect: a, match: false), face(rect: b, match: false)],
+            [face(rect: between, match: false)],
+            [face(rect: between, match: true, id: personA, name: "Ada")],
+            [face(rect: between, match: true, id: personA, name: "Ada")],
         ])
         var analyser = VideoTrackAnalyser(recognizer: script)
         let img = solid()
-        for _ in 0..<3 { analyser.ingest(frame: img, roster: []) }
+        for _ in 0..<4 { analyser.ingest(frame: img, roster: []) }
         let timeline = analyser.finalize()
 
-        // At least one track should be keep (the one that received the late match).
         let kept = timeline.tracks.filter { $0.verdict == .keep }
-        XCTAssertFalse(kept.isEmpty, "late confident match must produce a keep track")
+        XCTAssertEqual(kept.count, 1, "two late confident matches must produce a keep track")
+        let ambiguous = kept.flatMap(\.observations).filter(\.associationAmbiguous)
+        XCTAssertEqual(ambiguous.count, 1,
+                       "the near-tie must seal an ambiguous observation on the kept track — the flag is "
+                       + "append-only truth now, not something finalize erases")
         for track in kept {
-            // After backtrack, no observation on a keep track should still be association-ambiguous.
-            XCTAssertFalse(track.observations.contains(where: \.associationAmbiguous),
-                           "backtrack must clear associationAmbiguous on keep tracks")
-            for obs in track.observations {
-                XCTAssertFalse(track.shouldObscure(onFrame: obs.frameIndex))
+            for obs in track.observations where obs.associationAmbiguous {
+                XCTAssertFalse(obs.isMatch, "sealed as recorded — never rewritten into a match")
+                XCTAssertTrue(track.shouldObscure(onFrame: obs.frameIndex),
+                              "an unresolved crossing frame stays covered whatever the verdict says")
             }
         }
     }
@@ -207,11 +215,16 @@ final class VideoTrackAnalyserTests: XCTestCase {
     func test_trackExpiry_aLaterRecognisedFaceDoesNotClearAnEarlierStranger() {
         let horizon = VideoTrackAnalyser.trackExpiryFrames
         let rect = CGRect(x: 10, y: 10, width: 20, height: 20)
+        // Two matched sightings after the gap — the A87 promotion floor asks for two before a keep. The
+        // second drifts a pixel so it reads closer to the fresh track's own last box than to the expired
+        // stranger's (an IDENTICAL rect would tie the two at IoU 1.0 and flag the frame ambiguous — a
+        // different rule than the one under test here).
         let script = ScriptedRecognizer(frames:
             [[face(rect: rect, match: false)]]
             + Array(repeating: [], count: horizon)
-            + [[face(rect: rect, match: true, id: personA, name: "Ada")]])
-        let timeline = runAll(script, frames: horizon + 2)
+            + [[face(rect: rect.offsetBy(dx: 1, dy: 1), match: true, id: personA, name: "Ada")],
+               [face(rect: rect.offsetBy(dx: 2, dy: 2), match: true, id: personA, name: "Ada")]])
+        let timeline = runAll(script, frames: horizon + 3)
 
         XCTAssertEqual(timeline.tracks.count, 2, "the two sightings must not be one track")
         XCTAssertEqual(timeline.blurBoxes(onFrame: 0), [rect],
@@ -219,6 +232,7 @@ final class VideoTrackAnalyserTests: XCTestCase {
                        + "is not evidence about who this was")
         XCTAssertTrue(timeline.blurBoxes(onFrame: horizon + 1).isEmpty,
                       "and the recognised person is still cleared on their own frames")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: horizon + 2).isEmpty)
     }
 
     /// **EXPIRY MUST NOT RE-ROUTE A MATCH ONTO A LIVE STRANGER.** The horizon removes a candidate from the
@@ -243,11 +257,15 @@ final class VideoTrackAnalyserTests: XCTestCase {
         XCTAssertGreaterThan(BoxMerging.iou(matchRect, strangerRect), VideoTrackAnalyser.continueIoU)
         XCTAssertLessThan(BoxMerging.iou(strangerRect, staleRect), VideoTrackAnalyser.continueIoU)
 
+        // Two matched frames at the same spot — the A87 promotion floor asks for two before a keep. The
+        // second lands at IoU 1.0 on the fresh track the first one minted, far above every rival, so
+        // nothing here is ambiguous and the pair reads as one person seen twice.
         let frames: [[RecognizedFace]?] =
             [[face(rect: staleRect, match: false)]]
             + Array(repeating: [face(rect: strangerRect, match: false)], count: horizon)
-            + [[face(rect: matchRect, match: true, id: personA, name: "Ada")]]
-        let timeline = runAll(ScriptedRecognizer(frames: frames), frames: horizon + 2)
+            + [[face(rect: matchRect, match: true, id: personA, name: "Ada")],
+               [face(rect: matchRect, match: true, id: personA, name: "Ada")]]
+        let timeline = runAll(ScriptedRecognizer(frames: frames), frames: horizon + 3)
 
         XCTAssertEqual(timeline.blurBoxes(onFrame: horizon / 2), [strangerRect],
                        "the live stranger must stay obscured — a match that could only reach their track "
@@ -255,8 +273,8 @@ final class VideoTrackAnalyserTests: XCTestCase {
         XCTAssertEqual(timeline.blurBoxes(onFrame: 0), [staleRect],
                        "and the stale track the match really overlapped must stay obscured too")
         let kept = timeline.tracks.filter { $0.verdict == .keep }
-        XCTAssertEqual(kept.map { $0.observations.map(\.frameIndex) }, [[horizon + 1]],
-                       "exactly one track is kept, and it holds only the frame the match was actually seen on")
+        XCTAssertEqual(kept.map { $0.observations.map(\.frameIndex) }, [[horizon + 1, horizon + 2]],
+                       "exactly one track is kept, and it holds only the frames the match was actually seen on")
     }
 
     /// EXPIRING A TRACK MUST NOT REORDER THE TIMELINE. Track order is the order of `blurBoxes`' array and of

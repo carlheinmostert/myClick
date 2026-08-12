@@ -1688,6 +1688,214 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertTrue(failedLine.contains("OUTCOME=FAILED"))
     }
 
+    /// One render with a SCRIPTED Pass 1. The tiled detector emits a chosen box set per frame, the rotation
+    /// passes and secondary detectors are turned off, and the pipeline calls everyone a stranger — so the
+    /// detections the analyser is handed are EXACTLY the ones the test wrote, on a simulator with no faces to
+    /// find. Everything downstream of that is the production path: the real `VideoTrackAnalyser`, its real
+    /// association / expiry rules, and the real `renderMovieMeasured` doing both passes.
+    ///
+    /// This is what the A69 and A70 helpers cannot do. `a69Render` always passes a `timelineOverride`, which
+    /// skips Pass 1 outright; `a70Render` can run Pass 1 for real but only over a flat synthetic clip with no
+    /// faces, so every Pass-1 statistic it produces is zero and any permutation of the fields copied out of
+    /// them looks identical.
+    ///
+    /// Returns the sealed timeline the render produced, so the test can re-derive the statistic from the same
+    /// source the render read it from.
+    private func a82Render(source: Data, frames: [[CGRect]],
+                           diag: VideoRenderWorker.RenderDiag) throws -> VideoTrackTimeline {
+        let tmp = FileManager.default.temporaryDirectory
+        let inURL = tmp.appendingPathComponent("a82-in-\(UUID().uuidString).mov")
+        let outURL = tmp.appendingPathComponent("a82-out-\(UUID().uuidString).mov")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        try source.write(to: inURL)
+        let (_, _, timeline) = try VideoRenderWorker.renderMovieMeasured(
+            at: inURL, to: outURL,
+            engine: RecognitionEngine(pipeline: StrangerPipeline(),
+                                      tiledDetector: ScriptedTiledDetector(frames: frames),
+                                      rotationAngles: [],
+                                      secondaryDetectors: []),
+            obscurer: RecordingObscurer(),
+            roster: [],
+            style: .mosaic(.square),
+            timelineOverride: nil,          // Pass 1 REALLY runs — that is the entire point of this helper
+            shutterStill: nil,
+            onProgress: nil,
+            pauseGate: nil,
+            cancelledRenderID: nil,
+            onPass1Complete: nil,
+            onLatestRenderedFrame: nil,
+            captureGeometry: .legacyPreBaked,
+            diag: diag)
+        return timeline
+    }
+
+    /// **THE WIRE-UP, ON THE REAL RENDER PATH.** Nine assignments copy `MissedFrameStats` into `RenderDiag`,
+    /// and until this test they had no coverage at all: the diag-line tests hand-build a `RenderDiag`, and the
+    /// only tests that ran Pass 1 for real used a faceless clip where every one of those fields is zero — so
+    /// any permutation of the nine (obs2to5 into obs6to30, handoffs into zeroGap, medGap into medObs) was
+    /// invisible. On the phone that is a WRONG AFTER NUMBER for the tracker rewrite, printed with a straight
+    /// face beside the right ones.
+    ///
+    /// So the fixture is built to make every field DISTINCT — 6 tracks, obs1=3, obs2to5=2, obs6to30=1,
+    /// obs31plus=0, handoffs=5, zeroGap=4, medGap=0.0, medObs=1.5 — and no two of the same type share a value.
+    /// Any swap between two of them changes at least one assertion.
+    ///
+    /// Six mutually disjoint boxes, so association can never continue a track across a handoff (IoU 0 is well
+    /// under `continueIoU`), and the clip is far shorter than `trackExpiryFrames`, so nothing expires and the
+    /// fragmentation is the script's alone.
+    func test_a82f_fieldsAreCopiedFromTheRendersOwnPassOneStatistic() throws {
+        let size = CGSize(width: 160, height: 120)
+        let a = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let b = CGRect(x: 80, y: 0, width: 40, height: 40)
+        let c = CGRect(x: 0, y: 80, width: 40, height: 40)
+        let d = CGRect(x: 80, y: 80, width: 40, height: 40)
+        let e = CGRect(x: 40, y: 40, width: 40, height: 40)
+        let f = CGRect(x: 120, y: 40, width: 40, height: 40)
+        // 6 obs, then 3, then 2 (all adjacent), one blank frame, then three single-observation tracks.
+        let script: [[CGRect]] = [[a], [a], [a], [a], [a], [a],
+                                  [b], [b], [b],
+                                  [c], [c],
+                                  [],
+                                  [d], [e], [f]]
+        let clip = try Self.makeSyntheticClip(frames: script.count, size: size)
+
+        let diag = VideoRenderWorker.RenderDiag()
+        let timeline = try a82Render(source: clip, frames: script, diag: diag)
+
+        // THE FIXTURE HAS TO BE THE FIXTURE before it is evidence about anything. A decode that yielded a
+        // different number of frames would silently re-script the whole thing.
+        XCTAssertEqual(diag.p1Frames, script.count, "the render must have seen every scripted frame")
+        XCTAssertTrue(diag.hasPass1, "no override was passed, so Pass 1 must have run")
+        XCTAssertEqual(timeline.tracks.count, 6,
+                       "the scripted boxes are mutually disjoint, so each run of them is its own track")
+
+        // WHAT THE RENDER'S OWN TIMELINE SAYS. Re-derived from the sealed timeline the render returned, which
+        // is the same object the worker read its numbers off.
+        let stats = timeline.missedFrameStats()
+        XCTAssertEqual(stats.trackCount, 6)
+        XCTAssertEqual(stats.observationCounts, [1, 1, 1, 2, 3, 6])
+        XCTAssertEqual(stats.handoffGaps, [0, 0, 0, 0, 1],
+                       "four successors began the very next frame; one started after a blank frame")
+
+        // EVERY ONE OF THE NINE, AGAINST A LITERAL AND AGAINST THE STATISTIC. The literals catch a field wired
+        // to the wrong source; the cross-check catches a field that stops tracking its source later.
+        XCTAssertEqual(diag.p1TrackCount, 6);            XCTAssertEqual(diag.p1TrackCount, stats.trackCount)
+        XCTAssertEqual(diag.p1Obs1Tracks, 3)
+        XCTAssertEqual(diag.p1Obs1Tracks, stats.singleObservationTracks)
+        XCTAssertEqual(diag.p1Obs2to5Tracks, 2)
+        XCTAssertEqual(diag.p1Obs2to5Tracks, stats.tracksWith2to5Observations)
+        XCTAssertEqual(diag.p1Obs6to30Tracks, 1)
+        XCTAssertEqual(diag.p1Obs6to30Tracks, stats.tracksWith6to30Observations)
+        XCTAssertEqual(diag.p1Obs31PlusTracks, 0)
+        XCTAssertEqual(diag.p1Obs31PlusTracks, stats.tracksWith31PlusObservations)
+        XCTAssertEqual(diag.p1HandoffCount, 5);          XCTAssertEqual(diag.p1HandoffCount, stats.handoffCount)
+        XCTAssertEqual(diag.p1ZeroGapHandoffs, 4)
+        XCTAssertEqual(diag.p1ZeroGapHandoffs, stats.zeroGapHandoffs)
+        XCTAssertEqual(try XCTUnwrap(diag.p1MedianHandoffGap), 0, accuracy: 0.0001)
+        XCTAssertEqual(diag.p1MedianHandoffGap, stats.medianHandoffGap)
+        XCTAssertEqual(try XCTUnwrap(diag.p1MedianObservations), 1.5, accuracy: 0.0001)
+        XCTAssertEqual(diag.p1MedianObservations, stats.medianObservations)
+
+        // AND A67 READS ZERO ON IT, which is why A82 had to be added at all — six tracks for one scripted
+        // walk, and the instrument that was already on the line sees nothing wrong. It also means none of the
+        // nine above could have been sourced from an A67 counter and still shown these numbers.
+        XCTAssertEqual(diag.p1MissedTrackFrames, 0)
+        XCTAssertEqual(diag.p1LongestGap, 0)
+
+        // ...and the numbers reach the text a device actually hands back.
+        XCTAssertTrue(VideoRenderWorker.diagLine(diag).contains(
+            "A82F[tracks=6 obs1=3 obs2to5=2 obs6to30=1 obs31plus=0 "
+            + "handoffs=5 zeroGap=4 medGap=0.0 medObs=1.5]"),
+                      "got: \(VideoRenderWorker.diagLine(diag))")
+    }
+
+    /// **EVERY A82F FIELD REACHES THE LINE, INCLUDING ON A RENDER THAT THREW** — the same contract A69 and
+    /// A70 hold to, and for the same reason: a failed render is exactly when somebody reads this file, and a
+    /// field that comes and goes cannot be diffed between two device runs.
+    ///
+    /// A82F is the AFTER instrument for the tracker rewrite. The number that matters is `zeroGap`: successors
+    /// that began the very frame after their predecessor ended, which is one person cut in two. A67 sits
+    /// beside it and reads ZERO on exactly that footage, which is why both are on the line.
+    func test_a82f_reachesTheDiagLine_presentOrZero_andOnAFailedRender() {
+        let d = VideoRenderWorker.RenderDiag()
+        // The real clip 66eb5a5d off the device: 8 tracks of one person, 7 handoffs, 4 of them zero-gap.
+        d.p1TrackCount = 8
+        d.p1Obs1Tracks = 2; d.p1Obs2to5Tracks = 1; d.p1Obs6to30Tracks = 4; d.p1Obs31PlusTracks = 1
+        d.p1HandoffCount = 7; d.p1ZeroGapHandoffs = 4
+        d.p1MedianHandoffGap = 0; d.p1MedianObservations = 13.5
+        let line = VideoRenderWorker.diagLine(d)
+
+        XCTAssertTrue(line.contains("A82F[tracks=8 obs1=2 obs2to5=1 obs6to30=4 obs31plus=1 "
+                                    + "handoffs=7 zeroGap=4 medGap=0.0 medObs=13.5]"),
+                      "the fragmentation section is missing or reshaped; got: \(line)")
+        XCTAssertTrue(line.contains("A67[missedTrackFrames="), "A82F must not have displaced A67")
+        XCTAssertTrue(line.contains("A69[obscureFailures="), "A82F must not have displaced A69")
+        XCTAssertTrue(line.contains("A70O["), "A82F must not have displaced A70O")
+
+        // A CLEAN DIAG STILL EMITS EVERY FIELD — and the two medians print "-", not "0.0". A clip that never
+        // fragmented and a clip that fragmented constantly with adjacent handoffs would both show a zero
+        // median; the whole point of the instrument is that those two are told apart.
+        let clean = VideoRenderWorker.diagLine(VideoRenderWorker.RenderDiag())
+        XCTAssertTrue(clean.contains("A82F[tracks=0 obs1=0 obs2to5=0 obs6to30=0 obs31plus=0 "
+                                     + "handoffs=0 zeroGap=0 medGap=- medObs=-]"),
+                      "an unmeasured render must still emit the whole section; got: \(clean)")
+
+        let failed = VideoRenderWorker.RenderDiag()
+        failed.p1TrackCount = 18; failed.p1HandoffCount = 13; failed.p1ZeroGapHandoffs = 10
+        failed.error = "writerFailed(\"synthetic\")"
+        let failedLine = VideoRenderWorker.diagLine(failed)
+        XCTAssertTrue(failedLine.contains("A82F["), "the fragmentation section must survive a failure")
+        XCTAssertTrue(failedLine.contains("tracks=18 obs1=0 obs2to5=0 obs6to30=0 obs31plus=0 "
+                                          + "handoffs=13 zeroGap=10 medGap=- medObs=-]"),
+                      "a render that THREW must still say how fragmented its Pass 1 was; got: \(failedLine)")
+        XCTAssertTrue(failedLine.contains("OUTCOME=FAILED"))
+    }
+
+    /// The decimal separator is a DOT on every device. `String(format:)` with no locale argument formats in
+    /// the C locale; a locale-aware formatter on a European phone would write `medObs=13,5` and break every
+    /// downstream diff of this file — including the comma-separated field parsing this line invites.
+    ///
+    /// **THE OBVIOUS SPELLING OF THIS TEST CANNOT BE TRUSTED TO CATCH THE BUG IT IS NAMED FOR**, and that is
+    /// why it is written the long way round. Whether a device-locale formatter shows up in the output depends
+    /// entirely on the region the HOST happens to be set to: a default en_US simulator (CI's) prints a dot
+    /// either way, so "the line contains 13.5" passes just as happily against the bug there, while this
+    /// project's own ZA-region simulator prints a comma and catches it. A test whose verdict is a property of
+    /// the machine it ran on is not a test. The property is pinned structurally instead:
+    ///
+    ///   1. the locale is a NAMED constant, so "which locale" is assertable directly rather than through
+    ///      output that cannot distinguish the two;
+    ///   2. `diagDecimal` must HONOUR the locale it is handed — a body that reached for `Locale.current`
+    ///      instead would print a dot for the comma locale below and fail;
+    ///   3. the line itself goes through that function.
+    ///
+    /// Only all three together reject `String(format: "%.1f", locale: Locale.current, v)`.
+    func test_a82f_medianUsesADotDecimalSeparator() {
+        // 1 — the locale the diag line formats in is NO locale, which is what makes it the C locale.
+        XCTAssertNil(VideoRenderWorker.diagDecimalLocale,
+                     "the diag line must format in the C locale; a device-locale default writes medObs=13,5 "
+                     + "on a European phone and breaks every downstream diff of this file")
+
+        // 2 — and the function honours what it is given, so the assertion above is about a value that is
+        // actually used. A comma locale must produce a comma here; if it does not, the body is ignoring its
+        // parameter and the C-locale default proves nothing.
+        XCTAssertEqual(VideoRenderWorker.diagDecimal(13.5), "13.5")
+        XCTAssertEqual(VideoRenderWorker.diagDecimal(nil), "-", "an absent distribution is not a zero")
+        XCTAssertEqual(VideoRenderWorker.diagDecimal(13.5, locale: Locale(identifier: "de_DE")), "13,5",
+                       "a comma locale must reach the output — otherwise this test is asserting on a "
+                       + "parameter the formatter never reads, and would pass under any locale bug")
+
+        // 3 — and the line is formatted by it.
+        let d = VideoRenderWorker.RenderDiag()
+        d.p1MedianObservations = 13.5
+        d.p1MedianHandoffGap = 2.5
+        let line = VideoRenderWorker.diagLine(d)
+        XCTAssertTrue(line.contains("medGap=2.5 medObs=13.5"), "got: \(line)")
+        XCTAssertFalse(line.contains("medObs=13,5"))
+    }
+
     /// THE LINE IS DATED. Everything else on it is relative, so a diag file pulled off a phone could not be
     /// placed in time at all — the last investigation dated its lines from the file's mtime plus which fields
     /// happened to be present, and lost an hour to it.
@@ -2150,6 +2358,47 @@ private final class SilentAudioFeeder {
 }
 
 // MARK: - Test doubles
+
+/// A82 — THE TILED (load-bearing) DETECTOR, SCRIPTED FRAME BY FRAME. Returns `frames[n]` on its nth call and
+/// `[]` once the script runs out, so a render's Pass 1 sees exactly the detections a test wrote.
+///
+/// Call n IS frame n: `renderMovieMeasured` streams frames in decode order and `VideoTrackAnalyser.ingest`
+/// numbers them the same way, and with the rotation and secondary passes turned off the engine's fan-out has a
+/// single slot, so `recognizeStill` calls this exactly once per frame. Locked anyway because that one call is
+/// still made from inside `DispatchQueue.concurrentPerform`.
+///
+/// It detects rather than recognises: the simulator has no faces in a synthetic clip, so the alternative is
+/// asserting on what Vision hallucinates.
+private final class ScriptedTiledDetector: TiledFaceDetecting, @unchecked Sendable {
+    private let lock = NSLock()
+    private let frames: [[CGRect]]
+    private var call = 0
+
+    init(frames: [[CGRect]]) { self.frames = frames }
+
+    func detectFaces(in image: CGImage) throws -> [FaceBox] {
+        lock.lock()
+        let index = call
+        call += 1
+        lock.unlock()
+        guard index < frames.count else { return [] }
+        return frames[index].map { FaceBox(rect: $0) }
+    }
+}
+
+/// A82 — a pipeline that calls every face a stranger, so Pass 1's verdicts are all `.obscure` and the
+/// fragmentation under test is the SCRIPT's rather than the matcher's. `detectFaces` is unused (the still path
+/// detects through the tiled detector and the rotation passes), and the embedding is a throwaway vector: the
+/// match below never looks at it.
+private struct StrangerPipeline: RecognitionPipeline {
+    func detectFaces(in image: CGImage) -> [FaceBox] { [] }
+    func embed(face: CGImage) throws -> Embedding {
+        try Embedding(values: Array(repeating: 1, count: Embedding.dimension))
+    }
+    func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
+        MatchResult(person: nil, similarity: 0, isMatch: false)
+    }
+}
 
 /// Records the image SIZE and the box set of every obscure call, and passes the image through unchanged so the
 /// render still produces a real movie and a real poster. The size is what tells the Pass-2 frame calls (movie
