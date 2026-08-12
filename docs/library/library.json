@@ -680,7 +680,7 @@
         {
           "file": "docs/adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md",
           "title": "ADR-0055 — Organisation outside the encryption boundary",
-          "desc": "The Organisation is commercial, not a Click. It owns subscriptions, pools Flow for its photographers, and may sponsor a parent's Streaming licence. A seat licenses a role and never grants it."
+          "desc": "The Organisation is commercial, not a Click. It owns subscriptions, pools only the prepaid Flow pack, and may sponsor a parent's Streaming licence. A seat licenses a role and never grants it, and funds 200 GB a month however many people hold it."
         },
         {
           "file": "docs/adr/0056-transactional-email-through-resend-a-named-sub-processor.md",
