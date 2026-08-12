@@ -1161,7 +1161,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.capturePhoto { [weak self] frame in
             guard let self else { return }
             guard let captured = frame else {
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
                     self.lastError = "Couldn't take the photo - nothing was saved."
                     self.processingCount -= 1   // reconcile the press-time +1: this press produced no frame
                 }
