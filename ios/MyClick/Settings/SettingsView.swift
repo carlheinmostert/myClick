@@ -74,6 +74,15 @@ struct SettingsView: View {
     /// itself — see that type's header, and `VideoSweepCadenceDump`'s, for why these two dev tools are
     /// compiled out of Release rather than merely hidden.
     @State private var associationProbeStatus: String?
+
+    /// Outcome of the most recent "Track identity progression" — the file path, how many tracks were
+    /// promoted to an identity, and how many hold a box jump too large for one person. A run that found no
+    /// promoted track says so: it means no clip in the pocket has an identity decision to explain, which is
+    /// not the same fact as a clean one.
+    ///
+    /// `#if DEBUG` on top of the enclosing `#if MYCLICK_DEVELOPER`, matching `VideoIdentityProgressionDump`
+    /// itself — the third of the three video-timeline dev tools compiled out of Release rather than hidden.
+    @State private var identityProgressionStatus: String?
     #endif
 
     /// Whether the developer section's tools are revealed. Default false: only the "Build" row shows.
@@ -619,6 +628,26 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+
+                // Track identity progression. Prints every sealed track's observations in order with the
+                // identity decision attached, so the ONE field that separates an association error from a
+                // false accept — the first matched observation on the track, which is what promoted it — can
+                // be read directly. Built for the live defect where a marker read "Carl (0.16)" on somebody
+                // who is not Carl: the name comes from the track, the score from one observation, and both
+                // an association error and a false accept produce that identical marker.
+                //
+                // Same `#if DEBUG` posture, and for the same reason, as the two rows above: it decrypts every
+                // clip's metadata sidecar in one action and writes face geometry to a plaintext file, so it is
+                // compiled OUT of Release and ReleaseDev rather than merely hidden. This one ALSO writes the
+                // roster name on every promoted track — see the dump's header for why that is the point.
+                Button("Track identity progression (dev)") { runIdentityProgression() }
+                devCaption("Prints every rendered clip's sealed Pass-1 tracks and, inside each, every observation in order: box, match, score. The first matched observation is the one that promoted the whole track, which is what separates a tracker association error from a recognition false accept. Reads only; changes nothing about what gets blurred.")
+
+                if let identityProgressionStatus {
+                    Text(identityProgressionStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 #endif
 
                 // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
@@ -838,6 +867,39 @@ struct SettingsView: View {
                 result = "Probe failed: \(error.localizedDescription). Nothing was written."
             }
             await MainActor.run { associationProbeStatus = result }
+        }
+    }
+
+    /// Write `identity-progression.txt` — every sealed track's observations in order, with the identity
+    /// decision attached. Mirrors the two runners above: same store guard, same detached task, same "state
+    /// every outcome" discipline.
+    ///
+    /// A RUN WITH NO PROMOTED TRACK IS REPORTED AS SUCH, not as a clean run. The whole file exists to explain
+    /// how a track came by an identity; if no track in the pocket has one, there is nothing in it to read and
+    /// a status line saying "wrote N clips" would send the reader looking for an answer that is not there.
+    private func runIdentityProgression() {
+        guard let store = viewfinder.pocketStore else {
+            identityProgressionStatus = "Readout unavailable: the encrypted pocket did not open on this launch, so there are no sealed timelines to read."
+            return
+        }
+        identityProgressionStatus = "Reading timelines…"
+        Task.detached {
+            let result: String
+            do {
+                let outcome = try VideoIdentityProgressionDump.write(store: store)
+                if outcome.clipCount == 0 {
+                    result = "Wrote \(VideoIdentityProgressionDump.fileName), but NO clip in the pocket carries a sealed Pass-1 timeline — there was nothing to read. Shoot and let a clip finish rendering, then run it again."
+                } else {
+                    let head = "Wrote \(VideoIdentityProgressionDump.fileName): \(outcome.clipCount) clip\(outcome.clipCount == 1 ? "" : "s"), \(outcome.trackCount) track\(outcome.trackCount == 1 ? "" : "s"), \(outcome.observationCount) observation\(outcome.observationCount == 1 ? "" : "s")."
+                    let identity = outcome.promotedTrackCount == 0
+                        ? " NO track in any clip was promoted to an identity, so there is no name in the file to explain — that is a different fact from a clean run."
+                        : " \(outcome.promotedTrackCount) track\(outcome.promotedTrackCount == 1 ? "" : "s") promoted to an identity; \(outcome.twoPeopleTrackCount) hold a box jump too large for one person (read those first)."
+                    result = head + identity + " Copy it off with devicectl (see VideoIdentityProgressionDump)."
+                }
+            } catch {
+                result = "Readout failed: \(error.localizedDescription). Nothing was written."
+            }
+            await MainActor.run { identityProgressionStatus = result }
         }
     }
     #endif
