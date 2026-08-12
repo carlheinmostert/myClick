@@ -3360,6 +3360,11 @@
               "id": "A-T88",
               "text": "After a Live Photo playback on the strip, swipe UP to shred. PASS: it shreds. Both axes hung off the same latched flag, so vertical was dead too - this is the regression check that the fix freed both, not just paging. [A84]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T89",
+              "text": "REGRESSION - the Loupe is untouched. Double-tap into the Loupe on a Live Photo, press and hold. PASS: it plays while held and stops the moment you lift. The strip and the Loupe share one controller, so this proves the strip fix did not reach across. [A84]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4139,7 +4144,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "01c1e53f",
+      "tip": "836fc50d",
       "deviceBuild": null
     }
   ],
