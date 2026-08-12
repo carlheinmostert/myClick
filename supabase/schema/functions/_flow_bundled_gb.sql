@@ -23,9 +23,13 @@
 -- answers a licence's REMAINING share rather than a flat 200.
 --
 -- IT NOW TAKES A PERIOD, because a remaining share is only meaningful within one
--- calendar month. Both server callers already had the period to hand;
--- list_organisation_member_rows passes the current one, which is the only period its
--- Flow columns describe.
+-- calendar month. It has exactly ONE caller -- list_organisation_member_rows, which
+-- passes the current month, the only period its Flow columns describe. (The other two
+-- readers of the ladder, _flow_debit and _organisation_flow_reconcile_exhaustion, call
+-- _flow_bundle_grant directly, because they want the funding licence as well as the
+-- number.) The period is a parameter rather than date_trunc('month', now()) inside the
+-- body so nothing that reconciles a CLOSED period can silently read this month's
+-- remainder.
 --
 -- IT IS A MAXIMUM OVER THE ARMS, NOT A PRECEDENCE LADDER AND NOT A SUM. The ladder
 -- ("a paid seat wins outright, else the trial") existed to stop trial + seat summing

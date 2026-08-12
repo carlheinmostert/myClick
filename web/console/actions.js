@@ -157,6 +157,30 @@ export function makeActions({ api, confirm, reload }) {
     // The gate is written as "not adding" rather than "is None" so a product added
     // server-side that turns out to be a reduction gets the careful path by default
     // rather than the quiet one.
+    //
+    // BOTH SENTENCES BELOW WERE CORRECTED ON 2026-08-12, and both were the same class
+    // of error this console keeps finding in itself: a confident sentence about money
+    // whose premise the row cannot guarantee.
+    //
+    //   1. "Take the seat back" said the seat "returns to the Organisation for
+    //      somebody else" and stopped there. Under the seat rule (ADR-0055 section
+    //      2.3) a photographer licence funds 200 GB per calendar month IN TOTAL, so a
+    //      seat that has already funded this person comes back SPENT: whoever gets it
+    //      next is metered against nothing until the month turns. That is the founder-
+    //      decided cost -- "two photographers publishing in one month cost two seats"
+    //      -- and this dialog is the surface where an administrator decides to pay it.
+    //      _take_spare_seat now hands out an unspent seat in preference, so a school
+    //      with a spare one is unaffected; a school without one needs to be told.
+    //
+    //   2. The streaming sentence asserted "the 200 GB this month has already recorded
+    //      for them" without a condition. _flow_debit is the only inserter of
+    //      flow_usage_period, so somebody who has published NOTHING this month has no
+    //      row and no recorded allowance -- moving them to streaming takes an
+    //      allowance that was never granted, and this Organisation is charged nothing
+    //      further. The rest of that sentence is right and is subtle enough to keep
+    //      saying: the meter ticks on DELIVERY, not on publish, so a month that has
+    //      recorded an allowance goes on drawing this Organisation's pack until it
+    //      ends.
     async setMemberLicence({ organisationId, accountId, memberLabel, from, to }) {
       const losesSomething = to === null || (from === "photographer" && to === "streaming");
       return perform({
@@ -168,8 +192,8 @@ export function makeActions({ api, confirm, reload }) {
                   : `Move ${memberLabel} down to a streaming seat?`,
               body:
                 to === null
-                  ? `They lose the seat this Organisation was giving them, and the seat returns to the Organisation for somebody else. If it was funding their streaming, that ends unless they pay for themselves or are still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`
-                  : "They stop being able to publish under this Organisation and can only receive. The 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
+                  ? `They lose the seat this Organisation was giving them, and the seat returns to the Organisation for somebody else. If that seat has already funded 200 GB for them this month it returns spent, so whoever gets it next is metered against nothing until the month turns. If it was funding their streaming, that ends unless they pay for themselves or are still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`
+                  : "They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
               confirmLabel: to === null ? "Take the seat back" : "Move them to streaming",
             }
           : null,

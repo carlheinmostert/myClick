@@ -120,10 +120,13 @@
 -- ("it would meter them against nothing") does not apply.
 --
 -- IT TAKES A PERIOD RATHER THAN ASSUMING THE CURRENT MONTH, AND THE PERIOD SCOPES THE
--- REMAINDER SUM AND NOTHING ELSE. Both callers already have one: _flow_debit computes
--- v_period, and the reconcile is handed p_period_start. date_trunc('month', now())
+-- REMAINDER SUM AND NOTHING ELSE. All three callers already have one: _flow_debit
+-- computes v_period, the reconcile is handed p_period_start, and _flow_bundled_gb (the
+-- wrapper) takes one from list_organisation_member_rows. date_trunc('month', now())
 -- inside the sum would work today and would be a trap the moment anything reconciles a
--- closed period, so the sum keys on p_period_start.
+-- closed period, so the sum keys on p_period_start. Without that predicate a seat is
+-- spent FOREVER after its first month and every later holder is metered against zero;
+-- it was asserted by nothing until 0113 case 24.
 --
 -- WHAT THE PERIOD DOES NOT SCOPE, STATED BECAUSE THIS PARAGRAPH USED TO IMPLY IT DID.
 -- The three licence arms are evaluated against public.licence AS IT STANDS NOW, not as
@@ -148,6 +151,18 @@
 -- licence at all -- hence the LEFT JOIN onto a one-row anchor rather than a bare
 -- `limit 1`. A set-returning function that yields ZERO rows would make the reconcile's
 -- LATERAL drop the row it was reconciling, which is a silent loss of a period.
+--
+-- THE greatest(..., 0) FLOOR ON THE REMAINDER IS NOT DECORATION, AND THE STATE THAT
+-- MAKES IT BIND IS ONE THIS DESIGN ALREADY NAMES. No ordinary sequence can push one
+-- licence past 200 GB of grants, because a grant is all-or-nothing of what is left.
+-- But _flow_debit's header records a race -- this function reads the meter table
+-- before that upsert writes it, so a departing holder's first debit of the month and
+-- the new holder's, landing at the same instant, can each be granted the seat's whole
+-- 200 GB. One licence then carries 400 GB across two accounts and the next holder's
+-- remainder is 200 - 400. A NEGATIVE allowance is not a smaller allowance: it reaches
+-- list_organisation_member_rows as a denominator, and the console's own floor would be
+-- the only thing between an administrator and "10 GB of their own -200 GB". 0113 case
+-- 25 writes that post-race state directly and asserts the answer is 0.
 --
 -- funding_licence_id IS NULL EXACTLY WHEN bundled_gb IS 0, and that equivalence is
 -- what makes _flow_debit's write-once freeze provably lossless. Without it a row could

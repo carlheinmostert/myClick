@@ -101,12 +101,27 @@
 --      frozen payer re-bills a month the organisation had already bought. That is the
 --      monotonic rule, and _flow_debit's header is where it is argued in full.
 --   1b. funding_licence_id is written on the SAME coalesce-freeze as _flow_debit's,
---      and this statement carrying it is not optional. The UPDATE below writes
---      bundled_gb = d.bundle OUTRIGHT, so a label applied in one writer and not the
---      other is undone by the other -- which is 0121's headline finding, restated for
---      a second column. A grant made through credit_organisation_flow_pack with no
---      funder recorded would leave the licence looking unspent and free to fund a
---      later holder in the same month: a 200 GB leak on the billing path only.
+--      and this statement carrying it is not optional -- BUT NOT FOR THE REASON THIS
+--      COMMENT USED TO GIVE. It said "the UPDATE below writes bundled_gb OUTRIGHT, so
+--      a label applied in one writer and not the other is undone by the other", and
+--      that mechanism is FALSE for this column. grant_licence_id is
+--      coalesce(f.funding_licence_id, g.funding_licence_id) -- the row's OWN label
+--      first -- so this statement can never null out a label _flow_debit wrote.
+--      Measured 2026-08-12: strip `funding_licence_id = d.grant_licence_id` out of the
+--      UPDATE entirely, write a label through _flow_debit, then run this function
+--      standalone, and the label is still there. Nothing is undone. (The parallel
+--      claim IS true of bundled_gb, which the UPDATE writes outright and which only
+--      the greatest() in rows_now keeps monotonic; that is 0121's finding and it does
+--      not transfer.)
+--
+--      THE REAL REASON IS THE OTHER HALF, AND IT IS WHAT CASE 18 ACTUALLY TESTS: this
+--      statement is sometimes the writer that RAISES. credit_organisation_flow_pack
+--      calls the reconcile and never calls _flow_debit, so on the billing path a grant
+--      made here is the FIRST grant the row has ever had. Without the column in this
+--      SET that grant is never labelled at all, and the licence that funded it looks
+--      unspent and is free to fund a later holder in the same month: a 200 GB leak on
+--      the billing path only. Removing this line turns 0113 case 18 red, and its
+--      message names the raise rather than an undo.
 --   2. overflow_started_at is stamped while the row is over its own bundle and
 --      CLEARED when it is not. Both directions matter: a stale stamp would grant
 --      pack priority on a crossing that a later seat assignment has undone, which
@@ -222,6 +237,6 @@ end;
 $$;
 
 comment on function public._organisation_flow_reconcile_exhaustion(uuid, date) is
-    'ADR-0042 §2.5 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12 twice) — internal helper: for one organisation and one period, RAISES EVERY attributed photographer''s own bundle to what a photographer licence can STILL GRANT them THIS MONTH when that is more than the row already carries — never lowers it, because an allowance a period recorded may not be taken back from it — records WHICH licence justified it, on the same write-once freeze the delivery meter uses, and stamps or clears their own overflow_started_at and exhausted_at. A licence funds 200 GB per calendar month in total however many accounts hold it, so a seat that has already granted its 200 GB raises nobody else''s bundle that month; carrying the funder label HERE as well as in _flow_debit is not optional, because this statement writes bundled_gb outright and a floor applied in one writer is undone by the other. The organisation''s prepaid pack is a single global balance, so it is decomposed into DISJOINT PREFIX SHARES ordered by first overflow — whoever overflows first draws first — which is what stops the same gigabyte being handed to two photographers. Fans out over the whole organisation because one photographer''s debit changes what is left for the others. Stamps only organisation-attributed rows: a personal publisher is never paused. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
+    'ADR-0042 §2.5 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12 twice) — internal helper: for one organisation and one period, RAISES EVERY attributed photographer''s own bundle to what a photographer licence can STILL GRANT them THIS MONTH when that is more than the row already carries — never lowers it, because an allowance a period recorded may not be taken back from it — records WHICH licence justified it, on the same write-once freeze the delivery meter uses, and stamps or clears their own overflow_started_at and exhausted_at. A licence funds 200 GB per calendar month in total however many accounts hold it, so a seat that has already granted its 200 GB raises nobody else''s bundle that month; carrying the funder label HERE as well as in _flow_debit is not optional, because credit_organisation_flow_pack calls this function and never calls _flow_debit, so on the billing path THIS statement is the writer that first raises a row''s allowance - and an unlabelled grant leaves the licence that funded it looking unspent and free to fund a later holder the same month. (It is NOT because the label would otherwise be undone: grant_licence_id is coalesce(the row''s own label, the live one), so this statement cannot null out a label _flow_debit wrote - measured. The undo argument is true of bundled_gb, which the UPDATE does write outright, and that is 0121''s finding rather than this one.) The organisation''s prepaid pack is a single global balance, so it is decomposed into DISJOINT PREFIX SHARES ordered by first overflow — whoever overflows first draws first — which is what stops the same gigabyte being handed to two photographers. Fans out over the whole organisation because one photographer''s debit changes what is left for the others. Stamps only organisation-attributed rows: a personal publisher is never paused. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
 
 revoke all on function public._organisation_flow_reconcile_exhaustion(uuid, date) from public, anon, authenticated;

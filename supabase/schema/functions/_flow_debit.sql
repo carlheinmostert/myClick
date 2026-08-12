@@ -175,6 +175,19 @@
 --    a second photographer, and a school that does not should not be told it is getting
 --    400.
 --
+--    AND UNTIL 2026-08-12 THAT 400 GB WAS UNREACHABLE FROM THE CONSOLE ENTIRELY, which
+--    is worth recording because this paragraph asserted it as settled while the only
+--    path a school has could not produce it. Neither console control names a seat;
+--    both resolve one through _take_spare_seat, which picked the oldest spare -- and a
+--    subscription's seats are minted in one insert, so they share a created_at and the
+--    order collapsed to the id, handing the seat just returned straight back out.
+--    Measured: three seats, three photographers, 250 GB each, rotated through the
+--    console realised 200.00 GB from ONE funder against 600.00 GB for the same school
+--    holding the same seats concurrently. _take_spare_seat now prefers a seat that has
+--    funded nothing this month; its header carries the argument, and 0113 case 23 is
+--    this paragraph's claim asserted on the console's own path rather than on a seat
+--    hand-picked by a test.
+--
 --    A SEAT THE HOLDER NEVER FUNDED FROM, SAME MECHANISM BY A DIFFERENT ROUTE. The
 --    freeze binds to whichever licence justified the FIRST non-zero allowance, and in
 --    the beta that is very often the account's own signup trial rather than the seat:
@@ -245,16 +258,27 @@
 --    case, so the hot path stays a single upsert almost always.
 --
 --    THE SECOND HALF IS WHY THE SKIP NEEDED A GUARD, AND THE MONOTONIC RULE DOES NOT
---    REMOVE THE NEED. The upsert immediately above can still RAISE bundled_gb, so a
---    photographer exhausted at 250 GB against one seat's 200 is put back INSIDE their
---    bundle the moment they gain a second photographer licence — 250 against 400 —
---    and nothing in the seat writers reconciles: set_organisation_member_licence
---    delegates to assign_licence, and _flow_debit and credit_organisation_flow_pack
---    are the only callers of the reconcile there have ever been. The next debit of
---    any size then took the skip and left exhausted_at standing. The row said "250 GB
---    of their own 400 GB" and "Publishing is paused for them" at the same time, off
---    the same row, and _flow_admits_publish keys the refusal on that same stamp — so
---    the pause was real while the screen said they had 150 GB spare. A stale
+--    REMOVE THE NEED. The upsert immediately above can still RAISE bundled_gb, and
+--    nothing in the seat writers reconciles: set_organisation_member_licence delegates
+--    to assign_licence, and _flow_debit and credit_organisation_flow_pack are the only
+--    callers of the reconcile there have ever been. The next debit of any size then
+--    took the skip and left exhausted_at standing, so the row said "N GB of their own
+--    M GB" and "Publishing is paused for them" at the same time, off the same row —
+--    and _flow_admits_publish keys the refusal on that same stamp, so the pause was
+--    real while the screen said they had room.
+--
+--    THE WORKED EXAMPLE THAT USED TO BE HERE IS DEAD AND IS NOT REPLACED WITH A
+--    FICTION. It read "a photographer exhausted at 250 GB against one seat's 200 is
+--    put back INSIDE their bundle the moment they gain a second photographer licence
+--    — 250 against 400". 400 GB is now UNREACHABLE: _flow_bundle_grant is a maximum
+--    over its arms and takes `limit 1`, so no combination of licences can raise an
+--    account above 200. Measured 2026-08-12 on a from-zero database — an account
+--    holding an assigned organisation seat, an open signup trial AND five owner-held
+--    unassigned paid photographer seats reads a bundle of 200. The RAISE the guard
+--    exists for is real and is now the 0 -> 200 one: a photographer who published
+--    before any licence applied to them carries a bundle of 0, is stamped exhausted
+--    against it, and is put back inside their bundle by the seat that arrives
+--    afterwards. Same guard, reachable arithmetic. A stale
 --    overflow_started_at does quieter damage: it grants pack priority on a crossing
 --    that has been undone, silently re-ordering every colleague's prefix share, which
 --    is the hazard the reconcile's own header names at the point it clears that

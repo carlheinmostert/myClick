@@ -132,6 +132,63 @@ test("TAKING a licence back stops, and says what ends for the person", async () 
   assert.match(h.confirms[0].body, /forward-only/);
 });
 
+// THE SEAT DOES NOT COME BACK WORTH WHAT IT WAS WORTH, AND THIS IS THE SURFACE WHERE
+// THAT COSTS SOMEBODY MONEY.
+//
+// Until 2026-08-12 this dialog said the seat "returns to the Organisation for somebody
+// else" and stopped. Under the seat rule (ADR-0055 section 2.3) a photographer licence
+// funds 200 GB per calendar month IN TOTAL, so a seat that has already funded this
+// person comes back SPENT and its next holder is metered against nothing until the
+// month turns. That is the founder-decided cost -- "two photographers publishing in one
+// month cost two seats" -- and an administrator taking a seat back in order to hand it
+// to a colleague this afternoon is exactly the person who needs to know it before they
+// press the button, not after.
+//
+// Round 2 corrected this same omission on the sibling STREAMING dialog and did not
+// carry it across to this one.
+test("taking a seat back says the seat can come back SPENT, because that is what it costs", async () => {
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "teacher@x.test",
+    from: "photographer",
+    to: null,
+  });
+  const body = h.confirms[0].body;
+  assert.match(body, /returns spent/);
+  assert.match(body, /metered against nothing until the month turns/);
+  assert.ok(
+    !/returns to the Organisation for somebody else\. If it was funding/.test(body),
+    "the dialog went back to promising the seat simply returns, with nothing about what it returns worth",
+  );
+});
+
+// AND THE STREAMING SENTENCE STATES A CONDITION IT USED TO ASSERT OUTRIGHT.
+//
+// It read "The 200 GB this month has already recorded for them is not taken back".
+// _flow_debit is the ONLY inserter of flow_usage_period, so a photographer who has
+// published nothing this month has no row and no recorded allowance at all -- moving
+// them to streaming removes an allowance that was never granted, and this Organisation
+// is charged nothing further. One premise away from right is still wrong on a money
+// dialog, so the sentence is now conditional.
+test("the streaming confirmation does not assert an allowance the month may never have recorded", async () => {
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "teacher@x.test",
+    from: "photographer",
+    to: "streaming",
+  });
+  const body = h.confirms[0].body;
+  assert.match(body, /Any 200 GB this month has already recorded for them/);
+  assert.ok(
+    !/The 200 GB this month has already recorded for them/.test(body),
+    "the dialog states as fact that this month recorded 200 GB for them, which is false for anybody who has published nothing",
+  );
+});
+
 test("moving a photographer DOWN to streaming stops, because they lose the ability to publish", async () => {
   const h = harness();
   await h.actions.setMemberLicence({

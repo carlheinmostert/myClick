@@ -69,6 +69,24 @@
 --      of them still fund 200 and not 400 (22), with the grant naming exactly one of
 --      the two so the other stays free and one funding_licence_id column remains
 --      sufficient.
+--  13. AND THE SEAT THE CONSOLE ACTUALLY HANDS OUT (case 23). Case 19 pins the accepted
+--      "two seats hand out 400 GB" consequence, but its fixture reaches for an unspent
+--      seat with a predicate that lived in that test and nowhere else. Neither console
+--      control names a seat -- both resolve one through _take_spare_seat, which picked
+--      the oldest spare and, because a subscription's seats share a created_at to the
+--      microsecond, deterministically handed the just-returned SPENT seat straight back
+--      out. Measured: three seats, three photographers, 250 GB each, rotated through
+--      the console realised 200.00 GB from ONE funder and drew a 500 GB pack to zero,
+--      while the same school holding the same three seats concurrently realised
+--      600.00 GB. Case 23 is case 19's assertion re-fixtured onto the path a school has.
+--  14. TWO LINES OF _flow_bundle_grant's ARITHMETIC THAT NOTHING LOOKED AT (cases 24
+--      and 25), both found by deleting them and watching this suite stay 51/51 green.
+--      A licence's remainder is scoped to ONE calendar month, so a seat spent in a
+--      CLOSED month still funds this month's holder in full (24) -- without the scope a
+--      seat is spent for good and every later holder is metered against zero. And the
+--      remainder never goes negative (25): _flow_debit's header names a race that can
+--      leave one seat carrying 400 GB of grants, and 200 - 400 without the floor is a
+--      NEGATIVE denominator arriving on the members table.
 --
 --      WHAT MOVED IN THE CASES ABOVE, so a reader does not go looking for a bug. A
 --      bundle can no longer exceed 200 GB -- the owner-held-inventory arm that used
@@ -139,6 +157,18 @@ declare
     -- inventory, which is the only arm no other case in this file reaches.
     v_ag    uuid := gen_random_uuid();
     v_ah    uuid := gen_random_uuid();
+    -- Case 23: the seat the CONSOLE hands out, which is the only seat-picking path a
+    -- school can reach. Two photographers rotated through one Organisation's two seats.
+    v_ai    uuid := gen_random_uuid();
+    v_aj    uuid := gen_random_uuid();
+    -- Case 24: a seat spent in a CLOSED month, and this month's holder of it.
+    v_ak    uuid := gen_random_uuid();
+    v_al    uuid := gen_random_uuid();
+    -- Case 25: the two holders the named race can leave a seat carrying, and the third
+    -- holder whose remainder would go NEGATIVE without the floor.
+    v_am    uuid := gen_random_uuid();
+    v_an    uuid := gen_random_uuid();
+    v_ao    uuid := gen_random_uuid();
     v_org   uuid;
     v_org2  uuid;
     v_org3  uuid;
@@ -153,6 +183,12 @@ declare
     v_org12 uuid;
     v_org13 uuid;
     v_org14 uuid;
+    v_org15 uuid;
+    v_org16 uuid;
+    v_org17 uuid;
+    -- Case 23 follows THREE seat identities: the one the console hands out first, the
+    -- one it hands out second, and the fact that they differ.
+    v_seat3 uuid;
     v_int   integer;
     -- The seats cases 15-19 follow by identity: which licence funded what.
     v_seat  uuid;
@@ -193,7 +229,11 @@ begin
         (v_aa, 'ppf-aa@test.local'),       (v_ab, 'ppf-ab@test.local'),
         (v_ac, 'ppf-ac@test.local'),       (v_ad, 'ppf-ad@test.local'),
         (v_ae, 'ppf-ae@test.local'),       (v_af, 'ppf-af@test.local'),
-        (v_ag, 'ppf-ag@test.local'),       (v_ah, 'ppf-ah@test.local');
+        (v_ag, 'ppf-ag@test.local'),       (v_ah, 'ppf-ah@test.local'),
+        (v_ai, 'ppf-ai@test.local'),       (v_aj, 'ppf-aj@test.local'),
+        (v_ak, 'ppf-ak@test.local'),       (v_al, 'ppf-al@test.local'),
+        (v_am, 'ppf-am@test.local'),       (v_an, 'ppf-an@test.local'),
+        (v_ao, 'ppf-ao@test.local');
     perform pg_temp.become(v_admin); perform public.create_account('ppf-admin@test.local');
     perform pg_temp.become(v_a);     perform public.create_account('ppf-a@test.local');
     perform pg_temp.become(v_b);     perform public.create_account('ppf-b@test.local');
@@ -228,6 +268,13 @@ begin
     perform pg_temp.become(v_af);    perform public.create_account('ppf-af@test.local');
     perform pg_temp.become(v_ag);    perform public.create_account('ppf-ag@test.local');
     perform pg_temp.become(v_ah);    perform public.create_account('ppf-ah@test.local');
+    perform pg_temp.become(v_ai);    perform public.create_account('ppf-ai@test.local');
+    perform pg_temp.become(v_aj);    perform public.create_account('ppf-aj@test.local');
+    perform pg_temp.become(v_ak);    perform public.create_account('ppf-ak@test.local');
+    perform pg_temp.become(v_al);    perform public.create_account('ppf-al@test.local');
+    perform pg_temp.become(v_am);    perform public.create_account('ppf-am@test.local');
+    perform pg_temp.become(v_an);    perform public.create_account('ppf-an@test.local');
+    perform pg_temp.become(v_ao);    perform public.create_account('ppf-ao@test.local');
 
     -- ------------------------------------------------------------------
     -- Organisation one: three photographers, NO pack.
@@ -1670,6 +1717,16 @@ begin
     --     mutable, which is the class of fault the two corrections of 2026-08-12 exist to
     --     close, and it reaches the same 400 GB anyway.
     --
+    --     THIS CASE NAMES ITS SEATS AND THAT IS DELIBERATE, NOT A GAP. It drives
+    --     assign_licence, which iOS calls with a licence id, so the seat has to be
+    --     resolved here. Until 2026-08-12 the `not exists (...)` filter below was ALSO
+    --     the only way anywhere to reach an unspent second seat, because the console's
+    --     own picker handed the just-returned spent one straight back out -- so this
+    --     case proved the 400 GB against a seat choice production could not make. That
+    --     is now _take_spare_seat's documented behaviour, and CASE 23 asserts the same
+    --     400 GB through set_organisation_member_licence with no filter at all. Keep
+    --     both: 23 is the console's path, 19 is the freeze.
+    --
     --     Put funding_licence_id = excluded.funding_licence_id into _flow_debit's
     --     do-update set and the freeze assertion below fails.
     -- ==================================================================
@@ -1925,6 +1982,207 @@ begin
     assert v_int = 1,
         '22: the second owner-held seat should be untouched and free to fund somebody else, '
         || 'found ' || v_int || ' such seats';
+
+    -- ==================================================================
+    -- 23. THE CONSOLE HANDS OUT AN UNSPENT SEAT, SO A SCHOOL THAT BUYS TWO SEATS GETS
+    --     TWO SEATS' FUNDING.
+    --
+    --     CASE 19 PINS THE ACCEPTED 400 GB CONSEQUENCE, BUT ON A SEAT NOBODY IN
+    --     PRODUCTION COULD PICK. Its fixture reaches for the second seat with
+    --
+    --         and not exists (select 1 from public.flow_usage_period f
+    --                          where f.funding_licence_id = l.id
+    --                            and f.period_start = c_period)
+    --
+    --     -- a predicate that existed in that test and nowhere else. The web console
+    --     has exactly two seat controls, set_organisation_member_licence and
+    --     set_organisation_invitation_licence; NEITHER names a seat (web/console/
+    --     actions.js sends the person and the product), and both resolve one through
+    --     _take_spare_seat. So the total case 19 calls "what the school paid for" was
+    --     unreachable by the only path a school has.
+    --
+    --     WHY: sync_organisation_subscription mints a subscription's seats in ONE
+    --     insert, so they share a created_at to the microsecond and `order by
+    --     created_at, id` collapses to the id. The seat handed out first is the lowest
+    --     id, and the moment it is handed back it is the lowest id among the spares
+    --     again -- so the same spent seat was handed straight out again, every time.
+    --     Measured on a from-zero database before this was fixed: three seats, three
+    --     photographers, 250 GB each, rotated through the console -- 200.00 GB granted
+    --     from ONE funder and a 500 GB pack drawn to zero, against 600.00 GB and three
+    --     funders for the same school holding the same three seats at the same time.
+    --
+    --     This case is case 19's assertion re-fixtured onto the path the console
+    --     actually takes. It goes RED on the pre-fix picker: strip the `exists (...)`
+    --     preference out of _take_spare_seat's order by and the seat below is handed
+    --     back to the same licence, so the total reads 200 and the second holder's
+    --     bundle reads 0.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org15 := public.create_organisation('Ravensmoor School', 'billing@ravensmoor.test');
+    perform public.sync_organisation_subscription(v_org15, 'ppf-015', 2, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org15, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_ai); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org15, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_aj); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    --     Both signup trials lapsed, so the SEATS are the only thing funding anybody
+    --     and the totals below are seat money rather than trial money.
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_ai, v_aj) and kind = 'free_personal' and product = 'photographer';
+
+    --     Photographer one, through the console's own control. It names no seat.
+    perform public.set_organisation_member_licence(v_org15, v_ai, 'photographer'::public.licence_product);
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org15 and l.assignee_id = v_ai and l.product = 'photographer';
+    perform public._flow_debit(v_ai, 250 * c_gb);
+    assert (select coalesce(sum(f.bundled_gb), 0) from public.flow_usage_period f
+             where f.funding_licence_id = v_seat and f.period_start = c_period) = 200,
+        '23: precondition -- the first seat did not record its 200 GB against its first holder';
+
+    --     Seat taken back; photographer two given one. The pool now holds the seat
+    --     just handed back AND one nobody has ever drawn on.
+    perform public.set_organisation_member_licence(v_org15, v_ai, null);
+    perform public.set_organisation_member_licence(v_org15, v_aj, 'photographer'::public.licence_product);
+    select l.id into v_seat3 from public.licence l
+     where l.organisation_id = v_org15 and l.assignee_id = v_aj and l.product = 'photographer';
+
+    assert v_seat3 is distinct from v_seat,
+        '23: the console handed the SAME seat back out -- the one whose 200 GB is already spent -- '
+        || 'so the school''s second seat funds nobody this month';
+    assert public._flow_bundled_gb(v_aj, c_period) = 200,
+        '23: the second photographer was metered against '
+        || public._flow_bundled_gb(v_aj, c_period) || ' GB while the school held a seat that had '
+        || 'granted nobody anything';
+
+    perform public._flow_debit(v_aj, 250 * c_gb);
+    select coalesce(sum(f.bundled_gb), 0) into v_gb from public.flow_usage_period f
+     where f.organisation_id = v_org15 and f.period_start = c_period;
+    assert v_gb = 400,
+        '23: two seats and two photographers realised ' || v_gb || ' GB of allowance in one month; '
+        || 'ADR-0055 section 2.3 decides that two photographers publishing in one month cost two '
+        || 'seats, so two seats must hand out 400';
+    select count(distinct f.funding_licence_id) into v_int from public.flow_usage_period f
+     where f.organisation_id = v_org15 and f.period_start = c_period
+       and f.funding_licence_id is not null;
+    assert v_int = 2,
+        '23: the school''s allowance came from ' || v_int || ' funding licence(s) against two seats '
+        || 'bought and two photographers publishing';
+
+    -- ==================================================================
+    -- 24. A LICENCE'S REMAINDER IS SCOPED TO ONE CALENDAR MONTH, AND THE SCOPE WAS
+    --     ASSERTED BY NOTHING.
+    --
+    --     _flow_bundle_grant subtracts what a licence has granted to OTHER accounts
+    --     `and f.period_start = p_period_start`. Delete that line and this suite stayed
+    --     51/51 green -- measured 2026-08-12 -- because the only fixture with a
+    --     prior-period row carrying a funding licence (0107 case L) belongs to the same
+    --     account the query is about, so the own-row exclusion hides it either way.
+    --
+    --     Without the scope a seat is spent FOREVER after its first month, and the
+    --     failure is silent: every new holder of it is metered against zero from their
+    --     first byte, in a month the seat has granted nobody anything.
+    --
+    --     The prior-period row is hand-written for the same reason 0107's are -- there
+    --     is no way to make now() a previous month inside one transaction -- and it
+    --     belongs to a DIFFERENT account from the one asked about, which is what the
+    --     own-row exclusion cannot hide.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org16 := public.create_organisation('Halloway School', 'billing@halloway.test');
+    perform public.sync_organisation_subscription(v_org16, 'ppf-016', 1, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org16, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_ak); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org16, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_al); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_ak, v_al) and kind = 'free_personal' and product = 'photographer';
+
+    perform public.set_organisation_member_licence(v_org16, v_ak, 'photographer'::public.licence_product);
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org16 and l.assignee_id = v_ak and l.product = 'photographer';
+
+    --     LAST month, that seat granted its whole 200 GB to ak. Nothing about THIS
+    --     month has been spent.
+    insert into public.flow_usage_period
+        (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb, funding_licence_id)
+    values (v_ak,
+            (c_period - interval '1 month')::date,
+            c_period,
+            10 * c_gb,
+            v_org16,
+            200,
+            v_seat);
+
+    perform public.set_organisation_member_licence(v_org16, v_ak, null);
+    perform public.set_organisation_member_licence(v_org16, v_al, 'photographer'::public.licence_product);
+    assert public._flow_bundled_gb(v_al, c_period) = 200,
+        '24: a seat that spent its 200 GB in a CLOSED month funded this month''s holder only '
+        || public._flow_bundled_gb(v_al, c_period) || ' GB -- a licence''s remainder is a '
+        || 'per-calendar-month quantity, and without the period scope a seat is spent for good';
+
+    -- ==================================================================
+    -- 25. THE REMAINDER NEVER GOES NEGATIVE, AND THE STATE THAT WOULD MAKE IT NEGATIVE
+    --     IS ONE THE DESIGN ALREADY NAMES.
+    --
+    --     greatest(200 - sum(...), 0) in _flow_bundle_grant reads as defensive: a grant
+    --     is all-or-nothing of what is left, so no ORDINARY sequence can make one
+    --     licence carry more than 200 GB of grants. Deleting the floor left this suite
+    --     51/51 green -- measured.
+    --
+    --     But _flow_debit's header names a race in which it binds: the grant reads the
+    --     meter table before the upsert writes it, so a departing holder's first debit
+    --     and the new holder's, landing at the same instant, can each be granted the
+    --     seat's full 200 GB. That leaves ONE licence carrying 400 GB of grants across
+    --     TWO accounts, and the next holder's remainder is 200 - 400. Without the floor
+    --     that is -200 GB, and a negative allowance is not a smaller allowance: it flows
+    --     into list_organisation_member_rows as the denominator, and the console's own
+    --     floor is then the only thing between an administrator and "10 GB of their own
+    --     -200 GB". Nothing on the server may hand a negative allowance out.
+    --
+    --     The post-race state is written directly rather than raced for, because a race
+    --     is not reproducible inside one transaction. The row for an is exactly what a
+    --     lost race leaves behind: a second account granted the same seat's 200 GB in
+    --     the same month.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org17 := public.create_organisation('Windermere School', 'billing@windermere.test');
+    perform public.sync_organisation_subscription(v_org17, 'ppf-017', 1, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org17, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_am); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org17, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_an); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org17, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_ao); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_am, v_an, v_ao) and kind = 'free_personal' and product = 'photographer';
+
+    perform public.set_organisation_member_licence(v_org17, v_am, 'photographer'::public.licence_product);
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org17 and l.assignee_id = v_am and l.product = 'photographer';
+    perform public._flow_debit(v_am, 10 * c_gb);
+
+    --     The second grant the race can produce off the SAME seat in the SAME month.
+    insert into public.flow_usage_period
+        (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb, funding_licence_id)
+    values (v_an, c_period, (c_period + interval '1 month')::date, 10 * c_gb, v_org17, 200, v_seat);
+
+    select coalesce(sum(f.bundled_gb), 0) into v_gb from public.flow_usage_period f
+     where f.funding_licence_id = v_seat and f.period_start = c_period;
+    assert v_gb = 400,
+        '25: precondition -- the fixture should leave one seat carrying 400 GB of grants, got ' || v_gb;
+
+    perform public.set_organisation_member_licence(v_org17, v_am, null);
+    perform public.set_organisation_member_licence(v_org17, v_ao, 'photographer'::public.licence_product);
+    assert public._flow_bundled_gb(v_ao, c_period) = 0,
+        '25: an over-granted seat handed its next holder '
+        || public._flow_bundled_gb(v_ao, c_period) || ' GB -- a remainder below zero is not a '
+        || 'smaller allowance, it is a negative denominator on the members table';
 
     raise notice '0113 per-photographer flow arithmetic: all assertions passed';
 end $$;
