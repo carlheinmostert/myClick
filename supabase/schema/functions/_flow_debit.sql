@@ -31,13 +31,37 @@
 --    remove_organisation_member nulls assignee_id, transfer_licence moves seats and
 --    public.licence keeps no history. 0113's column comment sets this out in full.
 --
---    MID-PERIOD SEAT CHANGE IS LAST-RESOLVED-WINS, matching the shipped bundled_gb
---    convention. organisation_id is written from `excluded` on conflict, exactly as
---    bundled_gb is, and for the same reason: the reconcile already recomputes the
---    bundle from CURRENT seats, so a seat handed out mid-period already
---    retroactively raises the whole month's allowance. Consistency with that
---    convention is the argument; the exposure is bounded by one month, and 0107's
---    header already books this class of staleness as an accepted cost.
+--    WHO FUNDS A DELIVERY IS STAMPED WHEN THE BYTES ARE SPENT, AND IS NEVER
+--    RECOMPUTED (founder decision 2026-08-09; ADR-0055 §2.3 as amended). This
+--    paragraph replaces the last-resolved-wins convention that shipped, and the
+--    replacement is the whole of the change: organisation_id is in the INSERT list
+--    ONLY, never in the DO UPDATE set. Once a period row exists, no later delivery,
+--    seat change, revocation or transfer rewrites it.
+--
+--    bundled_gb IS DELIBERATELY LEFT IN THE DO UPDATE SET and is not covered by
+--    this rule. The bundle is a live figure the reconcile already recomputes from
+--    CURRENT seats every time it runs, so freezing it here would put the two
+--    writers of that one column into direct disagreement. The amendment constrains
+--    attribution and nothing else.
+--
+--    WHAT THE ONE LINE COST, both observed. Deriving attribution from the seat as
+--    it stands NOW re-stamped the whole period row from _flow_pool_for_publisher on
+--    every delivery. Revoke a photographer's seat and let them publish once more,
+--    and the period's attribution flipped away from the school: the pack drawdown
+--    sum in _organisation_flow_pack_available, which sums overflow over ATTRIBUTED
+--    rows, silently stopped counting spending the school genuinely funded (one
+--    measurement put 101 GB back into a pack that had been spent). And the
+--    photographer was stranded — a NULL-attributed row matches no reconcile's
+--    fan-out, and the reconcile is the only writer of exhausted_at, so the stamp
+--    _flow_admits_publish refuses on could no longer be cleared by anything at all.
+--    ADR-0055 §2.3 records the shape: a whole month's consumption against an
+--    allowance of zero, with no route back but buying a personal subscription.
+--
+--    THE ACCEPTED EDGE, stated rather than discovered. There is exactly one
+--    accumulator per account per period, so attribution settles at the FIRST debit
+--    of a period and a mid-month seat change takes effect from the next period. The
+--    ADR books that deliberately: the alternative is a per-delivery attribution
+--    ledger, which is the second ledger ADR-0042 §4 refuses.
 --
 --    THE RECONCILE IS SKIPPED WHILE THE ACCOUNT IS INSIDE ITS OWN BUNDLE AND CARRIES
 --    NO STAMP. The first half is the original reasoning and still holds: the fan-out
@@ -65,8 +89,23 @@
 --    So a row that still CARRIES either stamp is always reconciled, whatever the new
 --    bundle says. The reconcile clears both when they no longer apply, which is the
 --    only thing that can put such a row right. Neither column is in the DO UPDATE
---    set, so RETURNING hands back the values that were already there — which is
---    exactly what the guard has to test.
+--    set — and since the amendment organisation_id sits outside it with them — so
+--    RETURNING hands all three back as they already stood, which is exactly what
+--    the guard has to test.
+--
+--    AND THE GUARD RECONCILES THE STAMPED ORGANISATION, NOT THE CURRENT SEAT. That
+--    is why organisation_id is read back out of the upsert into v_org rather than
+--    left as _flow_pool_for_publisher's answer. The two diverge for exactly the case
+--    the amendment exists for: after a revocation the current pool is NULL while the
+--    row is still attributed to the school. _organisation_flow_reconcile_exhaustion
+--    fans out on the STAMP (`where f.organisation_id = p_organisation_id`), and
+--    _organisation_flow_pack_available sums the drawdown on the STAMP too — so those
+--    bytes do still draw that school's pack, and the statement that re-divides every
+--    colleague's prefix share has to be the one for that school. Driving the guard
+--    off the current seat instead would skip it altogether and leave the pack drawn
+--    but the shares unrecomputed, which is half the fix doing damage the whole fix
+--    does not. On INSERT this returns the value just written, so nothing changes on
+--    the first debit of a period.
 --
 --    It is a SECOND STATEMENT rather than part of the upsert because consumed_gb is
 --    a stored generated column: it only carries the post-debit value once the upsert
@@ -102,7 +141,8 @@ declare
   v_bundle       numeric;
   v_consumed     numeric;
   -- The stamps ALREADY on the row. Neither is in the do-update set, so these are the
-  -- pre-existing values, which is what the guard below needs.
+  -- pre-existing values, which is what the guard below needs. organisation_id is now
+  -- the third such column and is read back into v_org for the same reason.
   v_exhausted_at timestamptz;
   v_overflow_at  timestamptz;
 begin
@@ -125,12 +165,15 @@ begin
        now())
   on conflict (account_id, period_start)
   do update set bytes_used      = public.flow_usage_period.bytes_used + excluded.bytes_used,
-                organisation_id = excluded.organisation_id,
                 bundled_gb      = excluded.bundled_gb,
                 updated_at      = now()
-  returning consumed_gb, exhausted_at, overflow_started_at
-       into v_consumed, v_exhausted_at, v_overflow_at;
+  returning consumed_gb, exhausted_at, overflow_started_at, organisation_id
+       into v_consumed, v_exhausted_at, v_overflow_at, v_org;
 
+  -- v_org IS NOW THE ROW'S OWN STAMP, not _flow_pool_for_publisher's current answer:
+  -- the RETURNING above overwrote it. That is the organisation whose pack these bytes
+  -- actually draw, so it is the one whose prefix shares have to be re-divided.
+  --
   -- Only an account that has crossed its OWN bundle can move a colleague's share of
   -- the organisation's pack -- BUT a row still carrying a stamp must be reconciled
   -- whatever the new bundle says, because the upsert above has just rewritten
@@ -147,7 +190,7 @@ end;
 $function$;
 
 comment on function public._flow_debit(uuid, bigint) is
-    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09) — rolls delivered bytes into the PUBLISHER''S OWN current-period meter, always on public.flow_usage_period. Stamps which organisation (if any) funds their overflow, and their own 200 GB bundle, then reconciles that organisation''s shared pack across every attributed photographer — but only once this account has crossed its own bundle, because nothing below that line can move a colleague''s share, OR while the row still carries an overflow or exhaustion stamp, because the upsert rewrites bundled_gb from current seats and a seat handed out since the stamp would otherwise leave a photographer whose publishing is genuinely refused sitting on a row that says they have room. The (account, bytes) interface is unchanged since 0076, so the delivery hot path is untouched. One accumulator, no second ledger. Internal: granted to nobody.';
+    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09) — rolls delivered bytes into the PUBLISHER''S OWN current-period meter, always on public.flow_usage_period. Stamps which organisation (if any) funds their overflow ON INSERT ONLY — attribution is settled at the FIRST debit of a period and no later delivery, seat change, revocation or transfer rewrites it. So a school''s spent pack cannot refund itself when a seat is handed back, and a photographer whose seat is revoked mid-period keeps a row the school''s reconcile can still reach — their bundle still falls to whatever their own licences carry, but the school''s pack still covers them and their exhaustion stamp can still be cleared, where before the row left every reconcile''s reach and nothing could clear it. The accepted price of one accumulator per account per period is that a mid-month seat change takes effect from the NEXT period. bundled_gb is deliberately still rewritten from current seats, because the reconcile recomputes it from current seats too. Reconciles the STAMPED organisation rather than the current seat, since that is the pack these bytes draw. Also stamps their own 200 GB bundle, then reconciles that organisation''s shared pack across every attributed photographer — but only once this account has crossed its own bundle, because nothing below that line can move a colleague''s share, OR while the row still carries an overflow or exhaustion stamp, because the upsert rewrites bundled_gb from current seats and a seat handed out since the stamp would otherwise leave a photographer whose publishing is genuinely refused sitting on a row that says they have room. The (account, bytes) interface is unchanged since 0076, so the delivery hot path is untouched. One accumulator, no second ledger. Internal: granted to nobody.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke all on function public._flow_debit(uuid, bigint) from public, anon, authenticated;

@@ -33,11 +33,22 @@
 -- window closes "the free licence grants nothing and the account pays" — so the paid
 -- arm supersedes the trial rather than adding to it.
 --
--- TWO PAID SEATS DO STILL COUNT TWICE, deliberately. ADR-0055 §2.3 as amended says
--- "each assigned photographer seat's 200 GB belongs to the account holding it", so
--- somebody genuinely seated by two organisations genuinely has two bundles. That is
--- the same reading _flow_pool_for_publisher's oldest-seat-wins tie-break already
--- treats as an accepted ambiguity rather than an error.
+-- TWO ASSIGNED PAID SEATS ARE NO LONGER POSSIBLE (founder decision 2026-08-09;
+-- docs/data-model.md §7.8). This paragraph used to say two paid seats count twice
+-- deliberately, on the reading that somebody seated by two organisations genuinely
+-- has two bundles. That reading is what §7.8 reverses, and it names the measured
+-- harm: `paid_seats × 200` silently doubled a person's allowance to 400 GB, and
+-- staging already carried one such account. 0119's partial unique index on
+-- (assignee_id, product) where kind = 'paid' means the ASSIGNED arm of the count
+-- below can now contribute at most one seat.
+--
+-- THE OWNER ARM IS STILL A SUM, AND THAT IS UNCHANGED BY §7.8, which constrains what
+-- an account can be ASSIGNED. An account that OWNS paid photographer licences while
+-- they are still unassigned — a personal subscription's inventory before its seats
+-- are handed out — counts each of them. That is pre-existing behaviour, not something
+-- the invariant introduced or blesses, and the index deliberately does not fold
+-- owner_id into its key: a subscription with five seats mints five rows under one
+-- owner, so a key that did would refuse ordinary inventory.
 --
 -- Internal: no client EXECUTE. The console reaches this figure through
 -- list_organisation_member_rows, which is admin-gated.

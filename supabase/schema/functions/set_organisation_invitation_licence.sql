@@ -51,6 +51,21 @@
 -- would consume a seat for somebody who can no longer arrive — the pool leak this
 -- design is built to avoid, arriving by the front door instead of the back.
 --
+-- AND NOT FOR SOMEBODY WHO ALREADY HOLDS THAT LICENCE, which is the third case of
+-- the same rule (founder decision 2026-08-09; docs/data-model.md §7.8). At most one
+-- PAID licence per (account, product), so such a reservation could never bind —
+-- accept_organisation_invitation hands it back and the person joins seatless — and
+-- until then it sits out of the pool for an arrival that cannot take it.
+--
+-- SO THE HELD SEAT IS OUTSIDE 0119'S INDEX AND INSIDE THE RULE, deliberately. The
+-- index keys on assignee_id, and a reservation names an INVITATION, not an account;
+-- reaching the account behind it needs a join to auth.users, which no partial unique
+-- index can express, and liveness is now()-dependent, which 0117's own header rules
+-- out of an index predicate. A stale pointer would also keep blocking a seat that
+-- _seat_is_spare has already returned to the pool. So the rule is enforced for
+-- reservations at the two moments a reservation can meet an account instead: here,
+-- where one is created, and at redemption, where one is bound.
+--
 -- NO PRODUCT IS "RELEASE", AND IT IS A PLAIN UPDATE, NOT revoke_licence.
 -- revoke_licence nulls assignee_id, which is already null on a reserved seat, so it
 -- would be a no-op that looked like a release. Nothing rides on a reservation either
@@ -140,6 +155,32 @@ begin
         return;
     end if;
 
+    -- A SEAT IS NOT HELD FOR SOMEBODY WHO ALREADY HOLDS ONE (founder decision
+    -- 2026-08-09; docs/data-model.md §7.8). At most one PAID licence per (account,
+    -- product), so if the person at this address already holds a paid seat of this
+    -- product, the reservation could never bind: accept_organisation_invitation would
+    -- hand it straight back and they would join seatless. Reserving it anyway takes a
+    -- seat OUT OF THE POOL for an arrival that cannot take it -- the same pool leak
+    -- this function already refuses twice above, for a cohort link that names nobody
+    -- and for an invitation nobody can still redeem. Refusing at the moment the admin
+    -- acts is the only point at which they can do anything about it.
+    --
+    -- IT NEVER NAMES THE OTHER ORGANISATION (ADR-0055 §2.1), the same constraint
+    -- assign_licence's refusal carries.
+    --
+    -- The address is resolved with the same helper invite_organisation_members_by_email
+    -- uses, so the two agree about which addresses name an account. No account behind
+    -- the address means nothing to check, not a refusal: that is that function's
+    -- no_account_yet outcome, and this control is not the place to re-litigate it.
+    if p_product is not null
+       and exists (select 1 from public.licence l
+                    where l.assignee_id = public._organisation_account_for_address(v_invitation.addressee_email)
+                      and l.kind        = 'paid'
+                      and l.product     = p_product) then
+        raise exception 'set_organisation_invitation_licence: the person at that address already holds a % licence, so a second seat cannot be held for them', p_product
+            using errcode = 'insufficient_privilege';
+    end if;
+
     -- Hand back whatever is held, whether this is a release (no product) or a change
     -- of product. A plain UPDATE: see the header on why revoke_licence is wrong here
     -- and why no entitlement release is owed.
@@ -182,7 +223,7 @@ end;
 $$;
 
 comment on function public.set_organisation_invitation_licence(uuid, uuid, public.licence_product) is
-    'Founder decision 2026-08-09 - the invited row''s three-state licence control (None / Streaming / Photographer), so an admin inviting forty staff allocates every seat in one sitting instead of coming back once each person joins. Reserves the seat against the INVITATION rather than an account, because an invited person has no membership row to point a seat at; 0117 adds licence.held_for_invitation_id for exactly this. The reservation CONSUMES FROM THE POOL IMMEDIATELY - every seat count in the console reads _seat_is_spare, so a held seat is out of the pool everywhere the moment this commits, and an admin cannot over-allocate. Admin-gated; refuses an unaddressed cohort link (it names nobody, so the seat would bind to whichever link-holder redeemed first) and refuses a cancelled, expired or already-accepted invitation. Shares _take_spare_seat with the members table''s control so the pool cannot be counted one way for a member and another for an invitation. No product RELEASES the seat with a plain update, not revoke_licence: a reservation has no assignee to null and has lit no entitlement, so nothing is owed to _release_sponsored_receive. Re-selecting the product already held writes nothing. Audited with the ADMIN as actor, which is what makes "who gave this person a seat" answerable, since the redemption that binds it records the invitee.';
+    'Founder decision 2026-08-09 - the invited row''s three-state licence control (None / Streaming / Photographer), so an admin inviting forty staff allocates every seat in one sitting instead of coming back once each person joins. Reserves the seat against the INVITATION rather than an account, because an invited person has no membership row to point a seat at; 0117 adds licence.held_for_invitation_id for exactly this. The reservation CONSUMES FROM THE POOL IMMEDIATELY - every seat count in the console reads _seat_is_spare, so a held seat is out of the pool everywhere the moment this commits, and an admin cannot over-allocate. Admin-gated; refuses an unaddressed cohort link (it names nobody, so the seat would bind to whichever link-holder redeemed first), refuses a cancelled, expired or already-accepted invitation, and refuses to hold a seat for somebody who already holds a PAID licence of that product (docs/data-model.md §7.8) — that reservation could never bind, so it would sit out of the pool for an arrival that cannot take it. That last refusal never names the other Organisation. Shares _take_spare_seat with the members table''s control so the pool cannot be counted one way for a member and another for an invitation. No product RELEASES the seat with a plain update, not revoke_licence: a reservation has no assignee to null and has lit no entitlement, so nothing is owed to _release_sponsored_receive. Re-selecting the product already held writes nothing. Audited with the ADMIN as actor, which is what makes "who gave this person a seat" answerable, since the redemption that binds it records the invitee.';
 
 revoke execute on function public.set_organisation_invitation_licence(uuid, uuid, public.licence_product) from public, anon;
 grant  execute on function public.set_organisation_invitation_licence(uuid, uuid, public.licence_product)  to authenticated;

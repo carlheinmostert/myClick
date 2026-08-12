@@ -28,9 +28,13 @@
 --      exhausted_at, or a photographer could never actually reach the pause.
 --   7. A PACK CREDIT CLEARS exhausted_at WITHOUT RE-SHUFFLING overflow_started_at.
 --      They are two different clocks and a credit moves only one of them.
---   8. overflow_started_at IS CLEARED WHEN A SEAT ASSIGNMENT UNDOES THE CROSSING.
+--   8. overflow_started_at IS CLEARED WHEN A LATER LICENCE UNDOES THE CROSSING.
 --      A stale stamp would grant pack priority on a crossing that no longer
 --      happened, silently re-ordering everybody else's share.
+--   9. FLOW ATTRIBUTION IS STAMPED AT THE FIRST DEBIT OF A PERIOD AND NEVER
+--      RECOMPUTED (ADR-0055 §2.3 as amended 2026-08-09). A delivery after the
+--      seat was handed back must not move the period away from the Organisation
+--      that funded it. Case 11.
 --
 -- A personal publisher never carrying an exhaustion stamp is asserted in 0107
 -- case K, at the point where the rest of the personal-publisher contract lives.
@@ -55,9 +59,12 @@ declare
     -- rather than calling the reconcile by hand.
     v_g     uuid := gen_random_uuid();
     v_h     uuid := gen_random_uuid();
+    -- Case 11's photographer: seated, debited, then unseated.
+    v_i     uuid := gen_random_uuid();
     v_org   uuid;
     v_org2  uuid;
     v_org3  uuid;
+    v_org4  uuid;
     v_tok   text;
     v_lic   uuid;
     v_drawA numeric;
@@ -71,6 +78,8 @@ declare
     v_ovF   timestamptz;
     v_was   timestamptz;
     v_state text;
+    v_orgid uuid;
+    v_bytes bigint;
     c_gb     constant bigint := 1073741824;
     c_period constant date   := date_trunc('month', now())::date;
 begin
@@ -78,7 +87,8 @@ begin
         (v_admin, 'ppf-admin@test.local'), (v_a, 'ppf-a@test.local'),
         (v_b, 'ppf-b@test.local'),         (v_c, 'ppf-c@test.local'),
         (v_e, 'ppf-e@test.local'),         (v_f, 'ppf-f@test.local'),
-        (v_g, 'ppf-g@test.local'),         (v_h, 'ppf-h@test.local');
+        (v_g, 'ppf-g@test.local'),         (v_h, 'ppf-h@test.local'),
+        (v_i, 'ppf-i@test.local');
     perform pg_temp.become(v_admin); perform public.create_account('ppf-admin@test.local');
     perform pg_temp.become(v_a);     perform public.create_account('ppf-a@test.local');
     perform pg_temp.become(v_b);     perform public.create_account('ppf-b@test.local');
@@ -87,6 +97,7 @@ begin
     perform pg_temp.become(v_f);     perform public.create_account('ppf-f@test.local');
     perform pg_temp.become(v_g);     perform public.create_account('ppf-g@test.local');
     perform pg_temp.become(v_h);     perform public.create_account('ppf-h@test.local');
+    perform pg_temp.become(v_i);     perform public.create_account('ppf-i@test.local');
 
     -- ------------------------------------------------------------------
     -- Organisation one: three photographers, NO pack.
@@ -371,11 +382,25 @@ begin
         '7: publishing was not readmitted once the credit restored headroom';
 
     -- ==================================================================
-    -- 8. overflow_started_at IS CLEARED WHEN A SEAT ASSIGNMENT UNDOES THE
-    --    CROSSING. F is 216 GB in with one seat. Hand them a SECOND photographer
-    --    seat and their bundle becomes 400 GB, so they are no longer over it at
-    --    all. A stale stamp would leave them holding pack priority on a crossing
-    --    that no longer happened, quietly pushing every colleague down the queue.
+    -- 8. overflow_started_at IS CLEARED WHEN A LATER LICENCE UNDOES THE CROSSING.
+    --    F is 216 GB in with one seat. Raise their bundle to 400 GB and they are
+    --    no longer over it at all. A stale stamp would leave them holding pack
+    --    priority on a crossing that no longer happened, quietly pushing every
+    --    colleague down the queue.
+    --
+    --    THE BUNDLE IS RAISED BY A SELF-FUNDED SUBSCRIPTION, NOT BY A SECOND
+    --    ORGANISATION SEAT, and that is forced rather than chosen. This case used
+    --    to hand F a second organisation photographer seat; since the 2026-08-09
+    --    founder decision (docs/data-model.md §7.8, enforced by 0119's index) one
+    --    account cannot be assigned two paid photographer seats and assign_licence
+    --    refuses it. _flow_bundled_gb's other arm is untouched by that invariant —
+    --    it counts a paid photographer licence the account OWNS while it is still
+    --    unassigned — so an account holding its school's seat and its own
+    --    subscription's unassigned seat reads 400 GB, and that is the arm this case
+    --    now uses. Stated exactly: sync_subscription is currently granted to NOBODY,
+    --    so this is a schema path rather than one a client can reach today. What is
+    --    under test is unchanged either way — the upsert rewriting bundled_gb from
+    --    current licences, and the stamps the reconcile then clears.
     --
     --    The reconcile is called DIRECTLY rather than through _flow_debit, and
     --    that is not a shortcut: _flow_debit deliberately SKIPS the fan-out while
@@ -383,13 +408,13 @@ begin
     --    move a colleague's share. credit_organisation_flow_pack calls it
     --    unconditionally for the same reason this case does.
     -- ==================================================================
+    perform pg_temp.become(v_f);
+    perform public.sync_subscription(
+        'web'::public.subscription_provider, 'ppf-f-personal', 1, 'pro',
+        now() + interval '30 days', null);
     perform pg_temp.become(v_admin);
-    select l.id into v_lic from public.licence l
-     where l.organisation_id = v_org2 and l.product = 'photographer' and l.assignee_id is null limit 1;
-    assert v_lic is not null, '8: precondition — the Organisation should still hold a spare seat';
-    perform public.assign_licence(v_lic, v_f);
     assert public._flow_bundled_gb(v_f) = 400,
-        '8: a second PAID photographer seat did not add a second bundle, got ' || public._flow_bundled_gb(v_f);
+        '8: a self-funded paid photographer licence did not add a second bundle, got ' || public._flow_bundled_gb(v_f);
 
     perform public._organisation_flow_reconcile_exhaustion(v_org2, c_period);
 
@@ -398,9 +423,9 @@ begin
       from public.flow_usage_period f
      where f.account_id = v_f and f.period_start = c_period;
     assert v_gb = 400,
-        '8: the reconcile did not recompute the bundle from CURRENT seats, got ' || v_gb;
+        '8: the reconcile did not recompute the bundle from CURRENT licences, got ' || v_gb;
     assert v_ovF is null,
-        '8: a crossing that a later seat assignment undid still held pack priority';
+        '8: a crossing that a later licence undid still held pack priority';
     assert v_exB is null,
         '8: a photographer well inside their bundle was still marked exhausted';
 
@@ -422,11 +447,11 @@ begin
     --    assign_licence, and _flow_debit and credit_organisation_flow_pack are the
     --    only callers of the reconcile there are.
     --
-    --    So a photographer exhausted at 250 GB against one seat's 200, then handed a
-    --    SECOND seat, then debited, kept their exhausted_at while the upsert rewrote
-    --    bundled_gb to 400. The Members table then read "250 GB of their own 400 GB"
-    --    and "Publishing is paused for them" off ONE row -- and the pause was the
-    --    real one, because _flow_admits_publish keys on the same stamp.
+    --    So a photographer exhausted at 250 GB against one seat's 200, whose bundle
+    --    then rose to 400, then debited, kept their exhausted_at while the upsert
+    --    rewrote bundled_gb to 400. The Members table then read "250 GB of their own
+    --    400 GB" and "Publishing is paused for them" off ONE row -- and the pause was
+    --    the real one, because _flow_admits_publish keys on the same stamp.
     --
     --    A THIRD Organisation and a fresh photographer, so every number below is in
     --    reach of somebody reading it. No pack anywhere, so the allowance is exactly
@@ -459,14 +484,21 @@ begin
     assert not public._flow_admits_publish(v_g),
         '9: precondition — the photographer is not actually paused before the seat lands';
 
-    --    The seat that undoes the crossing, then ANY debit. This is the whole case:
-    --    no hand-called reconcile, exactly what a delivery does.
-    select l.id into v_lic from public.licence l
-     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null limit 1;
-    assert v_lic is not null, '9: precondition — the Organisation should still hold a spare seat';
-    perform public.assign_licence(v_lic, v_g);
+    --    The licence that undoes the crossing, then ANY debit. This is the whole
+    --    case: no hand-called reconcile, exactly what a delivery does. As in case 8
+    --    the bundle is raised by G's own unassigned paid licence rather than a second
+    --    organisation seat, because §7.8 no longer allows one account two ASSIGNED
+    --    paid photographer seats — see case 8 on what that path is and is not. The
+    --    thing under test — the upsert rewriting bundled_gb from current licences,
+    --    and the guard that stops the fan-out being skipped while a stamp is still
+    --    standing — is the same either way.
+    perform pg_temp.become(v_g);
+    perform public.sync_subscription(
+        'web'::public.subscription_provider, 'ppf-g-personal', 1, 'pro',
+        now() + interval '30 days', null);
+    perform pg_temp.become(v_admin);
     assert public._flow_bundled_gb(v_g) = 400,
-        '9: a second PAID photographer seat did not add a second bundle, got ' || public._flow_bundled_gb(v_g);
+        '9: a self-funded paid photographer licence did not add a second bundle, got ' || public._flow_bundled_gb(v_g);
 
     perform public._flow_debit(v_g, 1);
 
@@ -475,7 +507,7 @@ begin
       from public.flow_usage_period f
      where f.account_id = v_g and f.period_start = c_period;
     assert v_gb = 400,
-        '9: the debit did not rewrite the bundle from CURRENT seats, got ' || v_gb;
+        '9: the debit did not rewrite the bundle from CURRENT licences, got ' || v_gb;
     assert v_exA is null,
         '9: a photographer 150 GB INSIDE their bundle is still stamped exhausted, so the row says '
         || 'they have room and the server refuses their publishes';
@@ -542,6 +574,110 @@ begin
     assert v_state is null,
         '10: a member holding no photographer seat came back with the Flow state '
         || coalesce(v_state, '<null>');
+
+    -- ==================================================================
+    -- 11. ATTRIBUTION IS STAMPED AT THE FIRST DEBIT AND NEVER RECOMPUTED
+    --     (ADR-0055 §2.3, amended 2026-08-09 by founder decision).
+    --
+    --     THIS CASE IS THE GUARD ON ONE LINE. Put `organisation_id =
+    --     excluded.organisation_id` back into _flow_debit's do-update set and the
+    --     final assertion fails. It asserts the BEHAVIOUR and not the text of the
+    --     function, because a comment asking future readers to remember is not a
+    --     test -- and because every other case in this file and in 0107 passes
+    --     either way, which is exactly how the line survived to ship.
+    --
+    --     WHAT THE LINE COST, both observed and both from this one shape. The
+    --     school's spent pack refunded itself: _organisation_flow_pack_available
+    --     sums the drawdown over ATTRIBUTED rows, so flipping the attribution
+    --     silently stopped counting spending the school genuinely funded (one
+    --     measurement put 101 GB back into a pack that had been spent). And the
+    --     photographer was stranded: the row fell out of the Organisation's
+    --     reconcile fan-out, which keys on the same column, so the exhaustion stamp
+    --     _flow_admits_publish refuses on could no longer be cleared by anything.
+    --
+    --     ITS OWN ORGANISATION AND ITS OWN PHOTOGRAPHER, so every number below is
+    --     in reach of a reader and nothing depends on what cases 9 and 10 left
+    --     standing in Eastgate.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org4 := public.create_organisation('Foxdale School', 'billing@foxdale.test');
+    perform public.sync_organisation_subscription(v_org4, 'ppf-004', 1, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org4, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_i); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    select l.id into v_lic from public.licence l
+     where l.organisation_id = v_org4 and l.product = 'photographer' and l.assignee_id is null limit 1;
+    assert v_lic is not null, '11: precondition -- the Organisation should hold its one seat spare';
+    perform public.assign_licence(v_lic, v_i);
+
+    --     A 60 GB pack, and 250 GB spent against a 200 GB bundle. Over their own
+    --     bundle, so Foxdale is genuinely funding 50 GB of overflow -- but inside
+    --     bundle + pack, so they are NOT yet exhausted. That gap is what makes the
+    --     second half of this case discriminate.
+    perform public.credit_organisation_flow_pack(v_org4, 60, now() + interval '365 days');
+    perform public._flow_debit(v_i, 250 * c_gb);
+    select f.organisation_id, f.exhausted_at, f.overflow_started_at
+      into v_orgid, v_exA, v_ovF
+      from public.flow_usage_period f
+     where f.account_id = v_i and f.period_start = c_period;
+    assert v_orgid = v_org4,
+        '11: precondition -- the first debit under an Organisation seat did not stamp that Organisation';
+    assert v_ovF is not null,
+        '11: precondition -- 250 GB against a 200 GB bundle should have stamped the crossing';
+    assert v_exA is null,
+        '11: precondition -- 250 GB against 200 GB of bundle plus 60 GB of pack is not exhausted yet';
+
+    --     The seat goes back. _flow_pool_for_publisher now answers NULL for this
+    --     account, which is precisely the input that used to rewrite the stamp.
+    perform public.revoke_licence(v_lic);
+    assert public._flow_pool_for_publisher(v_i) is null,
+        '11: precondition -- the seat was not actually released';
+
+    --     One more delivery, 11 GB, taking them to 261 against an allowance of 260.
+    perform public._flow_debit(v_i, 11 * c_gb);
+    select f.organisation_id, f.bytes_used, f.bundled_gb, f.exhausted_at
+      into v_orgid, v_bytes, v_gb, v_exA
+      from public.flow_usage_period f
+     where f.account_id = v_i and f.period_start = c_period;
+    assert v_bytes = 261 * c_gb,
+        '11: precondition -- the delivery after the revocation did not debit at all, got ' || v_bytes;
+
+    --     THE ATTRIBUTION HELD. Put `organisation_id = excluded.organisation_id`
+    --     back into _flow_debit's do-update set and this is the line that fails.
+    assert v_orgid = v_org4,
+        '11: a delivery after the seat was revoked re-stamped the period away from the Organisation '
+        || 'that funded it, so the pack drawdown stops counting spending the school made and the '
+        || 'photographer''s row leaves the reconcile that could clear their pause';
+
+    --     THE BUNDLE, BY CONTRAST, IS STILL RECOMPUTED FROM CURRENT LICENCES, and
+    --     that is deliberate: only attribution was frozen. With the seat gone the
+    --     account falls back to its own signup trial's 200 GB.
+    assert v_gb = 200,
+        '11: the bundle was frozen along with the attribution, got ' || v_gb;
+
+    --     AND THE RECONCILE STILL RAN, FOR THE ORGANISATION THE ROW NAMES. 261 GB is
+    --     past 200 GB of bundle plus 60 GB of pack, so the exhaustion stamp is owed
+    --     -- and only _organisation_flow_reconcile_exhaustion writes it. Drive
+    --     _flow_debit's guard off _flow_pool_for_publisher's CURRENT answer instead
+    --     of the stamp the upsert returns, and this is the line that fails: the
+    --     pack is drawn down by bytes nothing re-divides, and a photographer past
+    --     the school's pack is never actually paused.
+    assert v_exA is not null,
+        '11: the delivery drew on the Organisation''s pack without reconciling that Organisation, so '
+        || 'a photographer past bundle-plus-pack was left unpaused and every colleague''s prefix '
+        || 'share went unrecomputed';
+
+    --     AND THE ORGANISATION'S DRAWDOWN STILL COUNTS THAT SPENDING. This is the
+    --     101 GB, asserted as a quantity. The sum is scoped exactly as
+    --     _organisation_flow_pack_available scopes it -- over rows ATTRIBUTED to the
+    --     Organisation -- so if the stamp had moved this row would not be in it and
+    --     the answer would be zero rather than the 61 GB the school really funded.
+    select coalesce(sum(greatest(f.consumed_gb - f.bundled_gb, 0)), 0)
+      into v_gb
+      from public.flow_usage_period f
+     where f.organisation_id = v_org4 and f.period_start = c_period;
+    assert v_gb = 61,
+        '11: the Organisation''s drawdown no longer counts the departed photographer''s overflow, got ' || v_gb;
 
     raise notice '0113 per-photographer flow arithmetic: all assertions passed';
 end $$;

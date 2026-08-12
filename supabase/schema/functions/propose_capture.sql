@@ -76,6 +76,7 @@ set search_path = ''
 as $$
 declare
     v_product  public.licence_product;
+    v_kind     public.licence_kind;
     v_previous uuid;
     v_held     uuid;
 begin
@@ -100,8 +101,8 @@ begin
         -- Lock order: LICENCE, then STREAM_ENTITLEMENT inside the helper. The row
         -- is locked by the same statement that reads assignee_id, so the previous
         -- assignee handed to the helper is the one this offer actually displaced.
-        select l.product, l.assignee_id, l.held_for_invitation_id
-          into v_product, v_previous, v_held
+        select l.product, l.kind, l.assignee_id, l.held_for_invitation_id
+          into v_product, v_kind, v_previous, v_held
           from public.licence l
          where l.id = p_licence_offer
            for update;
@@ -131,6 +132,26 @@ begin
                 using errcode = 'insufficient_privilege';
         end if;
 
+        -- AT MOST ONE PAID LICENCE PER (ACCOUNT, PRODUCT) (founder decision
+        -- 2026-08-09; docs/data-model.md §7.8), here for the reason the two guards
+        -- above are here: without it, the refusal in assign_licence is defeated by
+        -- offering the seat through this RPC instead. 0119's partial unique index
+        -- would catch it either way, as a 23505 naming an index; this is the sentence
+        -- in front of it, and it never names the other Organisation.
+        --
+        -- Offering a seat the target ALREADY holds stays an idempotent no-op, which
+        -- `l.id <> p_licence_offer` is what preserves.
+        if v_kind = 'paid'
+           and exists (select 1 from public.licence l
+                        where l.assignee_id = p_account_id
+                          and l.kind        = 'paid'
+                          and l.product     = v_product
+                          and l.id         <> p_licence_offer) then
+            raise exception 'propose_capture: account % already holds a % licence, so the offered seat cannot be assigned to them',
+                p_account_id, v_product
+                using errcode = 'insufficient_privilege';
+        end if;
+
         -- held_for_invitation_id is nulled in the SAME statement that sets the
         -- assignee: licence_assignee_or_reservation (0117) forbids both being set,
         -- so offering a seat whose reservation has lapsed would otherwise throw a
@@ -152,7 +173,7 @@ end;
 $$;
 
 comment on function public.propose_capture(uuid, uuid, uuid) is
-    'data-model.md §7.4 [2] / ADR-0055 — proposes the photographer role (billing moment); optionally assigns a licence seat. is_admin-gated. Refuses a streaming seat as the offered licence. REFUSES an offered seat already assigned to a DIFFERENT account (founder decision, 2026-08-06), the same guard assign_licence carries and for the same reason — without it here, that guard is defeated by offering the seat through this RPC instead; offering a seat the target already holds stays an idempotent no-op, and deliberately moving an occupied seat is transfer_licence''s job. Still routes through the shared release helper when the assignee changes, which the refusal reduces to defence in depth.';
+    'data-model.md §7.4 [2] / ADR-0055 — proposes the photographer role (billing moment); optionally assigns a licence seat. is_admin-gated. Refuses a streaming seat as the offered licence. REFUSES an offered seat already assigned to a DIFFERENT account (founder decision, 2026-08-06), the same guard assign_licence carries and for the same reason — without it here, that guard is defeated by offering the seat through this RPC instead; offering a seat the target already holds stays an idempotent no-op, and deliberately moving an occupied seat is transfer_licence''s job. ALSO REFUSES an offer to somebody who already holds a PAID seat of that product (founder decision 2026-08-09, docs/data-model.md §7.8), for the same defeat-the-other-guard reason, worded so it never names the other Organisation. Still routes through the shared release helper when the assignee changes, which the refusal reduces to defence in depth.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.propose_capture(uuid, uuid, uuid)            from public, anon;

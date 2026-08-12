@@ -59,6 +59,7 @@ declare
     v_previous uuid;
     v_org      uuid;
     v_product  public.licence_product;
+    v_kind     public.licence_kind;
     v_held     uuid;
 begin
     if not public.is_licence_owner(p_licence_id) then
@@ -68,8 +69,8 @@ begin
         raise exception 'transfer_licence: new assignee account % does not exist', p_new_assignee;
     end if;
 
-    select l.assignee_id, l.organisation_id, l.product, l.held_for_invitation_id
-      into v_previous, v_org, v_product, v_held
+    select l.assignee_id, l.organisation_id, l.product, l.kind, l.held_for_invitation_id
+      into v_previous, v_org, v_product, v_kind, v_held
       from public.licence l
      where l.id = p_licence_id
        for update;
@@ -95,6 +96,30 @@ begin
             using errcode = 'insufficient_privilege';
     end if;
 
+    -- AT MOST ONE PAID LICENCE PER (ACCOUNT, PRODUCT) (founder decision 2026-08-09;
+    -- docs/data-model.md §7.8). This function is deliberately UNGUARDED on the
+    -- occupied slot -- moving a seat somebody holds is its whole job -- and this guard
+    -- is not that guard. It is about the DESTINATION: moving a seat into an account
+    -- that already holds a paid seat of the same product is the second-seat case,
+    -- however deliberate the move was. 0119's index would refuse it as a 23505 anyway;
+    -- this is the sentence in front of it, and it never names the other Organisation.
+    --
+    -- §7.8's own consequence paragraph is what this makes true: a cross-Organisation
+    -- handover is revoke-then-assign, with a gap between, because this function moves
+    -- a seat WITHIN one Organisation and cannot cross the boundary.
+    --
+    -- `l.id <> p_licence_id` keeps re-transferring to the current holder a no-op.
+    if v_kind = 'paid'
+       and exists (select 1 from public.licence l
+                    where l.assignee_id = p_new_assignee
+                      and l.kind        = 'paid'
+                      and l.product     = v_product
+                      and l.id         <> p_licence_id) then
+        raise exception 'transfer_licence: account % already holds a % licence, so this seat cannot be moved to them',
+            p_new_assignee, v_product
+            using errcode = 'insufficient_privilege';
+    end if;
+
     update public.licence
        set assignee_id            = p_new_assignee,
            held_for_invitation_id = null
@@ -107,7 +132,7 @@ end;
 $$;
 
 comment on function public.transfer_licence(uuid, uuid) is
-    'data-model.md §7.8 / ADR-0055 — re-assigns a licence seat to a new account (is_licence_owner-gated). Refuses an organisation streaming seat outright, because handing one out without the matching entitlement write bills the organisation for a seat that funds nothing; sponsor_stream_seat is the only path that may assign one. Locks the seat row before reading its assignee, and the previous assignee''s sponsored receive entitlement is released with the seat. Deliberately UNGUARDED on the occupied slot — re-pointing a seat somebody holds is its whole job — but it still REFUSES a seat HELD for a live invitation (0117): a reservation is not an assignment, it has a named release path, and absorbing it silently would leave the invitee joining to nothing. A lapsed reservation is cleared by the transfer.';
+    'data-model.md §7.8 / ADR-0055 — re-assigns a licence seat to a new account (is_licence_owner-gated). Refuses an organisation streaming seat outright, because handing one out without the matching entitlement write bills the organisation for a seat that funds nothing; sponsor_stream_seat is the only path that may assign one. Locks the seat row before reading its assignee, and the previous assignee''s sponsored receive entitlement is released with the seat. Deliberately UNGUARDED on the occupied slot — re-pointing a seat somebody holds is its whole job — but it REFUSES a move into an account that already holds a PAID seat of the same product (founder decision 2026-08-09, docs/data-model.md §7.8; the readable half of 0119''s index, never naming the other Organisation), which is what makes a cross-Organisation handover revoke-then-assign. It still REFUSES a seat HELD for a live invitation (0117): a reservation is not an assignment, it has a named release path, and absorbing it silently would leave the invitee joining to nothing. A lapsed reservation is cleared by the transfer.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.transfer_licence(uuid, uuid)   from public, anon;

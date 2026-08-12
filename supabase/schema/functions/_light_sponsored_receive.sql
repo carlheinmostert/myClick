@@ -61,10 +61,19 @@
 -- or a SECOND organisation sponsoring the same parent cannot overwrite it with
 -- ('active','school_sponsored') and make the restore circular.
 --
--- IT DOES NOT SILENTLY CLOBBER ANOTHER ORGANISATION'S SPONSORSHIP (D3). Two schools
--- funding one parent is ordinary and is allowed; what the single-row model cannot
--- express is two sponsors at once, so sponsoring_organisation_id names the most
--- recent one and the displacement is AUDITED rather than passing unremarked.
+-- IT DOES NOT SILENTLY CLOBBER ANOTHER ORGANISATION'S SPONSORSHIP (D3), AND SINCE
+-- 2026-08-09 IT CANNOT BE REACHED THAT WAY. D3 allowed two schools to fund one
+-- parent; the single-row model could not express two sponsors at once, so
+-- sponsoring_organisation_id named the most recent and the displacement was AUDITED
+-- rather than passing unremarked. docs/data-model.md §7.8 now refuses the second
+-- school its seat outright (0119's index; the refusal is in sponsor_stream_seat), so
+-- the displacement branch below can no longer fire on a second ORGANISATION. Unlike
+-- _release_sponsored_receive's survivor probe, which migration 0119's repair still
+-- reaches, this branch has no remaining caller that can reach it — it is kept,
+-- unchanged, only because narrowing §7.8 back to photographers would make it live
+-- again, and that is the whole of the claim. What still fires here is the SELF-FUNDED
+-- precedence arm above it, which is untouched by §7.8 and is the case ADR-0055 §2.4
+-- protects.
 --
 -- LOCK ORDER. This is STEP 3 -- STREAM_ENTITLEMENT -- and it assumes its callers have
 -- already taken the levels above it. sponsor_stream_seat holds ORGANISATION then
@@ -176,10 +185,11 @@ begin
 
     if v_prior_org is not null and v_prior_org <> p_organisation_id then
         -- D3: a second organisation is now funding this parent, and the single
-        -- per-account row can only name one. Both seats stay assigned and both
-        -- schools stay billed; the entitlement survives either one withdrawing.
-        -- Recorded rather than silent, because "who is paying for this parent" is
-        -- a commercial question somebody will eventually ask.
+        -- per-account row can only name one. Recorded rather than silent, because
+        -- "who is paying for this parent" is a commercial question somebody will
+        -- eventually ask. UNREACHABLE since 2026-08-09 — sponsor_stream_seat refuses
+        -- the second seat (§7.8 / 0119) — and kept for the one reason in this file's
+        -- header: narrowing §7.8 back to photographers makes it live again.
         perform public._audit_append(
             null, 'organisation.sponsorship_displaced_prior', 'organisation', p_organisation_id,
             jsonb_build_object('account_id', p_account_id, 'licence_id', p_licence_id,

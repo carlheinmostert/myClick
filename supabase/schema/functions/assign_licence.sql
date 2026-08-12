@@ -56,6 +56,13 @@
 --      _release_sponsored_receive true rather than making this function the one
 --      seat writer that quietly stopped participating.
 --
+--   AND AT MOST ONE PAID LICENCE PER (ACCOUNT, PRODUCT) (founder decision,
+--   2026-08-09; docs/data-model.md §7.8). A second photographer seat, or a second
+--   streaming seat, from any combination of Organisations, is refused. The refusal
+--   here is the readable half; 0119's partial unique index is the enforcement, and
+--   §7.8 asks for both because a rule living in a function body is one a second write
+--   path walks around. The message never names the other Organisation.
+--
 --   AND THE OCCUPIED SLOT WINS (founder decision, 2026-08-06). This function can no
 --   longer re-point a seat somebody else already holds.
 --
@@ -115,6 +122,7 @@ declare
     v_previous uuid;
     v_org      uuid;
     v_product  public.licence_product;
+    v_kind     public.licence_kind;
     v_held     uuid;
 begin
     if not public.is_licence_owner(p_licence_id) then
@@ -142,8 +150,8 @@ begin
 
     -- LOCK ORDER STEP 2 — LICENCE. This read is the authoritative one: every guard
     -- below reads the values it returns, so a stale pre-read cannot reach them.
-    select l.assignee_id, l.organisation_id, l.product, l.held_for_invitation_id
-      into v_previous, v_org, v_product, v_held
+    select l.assignee_id, l.organisation_id, l.product, l.kind, l.held_for_invitation_id
+      into v_previous, v_org, v_product, v_kind, v_held
       from public.licence l
      where l.id = p_licence_id
        for update;
@@ -184,6 +192,37 @@ begin
             using errcode = 'insufficient_privilege';
     end if;
 
+    -- AT MOST ONE PAID LICENCE PER (ACCOUNT, PRODUCT) (founder decision 2026-08-09;
+    -- docs/data-model.md §7.8). The real enforcement is 0119's partial unique index,
+    -- which this raise stands in front of so the caller gets a sentence instead of a
+    -- 23505 naming an index. That order is the point: the index catches the four other
+    -- writers of a non-null assignee_id as well, and §7.8 asks for both.
+    --
+    -- IT NEVER NAMES THE OTHER ORGANISATION. An Organisation sits outside the
+    -- encryption boundary and learns commercial facts about ITS OWN relationship
+    -- (ADR-0055 §2.1); which other body somebody is affiliated with is not one of
+    -- them. The message says the person already holds that licence and stops there.
+    --
+    -- GATED ON THIS SEAT BEING PAID, and the other rows tested for the same, because
+    -- the invariant is. create_account mints every account a free_personal
+    -- photographer licence assigned to itself, so a guard that ignored kind would
+    -- refuse every organisation photographer their first seat -- and would be stricter
+    -- than the index it fronts, which is its own kind of defect.
+    --
+    -- `l.id <> p_licence_id` is what keeps re-assigning to the SAME account an
+    -- idempotent no-op: the only paid row of this product that account can already
+    -- hold is this very seat.
+    if v_kind = 'paid'
+       and exists (select 1 from public.licence l
+                    where l.assignee_id = p_assignee_account_id
+                      and l.kind        = 'paid'
+                      and l.product     = v_product
+                      and l.id         <> p_licence_id) then
+        raise exception 'assign_licence: account % already holds a % licence, so a second one cannot be assigned',
+            p_assignee_account_id, v_product
+            using errcode = 'insufficient_privilege';
+    end if;
+
     -- Binding the seat to an account ENDS any reservation on it, and the dead
     -- pointer must go in this SAME statement: licence_assignee_or_reservation (0117)
     -- forbids assignee_id and held_for_invitation_id being set together, so re-using
@@ -201,7 +240,7 @@ end;
 $$;
 
 comment on function public.assign_licence(uuid, uuid) is
-    'data-model.md §7.8 / ADR-0055 — assigns a licence seat to an account (is_licence_owner-gated). An ORGANISATION seat additionally requires the target to hold an active organisation membership (founder decision D8) and refuses a streaming seat outright, which sponsor_stream_seat handles instead; the personal arm is unchanged and takes no extra lock. Locks the organisation row before that membership guard — on the organisation arm only — so it cannot race a member removal, then locks the seat row before reading its assignee. REFUSES a seat already assigned to a DIFFERENT account (founder decision, 2026-08-06): the lock serialises two concurrent admins but only this guard stops the second silently overwriting the first and both being told it worked. Re-assigning to the same account stays an idempotent no-op, and deliberately moving an occupied seat is transfer_licence''s job. ALSO REFUSES a seat HELD for a live invitation (0117) — allocated to a named person who has not arrived, so handing it elsewhere is the same displacement one step earlier — while a LAPSED reservation leaves the seat spare and is cleared by the assigning UPDATE, which licence_assignee_or_reservation requires. Still routes through the shared release helper when the assignee changes, which the refusal reduces to defence in depth.';
+    'data-model.md §7.8 / ADR-0055 — assigns a licence seat to an account (is_licence_owner-gated). An ORGANISATION seat additionally requires the target to hold an active organisation membership (founder decision D8) and refuses a streaming seat outright, which sponsor_stream_seat handles instead; the personal arm is unchanged and takes no extra lock. Locks the organisation row before that membership guard — on the organisation arm only — so it cannot race a member removal, then locks the seat row before reading its assignee. REFUSES a seat already assigned to a DIFFERENT account (founder decision, 2026-08-06): the lock serialises two concurrent admins but only this guard stops the second silently overwriting the first and both being told it worked. Re-assigning to the same account stays an idempotent no-op, and deliberately moving an occupied seat is transfer_licence''s job. REFUSES a second PAID seat of the same product for one account (founder decision 2026-08-09, docs/data-model.md §7.8) — the readable half of 0119''s partial unique index, worded so it never names the other Organisation. ALSO REFUSES a seat HELD for a live invitation (0117) — allocated to a named person who has not arrived, so handing it elsewhere is the same displacement one step earlier — while a LAPSED reservation leaves the seat spare and is cleared by the assigning UPDATE, which licence_assignee_or_reservation requires. Still routes through the shared release helper when the assignee changes, which the refusal reduces to defence in depth.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.assign_licence(uuid, uuid)     from public, anon;
