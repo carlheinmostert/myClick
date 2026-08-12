@@ -97,10 +97,13 @@ implemented:
       it being them. Deciding who someone is once and then showing every frame of them used to be enough, and
       a real clip showed why it is not - two people crossed, one slipped behind the other, and the app came
       out the far side following the wrong person, showing a stranger clear for around nine seconds on the
-      strength of a decision made about somebody else. Now every frame shown clear has to carry its own match
-      score at or above a bar measured from what strangers actually score, a dip of a frame or two between
-      solid sightings rides through rather than flickering, and anything longer is covered. A clip also has
-      to recognise a face on at least two frames before it will treat it as a known person at all. The check
+      strength of a decision made about somebody else. Now every frame shown clear has to stand on its own
+      reading for the specific person being shown - either the frame recognised them outright, or it scored
+      against that person, and only that person, above a bar measured from what strangers actually score.
+      Resembling somebody else in the circle does not count, and neither does a reading against a sunglasses
+      photo - those are exactly the readings strangers can produce. A dip of a frame or two between solid
+      sightings rides through rather than flickering, and anything longer is covered. A clip also has to
+      recognise a face on at least two frames before it will treat it as a known person at all. The check
       runs when a clip is drawn, not when it was first analysed, so clips already on the Light Table get it
       too when they render again.
     load_bearing: true
@@ -197,9 +200,13 @@ implemented:
     case. On those frames the score cannot tell them from a stranger, and myClick covers what it cannot back
     rather than extending trust across it. That trade is deliberate.
   - Clips finished before frame-by-frame checking existed carry decision records written under the old rule,
-    which in places overwrote the very scores the new check reads. On those clips the check cannot see
-    through the overwrite, so an old clip can still show what it showed when it was made. New recordings do
-    not have this - what the app measured is what is kept, untouched.
+    and the new check can only read what those records kept. Some overwrote the very scores the check reads.
+    All of them scored each frame against the whole circle at once rather than against the one person being
+    shown, so on an old clip a stranger who merely resembles someone - anyone in the circle, or their
+    sunglasses photo - can still pass. Neither can be repaired after the fact, because the measurements that
+    would tell the difference were deliberately never kept. Old clips only live on the Light Table until you
+    develop or discard them, which bounds how long this lasts. New recordings do not have any of it - what
+    the app measured, for the right person, is what is kept, untouched.
   - The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a
     different fault and this does not fire for it, so not every camera problem ends in a Camera restarted
     message.

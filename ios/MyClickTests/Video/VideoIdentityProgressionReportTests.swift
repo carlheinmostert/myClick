@@ -257,7 +257,10 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
 
     // MARK: - Promotion
 
-    /// Promotion is `personID != nil` — exactly what `finalize` reads to decide `keep`.
+    /// Promotion is `personID != nil` — the identity `finalize` wrote onto the track when it decided
+    /// `keep` (a decision that since A87 also requires `minPromotionMatches` matched observations). The
+    /// report reads the sealed FACT of promotion, not the rule that produced it, so a hand-built track
+    /// with an identity and one observation still reads as promoted here.
     func test_isPromoted_followsTheIdentity_notTheVerdict() {
         XCTAssertTrue(VideoIdentityProgressionReport.read(
             track([obs(0)], verdict: .keep, personID: UUID(), personName: "Carl")).isPromoted)

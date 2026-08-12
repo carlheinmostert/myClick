@@ -85,7 +85,8 @@ final class VideoTrackAnalyserTests: XCTestCase {
         XCTAssertEqual(track.verdict, .keep)
         XCTAssertEqual(track.personID, personA)
         XCTAssertEqual(track.personName, "Ada")
-        XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty, "backtrack must clear early provisional obscure")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty,
+                      "frame 0 clears on its own recorded evidence (0.8, above the floor) — nothing lifts it")
         XCTAssertTrue(timeline.blurBoxes(onFrame: 1).isEmpty)
         XCTAssertTrue(timeline.blurBoxes(onFrame: 2).isEmpty)
     }

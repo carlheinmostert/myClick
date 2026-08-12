@@ -172,6 +172,35 @@ final class MatcherTests: XCTestCase {
         XCTAssertEqual(r.similarity, 0.50, accuracy: 1e-5, "no-match similarity is the overall best raw")
     }
 
+    // MARK: - bareBests (the corroboration evidence channel; PROTOCOL 8.15 rule 1)
+
+    func test_bareBests_carriesOnlyTheBareChannel_perPerson() {
+        // A has a bare capture at 0.28 AND a sunglasses capture at 0.50; B has only a sunglasses capture
+        // at 0.50; C has only a bare capture at 0.36. The no-match similarity reports the roster-wide raw
+        // best (0.50 — the channel the video floor must never read); bareBests must expose exactly the
+        // BARE cosines, per person, with no entry for the bare-less B.
+        let a = EnrolledPerson(name: "A", captures: [capCosine(0.28, occludesEyes: false),
+                                                     capCosine(0.50, occludesEyes: true)])
+        let b = EnrolledPerson(name: "B", captures: [capCosine(0.50, occludesEyes: true)])
+        let c = EnrolledPerson(name: "C", captures: [capCosine(0.36, occludesEyes: false)])
+        let r = Matcher(threshold: Matcher.defaultThreshold,
+                        occludedThreshold: Matcher.defaultOccludedThreshold)
+            .match(probeE0(), against: [a, b, c])
+
+        XCTAssertFalse(r.isMatch, "nothing clears its own bar in this fixture")
+        XCTAssertEqual(r.similarity, 0.50, accuracy: 1e-5,
+                       "the no-match similarity is still the roster-wide raw best — telemetry, unchanged")
+        XCTAssertEqual(r.bareBests.count, 2, "no entry for B: a bare-less person has no bare best")
+        XCTAssertEqual(r.bareBests[a.id] ?? -1, 0.28, accuracy: 1e-5,
+                       "A's entry is the BARE cosine — the 0.50 sunglasses cosine must not leak into it")
+        XCTAssertEqual(r.bareBests[c.id] ?? -1, 0.36, accuracy: 1e-5)
+        XCTAssertNil(r.bareBests[b.id])
+    }
+
+    func test_bareBests_emptyRoster_isEmpty() {
+        XCTAssertTrue(Matcher(threshold: 0.5).match(emb(0.0), against: []).bareBests.isEmpty)
+    }
+
     func test_nonOccludingCapturesBehaveExactlyAsBefore_atBaseBar() {
         // Regression guard: a non-occluding capture at exactly the base threshold still matches (inclusive
         // boundary), unchanged by the tier. 0.47 base, default occluded bar.

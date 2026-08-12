@@ -14,12 +14,18 @@ enum VideoTrackVerdict: String, Codable, Equatable, Sendable {
 /// One detection of a track in a single frame — the compact Pass-1 observation (no pixels).
 /// The sealed record is APPEND-ONLY TRUTH (A88): `finalize` no longer rewrites any observation, so
 /// `similarity` is always the score Pass 1 actually computed on that frame and `associationAmbiguous`
-/// is always the flag association actually raised. The A87 corroboration floor reads `similarity`
-/// at render time; a rewritten record would defeat it, which is why the rewrite had to go.
+/// is always the flag association actually raised. The A87 corroboration floor reads `corroboration`
+/// at render time (falling back to `similarity` on a legacy record); a rewritten record would defeat
+/// it, which is why the rewrite had to go.
 struct VideoTrackObservation: Codable, Equatable, Sendable {
     let frameIndex: Int
     let rect: CGRect
     let isMatch: Bool
+    /// The matcher's REPORTED similarity, sealed verbatim. For a match this is the winner's qualifying
+    /// score; for a NON-match it is the roster-wide bar-ignoring best — telemetry, and deliberately NOT
+    /// what the corroboration floor reads on a new seal: it mixes in occluded/corrected cosines (whose
+    /// stranger ceilings sit above the floor) and every roster person (a max that grows with roster
+    /// size). See `corroboration`.
     let similarity: Double
     let personID: UUID?
     let personName: String?
@@ -28,6 +34,17 @@ struct VideoTrackObservation: Codable, Equatable, Sendable {
     /// track's ambiguous observations were rewritten to matches at `finalize`; they are now sealed as
     /// recorded, so the flag survives into the timeline and keeps its frame covered.
     let associationAmbiguous: Bool
+    /// A87 — THE CORROBORATION SCORE (PROTOCOL §8.15 rule 1): this observation's best cosine among the
+    /// BARE-channel captures of the person the TRACK was promoted to — person-scoped and channel-scoped,
+    /// the only score the floor's bench calibration (the bare-channel stranger ceiling) actually bounds.
+    /// Written exactly once, at seal time, on promoted tracks (`VideoTrackAnalyser.finalize` — a separate
+    /// evidence field, not a rewrite; rule 3). `-1` = evidence was supplied but the promoted person has
+    /// no bare capture (fail-closed sub-floor). `nil` = no per-person evidence exists: obscure-track
+    /// observations (nothing to corroborate), and every observation of a timeline sealed before this
+    /// field existed — on those the floor falls back to `similarity`, the legacy channel whose
+    /// contamination is a stated residual (see `VideoTrack.shouldObscure`). OPTIONAL so legacy sidecars
+    /// decode cleanly, same pattern as `VideoTrack.editorialReveal`.
+    var corroboration: Double? = nil
 }
 
 /// One person-track across the whole clip: observations + the final whole-clip verdict.
@@ -48,8 +65,8 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
 
     /// The verdict for a frame this track was OBSERVED on. Fail-closed rule (PROTOCOL §8.15, amended
     /// 2026-08-12): an obscure track blurs every frame; a keep track clears a frame ONLY when that frame's
-    /// own observation earns it — not association-ambiguous, AND carrying its own recorded similarity at or
-    /// above the corroboration floor (or riding a bounded bridge across a short dip — see `isBridged`).
+    /// own observation earns it — not association-ambiguous, AND carrying its own evidence for the promoted
+    /// person (`carriesOwnEvidence`, or riding a bounded bridge across a short dip — see `isBridged`).
     ///
     /// A87 — EVIDENCE-LOCAL CLEARANCE, AND WHY IT LIVES HERE AND NOT IN THE ANALYSER. A track can hold two
     /// people across an occlusion handoff (device-proven, clip 2a7c955e: one person's track went dark 39
@@ -65,10 +82,17 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// asserts no identity (`applyingEditorialReveal` clears `personID`), and Stream publish re-obscures it
     /// regardless — so there is no identity claim for the floor to corroborate.
     ///
-    /// KNOWN RESIDUAL — LEGACY REWRITTEN RECORDS. Timelines sealed BEFORE A88 removed the backtrack rewrite
-    /// may carry observations rewritten to `isMatch: true` with the track's best similarity; on those the
-    /// floor reads falsified scores and cannot un-falsify them. The exposure is bounded: old clips live only
-    /// on the Light Table for the dwell, and the field clip that motivated this had no rewrites (atBest=1).
+    /// KNOWN RESIDUALS — LEGACY RECORDS, TWO WAYS, BOTH BOUNDED BY THE LIGHT-TABLE DWELL. (1) REWRITTEN
+    /// RECORDS: timelines sealed BEFORE A88 removed the backtrack rewrite may carry observations rewritten
+    /// to `isMatch: true` with the track's best similarity; the floor reads falsified scores and cannot
+    /// un-falsify them (the field clip that motivated this had no rewrites, atBest=1). (2) THE CONTAMINATED
+    /// SCORE CHANNEL: timelines sealed before the `corroboration` field existed carry only the REPORTED
+    /// similarity, which for a non-matching observation is the roster-wide bar-ignoring best — a stranger
+    /// can sit above the floor on it via an occluded/corrected template (those bars are above the floor
+    /// precisely because strangers false-accept against them) or via resemblance to ANY person of a large
+    /// roster. On such records the floor falls back to that similarity and reads through the contamination;
+    /// the embeddings are long zeroed, so per-person evidence cannot be reconstructed. Detecting either
+    /// class of legacy record heuristically is a PROPOSAL, deliberately not implemented.
     ///
     /// NOT THE BLUR SEAM, AND DELIBERATELY SO (A67). `false` here means EITHER "observed and cleared" OR
     /// "this track has no observation on that frame", and those two are not the same fact — the second is
@@ -83,34 +107,59 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
         if verdict == .obscure { return true }
         if obs.associationAmbiguous { return true }
         // A87 — the corroboration floor: a kept track's observation renders clear only on its own evidence.
-        return !(clearsFloor(obs) || isBridged(obs))
+        return !(carriesOwnEvidence(obs) || isBridged(obs))
     }
 
-    /// Does this observation carry its OWN evidence to render clear on a kept track? The floor is the
-    /// bench-measured stranger ceiling (`Matcher.videoClearCorroborationFloor`, 0.32 from bench run #104) —
-    /// see that constant for the calibration discipline. `isMatch` is deliberately not consulted: the
-    /// recorded similarity is the evidence, and the crossing clip's handoff frames (boxes still
-    /// overlapping, moderate scores, no match) are exactly the frames this keeps clear at the boundary.
-    private func clearsFloor(_ obs: VideoTrackObservation) -> Bool {
-        obs.similarity >= Matcher.videoClearCorroborationFloor
+    /// Does this observation carry its OWN evidence to render clear on a kept track — evidence FOR THE
+    /// PERSON THIS TRACK WAS PROMOTED TO (PROTOCOL §8.15 rule 1)? Exactly one of, in order:
+    ///
+    ///   1. IT IS ITSELF A QUALIFYING MATCH OF THE PROMOTED PERSON — a capture of that person cleared its
+    ///      own class bar on this very frame. The strongest evidence there is; this arm is what keeps a
+    ///      genuine sunglasses/corrected-tier match clear even though such a person may have no
+    ///      bare-channel score to offer the floor. A match of a DIFFERENT roster person is deliberately
+    ///      NOT evidence here — it contradicts the identity this track's verdict asserts.
+    ///   2. ITS SEALED CORROBORATION SCORE MEETS THE FLOOR — the bare-channel cosine against the promoted
+    ///      person (`VideoTrackObservation.corroboration`), against the bench-measured bare-channel
+    ///      stranger ceiling (`Matcher.videoClearCorroborationFloor`, 0.32 from bench run #104 — see that
+    ///      constant for the calibration discipline and for why no other channel may be read against it).
+    ///      The crossing clip's handoff frames (boxes still overlapping, moderate scores, no match) are
+    ///      exactly the frames this keeps clear at the boundary. A sealed `-1` (promoted person has no
+    ///      bare capture) fails the floor, so such a person clears only through arm 1 — fail-closed.
+    ///   3. LEGACY FALLBACK — a record sealed before the corroboration field existed (`nil`) is read by
+    ///      its REPORTED similarity, the only score it carries. That channel is contaminated (roster-wide,
+    ///      bar-ignoring); the residual is stated on `shouldObscure` and accepted as dwell-bounded, not
+    ///      silently: re-deriving per-person evidence is impossible, the embeddings are zeroed.
+    func carriesOwnEvidence(_ obs: VideoTrackObservation) -> Bool {
+        if obs.isMatch, let matched = obs.personID, matched == personID { return true }
+        if let corroboration = obs.corroboration {
+            return corroboration >= Matcher.videoClearCorroborationFloor
+        }
+        return obs.similarity >= Matcher.videoClearCorroborationFloor
     }
 
-    /// A87 — THE FAIL-CLOSED BRIDGE: a sub-floor observation stays clear only when two observations that
-    /// clear on their OWN evidence (at-or-above-floor AND not association-ambiguous) sit close around it —
-    /// at most `maxHeldMisses` (2) frames of uncorroborated daylight between the two flankers, the same
-    /// bound the render timeline uses to coast a box past its last sighting.
+    /// `carriesOwnEvidence` plus the ambiguity gate — the ONE predicate for "this observation renders
+    /// clear standing alone", shared by the bridge's flanker test and the interior gap hold so the three
+    /// sites cannot drift on what counts as evidence.
+    private func rendersClearOnOwnEvidence(_ obs: VideoTrackObservation) -> Bool {
+        !obs.associationAmbiguous && carriesOwnEvidence(obs)
+    }
+
+    /// A87 — THE FAIL-CLOSED BRIDGE: an observation with no evidence of its own stays clear only when two
+    /// observations that render clear on their OWN evidence (`rendersClearOnOwnEvidence`) sit close around
+    /// it — at most `maxHeldMisses` (2) frames of uncorroborated daylight between the two flankers, the
+    /// same bound the render timeline uses to coast a box past its last sighting.
     ///
     /// WHY FLANKERS MUST BE GENUINE. A bridged observation renders clear but is NOT itself evidence, so it
-    /// can never flank another dip — otherwise alternating sub-floor patterns would chain bridges into a
-    /// corridor and the floor would be self-defeating. The bound is on the daylight BETWEEN the flankers,
+    /// can never flank another dip — otherwise alternating evidence-less patterns would chain bridges into
+    /// a corridor and the floor would be self-defeating. The bound is on the daylight BETWEEN the flankers,
     /// not per side: a 1–2 frame dip (a blink, a motion-blurred head turn) rides through; a 3-frame dip
     /// blurs whole, including its middle frame, because no pair of genuine sightings sits close enough
     /// around any of its frames.
     private func isBridged(_ obs: VideoTrackObservation) -> Bool {
         guard let left = observations.last(where: {
-            $0.frameIndex < obs.frameIndex && !$0.associationAmbiguous && clearsFloor($0)
+            $0.frameIndex < obs.frameIndex && rendersClearOnOwnEvidence($0)
         }), let right = observations.first(where: {
-            $0.frameIndex > obs.frameIndex && !$0.associationAmbiguous && clearsFloor($0)
+            $0.frameIndex > obs.frameIndex && rendersClearOnOwnEvidence($0)
         }) else { return false }
         return right.frameIndex - left.frameIndex - 1 <= Self.maxHeldMisses
     }
@@ -183,10 +232,8 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
             guard let held = observations.last(where: { $0.frameIndex < frameIndex }),
                   let next = observations.first(where: { $0.frameIndex > frameIndex })
             else { return nil }   // outside the span: no evidence anyone is there, unchanged for keep tracks
-            let corroborated = { (obs: VideoTrackObservation) in
-                !obs.associationAmbiguous && obs.similarity >= Matcher.videoClearCorroborationFloor
-            }
-            return corroborated(held) && corroborated(next) ? nil : held.rect
+            // The SAME predicate the floor and the bridge's flankers use — one definition of evidence.
+            return rendersClearOnOwnEvidence(held) && rendersClearOnOwnEvidence(next) ? nil : held.rect
         }
         // No observation on this frame. The A67 hold below is for a track that is obscured for the whole
         // clip — a keep track's gaps are handled above, where the neighbours' own evidence decides.
@@ -423,14 +470,14 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// off these numbers, and both are derived by asking `shouldObscure` itself, so the count and the
     /// render cannot disagree about which observations the floor demoted.
     struct ClearanceStats: Equatable, Sendable {
-        /// Observations on kept, non-editorial tracks that render OBSCURED purely because their own
-        /// similarity sits under the corroboration floor and no bridge spans them — the frames A87 takes
-        /// back from the whole-track verdict. Ambiguous observations are not counted: they were obscured
-        /// before the floor existed.
+        /// Observations on kept, non-editorial tracks that render OBSCURED purely because they carry no
+        /// evidence of their own (`VideoTrack.carriesOwnEvidence`) and no bridge spans them — the frames
+        /// A87 takes back from the whole-track verdict. Ambiguous observations are not counted: they were
+        /// obscured before the floor existed.
         var floorDemotedObservations = 0
-        /// Sub-floor observations on kept, non-editorial tracks the fail-closed bridge held CLEAR — the
-        /// 1–2 frame dips absorbed. Read against `floorDemotedObservations`: demotions high with this at
-        /// zero says the floor is withdrawing whole stretches, not absorbing blinks.
+        /// Evidence-less observations on kept, non-editorial tracks the fail-closed bridge held CLEAR —
+        /// the 1–2 frame dips absorbed. Read against `floorDemotedObservations`: demotions high with this
+        /// at zero says the floor is withdrawing whole stretches, not absorbing blinks.
         var bridgeHeldObservations = 0
     }
 
@@ -439,7 +486,7 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         var stats = ClearanceStats()
         for track in tracks where track.verdict == .keep && track.editorialReveal != true {
             for obs in track.observations
-            where !obs.associationAmbiguous && obs.similarity < Matcher.videoClearCorroborationFloor {
+            where !obs.associationAmbiguous && !track.carriesOwnEvidence(obs) {
                 if track.shouldObscure(onFrame: obs.frameIndex) {
                     stats.floorDemotedObservations += 1
                 } else {

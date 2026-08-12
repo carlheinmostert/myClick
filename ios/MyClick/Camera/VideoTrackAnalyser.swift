@@ -20,7 +20,8 @@ extension RecognitionEngine: VideoFrameRecognizing {
 /// associate them into person-tracks, match each observation against the roster, then produce one
 /// whole-clip keep-or-obscure verdict per track. The verdict decides WHO a track is; which frames
 /// render clear is decided per observation at render time (A87 — `VideoTrack.shouldObscure`), off the
-/// similarity each observation actually recorded.
+/// evidence each observation actually recorded — a qualifying match of the promoted person, or the
+/// corroboration score `finalize` seals per observation (the bare-channel cosine against that person).
 ///
 /// Writes ONLY a compact `VideoTrackTimeline` — no pixels, and APPEND-ONLY TRUTH (A88): `finalize`
 /// seals every observation exactly as Pass 1 recorded it. Pass 2 consumes the timeline to render.
@@ -40,8 +41,11 @@ struct VideoTrackAnalyser {
     /// (`EnrolmentModel.subjectTrackIoU = 0.3`); tune on device / bench if needed.
     static let continueIoU: Double = 0.3
     /// When the top two candidate tracks are within this IoU margin of each other, association is
-    /// ambiguous (crossing) — the detection is still attached to the best track but flagged so those
-    /// frames stay provisionally obscured until identity re-establishes.
+    /// ambiguous (crossing) — the detection is still attached to the best track but flagged, and the
+    /// flag is sealed as raised (A88): those observations render obscured on any non-editorial track,
+    /// permanently, whatever the track's verdict says. Widening this margin therefore costs PERMANENT
+    /// blur on the flagged frames, not a temporary hold — the pre-A88 backtrack that lifted the flag
+    /// once identity re-established is gone (it falsified the record the corroboration floor reads).
     static let ambiguityMargin: Double = 0.08
 
     /// **A67 — HOW LONG A TRACK STAYS JOINABLE AFTER THE DETECTOR LAST SAW IT, in source frames.**
@@ -153,6 +157,7 @@ struct VideoTrackAnalyser {
                 personID: nil,
                 personName: nil,
                 associationAmbiguous: false))
+            synthetic.bareBests.append(nil)   // the detector decided nothing — no per-person evidence
             openTracks.append(synthetic)
             return
         }
@@ -207,6 +212,7 @@ struct VideoTrackAnalyser {
             }
             openTracks[trackIdx].observations.append(Self.observation(
                 frameIndex: frameIndex, face: face, ambiguous: ambiguous))
+            openTracks[trackIdx].bareBests.append(face.bareBests)
             if face.isMatch {
                 openTracks[trackIdx].personID = face.personID
                 openTracks[trackIdx].personName = face.personName
@@ -234,6 +240,16 @@ struct VideoTrackAnalyser {
     /// one that promoted the track — and falsified the exact record the corroboration floor reads, so the
     /// floor was defeatable while it existed. Timelines sealed BEFORE this change may still carry such
     /// rewritten observations; `VideoIdentityProgressionReport`'s `atBest` field is the tell for them.
+    ///
+    /// THE CORROBORATION SCORE IS FILLED HERE, AND THAT IS NOT A REWRITE (PROTOCOL §8.15 rule 3). The
+    /// floor's evidence must be scoped to the person the track was promoted to, and that person is not
+    /// known until this function decides the verdict — so each observation's per-person bare-channel
+    /// bests are retained in memory across Pass 1 and exactly ONE entry (the promoted person's) is
+    /// sealed per observation, as the separate `corroboration` field. The recorded evidence — match
+    /// state, reported similarity, ambiguity flag — is untouched; a field written once at seal time
+    /// from scores Pass 1 already computed falsifies nothing. `-1` seals "evidence was supplied and the
+    /// promoted person had no bare capture in it" (fail-closed sub-floor); `nil` seals "no per-person
+    /// evidence existed" (legacy-shaped record — the floor falls back to the reported similarity).
     mutating func finalize(rosterVersionStamp: String? = nil) -> VideoTrackTimeline {
         // A67 — the two lists rejoined in the order Pass 1 first saw each track, so expiring a track cannot
         // reorder the timeline. Track order is the order of `blurBoxes`' array and of the poster's markers.
@@ -241,9 +257,20 @@ struct VideoTrackAnalyser {
         let tracks: [VideoTrack] = merged.map { mutable in
             let matchedObservations = mutable.observations.filter(\.isMatch).count
             let keep = mutable.personID != nil && matchedObservations >= Self.minPromotionMatches
+            var observations = mutable.observations
+            if keep, let promoted = mutable.personID {
+                // Parallel by construction — every append site appends to both. A hand-rolled mismatch
+                // must fail loud, not seal a misaligned evidence column.
+                precondition(mutable.bareBests.count == observations.count,
+                             "bareBests (\(mutable.bareBests.count)) out of step with observations "
+                             + "(\(observations.count)) — every append site must append both")
+                for i in observations.indices {
+                    observations[i].corroboration = mutable.bareBests[i].map { $0[promoted] ?? -1 }
+                }
+            }
             return VideoTrack(
                 id: mutable.id,
-                observations: mutable.observations,
+                observations: observations,
                 personID: keep ? mutable.personID : nil,
                 personName: keep ? mutable.personName : nil,
                 verdict: keep ? .keep : .obscure)
@@ -319,6 +346,14 @@ struct VideoTrackAnalyser {
         /// Creation order across BOTH lists — see `finalize`.
         let sequence: Int
         var observations: [VideoTrackObservation] = []
+        /// Per observation, the frame's per-person BARE-channel bests (`RecognizedFace.bareBests`) —
+        /// IN MEMORY ONLY, parallel to `observations` (same index, appended together at every site).
+        /// Retained until `finalize` because the corroboration score is person-scoped and the person a
+        /// track is promoted to is not known until then; `finalize` seals exactly ONE entry per
+        /// observation (the promoted person's) and the rest is discarded with this struct. `nil` for an
+        /// observation whose construction site supplied no per-person evidence (the fail-closed
+        /// synthetic frame, embed-failure faces, pre-channel test doubles).
+        var bareBests: [[UUID: Double]?] = []
         var personID: UUID?
         var personName: String?
     }
@@ -334,6 +369,7 @@ struct VideoTrackAnalyser {
             track.personName = face.personName
         }
         track.observations.append(observation(frameIndex: frameIndex, face: face, ambiguous: ambiguous))
+        track.bareBests.append(face.bareBests)
         return track
     }
 

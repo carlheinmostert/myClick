@@ -404,7 +404,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         var p1MedianObservations: Double?
         /// A87 — HOW HARD THE CORROBORATION FLOOR BIT ON THIS RENDER. `demoted` is observations on kept
         /// tracks the floor demoted to blur (frames the whole-track verdict used to ship clear); `bridged`
-        /// is sub-floor observations the fail-closed bridge held clear (the 1–2 frame dips absorbed).
+        /// is evidence-less observations the fail-closed bridge held clear (the 1–2 frame dips absorbed).
         /// Copied from one `VideoTrackTimeline.clearanceStats()` at the Pass-2 boundary — AFTER the
         /// timeline is resolved on BOTH paths, so a re-render of an already-sealed timeline (where the
         /// floor bites without Pass 1 ever running) still reports them. Instrumentation only.
@@ -2485,7 +2485,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             + "zeroGap=\(diag.p1ZeroGapHandoffs) medGap=\(Self.diagDecimal(diag.p1MedianHandoffGap)) "
             + "medObs=\(Self.diagDecimal(diag.p1MedianObservations))]"
         // A87 — the corroboration floor's work on this render: observations demoted to blur on kept tracks,
-        // and sub-floor dips the fail-closed bridge held clear. Filled at the Pass-2 boundary on BOTH the
+        // and evidence-less dips the fail-closed bridge held clear. Filled at the Pass-2 boundary on BOTH the
         // fresh-analysis and timeline-override paths (unlike A82F, which only Pass 1 fills), because the
         // floor is applied at render time and bites on re-renders of sealed timelines. Both fields present
         // on every line, including OUTCOME=FAILED — a render that failed before the Pass-2 boundary simply

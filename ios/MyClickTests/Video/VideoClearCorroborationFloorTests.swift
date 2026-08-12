@@ -14,15 +14,21 @@ import RecognitionKit
 /// 0–83, then median 0.070 and zero matches for 84–304.
 ///
 /// THE RULES UNDER TEST:
-///   1. THE FLOOR — an observation on a kept track renders clear only when its own recorded similarity
-///      meets `Matcher.videoClearCorroborationFloor` (the bench #104 stranger ceiling, 0.32).
-///   2. THE BRIDGE — a sub-floor dip of at most `VideoTrack.maxHeldMisses` (2) frames between two genuine
-///      sightings rides through clear; anything longer blurs whole, and bridges cannot chain.
+///   1. THE FLOOR — an observation on a kept track renders clear only on its own evidence FOR THE PERSON
+///      THE TRACK WAS PROMOTED TO: a qualifying match of that person, or a sealed corroboration score
+///      (its bare-channel cosine against that person) meeting `Matcher.videoClearCorroborationFloor`
+///      (the bench #104 bare-channel stranger ceiling, 0.32). An occluded/corrected raw cosine or a
+///      roster-wide maximum is never read against the floor — those channels sit above it for strangers.
+///      A record sealed before the corroboration field existed falls back to its reported similarity;
+///      that legacy channel is pinned below as a residual, out loud.
+///   2. THE BRIDGE — an evidence-less dip of at most `VideoTrack.maxHeldMisses` (2) frames between two
+///      genuine sightings rides through clear; anything longer blurs whole, and bridges cannot chain.
 ///   3. GAPS — an interior detector gap on a kept track is cleared only by corroborated neighbours, held
 ///      obscured otherwise, and NEVER bridged clear.
 ///   4. PROMOTION — a track needs `VideoTrackAnalyser.minPromotionMatches` (2) matched observations to keep.
 ///   5. APPEND-ONLY TRUTH (A88) — `finalize` seals observations exactly as recorded; the old backtrack
-///      rewrite falsified the exact record the floor reads.
+///      rewrite falsified the exact record the floor reads. The corroboration score is a SEPARATE evidence
+///      field filled once at seal time (per-person evidence scoped to the promoted identity), not an edit.
 ///   6. EDITORIAL REVEAL bypasses the floor by design.
 ///
 /// The crossing-clip fixture below was run against the pre-A87 rule and FAILED (every stranger-band frame
@@ -33,11 +39,17 @@ final class VideoClearCorroborationFloorTests: XCTestCase {
 
     private func rect(_ i: Int = 0) -> CGRect { CGRect(x: 10 + i, y: 10, width: 20, height: 20) }
 
+    /// A hand-built observation. `corroboration` defaults to nil, which is the LEGACY record shape (sealed
+    /// before the per-person channel existed) — the floor then falls back to `sim`. New-seal fixtures pass
+    /// an explicit corroboration score; `matchOf` names the person a matched observation matched (defaults
+    /// to the track's promoted person).
     private func obs(_ frame: Int, sim: Double, match: Bool = false, ambiguous: Bool = false,
-                     rect: CGRect? = nil) -> VideoTrackObservation {
+                     rect: CGRect? = nil, corroboration: Double? = nil,
+                     matchOf: UUID? = nil) -> VideoTrackObservation {
         VideoTrackObservation(frameIndex: frame, rect: rect ?? self.rect(frame), isMatch: match,
-                              similarity: sim, personID: match ? personA : nil,
-                              personName: match ? "Carl" : nil, associationAmbiguous: ambiguous)
+                              similarity: sim, personID: match ? (matchOf ?? personA) : nil,
+                              personName: match ? "Carl" : nil, associationAmbiguous: ambiguous,
+                              corroboration: corroboration)
     }
 
     /// A KEPT track sealed from explicit observations — the shape `finalize` produces for a promoted track
@@ -56,9 +68,12 @@ final class VideoClearCorroborationFloorTests: XCTestCase {
         return ctx.makeImage()!
     }
 
-    private func face(rect: CGRect, match: Bool, sim: Double) -> RecognizedFace {
+    /// `bareBests` nil = a pre-channel test double (Pass 1 then seals no corroboration score — the
+    /// legacy-shaped record); a dictionary = the per-person bare-channel evidence production supplies.
+    private func face(rect: CGRect, match: Bool, sim: Double,
+                      bareBests: [UUID: Double]? = nil) -> RecognizedFace {
         RecognizedFace(rect: rect, isMatch: match, personName: match ? "Carl" : nil,
-                       similarity: sim, personID: match ? personA : nil)
+                       similarity: sim, personID: match ? personA : nil, bareBests: bareBests)
     }
 
     // MARK: - The crossing clip, end to end
@@ -73,6 +88,11 @@ final class VideoClearCorroborationFloorTests: XCTestCase {
     /// The synthetic scores are cleanly sub-floor, so the whole band blurs; on the real clip a handful of
     /// boundary frames (boxes still overlapping, moderate scores) stay clear, which is the intended reading
     /// of evidence-local clearance, not a gap in it.
+    ///
+    /// The fixture faces carry no per-person evidence (`bareBests` nil), so this also pins the LEGACY
+    /// fallback end to end — the sealed similarity is all such a record has, and the field clip it
+    /// reconstructs is exactly such a record. The corroboration-channel path has its own end-to-end test
+    /// (`test_pass1_sealsPromotedPersonsBareChannel_andClearanceReadsIt`).
     func test_crossingClipShape_strangerBandBlurs_genuineBandStaysClear() {
         let box = CGRect(x: 10, y: 10, width: 20, height: 20)
         let frames: [[RecognizedFace]?] =
@@ -136,15 +156,121 @@ final class VideoClearCorroborationFloorTests: XCTestCase {
         XCTAssertLessThan(Matcher.videoClearCorroborationFloor, Matcher.defaultThreshold)
     }
 
-    /// AT the floor clears; UNDER it does not. And `isMatch` is deliberately not consulted — a non-matching
-    /// observation above the floor (the crossing clip's boundary frames) still ships clear.
-    func test_floorBoundary_atFloorClears_underFloorBlurs_isMatchNotConsulted() {
+    /// AT the floor clears; UNDER it does not. A match is not REQUIRED — a non-matching observation with
+    /// floor-clearing evidence (the crossing clip's boundary frames) still ships clear. These fixtures are
+    /// LEGACY-shaped (no corroboration field), so the floor reads the sealed similarity — the fallback
+    /// channel; the person-scoped corroboration channel has its own boundary test below.
+    func test_floorBoundary_atFloorClears_underFloorBlurs_matchNotRequired() {
         // Observations far apart so no bridge can reach — each stands on its own evidence.
         let track = keptTrack([obs(0, sim: 0.32), obs(10, sim: 0.3199), obs(20, sim: 0.4)])
         XCTAssertFalse(track.shouldObscure(onFrame: 0), "exactly at the floor is corroborated")
         XCTAssertTrue(track.shouldObscure(onFrame: 10), "under the floor, outside any bridge, blurs")
         XCTAssertFalse(track.shouldObscure(onFrame: 20),
-                       "a non-match above the floor clears — the recorded similarity is the evidence")
+                       "a non-match above the floor clears — a legacy record's similarity is its only evidence")
+    }
+
+    // MARK: - The corroboration channel (new seals are person-scoped and bare-channel)
+
+    /// **THE IMPOSTOR-BAND CHANNEL IS CLOSED ON A NEW SEAL.** A no-match observation's REPORTED similarity
+    /// is the matcher's roster-wide bar-ignoring best — a stranger can carry 0.50 on it against an
+    /// eyes-occluded (sunglasses) template, the repo's own bench fixture value, because the occluded bar
+    /// (0.55) sits ABOVE this floor precisely to absorb that band. On a new seal the floor never reads that
+    /// number: it reads the sealed bare-channel cosine against the promoted person, and the stranger blurs.
+    func test_newSeal_tierContaminatedSimilarity_doesNotClear() {
+        let track = keptTrack([obs(0, sim: 0.6, match: true, corroboration: 0.6),
+                               obs(1, sim: 0.6, match: true, corroboration: 0.6),
+                               obs(10, sim: 0.50, corroboration: 0.10)])
+        XCTAssertTrue(track.shouldObscure(onFrame: 10),
+                      "similarity 0.50 is the raw occluded-template band; bare-vs-promoted is 0.10 — "
+                      + "the floor must read the corroboration score, not the contaminated similarity")
+    }
+
+    /// **THE ROSTER-SIZE CHANNEL IS CLOSED ON A NEW SEAL.** The same reported similarity is also a max over
+    /// EVERY roster person; over an institutional roster a stranger resembles SOMEONE above 0.32 as a matter
+    /// of order statistics. The sealed corroboration score is scoped to the one person the verdict asserts,
+    /// so resemblance to anyone else clears nothing.
+    func test_newSeal_resemblanceToAnotherRosterPerson_doesNotClear() {
+        let track = keptTrack([obs(0, sim: 0.6, match: true, corroboration: 0.6),
+                               obs(1, sim: 0.6, match: true, corroboration: 0.6),
+                               obs(10, sim: 0.36, corroboration: 0.08)])
+        XCTAssertTrue(track.shouldObscure(onFrame: 10),
+                      "0.36 against some OTHER roster person corroborates nothing about the person this "
+                      + "track was promoted to")
+    }
+
+    /// The corroboration channel has the same boundary as the legacy one: AT the floor clears, under blurs.
+    func test_newSeal_corroborationBoundary() {
+        let track = keptTrack([obs(0, sim: 0.1, corroboration: 0.32),
+                               obs(10, sim: 0.5, corroboration: 0.3199)])
+        XCTAssertFalse(track.shouldObscure(onFrame: 0),
+                       "bare-vs-promoted exactly at the floor is corroborated, whatever the similarity says")
+        XCTAssertTrue(track.shouldObscure(onFrame: 10),
+                      "bare-vs-promoted under the floor blurs, whatever the similarity says")
+    }
+
+    /// **A QUALIFYING MATCH OF THE PROMOTED PERSON IS EVIDENCE BY ITSELF** — the arm that keeps a genuine
+    /// sunglasses/corrected-tier match clear. Such a person may have NO bare capture at all, so their
+    /// corroboration seals as -1; the match cleared its own stricter class bar, which is stronger evidence
+    /// than the floor asks for.
+    func test_newSeal_tierMatchOfThePromotedPerson_clearsDespiteNoBareChannel() {
+        let track = keptTrack([obs(0, sim: 0.56, match: true, corroboration: -1),
+                               obs(1, sim: 0.56, match: true, corroboration: -1)])
+        XCTAssertFalse(track.shouldObscure(onFrame: 0),
+                       "a qualifying occluded-tier match of the promoted person must not be taxed for "
+                       + "lacking a bare capture")
+        XCTAssertFalse(track.shouldObscure(onFrame: 1))
+    }
+
+    /// **A MATCH OF A DIFFERENT PERSON IS NOT EVIDENCE FOR THIS TRACK.** It contradicts the identity the
+    /// verdict asserts; on a new seal the frame stands or falls on its bare cosine against the PROMOTED
+    /// person, and blurs here — fail-closed.
+    func test_newSeal_matchOfADifferentPerson_isNotEvidence() {
+        let personB = UUID()
+        let track = keptTrack([obs(0, sim: 0.6, match: true, corroboration: 0.6),
+                               obs(1, sim: 0.6, match: true, corroboration: 0.6),
+                               obs(10, sim: 0.6, match: true, corroboration: 0.1, matchOf: personB)])
+        XCTAssertTrue(track.shouldObscure(onFrame: 10),
+                      "a confident match of person B asserts B was here — it cannot clear a frame under "
+                      + "person A's keep verdict")
+    }
+
+    /// **SEALED -1 MEANS "EVIDENCE EXISTED AND THE PROMOTED PERSON HAD NO BARE CAPTURE" — it does NOT fall
+    /// back to the similarity.** The fallback is only for records with no corroboration field at all; a
+    /// sentinel must fail the floor, or a bare-less roster person would reopen the contaminated channel.
+    func test_newSeal_minusOneSentinel_failsClosed_neverFallsBackToSimilarity() {
+        let track = keptTrack([obs(0, sim: 0.6, match: true, corroboration: -1),
+                               obs(1, sim: 0.6, match: true, corroboration: -1),
+                               obs(10, sim: 0.50, corroboration: -1)])
+        XCTAssertTrue(track.shouldObscure(onFrame: 10),
+                      "no bare capture to corroborate against and no qualifying match: the 0.50 similarity "
+                      + "(the contaminated channel) must not be consulted")
+    }
+
+    /// **BRIDGE FLANKERS ARE HELD TO THE SAME EVIDENCE RULE.** On a new seal a flanker whose similarity is
+    /// contaminated-high but whose corroboration is sub-floor is not a genuine sighting, so it cannot vouch
+    /// for a dip beside it.
+    func test_newSeal_contaminatedFlanker_doesNotBridge() {
+        let track = keptTrack([obs(0, sim: 0.6, match: true, corroboration: 0.6),
+                               obs(1, sim: 0.1, corroboration: 0.1),
+                               obs(2, sim: 0.50, corroboration: 0.1)])
+        XCTAssertTrue(track.shouldObscure(onFrame: 2), "the would-be flanker has no evidence of its own")
+        XCTAssertTrue(track.shouldObscure(onFrame: 1),
+                      "and the dip beside it stays covered — no bridge without two genuine flankers")
+    }
+
+    /// **THE LEGACY SCORE-CHANNEL RESIDUAL, PINNED HONESTLY** (the companion to the rewritten-record pin
+    /// below). A timeline sealed before the corroboration field existed carries only the reported
+    /// similarity — for a no-match observation the roster-wide bar-ignoring best, which a stranger can sit
+    /// above via a tier template or a large roster. On such a record the floor falls back to that number
+    /// and reads through the contamination; the embeddings are zeroed, so per-person evidence cannot be
+    /// reconstructed. Bounded by the Light-Table dwell; detecting such records heuristically is a
+    /// PROPOSAL, deliberately not implemented here.
+    func test_legacyContaminatedChannel_residual_stillReadsClear() {
+        let track = keptTrack([obs(0, sim: 0.6, match: true), obs(1, sim: 0.6, match: true),
+                               obs(10, sim: 0.50)])   // corroboration nil: the legacy record shape
+        XCTAssertFalse(track.shouldObscure(onFrame: 10),
+                       "a legacy record's 0.50 clears the floor even though it may be a tier-template or "
+                       + "roster-wide artefact — the residual this test says out loud")
     }
 
     // MARK: - The bridge
@@ -293,6 +419,73 @@ final class VideoClearCorroborationFloorTests: XCTestCase {
         XCTAssertEqual(timeline.tracks[0].personID, personA)
         XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty)
         XCTAssertTrue(timeline.blurBoxes(onFrame: 1).isEmpty)
+    }
+
+    // MARK: - Sealing the corroboration score (Pass 1 end to end)
+
+    /// **`finalize` SEALS EXACTLY THE PROMOTED PERSON'S BARE-CHANNEL SCORE, PER OBSERVATION.** The
+    /// recognizer hands each face its per-person bare bests; the analyser retains them in memory and, once
+    /// the track promotes to personA, seals `bareBests[personA]` (and nothing about anyone else) as each
+    /// observation's corroboration. The contaminated reported similarity is sealed verbatim beside it and
+    /// ignored by clearance; a frame whose only strength is a raw score against someone/something else
+    /// blurs, and the render, the sealed record, and the A87 sizing all agree.
+    func test_pass1_sealsPromotedPersonsBareChannel_andClearanceReadsIt() {
+        let personB = UUID()
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        var frames: [[RecognizedFace]?] = [
+            [face(rect: box, match: true, sim: 0.60, bareBests: [personA: 0.60, personB: 0.20])],
+            [face(rect: box, match: true, sim: 0.58, bareBests: [personA: 0.58])],
+            // The handoff-instant shape: no match, moderate BARE evidence for personA — clears.
+            [face(rect: box, match: false, sim: 0.35, bareBests: [personA: 0.35])],
+        ]
+        // Frames 3–9: detector ran, found nobody (the track stays joinable inside the expiry horizon).
+        for _ in 3..<10 { frames.append([]) }
+        // Frame 10: the swapped-in stranger — reported similarity 0.50 (a raw tier-template / other-person
+        // artefact, the impostor band), but bare-vs-personA is 0.10.
+        frames.append([face(rect: box, match: false, sim: 0.50, bareBests: [personA: 0.10, personB: 0.50])])
+
+        var analyser = VideoTrackAnalyser(recognizer: ProbeScriptedRecognizer(frames: frames))
+        let img = solid()
+        for _ in 0..<frames.count { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.tracks.count, 1)
+        let track = timeline.tracks[0]
+        XCTAssertEqual(track.verdict, .keep)
+        XCTAssertEqual(track.personID, personA)
+        XCTAssertEqual(track.observations.map(\.corroboration), [0.60, 0.58, 0.35, 0.10],
+                       "each observation seals the PROMOTED person's bare best — nobody else's")
+        XCTAssertEqual(track.observations.map(\.similarity), [0.60, 0.58, 0.35, 0.50],
+                       "the reported similarity is sealed verbatim beside it (append-only truth)")
+
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty)
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 1).isEmpty)
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 2).isEmpty,
+                      "moderate bare evidence for the promoted person clears — the handoff-instant shape")
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 10), [box],
+                       "the stranger's 0.50 is not evidence for personA — the impostor band stays covered")
+
+        let stats = timeline.clearanceStats()
+        XCTAssertEqual(stats.floorDemotedObservations, 1, "frame 10, and only frame 10, was demoted")
+        XCTAssertEqual(stats.bridgeHeldObservations, 0)
+    }
+
+    /// An OBSCURE track seals no corroboration: there is no promoted person to scope the evidence to, and
+    /// the verdict blurs its every frame regardless.
+    func test_pass1_obscureTrack_sealsNoCorroboration() {
+        let personB = UUID()
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let frames: [[RecognizedFace]?] = [
+            [face(rect: box, match: false, sim: 0.28, bareBests: [personA: 0.28, personB: 0.22])],
+            [face(rect: box, match: false, sim: 0.25, bareBests: [personA: 0.25])],
+        ]
+        var analyser = VideoTrackAnalyser(recognizer: ProbeScriptedRecognizer(frames: frames))
+        let img = solid()
+        for _ in 0..<2 { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.tracks[0].verdict, .obscure)
+        XCTAssertEqual(timeline.tracks[0].observations.map(\.corroboration), [nil, nil])
     }
 
     // MARK: - A88: the sealed record is append-only truth
