@@ -32,9 +32,12 @@
 -- The two rules that replace it are one rule in two columns: WHAT A PERIOD RECORDS MAY
 -- BE ADDED TO AND MAY NEVER BE TAKEN BACK. The first organisation to actually fund a
 -- period owns it and nothing moves it afterwards; the allowance it carries may rise and
--- may never fall. A mid-month seat GAIN therefore takes effect immediately in both, and
--- a mid-month LOSS takes effect from the next period in both. ADR-0055 §2.3 carries the
--- decision and its cost; supabase/schema/functions/_flow_debit.sql carries the argument.
+-- may never fall. A mid-month seat GAIN takes effect on the NEXT DELIVERY rather than on
+-- the assignment -- _flow_debit's upsert is the only writer of either column and no seat
+-- writer calls it -- and it binds the period only while that period is still
+-- unattributed. A mid-month LOSS takes effect from the next period in both. ADR-0055
+-- §2.3 carries the decision and its cost; supabase/schema/functions/_flow_debit.sql
+-- carries the argument and the two measurements that bound each half.
 --
 -- ASSERTED, NOT ONLY DESCRIBED. supabase/tests/0113_per_photographer_flow.test.sql
 -- case 12 fails if a NULL stamp cannot bind, case 13 fails if the allowance falls, and
@@ -77,9 +80,12 @@ comment on column public.flow_usage_period.bundled_gb is
     'whole month against the organisation''s prepaid pack. It moves only in the direction that gives the '
     'photographer more room, so nobody is ever paused by an allowance that moved beneath them (ADR-0042 §2.5). '
     'The cost, stated: an allowance granted stays granted for the rest of that calendar month, so a seat assigned '
-    'on the 2nd and revoked on the 3rd still funds that person''s 200 GB for that month. Stored rather than '
-    'derived so the console and the publish guard read the same number and a closed period keeps a truthful '
-    'record of what it was allowed at the time.';
+    'on the 2nd and revoked on the 3rd still funds that person''s 200 GB for that month — and the floor is per '
+    'ACCOUNT rather than per seat, so that cost repeats on every account one seat touches inside a month '
+    '(measured: three holders, 600 GB funded off a seat worth 200). Stored rather than derived so the console '
+    'prints the same allowance the reconcile measured against, and a closed period keeps a truthful record of '
+    'what it was allowed at the time. The publish guard does NOT read this column: _flow_admits_publish keys '
+    'only on exhausted_at, and reaches this number only through the reconcile that stamps it.';
 
 comment on index public.licence_one_paid_seat_per_assignee_product is
     'docs/data-model.md §7.8 (founder decision 2026-08-09; illustration corrected 2026-08-12) - at most one PAID '

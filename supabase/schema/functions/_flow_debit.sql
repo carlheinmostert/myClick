@@ -119,6 +119,21 @@
 --    account was entitled to during this period, which is the number
 --    list_organisation_member_rows prints as the denominator on the member row.
 --
+--    AND THE FLOOR IS PER ACCOUNT, NOT PER SEAT, so that cost REPEATS on every
+--    account one seat touches inside a month. It is stated here as a quantity
+--    because the singular sentence above reads as a per-seat bound and is not one:
+--    one seat handed round three photographers, every signup trial lapsed, funded
+--    200 GB on each of the three -- 600 GB of allowance against a seat worth 200,
+--    and the organisation's pack drawdown fell from 550 GB to 150 GB on the same
+--    fixture (measured 2026-08-12 on a from-zero database). It scales with headcount
+--    rather than with seats. The two candidate bounds are both founder decisions and
+--    NEITHER IS TAKEN HERE: capping an organisation at seats x 200 reintroduces the
+--    pooling ADR-0055 §2.3's 2026-08-09 amendment abolished, and scoping the floor to
+--    the licence that funded it refuses a school the right to re-use one seat within
+--    a month, which is a change to what a school may do rather than a defect fix.
+--    The pre-fix alternative is not a third option: recomputing live is the second
+--    money fault this file exists to close.
+--
 --    WHAT THE ONE LINE COST, both observed. Deriving attribution from the seat as
 --    it stands NOW re-stamped the whole period row from _flow_pool_for_publisher on
 --    every delivery. Revoke a photographer's seat and let them publish once more,
@@ -136,11 +151,23 @@
 --    exactly one accumulator per account per period -- the alternative is the
 --    per-delivery ledger ADR-0042 §4 refuses -- so a period is bound to its FIRST
 --    FUNDER and carries the HIGHEST allowance it ever held. Gaining a seat mid-month
---    therefore takes effect immediately, in both directions at once: it binds an
---    unattributed period and it raises the allowance. LOSING one takes effect from
---    the next period, in both directions at once: it moves neither the stamp nor the
---    allowance. Nothing a seat change does to a period in flight can ever reduce
---    what that period already recorded.
+--    takes effect ON THE NEXT DELIVERY, not on the assignment: this upsert is the
+--    only writer of either column and no seat writer calls it, so a seat handed out
+--    after the month's last delivery moves neither one. Measured: 801 GB published
+--    before the seat, the seat then assigned and nothing further delivered, leaves
+--    the stamp NULL and the dashboard reading 0 GB -- the reported symptom, surviving
+--    until the next byte, which binds it and reads 801 GB. And that delivery binds
+--    the period ONLY IF IT IS STILL UNATTRIBUTED. A period already naming another
+--    organisation keeps that name for the month: a photographer who leaves school A
+--    for school B mid-month is metered against A throughout, so B funds bytes it
+--    cannot see and cannot pause while A's pack pays for them (measured: 750 GB
+--    delivered on B's seat, B's dashboard 0 GB, 800 GB taken from A's pack). That is
+--    the same shape as the fault the coalesce closes, one organisation further out,
+--    and closing it needs a second attribution per period, which is the per-delivery
+--    ledger ADR-0042 §4 refuses. LOSING a seat takes effect from the next period, in
+--    both directions at once: it moves neither the stamp nor the allowance. Nothing a
+--    seat change does to a period in flight can ever reduce what that period already
+--    recorded.
 --
 --    THE RECONCILE IS SKIPPED WHILE THE ACCOUNT IS INSIDE ITS OWN BUNDLE AND CARRIES
 --    NO STAMP. The first half is the original reasoning and still holds: the fan-out
@@ -300,7 +327,7 @@ end;
 $function$;
 
 comment on function public._flow_debit(uuid, bigint) is
-    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12) — rolls delivered bytes into the PUBLISHER''S OWN current-period meter, always on public.flow_usage_period. THE FIRST ORGANISATION TO FUND A PERIOD OWNS IT: organisation_id is written on insert, and on a later delivery only while the row still carries NULL (coalesce), so a non-null stamp is frozen forever and no delivery, seat change, revocation or transfer can move it or return it to NULL. That closes both faults ADR-0055 §2.3 names — a school''s spent pack cannot refund itself when a seat is handed back, and a photographer whose seat is revoked mid-period keeps a row the school''s reconcile can still reach. Binding a NULL stamp later is permitted because NULL is the absence of an answer rather than an answer: freezing it left a photographer who published once before their seat arrived outside every reconcile''s fan-out for the month, and the reconcile is the only writer of exhausted_at, so the school funded a seat it could not meter and could not pause. The price of that is on the same one row: bytes spent before the seat existed are charged to the school when the stamp binds. AND THE ALLOWANCE A PERIOD CARRIES MAY RISE AND MAY NEVER FALL: bundled_gb is greatest(what the row holds, what current seats are worth), here and in the reconcile, which are its only two writers. A seat granted mid-month raises it; a seat handed back cannot lower it for a month already funded, which is what stopped one byte after a revocation re-billing the whole month against the school''s prepaid pack. So a mid-month GAIN takes effect immediately in both attribution and allowance, and a mid-month LOSS takes effect from the NEXT period in both. Reconciles the STAMPED organisation against the row''s OWN allowance rather than the current seat, since that is the pack these bytes draw — but only once this account has crossed that allowance, because nothing below that line can move a colleague''s share, OR while the row still carries an overflow or exhaustion stamp, because the upsert can still RAISE bundled_gb and a licence gained since the stamp would otherwise leave a photographer whose publishing is genuinely refused sitting on a row that says they have room. The (account, bytes) interface is unchanged since 0076, so the delivery hot path is untouched. One accumulator, no second ledger. Internal: granted to nobody.';
+    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12) — rolls delivered bytes into the PUBLISHER''S OWN current-period meter, always on public.flow_usage_period. THE FIRST ORGANISATION TO FUND A PERIOD OWNS IT: organisation_id is written on insert, and on a later delivery only while the row still carries NULL (coalesce), so a non-null stamp is frozen forever and no delivery, seat change, revocation or transfer can move it or return it to NULL. That closes both faults ADR-0055 §2.3 names — a school''s spent pack cannot refund itself when a seat is handed back, and a photographer whose seat is revoked mid-period keeps a row the school''s reconcile can still reach. Binding a NULL stamp later is permitted because NULL is the absence of an answer rather than an answer: freezing it left a photographer who published once before their seat arrived outside every reconcile''s fan-out for the month, and the reconcile is the only writer of exhausted_at, so the school funded a seat it could not meter and could not pause. The price of that is on the same one row: bytes spent before the seat existed are charged to the school when the stamp binds. AND THE ALLOWANCE A PERIOD CARRIES MAY RISE AND MAY NEVER FALL: bundled_gb is greatest(what the row holds, what current seats are worth), here and in the reconcile, which are its only two writers. A seat granted mid-month raises it; a seat handed back cannot lower it for a month already funded, which is what stopped one byte after a revocation re-billing the whole month against the school''s prepaid pack. THE FLOOR IS PER ACCOUNT AND NOT PER SEAT, so one seat re-used inside a month funds 200 GB on every account it touches — measured at three holders and 600 GB funded off a seat worth 200 — and bounding that is a founder decision this does not take. A mid-month GAIN takes effect ON THE NEXT DELIVERY rather than on the assignment, because this upsert is the only writer of either column and no seat writer calls it; and it binds the period only while that period is still unattributed, since one already naming another organisation keeps that name for the month. A mid-month LOSS takes effect from the NEXT period in both. Reconciles the STAMPED organisation against the row''s OWN allowance rather than the current seat, since that is the pack these bytes draw — but only once this account has crossed that allowance, because nothing below that line can move a colleague''s share, OR while the row still carries an overflow or exhaustion stamp, because the upsert can still RAISE bundled_gb and a licence gained since the stamp would otherwise leave a photographer whose publishing is genuinely refused sitting on a row that says they have room. The (account, bytes) interface is unchanged since 0076, so the delivery hot path is untouched. One accumulator, no second ledger. Internal: granted to nobody.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke all on function public._flow_debit(uuid, bigint) from public, anon, authenticated;

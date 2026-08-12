@@ -634,6 +634,16 @@ begin
     select l.id into v_lic from public.licence l
      where l.organisation_id = v_org4 and l.product = 'photographer' and l.assignee_id is null limit 1;
     assert v_lic is not null, '11: precondition -- the Organisation should hold its one seat spare';
+
+    --     THE SIGNUP TRIAL IS LAPSED ON PURPOSE, and the last assertion in this case
+    --     is the reason. With the trial open _flow_bundled_gb answers 200 with or
+    --     without a seat, so "the row keeps what the month was funded at" and "the
+    --     bundle is recomputed live" predict the SAME number and no assertion here
+    --     can tell them apart. Lapsed, the live figure falls to 0 the moment the seat
+    --     goes back, and the two rules disagree.
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id = v_i and kind = 'free_personal' and product = 'photographer';
+
     perform public.assign_licence(v_lic, v_i);
 
     --     A 60 GB pack, and 250 GB spent against a 200 GB bundle. Over their own
@@ -675,11 +685,13 @@ begin
         || 'that funded it, so the pack drawdown stops counting spending the school made and the '
         || 'photographer''s row leaves the reconcile that could clear their pause';
 
-    --     THE BUNDLE, BY CONTRAST, IS STILL RECOMPUTED FROM CURRENT LICENCES, and
-    --     that is deliberate: only attribution was frozen. With the seat gone the
-    --     account falls back to its own signup trial's 200 GB.
+    --     AND THE ALLOWANCE HELD WITH IT. The seat is gone and the trial lapsed
+    --     above, so _flow_bundled_gb now answers 0 for this account -- and the row
+    --     keeps the 200 GB the month was actually funded at. This is the monotonic
+    --     rule on the attribution case's own fixture: recompute the bundle live in
+    --     either writer and this line reads 0.
     assert v_gb = 200,
-        '11: the bundle was frozen along with the attribution, got ' || v_gb;
+        '11: the allowance fell when the seat went back, to ' || v_gb;
 
     --     AND THE RECONCILE STILL RAN, FOR THE ORGANISATION THE ROW NAMES. 261 GB is
     --     past 200 GB of bundle plus 60 GB of pack, so the exhaustion stamp is owed
@@ -857,12 +869,17 @@ begin
 
     --     THE RISE. A seat granted part-way through the month raises the allowance
     --     of the month in progress. Freezing bundled_gb in EITHER writer alone is
-    --     not observable here and this assertion will not catch it -- the other
-    --     writer re-delivers the rise, so a single-writer freeze is a no-op rather
-    --     than a behaviour. Freeze BOTH and this line reads 0 instead of 200
-    --     (measured), which is what a lapsed trial plus a mid-month seat comes to
-    --     under the rejected "freeze at first debit" rule. Case 8 turns red under
-    --     the same mutation and turns red first.
+    --     not observable HERE and this assertion will not catch it -- a delivery
+    --     runs both writers in turn, so whichever one still raises re-delivers the
+    --     rise before this line reads it. That is a limit of THIS assertion and not
+    --     of the suite: freezing the reconcile-side writer alone turns case 8 red
+    --     ("the reconcile did not recompute the bundle from CURRENT licences, got
+    --     200.00"), because case 8 calls the reconcile DIRECTLY with no debit behind
+    --     it and so has no second writer to cover for it (measured: 50 passed, 1
+    --     failed). Freezing the _flow_debit-side writer alone turns nothing red
+    --     anywhere. Freeze BOTH and this line reads 0 instead of 200 (measured),
+    --     which is what a lapsed trial plus a mid-month seat comes to under the
+    --     rejected "freeze at first debit" rule -- and case 8 turns red first.
     select l.id into v_lic from public.licence l
      where l.organisation_id = v_org6 and l.product = 'photographer' and l.assignee_id is null limit 1;
     perform public.assign_licence(v_lic, v_k);
@@ -918,8 +935,11 @@ begin
     --     never runs. Both routes below reach it anyway:
     --
     --       14a  the row is already OVER its bundle when the seat goes back, so the
-    --            guard fires on the standing overflow stamp -- this is the delivery
-    --            path, not an exotic one;
+    --            guard's CONSUMPTION arm fires -- 250 GB against a floor of 200, and
+    --            the floor is what keeps it firing after the seat is gone. An
+    --            overflow stamp is standing too, but it is redundant here: strip both
+    --            stamp arms out of the guard and 14a still holds (measured). This is
+    --            the delivery path, not an exotic one;
     --       14b  credit_organisation_flow_pack, the other caller, which invokes the
     --            reconcile with no guard at all.
     --

@@ -23,7 +23,14 @@
 --
 --     consumed(a,P) = bytes_used / 2^30                     -- the generated column
 --     bundle(a,P)   = greatest(the bundle the row already carries,
---                              200 GB per photographer licence a holds NOW)
+--                              _flow_bundled_gb(a) as it stands NOW -- a PRECEDENCE
+--                              LADDER and not a sum: 200 GB per PAID photographer
+--                              seat, ELSE 200 GB for a signup trial still in its
+--                              window, ELSE nothing. Counting licences instead
+--                              returns 400 GB for every organisation photographer,
+--                              since create_account mints each account a
+--                              free_personal photographer licence at signup;
+--                              _flow_bundled_gb's header records that measurement)
 --     overflow(a,P) = greatest(consumed - bundle, 0)
 --
 --     avail(O,P)    = the pack headroom P starts with, from
