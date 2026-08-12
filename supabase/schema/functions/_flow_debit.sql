@@ -164,6 +164,32 @@
 --    which is the class of fault 0120 and 0121 exist to close, and reaches the same
 --    400 GB anyway.
 --
+--    THAT 400 GB IS CONDITIONAL, AND THE CONDITION IS WORTH STATING (2026-08-12). It
+--    holds only if SOMEBODY ELSE takes S1. A school with two seats and one photographer
+--    to give them to, swapped from S1 to S2 mid-month, realises 200 GB and not 400:
+--    measured on a from-zero database, seat one recorded 200.00 GB, seat two recorded
+--    0.00 GB, and the organisation's total granted allowance was 200.00 GB against two
+--    seats bought. Seat two is still worth its full 200 GB to a future holder and
+--    nothing has over-funded, so this is the same accepted trade rather than a second
+--    one -- but "two seats hand out 400 GB" read on its own describes a school that has
+--    a second photographer, and a school that does not should not be told it is getting
+--    400.
+--
+--    A SEAT THE HOLDER NEVER FUNDED FROM, SAME MECHANISM BY A DIFFERENT ROUTE. The
+--    freeze binds to whichever licence justified the FIRST non-zero allowance, and in
+--    the beta that is very often the account's own signup trial rather than the seat:
+--    a photographer who publishes ANYTHING before their seat is assigned binds the row
+--    to their trial at 200 GB, and the seat that arrives afterwards cannot raise 200 to
+--    200, so it records a grant of 0 GB and stays free to fund a colleague in full.
+--    Measured: one organisation seat, holder publishes one byte before it lands, and
+--    the organisation's granted allowance for the month reaches 400.00 GB with the seat
+--    itself recording 200.00 GB of that against its SECOND holder. The money is two
+--    licences funding 400 GB, which is what two licences are worth, and no seat
+--    over-funds -- it is the S1/S2 trade above with a trial standing in for S1. It is
+--    recorded here because _flow_bundle_grant's own header calls that tie "the COMMON
+--    case" in the beta, so this is the ordinary onboarding order rather than an exotic
+--    one, and ADR-0055 §2.3 books only the two-seat spelling of it.
+--
 --    ONE RACE, NAMED RATHER THAN LEFT TO BE FOUND. _flow_bundle_grant reads the meter
 --    table before this upsert writes it, so two deliveries landing at the same instant
 --    -- a departing holder's FIRST debit of the month and the new holder's -- can each

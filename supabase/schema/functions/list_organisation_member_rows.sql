@@ -86,10 +86,17 @@
 -- surplus vanish. A hidden seat is a billed seat nobody can find.
 --
 -- ===========================================================================
--- THE FLOW COLUMNS ARE PER PHOTOGRAPHER (ADR-0055 §2.3, amended 2026-08-09)
+-- THE FLOW COLUMNS ARE PER PHOTOGRAPHER (ADR-0055 §2.3, amended 2026-08-09,
+-- corrected 2026-08-12)
 -- ===========================================================================
--- Each photographer's own 200 GB, then their draw on the organisation's SHARED
--- prepaid pack past it. The pack is a single global balance decomposed into DISJOINT
+-- Each photographer's own ALLOWANCE FOR THE MONTH, then their draw on the
+-- organisation's SHARED prepaid pack past it. That allowance is usually 200 GB and is
+-- not always: a photographer licence funds 200 GB per calendar month IN TOTAL however
+-- many accounts hold it, so a second holder of a seat already spent this month is
+-- granted nothing by it, and once their own signup trial has lapsed too the row
+-- records ZERO. This header said "each photographer's own 200 GB" while that was a
+-- property of the person; it is a property of the seat. The pack is a single global
+-- balance decomposed into DISJOINT
 -- PREFIX SHARES ordered by first overflow — whoever overflows first draws first — so
 -- the shares partition it and it can never be handed out twice. The arithmetic is
 -- the same one _organisation_flow_reconcile_exhaustion writes with, restated here as
@@ -108,9 +115,17 @@
 -- flow_state: ok < 80%, warning >= 80%, critical >= 90%, grace once exhausted_at is
 -- stamped, paused once the grace window has run out. grace and paused are keyed on
 -- exhausted_at rather than on the percentage, because the percentage moves when a
--- pack is credited and the grace clock must not restart when it does. The zero
--- denominator is guarded even though an organisation-attributed row always carries
--- a 200 GB bundle.
+-- pack is credited and the grace clock must not restart when it does.
+--
+-- THE ZERO DENOMINATOR IS LOAD-BEARING, NOT BELT AND BRACES (corrected 2026-08-12).
+-- This comment used to end "guarded even though an organisation-attributed row always
+-- carries a 200 GB bundle", and that sentence denied the exact state the branch below
+-- exists to render. Measured on a from-zero database: one seat, holder one publishes
+-- 250 GB and is granted the seat's whole 200 GB, the seat is revoked and assigned to
+-- holder two whose signup trial has lapsed, holder two publishes one byte. Their row is
+-- ORGANISATION-ATTRIBUTED and carries bundled_gb = 0.00, so with no pack behind it
+-- `bundle + share` is 0.00 and the guarded branch is REACHED. A guard described as
+-- unreachable is a guard somebody deletes.
 -- ---------------------------------------------------------------------------
 create or replace function public.list_organisation_member_rows(p_organisation_id uuid)
 returns table (
@@ -359,7 +374,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_member_rows(uuid) is
-    'The Organisation console''s Members table in ONE read: active members, removed members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09) — their own 200 GB, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. member_status is a CLOSED server-side vocabulary (invited, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; nothing about the joining ladder is stored, because a denormalised status is a second copy of a fact. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
+    'The Organisation console''s Members table in ONE read: active members, removed members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (invited, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; nothing about the joining ladder is stored, because a denormalised status is a second copy of a fact. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
 
 revoke execute on function public.list_organisation_member_rows(uuid) from public, anon;
 grant  execute on function public.list_organisation_member_rows(uuid)  to authenticated;

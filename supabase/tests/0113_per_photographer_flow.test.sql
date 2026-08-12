@@ -60,6 +60,15 @@
 --      the allowance, or the billing path funds a month off a seat that can then
 --      fund somebody else (18); and both stamps bind at the first debit and never
 --      re-bind (19).
+--  12. THE OWNER-HELD, STILL-UNASSIGNED ARM -- a PERSONAL subscription's inventory
+--      before its seats are handed out. Cases 21 and 22, added 2026-08-12 after
+--      mutation testing found the whole arm asserted by nothing: deleting it left
+--      this suite 51/51 green, and so did restoring the pre-correction behaviour in
+--      which such seats SUMMED. One unassigned seat still funds its buyer the full
+--      200 GB (21) -- the promise that makes the 2026-08-12 narrowing safe -- and TWO
+--      of them still fund 200 and not 400 (22), with the grant naming exactly one of
+--      the two so the other stays free and one funding_licence_id column remains
+--      sufficient.
 --
 --      WHAT MOVED IN THE CASES ABOVE, so a reader does not go looking for a bug. A
 --      bundle can no longer exceed 200 GB -- the owner-held-inventory arm that used
@@ -126,6 +135,10 @@ declare
     v_ad    uuid := gen_random_uuid();
     v_ae    uuid := gen_random_uuid();
     v_af    uuid := gen_random_uuid();
+    -- Cases 21-22: the owner-held, still-unassigned arm -- a PERSONAL subscription's
+    -- inventory, which is the only arm no other case in this file reaches.
+    v_ag    uuid := gen_random_uuid();
+    v_ah    uuid := gen_random_uuid();
     v_org   uuid;
     v_org2  uuid;
     v_org3  uuid;
@@ -179,7 +192,8 @@ begin
         (v_y, 'ppf-y@test.local'),         (v_z, 'ppf-z@test.local'),
         (v_aa, 'ppf-aa@test.local'),       (v_ab, 'ppf-ab@test.local'),
         (v_ac, 'ppf-ac@test.local'),       (v_ad, 'ppf-ad@test.local'),
-        (v_ae, 'ppf-ae@test.local'),       (v_af, 'ppf-af@test.local');
+        (v_ae, 'ppf-ae@test.local'),       (v_af, 'ppf-af@test.local'),
+        (v_ag, 'ppf-ag@test.local'),       (v_ah, 'ppf-ah@test.local');
     perform pg_temp.become(v_admin); perform public.create_account('ppf-admin@test.local');
     perform pg_temp.become(v_a);     perform public.create_account('ppf-a@test.local');
     perform pg_temp.become(v_b);     perform public.create_account('ppf-b@test.local');
@@ -212,6 +226,8 @@ begin
     perform pg_temp.become(v_ad);    perform public.create_account('ppf-ad@test.local');
     perform pg_temp.become(v_ae);    perform public.create_account('ppf-ae@test.local');
     perform pg_temp.become(v_af);    perform public.create_account('ppf-af@test.local');
+    perform pg_temp.become(v_ag);    perform public.create_account('ppf-ag@test.local');
+    perform pg_temp.become(v_ah);    perform public.create_account('ppf-ah@test.local');
 
     -- ------------------------------------------------------------------
     -- Organisation one: three photographers, NO pack.
@@ -1796,6 +1812,119 @@ begin
         '20: the console printed ' || coalesce(v_gb::text, 'null') || ' GB for the holder of a seat '
         || 'nobody has drawn on; the live arm must still answer 200 for an unspent seat, or the '
         || 'assertion above passes by printing a constant';
+
+    -- ==================================================================
+    -- 21. AN ORDINARY PERSONAL SUBSCRIBER'S ONE OWNER-HELD, UNASSIGNED SEAT
+    --     STILL FUNDS THEM THE FULL 200 GB.
+    --
+    --     _flow_bundle_grant has three arms. Every other case in this file reaches
+    --     the ASSIGNED paid arm or the signup-trial arm; nothing reached the
+    --     OWNER-HELD, STILL-UNASSIGNED arm -- a personal subscription's inventory
+    --     before its seats are handed out. Verified 2026-08-12 by deleting that arm
+    --     outright and re-running this suite: 51 files, 51 passed, 0 failed. A
+    --     whole arm of the money ladder was asserted by nothing, and it is the arm
+    --     the correction of 2026-08-12 narrowed, so the case that proves it still
+    --     pays out is the minimum that change owes.
+    --
+    --     _flow_bundle_grant's own header makes this exact promise -- "an ordinary
+    --     personal subscriber's single owner-held unassigned seat still funds them
+    --     the full 200" -- as the reason the narrowing is safe. That sentence is
+    --     what this case turns into an assertion.
+    --
+    --     IT GOES THROUGH sync_subscription, WHICH IS GRANTED TO NOBODY, and that is
+    --     not a shortcut here the way it was in cases 8 and 9. Those two were moved
+    --     OFF it because an organisation seat has a real client-reachable path.
+    --     A PERSONAL subscription's owner-held inventory has no other writer at all:
+    --     sync_subscription is the only thing in the schema that mints one, and the
+    --     state under test is unreachable without it.
+    -- ==================================================================
+    --     The signup trial is lapsed, so the owner-held arm is the ONLY thing that
+    --     can answer and a 200 cannot come from the trial by accident.
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id = v_ag and kind = 'free_personal' and product = 'photographer';
+    assert public._flow_bundled_gb(v_ag, c_period) = 0,
+        '21: precondition -- with the trial lapsed and no seat, the allowance must be zero, got '
+        || public._flow_bundled_gb(v_ag, c_period);
+
+    perform pg_temp.become(v_ag);
+    perform public.sync_subscription('apple_iap'::public.subscription_provider,
+                                     'ppf-personal-one', 1, 'pro', now() + interval '30 days', null);
+    --     A FIXTURE PRECONDITION, NOT A GUARD. No mutation of the money rule can
+    --     falsify it -- it asserts that sync_subscription produced the state this case
+    --     needs, and it fails loudly if that ever stops being true. Recorded as such so
+    --     nobody counts it as coverage.
+    select count(*) into v_int from public.licence l
+     where l.owner_id = v_ag and l.kind = 'paid' and l.product = 'photographer'
+       and l.assignee_id is null;
+    assert v_int = 1,
+        '21: precondition -- one owner-held unassigned photographer seat should exist, got ' || v_int;
+
+    assert public._flow_bundled_gb(v_ag, c_period) = 200,
+        '21: an ordinary personal subscriber''s single owner-held unassigned seat did not fund '
+        || 'them 200 GB, got ' || public._flow_bundled_gb(v_ag, c_period)
+        || ' -- the owner-held arm is what makes the 2026-08-12 narrowing safe, and without it a '
+        || 'paying subscriber is metered against nothing';
+
+    -- ==================================================================
+    -- 22. AND TWO OF THEM STILL FUND 200 GB, NOT 400.
+    --
+    --     THE CAP IS THE CHANGE OF 2026-08-12 AND IT WAS ASSERTED BY NOTHING.
+    --     _flow_bundle_grant's owner arm used to SUM over owned-and-unassigned paid
+    --     photographer licences, so buying five seats and keeping them unassigned
+    --     collected 1000 GB of the buyer's own allowance. Under "a licence funds
+    --     200 GB per calendar month in total" that sum is contradictory in both
+    --     directions at once: hand the seats out and either each new holder gets a
+    --     fresh 200 (the seats fund 2000 GB) or each gets nothing (the owner
+    --     personally consumed five seats' funding as inventory).
+    --
+    --     Verified 2026-08-12 by restoring the summing behaviour exactly and
+    --     re-running this suite: 51 files, 51 passed, 0 failed, while a direct read
+    --     of _flow_bundle_grant on this fixture answered 400 GB against the capped
+    --     rule's 200. No fixture anywhere held two owner-held unassigned
+    --     photographer seats, so the cap could be deleted in silence.
+    --
+    --     THE CAP IS ALSO WHY ONE funding_licence_id COLUMN IS ENOUGH. An account
+    --     whose allowance came from two licences at once would need an array or a
+    --     child table to record its funders, and a child table is where "second
+    --     ledger" (ADR-0042 §4) stops being a slur and becomes accurate. So this
+    --     case guards the data model as well as the money.
+    -- ==================================================================
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id = v_ah and kind = 'free_personal' and product = 'photographer';
+
+    perform pg_temp.become(v_ah);
+    perform public.sync_subscription('apple_iap'::public.subscription_provider,
+                                     'ppf-personal-two', 2, 'pro', now() + interval '30 days', null);
+    --     Fixture precondition, same category as case 21's.
+    select count(*) into v_int from public.licence l
+     where l.owner_id = v_ah and l.kind = 'paid' and l.product = 'photographer'
+       and l.assignee_id is null;
+    assert v_int = 2,
+        '22: precondition -- two owner-held unassigned photographer seats should exist, got ' || v_int;
+
+    assert public._flow_bundled_gb(v_ah, c_period) = 200,
+        '22: owner-held inventory collected an allowance PER SEAT, got '
+        || public._flow_bundled_gb(v_ah, c_period)
+        || ' GB from two unassigned seats -- a licence funds 200 GB per calendar month in total, '
+        || 'and a buyer who hoards seats must not bank their funding as personal allowance';
+
+    --     And the grant names exactly ONE of the two seats, so the other is still
+    --     wholly free to fund a future holder. This is the property that makes a
+    --     single funding_licence_id column sufficient.
+    perform public._flow_debit(v_ah, 10 * c_gb);
+    select f.bundled_gb, f.funding_licence_id into v_gb, v_fund
+      from public.flow_usage_period f
+     where f.account_id = v_ah and f.period_start = c_period;
+    assert v_gb = 200,
+        '22: the period recorded ' || v_gb || ' GB against two owner-held seats';
+    assert v_fund is not null,
+        '22: a non-zero allowance was granted with no funding licence recorded against it';
+    select count(*) into v_int from public.licence l
+     where l.owner_id = v_ah and l.kind = 'paid' and l.product = 'photographer'
+       and l.assignee_id is null and l.id <> v_fund;
+    assert v_int = 1,
+        '22: the second owner-held seat should be untouched and free to fund somebody else, '
+        || 'found ' || v_int || ' such seats';
 
     raise notice '0113 per-photographer flow arithmetic: all assertions passed';
 end $$;

@@ -374,7 +374,12 @@ test("Start again is offered once there is something to undo, and not before", (
 test("a live pack leads with what is left and says how it is shared", () => {
   const s = packStatement(DASH, NOW);
   assert.match(s.headline, /380 GB left in the shared pack/);
-  assert.match(s.body, /Whoever runs past their own 200 GB first draws on it first/);
+  // "their own allowance", not "their own 200 GB": a photographer licence funds
+  // 200 GB per calendar month in TOTAL however many accounts hold it, so a second
+  // holder of a spent seat with a lapsed trial has an allowance of nothing and is
+  // exactly the person this sentence is about (ADR-0055 section 2.3, corrected
+  // 2026-08-12).
+  assert.match(s.body, /Whoever runs past their own Flow first draws on it first/);
   assert.match(s.body, /no per-person cap/);
 });
 
@@ -424,13 +429,34 @@ test("A LAPSED PACK NAMES ITS DATE rather than going blank", () => {
     NOW,
   );
   assert.match(s.headline, /ran out on 2026-05-03/);
-  assert.match(s.body, /still have their own 200 GB each/);
+  // The 200 GB is said of the SEAT and the pause of the PERSON. This body used to
+  // read "Photographers still have their own 200 GB each", which is false of a
+  // second holder of a seat already spent this month.
+  assert.match(s.body, /Every photographer seat still carries 200 GB a month/);
+  assert.match(s.body, /a photographer past their own Flow now pauses/);
+  assert.ok(
+    !/their own 200 GB each/.test(s.body),
+    "a lapsed pack still tells the school every photographer has 200 GB of their own",
+  );
 });
 
 test("a SPENT but live pack is a different sentence from a lapsed one", () => {
   const s = packStatement({ ...DASH, pack_available_gb: 0 }, NOW);
   assert.match(s.headline, /spent/);
   assert.ok(!/ran out on/.test(s.headline), "a spent pack was described as an expired one");
+  // THE BODY WAS ASSERTED BY NOTHING UNTIL 2026-08-12. Only the headline was pinned,
+  // so this sentence could be reworded or made false in silence -- found by reverting
+  // it to its pre-correction wording and watching all 387 tests stay green. It is the
+  // sentence a school reads at the worst moment it reads anything on this screen, and
+  // it must say the 200 GB of the SEAT, not of the person: a second holder of a seat
+  // already spent this month has none of their own (ADR-0055 section 2.3, corrected
+  // 2026-08-12).
+  assert.match(s.body, /Every photographer seat still carries 200 GB a month/);
+  assert.match(s.body, /a photographer past their own Flow now pauses after the grace window/);
+  assert.ok(
+    !/their own 200 GB each/.test(s.body),
+    "a spent pack still tells the school every photographer has 200 GB of their own",
+  );
 });
 
 test("with no clock supplied, an expiry date is not guessed at", () => {
@@ -446,22 +472,33 @@ test("with no clock supplied, an expiry date is not guessed at", () => {
 
 test("with nobody over their bundle the dashboard says so plainly", () => {
   const html = render({ ...DASH, photographers_over_bundle: 0, photographers_paused: 0 }, null);
-  assert.match(html, /Every photographer is inside their own 200 GB\./);
+  assert.match(html, /Every photographer is inside their own Flow\./);
 });
 
 test("photographers over their bundle are counted, and a paused one says colleagues are not", () => {
   // With allowances private, an aggregate gauge cannot answer "who is about to run
   // out". These two numbers say how many are in trouble; the members table says
   // which.
+  //
+  // THE SENTENCE NAMES THE ALLOWANCE, NOT 200 GB (corrected 2026-08-12).
+  // photographers_over_bundle counts rows carrying overflow_started_at -- people past
+  // THE ALLOWANCE THEIR OWN ROW RECORDED. Measured on a from-zero database: a second
+  // holder of a seat already spent this month, signup trial lapsed, is counted after
+  // publishing ONE BYTE against an allowance of 0.00 GB. The old copy told an
+  // administrator that person was "past their own 200 GB".
   const html = render({ ...DASH, photographers_over_bundle: 3, photographers_paused: 1 }, null);
-  assert.match(html, /3 photographers are past their own 200 GB/);
+  assert.match(html, /3 photographers are past their own Flow and drawing on the shared pack/);
+  assert.ok(
+    !/past their own 200 GB/.test(html),
+    "the dashboard still claims everybody counted here had 200 GB of their own",
+  );
   assert.match(html, /1 has been paused/);
   assert.match(html, /their colleagues do not/i);
 });
 
 test("one photographer over their bundle is singular", () => {
   const html = render({ ...DASH, photographers_over_bundle: 1, photographers_paused: 0 }, null);
-  assert.match(html, /1 photographer is past their own 200 GB/);
+  assert.match(html, /1 photographer is past their own Flow and drawing on the shared pack/);
 });
 
 test("THE DASHBOARD NEVER SHOWS AN ORGANISATION-WIDE FLOW ALLOWANCE", () => {
@@ -469,6 +506,14 @@ test("THE DASHBOARD NEVER SHOWS AN ORGANISATION-WIDE FLOW ALLOWANCE", () => {
   // may spend another's share of it -- and rendering it as a denominator would
   // recreate in the browser the pooled reading ADR-0055 section 2.3's amendment
   // reverses. get_organisation_dashboard deliberately does not return it.
+  //
+  // THIS GUARD IS BLUNT ON PURPOSE AND IT CAUGHT A REAL EDIT (2026-08-12). Correcting
+  // the per-photographer copy above -- "past their own 200 GB" is false of a second
+  // holder of a spent seat -- first reached for the word "allowance", and this
+  // assertion went red. It cannot distinguish a per-photographer allowance from a
+  // pooled one, and narrowing it so it could would trade a cheap invariant that has
+  // held for a regex nobody can reason about. The copy was reworded to stay inside the
+  // console's existing vocabulary instead: Flow, seats, pack.
   const html = render(DASH, null);
   assert.ok(!/allowance/i.test(html), "the dashboard named an Organisation-wide allowance");
   assert.ok(!/1600 GB/.test(html), "8 seats times 200 GB was rendered as one number");

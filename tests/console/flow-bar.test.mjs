@@ -1,8 +1,18 @@
-// THE PER-PHOTOGRAPHER FLOW BAR (ADR-0055 section 2.3, amended 2026-08-09).
+// THE PER-PHOTOGRAPHER FLOW BAR (ADR-0055 section 2.3, amended 2026-08-09, corrected
+// 2026-08-12).
 //
-// Each photographer carries their OWN 200 GB that no colleague can spend, then
-// draws on the Organisation's single shared prepaid pack past it. The bar draws
-// exactly that: their own stretch, a HARD DIVIDER, then their draw on the pack.
+// Each photographer carries their OWN allowance for the month that no colleague can
+// spend, then draws on the Organisation's single shared prepaid pack past it. The bar
+// draws exactly that: their own stretch, a HARD DIVIDER, then their draw on the pack.
+//
+// THAT ALLOWANCE IS USUALLY 200 GB AND IS NOT ALWAYS, which is why this file has a
+// zero-bundle case at all. This header used to open "their OWN 200 GB", written while
+// the 200 GB was a property of the person. A photographer licence funds 200 GB per
+// calendar month IN TOTAL however many accounts hold it, so a second holder of a seat
+// already spent this month whose signup trial has also lapsed records ZERO -- an
+// organisation-attributed row with a bundle of nothing, measured on a from-zero
+// database. The fixtures below that use 200 use it because THEY set it, not because
+// the number is a law about people.
 //
 // The arithmetic is the whole point of the drawing, so it is tested as arithmetic
 // rather than by looking for the word "GB" somewhere in the output. The case that

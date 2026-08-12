@@ -52,6 +52,26 @@
 -- pack, and which that file's own header defends. There is still exactly ONE
 -- accumulator in this design: bytes_used.
 --
+-- THE REMAINDER IS KEYED ON A LICENCE ID, SO A RE-MINTED SEAT IS A NEW SEAT, AND THE
+-- SIZE OF THAT IS 200 GB PER RESIZE CYCLE RATHER THAN 400 GB ONCE. flow_usage_period.
+-- funding_licence_id's comment (migration 0122) records this hazard, and records it as
+-- "400 GB off one seat in one calendar month" because that is the two-cycle instance it
+-- measured. It is not a bound. sync_organisation_subscription DELETES a surplus spare
+-- seat on a downsize and MINTS a licence with a fresh id on the upsize, and the new id
+-- has granted nothing this month, so each cycle offers a full 200 GB again. Measured
+-- 2026-08-12 on a from-zero database, four downsize/upsize cycles with the school never
+-- holding more than ONE photographer seat at any instant: 800.00 GB of allowance
+-- granted inside the organisation, across 4 distinct funding licences, with 1 licence
+-- row left on the books. It scales linearly with cycles and has no ceiling.
+--
+-- IT IS NOT CLOSED HERE, and 0122 says why: the only mechanical close is ON DELETE
+-- RESTRICT on the label, which shuts it by refusing the downsize outright with an
+-- opaque 23503 for any seat that has funded a month. Whether a re-bought seat is the
+-- same seat is a PRICING question for the founder rather than a defect fix. The
+-- correction recorded here is to the MAGNITUDE, because a founder shown "400 GB once"
+-- is answering a different question from a founder shown "200 GB per resize, unbounded",
+-- and 0122 is an applied migration that must not be edited in place.
+--
 -- THE SUM EXCLUDES THE ACCOUNT'S OWN ROW, AND THAT IS NOT COSMETIC. Three separate
 -- things depend on it:
 --   1. IDEMPOTENCE UNDER THE RECONCILE. _organisation_flow_reconcile_exhaustion
@@ -99,10 +119,30 @@
 -- _organisation_flow_reconcile_exhaustion's header recorded against narrowing this
 -- ("it would meter them against nothing") does not apply.
 --
--- IT TAKES A PERIOD RATHER THAN ASSUMING THE CURRENT MONTH. Both callers already have
--- one: _flow_debit computes v_period, and the reconcile is handed p_period_start.
--- date_trunc('month', now()) inside this body would work today and would be a trap the
--- moment anything reconciles a closed period.
+-- IT TAKES A PERIOD RATHER THAN ASSUMING THE CURRENT MONTH, AND THE PERIOD SCOPES THE
+-- REMAINDER SUM AND NOTHING ELSE. Both callers already have one: _flow_debit computes
+-- v_period, and the reconcile is handed p_period_start. date_trunc('month', now())
+-- inside the sum would work today and would be a trap the moment anything reconciles a
+-- closed period, so the sum keys on p_period_start.
+--
+-- WHAT THE PERIOD DOES NOT SCOPE, STATED BECAUSE THIS PARAGRAPH USED TO IMPLY IT DID.
+-- The three licence arms are evaluated against public.licence AS IT STANDS NOW, not as
+-- it stood during p_period_start, and the trial arm says so out loud in `> now()`.
+-- Measured 2026-08-12: a signup trial open for every day of the previous month returns
+-- 0 GB when this function is asked for that period from the following one. That is a
+-- LIMIT rather than an oversight -- public.licence keeps no history, which is the whole
+-- reason flow_usage_period.organisation_id has to be stamped at all (see _flow_debit's
+-- header), so no arm here CAN be made period-relative for a closed month. Making the
+-- trial arm alone period-relative would be worse than leaving it: the answer would then
+-- mix last month's trial with this instant's seats, and it grants MORE (a trial that
+-- lapsed on the 5th would fund the whole month), which is a money change and not a
+-- correction.
+--
+-- IT IS LATENT TODAY AND IS NOT LOAD-BEARING. Both callers pass the CURRENT period, and
+-- the monotonic floor in both writers means a too-small answer can only decline to
+-- raise an allowance -- never lower one -- so the error can only run in the direction
+-- that takes nothing from anybody. Anything that later reconciles a CLOSED period must
+-- read the allowance the row already recorded rather than call this function for it.
 --
 -- IT ALWAYS RETURNS EXACTLY ONE ROW, including for an account with no photographer
 -- licence at all -- hence the LEFT JOIN onto a one-row anchor rather than a bare

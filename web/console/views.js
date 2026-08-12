@@ -232,17 +232,29 @@ export function licenceAvailability(dash) {
 // told.
 //
 // THE PHOTOGRAPHER LINE NAMES THE FLOW BUNDLE, because its absence is otherwise
-// unexplained. ADR-0055 section 2.3 as amended says the bundle follows the
-// photographer, and a reserved seat has no photographer yet -- so the Flow column on
-// this row is deliberately empty, and a reader looking at a Photographer seat with no
-// Flow bar beside it deserves the reason rather than a blank cell.
+// unexplained. A reserved seat has no photographer yet -- so the Flow column on this
+// row is deliberately empty, and a reader looking at a Photographer seat with no Flow
+// bar beside it deserves the reason rather than a blank cell.
+//
+// AND IT NAMES THE SEAT'S 200 GB RATHER THAN THE PERSON'S (ADR-0055 section 2.3,
+// corrected 2026-08-12). This line used to promise "their own 200 GB of Flow starts
+// when they arrive, not now", which was the pre-correction reading -- the allowance as
+// a property of whoever holds the seat. A photographer licence funds 200 GB per
+// calendar month IN TOTAL, however many accounts hold it, so a seat spent by a
+// departed colleague and then RESERVED for somebody new has nothing left to start with
+// this month. Measured on a from-zero database: a seat revoked after its holder had
+// been granted its 200 GB, then reserved for an addressed invitation, has granted
+// 200.00 GB this month and has 0.00 GB remaining -- while that row printed the old
+// sentence. 0117's own case E already noted such a seat "would read 0"; the copy was
+// not brought with it. It says the seat's rule and the arrival's share, which is true
+// whether the seat is fresh or spent.
 export function heldSeatNote(product) {
   if (product === null || product === undefined) {
     return `<span class="sub">No seat held for them yet.</span>`;
   }
   const tail =
     product === "photographer"
-      ? "Their own 200 GB of Flow starts when they arrive, not now."
+      ? "The seat carries 200 GB of Flow a month. They get what is left of this month's when they arrive, and a full 200 GB from next month."
       : "It goes live when they arrive.";
   return `<span class="sub">${escapeHtml(
     productLabel(product),
@@ -358,12 +370,22 @@ export function extraLicenceNote(row) {
   return `Holds ${seats} in this Organisation; the one shown is the first.`;
 }
 
-// EACH PHOTOGRAPHER'S OWN BAR (ADR-0055 section 2.3, amended 2026-08-09).
+// EACH PHOTOGRAPHER'S OWN BAR (ADR-0055 section 2.3, amended 2026-08-09, corrected
+// 2026-08-12).
 //
-// Their own 200 GB, a HARD DIVIDER, then their draw on the Organisation's shared
+// Their own allowance, a HARD DIVIDER, then their draw on the Organisation's shared
 // prepaid pack past it. The divider is the point of the drawing: it is what says
 // the first stretch is theirs alone and the second is everybody's, and no colleague
 // can spend the first.
+//
+// THE FIRST STRETCH IS THE ALLOWANCE THE ROW RECORDED, WHICH IS USUALLY 200 GB AND IS
+// NOT ALWAYS. This header used to open "their own 200 GB", written when the 200 GB was
+// a property of the person. A photographer licence funds 200 GB per calendar month in
+// total however many accounts hold it, so a second holder of a seat already spent this
+// month whose signup trial has also lapsed records an allowance of ZERO -- the case the
+// zero-denominator branch below exists for. The in-function block was corrected when
+// that branch was written; this header was not, and a stale sentence eight lines above
+// a branch that contradicts it is how a reader concludes the branch is dead code.
 //
 // It renders on EVERY photographer row, including one drawing nothing on the pack,
 // so the shape of the allowance is the same object on every row and a reader learns
@@ -788,6 +810,18 @@ export function pendingTargets(pending, dash) {
 // is still there to draw THIS period. They were one column, carrying the second
 // meaning under the first name, which is how a school that had paid for 500 GB came
 // to be told "0 GB bought" the day its pack lapsed.
+//
+// THE 200 GB IS SAID OF THE SEAT AND THE OVERFLOW OF THE PERSON (ADR-0055 section 2.3,
+// corrected 2026-08-12). Two of these bodies used to read "Photographers still have
+// their own 200 GB each", and a third "whoever runs past their own 200 GB first" --
+// all three the pre-correction reading, in which the 200 GB belonged to every person
+// who held a seat. It belongs to the SEAT, for a calendar month, however many accounts
+// hold it. A second holder of a seat already spent this month has an allowance of
+// nothing once their own signup trial has lapsed (measured), so "their own 200 GB" is
+// false of that person while "each seat carries 200 GB a month" stays true of the
+// school's inventory. The sentences now say the seat where they mean the seat and
+// "their own Flow" where they mean whatever this person was actually granted --
+// which is the same denominator the member row and the flow bar already print.
 export function packStatement(dash, nowMs) {
   const balance = num(dash?.pack_settled_balance_gb);
   const available = num(dash?.pack_available_gb);
@@ -807,20 +841,20 @@ export function packStatement(dash, nowMs) {
       // The money is NAMED here rather than left implicit. It is still on the pack --
       // an expiry stops it funding anything, it does not spend it -- and a school
       // reading this sentence is entitled to see the figure it paid for.
-      body: `The ${gb(balance)} GB on it is no longer funding anybody's overflow. Photographers still have their own 200 GB each; past that they pause. Topping it up starts it again.`,
+      body: `The ${gb(balance)} GB on it is no longer funding anybody's overflow. Every photographer seat still carries 200 GB a month; a photographer past their own Flow now pauses. Topping it up starts it again.`,
     };
   }
   if (available <= 0) {
     return {
       headline: "The shared pack is spent",
-      body: `All ${gb(balance)} GB of it has been drawn. Photographers still have their own 200 GB each; past that they pause after the grace window.`,
+      body: `All ${gb(balance)} GB of it has been drawn. Every photographer seat still carries 200 GB a month; a photographer past their own Flow now pauses after the grace window.`,
     };
   }
   return {
     headline: `${gb(available)} GB left in the shared pack`,
     body: `Of ${gb(balance)} GB on the pack${
       expires ? `, good until ${asDate(expires)}` : ""
-    }. Whoever runs past their own 200 GB first draws on it first, and there is no per-person cap - one photographer can use the lot.`,
+    }. Whoever runs past their own Flow first draws on it first, and there is no per-person cap - one photographer can use the lot.`,
   };
 }
 
@@ -874,6 +908,30 @@ function seatDelta(noun, from, to) {
   return `${n} ${word} ${noun}${n === 1 ? "" : "s"}: ${from} becomes ${to}`;
 }
 
+// THE HEADLINE FLOW LINE COUNTS CROSSINGS, NOT 200 GB (ADR-0055 section 2.3,
+// corrected 2026-08-12). photographers_over_bundle is `count(*) where
+// overflow_started_at is not null` -- how many photographers are past THE ALLOWANCE
+// THEIR OWN ROW RECORDED. That number is right and is not changed here; the sentence
+// wrapped around it was not. It read "past their own 200 GB", which is the
+// pre-correction reading in which every holder of a seat had 200 GB of their own.
+//
+// MEASURED ON A FROM-ZERO DATABASE: one seat, holder one publishes 10 GB inside its
+// 200, the seat moves to holder two whose signup trial has lapsed, and holder two
+// publishes ONE BYTE. Their own Flow for the month is 0.00 GB -- the seat's 200 GB
+// went to holder one and is not re-funded -- so one byte crosses it,
+// overflow_started_at is stamped, and the dashboard counted them. The screen then told
+// an administrator that somebody was "past their own 200 GB" who had published a
+// single byte. "Their own Flow" is true of a 200 GB row and of a 0 GB one, and it is
+// the same denominator renderFlowBar and the member row already print, so the
+// headline and the table can no longer describe different quantities.
+//
+// AND IT DOES NOT SAY "ALLOWANCE", DELIBERATELY. dashboard.test.mjs asserts that the
+// word appears NOWHERE in this render, because an organisation-wide allowance is the
+// pooled reading ADR-0055 section 2.3's amendment reverses and a denominator is how it
+// would come back. The guard is blunt on purpose and cannot tell a per-photographer
+// "allowance" from a pooled one, so this copy stays inside the console's existing
+// vocabulary -- Flow, seats, pack -- rather than narrowing the guard to admit a
+// fourth noun.
 export function renderDashboard(dash, pending, options = {}) {
   const { nowMs = null } = options;
   const targets = pendingTargets(pending, dash);
@@ -883,10 +941,10 @@ export function renderDashboard(dash, pending, options = {}) {
   const paused = num(dash?.photographers_paused);
   const photographerLine =
     overBundle === 0
-      ? "Every photographer is inside their own 200 GB."
+      ? "Every photographer is inside their own Flow."
       : `${overBundle} ${
           overBundle === 1 ? "photographer is" : "photographers are"
-        } past their own 200 GB and drawing on the shared pack${
+        } past their own Flow and drawing on the shared pack${
           paused > 0
             ? `, and ${paused} ${paused === 1 ? "has" : "have"} been paused. A paused photographer stops publishing; their colleagues do not.`
             : "."

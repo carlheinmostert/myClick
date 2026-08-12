@@ -265,10 +265,18 @@ test("A HELD SEAT READS AS HELD, NAMES ITS TYPE, AND SAYS WHEN IT GOES LIVE", ()
   // The reservation consumes from the pool the moment it is made. An admin
   // allocating forty seats is entitled to know they are spent, not pencilled in.
   assert.match(html, /out of the pool already/);
-  // ADR-0055 section 2.3 as amended: the bundle follows the photographer, and a
-  // reserved seat has no photographer yet. This is also what explains the empty Flow
-  // cell on the same row.
-  assert.match(html, /own 200 GB of Flow starts when they arrive/);
+  // ADR-0055 section 2.3 as CORRECTED 2026-08-12: the 200 GB belongs to the SEAT for
+  // a calendar month, not to whoever holds it, so this row promises the seat's rule
+  // and the arrival's SHARE of it rather than a fresh 200 GB. It used to read "their
+  // own 200 GB of Flow starts when they arrive", which is false of a seat already
+  // spent by a departed colleague and then reserved -- measured at 200.00 GB granted
+  // and 0.00 GB remaining. This is also what explains the empty Flow cell on the row.
+  assert.match(html, /The seat carries 200 GB of Flow a month/);
+  assert.match(html, /what is left of this month's when they arrive/);
+  assert.ok(
+    !/their own 200 GB of Flow starts when they arrive/i.test(html),
+    "the held-seat row still promises the arrival a fresh 200 GB of their own",
+  );
 });
 
 test("a held STREAMING seat says it goes live on arrival, and claims no Flow bundle", () => {
