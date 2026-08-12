@@ -65,6 +65,15 @@ struct SettingsView: View {
     /// `#if DEBUG` on top of the enclosing `#if MYCLICK_DEVELOPER`, matching `VideoSweepCadenceDump` itself —
     /// see that type's header for why this ONE dev tool is compiled out of Release rather than merely hidden.
     @State private var sweepCadenceStatus: String?
+
+    /// Outcome of the most recent "Association-metric probe" (A83) — the file path, what went into it, and
+    /// above all whether the CONTROL reproduced the sealed timelines. A run whose control failed wrote a
+    /// file full of numbers that mean nothing, and it must never read as a successful measurement.
+    ///
+    /// `#if DEBUG` on top of the enclosing `#if MYCLICK_DEVELOPER`, matching `VideoAssociationProbeDump`
+    /// itself — see that type's header, and `VideoSweepCadenceDump`'s, for why these two dev tools are
+    /// compiled out of Release rather than merely hidden.
+    @State private var associationProbeStatus: String?
     #endif
 
     /// Whether the developer section's tools are revealed. Default false: only the "Build" row shows.
@@ -591,6 +600,25 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+
+                // Association-metric probe (A83). Re-runs Pass-1 association over the SAME sealed timelines
+                // the sweep-cadence replay reads, under a sweep of candidate rules, and reports the track
+                // count each would have produced. It answers whether the tracker's fragmentation is caused
+                // by the IoU METRIC (which has a hard 1/k^2 ceiling under scale change) or by the region
+                // shape — which decides whether a per-frame person-segmentation request is needed for
+                // correctness at all. Read-only: it writes one text file and touches no pocket record.
+                //
+                // Same `#if DEBUG` posture, and for the same reason, as the sweep-cadence row above: it
+                // decrypts every clip's metadata sidecar in one action and writes face geometry to a
+                // plaintext file, so it is compiled OUT of Release and ReleaseDev rather than merely hidden.
+                Button("Association-metric probe (dev)") { runAssociationProbe() }
+                devCaption("Re-runs Pass-1 association over every rendered clip's sealed timeline under alternative rules (IoU at several thresholds, and a predict-forward scale-normalised gate) and reports how many tracks each would have produced. The control row is today's rule and must reproduce the sealed timelines exactly. Reads only; changes nothing about what gets blurred.")
+
+                if let associationProbeStatus {
+                    Text(associationProbeStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 #endif
 
                 // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
@@ -771,6 +799,45 @@ struct SettingsView: View {
                 result = "Replay failed: \(error.localizedDescription). Nothing was written."
             }
             await MainActor.run { sweepCadenceStatus = result }
+        }
+    }
+
+    /// Run the A83 association-metric probe over every sealed Pass-1 timeline and write
+    /// `association-probe.txt`. Mirrors `runSweepCadenceReplay` — same store guard, same detached task, same
+    /// "state every outcome" discipline — with ONE addition: the control verdict leads the status line.
+    ///
+    /// A failed control is reported as a FAILURE even though the file was written successfully, because the
+    /// file it wrote is a table of numbers measuring something other than what the renderer did. Reporting
+    /// "wrote N clips" for that run would be the silent fallback this project does not do.
+    private func runAssociationProbe() {
+        guard let store = viewfinder.pocketStore else {
+            associationProbeStatus = "Probe unavailable: the encrypted pocket did not open on this launch, so there are no sealed timelines to replay."
+            return
+        }
+        associationProbeStatus = "Replaying association…"
+        Task.detached {
+            let result: String
+            do {
+                let outcome = try VideoAssociationProbeDump.write(store: store)
+                if outcome.clipCount == 0 {
+                    result = "Wrote \(VideoAssociationProbeDump.fileName), but NO clip in the pocket carries a sealed Pass-1 timeline — there was nothing to replay, so every rule in it reads zero tracks. Shoot and let a clip finish rendering, then run it again."
+                } else if !outcome.controlPassed {
+                    // TWO DISTINCT FAILURES, NAMED APART. A partition mismatch says the replay associated
+                    // differently from Pass 1; a fail-closed conflict says the replay is known to have run
+                    // some frames a way Pass 1 never could, whether or not the partitions happened to agree.
+                    // Both invalidate the file, and telling the reader which one fired is the difference
+                    // between a lead and a shrug.
+                    let reason = outcome.failClosedFrameConflicts > 0
+                        ? "the fail-closed heuristic misfired on \(outcome.failClosedFrameConflicts) frame(s) that also carried real detections, so those frames were replayed differently from the way Pass 1 ran them"
+                        : "the control rule did not reproduce the sealed timelines"
+                    result = "CONTROL FAILED. \(VideoAssociationProbeDump.fileName) was written, but \(reason), so every number in it is worthless. Read the CONTROL CHECK block at the top of the file, not the sweep."
+                } else {
+                    result = "Wrote \(VideoAssociationProbeDump.fileName): \(outcome.clipCount) clip\(outcome.clipCount == 1 ? "" : "s"), \(outcome.sealedTrackCount) sealed track\(outcome.sealedTrackCount == 1 ? "" : "s"), control PASSED (reproduced \(outcome.controlTrackCount)). Copy it off with devicectl (see VideoAssociationProbeDump)."
+                }
+            } catch {
+                result = "Probe failed: \(error.localizedDescription). Nothing was written."
+            }
+            await MainActor.run { associationProbeStatus = result }
         }
     }
     #endif
