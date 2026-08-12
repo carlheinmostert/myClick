@@ -503,6 +503,20 @@ Opaque ciphertext and IDs only. This is the only family the protocol adapter cal
 | `revoke_licence(licence_id)` | Revokes a seat |
 | `transfer_licence(licence_id, new_assignee)` | Re-assigns a seat |
 
+**Invariant: at most one PAID licence per (account, product)** (founder decision, 2026-08-09). An account can never be assigned two photographer seats, nor two streaming seats, from any combination of Organisations. This is enforced by a partial unique index on the licence table — not only by a guard inside `assign_licence` — because a rule that lives in a function body is a rule that a second write path can walk around, and this repo has already found tests passing while guarding nothing.
+
+Three things the invariant is deliberately **not**:
+
+- It is **not** "one paid licence per account". A self-funded Streaming subscription alongside an Organisation photographer seat is two paid licences on one account, and it is exactly the case [ADR-0055](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) §2.4 protects: a parent who already pays is not downgraded and the school is not billed for an existing customer. Per-product keeps that intact.
+- It does **not** restrict one human to one account. Two accounts on two addresses remain fine and are how a photographer operates under a different Organisation's licence with unambiguous provenance. The invariant binds the account, which is the only principal the server can see.
+- It does **not** apply to `free_personal`, which every account is minted at signup. Only `kind = 'paid'` rows are constrained, which is why `_flow_bundled_gb` reads as a precedence ladder rather than a sum.
+
+**Why it matters, measured rather than argued.** Without it, `_flow_bundled_gb` returns `paid_seats × 200`, so a second seat silently doubles a person's Flow allowance to 400 GB, and `_flow_pool_for_publisher`'s oldest-seat tie-break makes the *first* Organisation fund overflow generated under the *second* one's licence. On 2026-08-09 staging already carried exactly one such account — two photographer seats, two different Organisations, assigned six days apart — reached through ordinary use of the console. Nothing unusual happened; two Organisations each did a permitted thing.
+
+**Refusal wording is constrained by the boundary.** `assign_licence` refuses the second assignment saying the person already holds that licence, and never names the other Organisation. An Organisation sits outside the encryption boundary and learns commercial facts about *its own* relationship (ADR-0055 §2.1); which other body someone is affiliated with is not one of them.
+
+**Consequence, stated rather than discovered.** A cross-Organisation handover becomes revoke-then-assign, with a gap between. `transfer_licence` moves a seat within one Organisation and cannot cross the boundary, so a photographer moving between schools needs the first to let go before the second can seat them.
+
 ### 7.9 Family 8 — Approvals and audit
 
 | Function | Effect |
