@@ -3534,6 +3534,11 @@
               "text": "THE RECORDING TIMER IN LANDSCAPE, AND WHAT IS STILL BROKEN IN PORTRAIT. Turn the phone sideways FIRST, then start recording a video. PASS: you can read the countdown the whole way through, and the toolbar sits below it instead of on top of it. THEN, and this one is expected to FAIL: record in PORTRAIT and look for the countdown. It is hidden behind the toolbar - measured at 26.33pt of overlap, only the bottom lip of the capsule shows. That is A68 and it was deliberately NOT fixed, because you chose landscape-only on my arithmetic and my arithmetic was wrong about portrait. Confirm you can see the problem, then tell me whether to reserve the band in portrait too - it moves the toolbar's resting place for every photographer on every clip, which is why I did not do it unasked. [A38, A68]",
               "status": "Pass",
               "notes": "build 2369, LANDSCAPE HALF ONLY. Start a recording in landscape and the countdown stays readable the whole way through, with the toolbar seated below it. THE PORTRAIT HALF IS STILL BROKEN AND WAS LEFT ALONE DELIBERATELY - see A68. The timer sits behind the toolbar in portrait with 26.33pt of overlap, only the bottom lip of the capsule showing, MEASURED live on a simulator. The two collide by arithmetic: the toolbar rests at 9 percent OF THE SAFE FRAME'S HEIGHT while the timer sits at a FIXED offset from the top, so they converge as height drops from 793 (portrait) to 440 (landscape). My original analysis said portrait cleared by 6pt; it does not, because the timer is DOUBLE-INSET by the Dynamic Island. Carl chose landscape-only on that wrong number, so widening it is his call and still outstanding - it moves the toolbar's resting place for every photographer on every clip. Pinned by a test asserting the overlap so nobody re-derives 'portrait is fine'."
+            },
+            {
+              "id": "A-T85",
+              "text": "Light Table film strip - long-press a Live Photo, let it play through, let go, then swipe left and right. PASS: the strip pages normally. Before this fix it was dead until you left the surface and came back. [A84]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4313,7 +4318,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fee2e742",
+      "tip": "bef1af5b",
       "deviceBuild": null
     }
   ],
