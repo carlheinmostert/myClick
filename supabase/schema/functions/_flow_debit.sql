@@ -119,20 +119,61 @@
 --    account was entitled to during this period, which is the number
 --    list_organisation_member_rows prints as the denominator on the member row.
 --
---    AND THE FLOOR IS PER ACCOUNT, NOT PER SEAT, so that cost REPEATS on every
---    account one seat touches inside a month. It is stated here as a quantity
---    because the singular sentence above reads as a per-seat bound and is not one:
---    one seat handed round three photographers, every signup trial lapsed, funded
---    200 GB on each of the three -- 600 GB of allowance against a seat worth 200,
---    and the organisation's pack drawdown fell from 550 GB to 150 GB on the same
---    fixture (measured 2026-08-12 on a from-zero database). It scales with headcount
---    rather than with seats. The two candidate bounds are both founder decisions and
---    NEITHER IS TAKEN HERE: capping an organisation at seats x 200 reintroduces the
---    pooling ADR-0055 §2.3's 2026-08-09 amendment abolished, and scoping the floor to
---    the licence that funded it refuses a school the right to re-use one seat within
---    a month, which is a change to what a school may do rather than a defect fix.
---    The pre-fix alternative is not a third option: recomputing live is the second
---    money fault this file exists to close.
+--    AND WHAT A LICENCE CAN RAISE IT BY IS THAT LICENCE'S OWN REMAINDER FOR THE
+--    MONTH (founder decision 2026-08-12, the second correction of that day; ADR-0055
+--    §2.3). The floor above is untouched and is still the rule; what was wrong was
+--    its UNIT. Stated as it stood between the two corrections, the floor made the
+--    200 GB a property of every PERSON who held a seat during a month: one seat
+--    handed round three photographers, every signup trial lapsed, funded 200 GB on
+--    each of the three -- 600 GB of allowance against a seat worth 200, with the
+--    organisation's pack drawdown falling from 550 GB to 150 GB on that fixture
+--    (measured 2026-08-12 on a from-zero database). It scaled with headcount rather
+--    than with seats. Shown that number beside the 550 GB the re-charging bug it had
+--    just replaced produced on the same fixture, the founder chose THE SEAT, NOT THE
+--    HOLDER, as the unit that funds. So excluded.bundled_gb is now _flow_bundle_grant's
+--    answer -- 200 GB less what THAT licence has already granted to OTHER accounts
+--    this month -- and the period also records WHICH licence justified it.
+--
+--    THAT FIXTURE NOW DRAWS 550 GB AGAIN AND IT IS NOT THE OLD BUG RETURNING. Holder
+--    one is granted the seat's 200 GB and keeps it permanently for the month; holders
+--    two and three are granted nothing from that seat. 750 GB published against
+--    200 GB of funding is 550 GB drawn from the pack. The figure matches the pre-fix
+--    bug by ARITHMETIC and not by MECHANISM, and the distinction is the whole
+--    property: the bug reached 550 by taking holder one's granted 200 GB BACK; this
+--    takes nothing from anybody and merely declines to grant a second and third time.
+--    Nobody's recorded allowance ever falls. The rejected alternative -- capping an
+--    organisation at seats x 200 -- reintroduces the pooling ADR-0055 §2.3's
+--    2026-08-09 amendment abolished, and is still not taken.
+--
+--    THE FUNDER IS WRITTEN ONCE AND FROZEN, ON THE SAME IDIOM AS organisation_id:
+--
+--        funding_licence_id = coalesce(flow_usage_period.funding_licence_id,
+--                                      excluded.funding_licence_id)
+--
+--    A frozen label is what makes a licence's remainder a stable quantity rather than
+--    one that can be re-derived away, which is the lesson 0120 recorded for the other
+--    column. _flow_bundle_grant returns a NULL licence exactly when its value is 0,
+--    so the coalesce is equivalent to "written at the moment the allowance first
+--    became non-zero" and no grant can be made without a funder recorded against it.
+--    ITS COST, ACCEPTED AND DOCUMENTED (ADR-0055 §2.3): a photographer who holds seat
+--    S1, is granted its 200 GB, hands it back and is then given S2 inside the same
+--    month does not raise their allowance (200 to 200), so S2 records no grant and
+--    stays free to fund a later holder in full. Two seats hand out 400 GB, which is
+--    what the school paid for; the DISTRIBUTION is odd rather than the total.
+--    Re-deriving the funder whenever the allowance rises would make the stamp mutable,
+--    which is the class of fault 0120 and 0121 exist to close, and reaches the same
+--    400 GB anyway.
+--
+--    ONE RACE, NAMED RATHER THAN LEFT TO BE FOUND. _flow_bundle_grant reads the meter
+--    table before this upsert writes it, so two deliveries landing at the same instant
+--    -- a departing holder's FIRST debit of the month and the new holder's -- can each
+--    read a snapshot in which the other's grant is not yet committed, and both be
+--    granted 200 GB off one seat. Bounded to one seat, one month and 200 GB, and it
+--    needs a genuine coincidence; the monotonic floor means no later reconcile can
+--    repair it. Closing it needs a row lock on public.licence taken inside this
+--    function -- a new lock on the hot path of every photo delivery, which this file's
+--    header treats as the thing not to touch. Recorded as available and deliberately
+--    not taken.
 --
 --    WHAT THE ONE LINE COST, both observed. Deriving attribution from the seat as
 --    it stands NOW re-stamped the whole period row from _flow_pool_for_publisher on
@@ -252,6 +293,10 @@ declare
   v_org          uuid;
   v_period       date := date_trunc('month', now())::date;
   v_bundle       numeric;
+  -- WHICH photographer licence justifies v_bundle. Stored beside the number so a
+  -- licence's remaining share for the month can be read back off the rows that
+  -- already exist, rather than counted in a second ledger (ADR-0042 §4).
+  v_funder       uuid;
   v_consumed     numeric;
   -- The stamps ALREADY on the row. Neither is in the do-update set, so these come
   -- back as the pre-existing values, which is what the guard below needs.
@@ -264,11 +309,16 @@ begin
     return;
   end if;
 
-  v_org    := public._flow_pool_for_publisher(p_account);
-  v_bundle := public._flow_bundled_gb(p_account);
+  v_org := public._flow_pool_for_publisher(p_account);
+  -- The allowance AND the licence that justifies it, resolved for THIS period in one
+  -- read so the two cannot describe different licences.
+  select g.bundled_gb, g.funding_licence_id
+    into v_bundle, v_funder
+    from public._flow_bundle_grant(p_account, v_period) g;
 
   insert into public.flow_usage_period
-      (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb, updated_at)
+      (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb,
+       funding_licence_id, updated_at)
   values
       (p_account,
        v_period,
@@ -276,19 +326,22 @@ begin
        p_bytes,
        v_org,
        v_bundle,
+       v_funder,
        now())
   on conflict (account_id, period_start)
-  do update set bytes_used      = public.flow_usage_period.bytes_used + excluded.bytes_used,
-                organisation_id = coalesce(public.flow_usage_period.organisation_id,
-                                           excluded.organisation_id),
-                bundled_gb      = greatest(public.flow_usage_period.bundled_gb,
-                                           excluded.bundled_gb),
-                updated_at      = now()
+  do update set bytes_used         = public.flow_usage_period.bytes_used + excluded.bytes_used,
+                organisation_id    = coalesce(public.flow_usage_period.organisation_id,
+                                              excluded.organisation_id),
+                bundled_gb         = greatest(public.flow_usage_period.bundled_gb,
+                                              excluded.bundled_gb),
+                funding_licence_id = coalesce(public.flow_usage_period.funding_licence_id,
+                                              excluded.funding_licence_id),
+                updated_at         = now()
   returning consumed_gb, exhausted_at, overflow_started_at, organisation_id, bundled_gb
        into v_consumed, v_exhausted_at, v_overflow_at, v_org, v_bundle;
 
   -- v_org AND v_bundle ARE NOW THE ROW'S OWN VALUES, not _flow_pool_for_publisher's
-  -- and _flow_bundled_gb's current answers: the RETURNING above overwrote both. v_org
+  -- and _flow_bundle_grant's current answers: the RETURNING above overwrote both. v_org
   -- is the organisation whose pack these bytes actually draw, so it is the one whose
   -- prefix shares have to be re-divided; v_bundle is the same number the reconcile
   -- will measure against, so the guard and the statement it guards cannot disagree
@@ -301,10 +354,14 @@ begin
   -- direction only -- the row is higher, just after a seat has been handed back -- and
   -- in that band the row has not crossed the allowance it recorded, so the reconcile
   -- would compute an overflow of zero for it and move no colleague's prefix share. NO
-  -- TEST IN THE SUITE GOES RED IF THIS REVERTS to _flow_bundled_gb's answer; that was
+  -- TEST IN THE SUITE GOES RED IF THIS REVERTS to _flow_bundle_grant's answer; that was
   -- checked by reverting it, and is stated rather than papered over. It is here
   -- because v_bundle meaning the same thing as the reconcile's d.bundle is one fewer
   -- way for the guard and the statement it guards to drift apart.
+  --
+  -- v_funder IS DELIBERATELY NOT READ BACK. Nothing below this line uses it, and the
+  -- coalesce above has already decided what the row carries; reading it back would
+  -- suggest the guard depended on it.
   --
   -- ON THE DELIVERY THAT BINDS A PREVIOUSLY UNATTRIBUTED PERIOD, v_org is non-null for
   -- the first time, so the row is eligible for the fan-out of the organisation that has
@@ -327,7 +384,7 @@ end;
 $function$;
 
 comment on function public._flow_debit(uuid, bigint) is
-    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12) — rolls delivered bytes into the PUBLISHER''S OWN current-period meter, always on public.flow_usage_period. THE FIRST ORGANISATION TO FUND A PERIOD OWNS IT: organisation_id is written on insert, and on a later delivery only while the row still carries NULL (coalesce), so a non-null stamp is frozen forever and no delivery, seat change, revocation or transfer can move it or return it to NULL. That closes both faults ADR-0055 §2.3 names — a school''s spent pack cannot refund itself when a seat is handed back, and a photographer whose seat is revoked mid-period keeps a row the school''s reconcile can still reach. Binding a NULL stamp later is permitted because NULL is the absence of an answer rather than an answer: freezing it left a photographer who published once before their seat arrived outside every reconcile''s fan-out for the month, and the reconcile is the only writer of exhausted_at, so the school funded a seat it could not meter and could not pause. The price of that is on the same one row: bytes spent before the seat existed are charged to the school when the stamp binds. AND THE ALLOWANCE A PERIOD CARRIES MAY RISE AND MAY NEVER FALL: bundled_gb is greatest(what the row holds, what current seats are worth), here and in the reconcile, which are its only two writers. A seat granted mid-month raises it; a seat handed back cannot lower it for a month already funded, which is what stopped one byte after a revocation re-billing the whole month against the school''s prepaid pack. THE FLOOR IS PER ACCOUNT AND NOT PER SEAT, so one seat re-used inside a month funds 200 GB on every account it touches — measured at three holders and 600 GB funded off a seat worth 200 — and bounding that is a founder decision this does not take. A mid-month GAIN takes effect ON THE NEXT DELIVERY rather than on the assignment, because this upsert is the only writer of either column and no seat writer calls it; and it binds the period only while that period is still unattributed, since one already naming another organisation keeps that name for the month. A mid-month LOSS takes effect from the NEXT period in both. Reconciles the STAMPED organisation against the row''s OWN allowance rather than the current seat, since that is the pack these bytes draw — but only once this account has crossed that allowance, because nothing below that line can move a colleague''s share, OR while the row still carries an overflow or exhaustion stamp, because the upsert can still RAISE bundled_gb and a licence gained since the stamp would otherwise leave a photographer whose publishing is genuinely refused sitting on a row that says they have room. The (account, bytes) interface is unchanged since 0076, so the delivery hot path is untouched. One accumulator, no second ledger. Internal: granted to nobody.';
+    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12) — rolls delivered bytes into the PUBLISHER''S OWN current-period meter, always on public.flow_usage_period. THE FIRST ORGANISATION TO FUND A PERIOD OWNS IT: organisation_id is written on insert, and on a later delivery only while the row still carries NULL (coalesce), so a non-null stamp is frozen forever and no delivery, seat change, revocation or transfer can move it or return it to NULL. That closes both faults ADR-0055 §2.3 names — a school''s spent pack cannot refund itself when a seat is handed back, and a photographer whose seat is revoked mid-period keeps a row the school''s reconcile can still reach. Binding a NULL stamp later is permitted because NULL is the absence of an answer rather than an answer: freezing it left a photographer who published once before their seat arrived outside every reconcile''s fan-out for the month, and the reconcile is the only writer of exhausted_at, so the school funded a seat it could not meter and could not pause. The price of that is on the same one row: bytes spent before the seat existed are charged to the school when the stamp binds. AND THE ALLOWANCE A PERIOD CARRIES MAY RISE AND MAY NEVER FALL: bundled_gb is greatest(what the row holds, what a photographer licence can still grant this account this month), here and in the reconcile, which are its only two writers. A seat granted mid-month raises it; a seat handed back cannot lower it for a month already funded, which is what stopped one byte after a revocation re-billing the whole month against the school''s prepaid pack. AND WHAT A LICENCE CAN RAISE IT BY IS THAT LICENCE''S OWN REMAINDER FOR THE MONTH (corrected again 2026-08-12, later the same day): A PHOTOGRAPHER LICENCE FUNDS 200 GB PER CALENDAR MONTH IN TOTAL, however many accounts hold it, so a seat reassigned mid-month hands the new holder the REMAINDER — in practice nothing, because a grant is all-or-nothing of what is left — rather than a fresh 200. Between the two corrections of that day the floor was per ACCOUNT, and one seat handed round three photographers funded 200 GB on each of the three: 600 GB off a seat worth 200 (measured). The founder chose THE SEAT, NOT THE HOLDER, as the unit that funds. Nothing already granted is taken back — that property is the point of the floor and does not regress. The period also records WHICH licence justified its allowance, in funding_licence_id, written once and frozen on the same coalesce idiom as organisation_id, so a licence''s remaining share is read back off the rows that already exist and no second ledger is built. A mid-month GAIN takes effect ON THE NEXT DELIVERY rather than on the assignment, because this upsert is the only writer of either column and no seat writer calls it; and it binds the period only while that period is still unattributed, since one already naming another organisation keeps that name for the month. A mid-month LOSS takes effect from the NEXT period in both. Reconciles the STAMPED organisation against the row''s OWN allowance rather than the current seat, since that is the pack these bytes draw — but only once this account has crossed that allowance, because nothing below that line can move a colleague''s share, OR while the row still carries an overflow or exhaustion stamp, because the upsert can still RAISE bundled_gb and a licence gained since the stamp would otherwise leave a photographer whose publishing is genuinely refused sitting on a row that says they have room. The (account, bytes) interface is unchanged since 0076, so the delivery hot path is untouched. One accumulator, no second ledger. Internal: granted to nobody.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke all on function public._flow_debit(uuid, bigint) from public, anon, authenticated;

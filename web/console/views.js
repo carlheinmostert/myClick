@@ -393,14 +393,26 @@ export function renderFlowBar(row) {
   const packWords =
     drawn > 0 ? ` and ${escapeHtml(gb(drawn))} GB of the shared pack` : "";
 
+  // A ZERO DENOMINATOR IS NOT A BUG AND MUST NOT READ AS ONE (ADR-0055 section 2.3,
+  // corrected 2026-08-12). A photographer licence funds 200 GB per calendar month IN
+  // TOTAL, however many accounts hold it, so somebody handed a seat whose 200 GB was
+  // already spent on a departed colleague is metered against nothing and is in
+  // overflow from their first byte. "250 GB of their own 0 GB" is true and useless:
+  // an administrator reads it as a broken row rather than as the thing they can act
+  // on, which is buying a second seat or topping up the pack. The row already carries
+  // licence_product, so the reason can be said without a new server column.
+  const ownWords =
+    bundle <= 0 && row.licence_product === "photographer"
+      ? `${escapeHtml(gb(consumed))} GB${packWords}, with none of their own: ` +
+        `this seat's 200 GB for the month was already used`
+      : `${escapeHtml(gb(consumed))} GB of their own ${escapeHtml(gb(bundle))} GB${packWords}`;
+
   return `<div class="flowbar">
       <div class="own" style="width: ${ownPercent}%"></div>
       <div class="pack" style="left: ${dividerPercent}%; width: ${packPercent}%"></div>
       <div class="divider" style="left: ${dividerPercent}%"></div>
     </div>
-    <span class="sub">${escapeHtml(gb(consumed))} GB of their own ${escapeHtml(
-      gb(bundle),
-    )} GB${packWords}</span>
+    <span class="sub">${ownWords}</span>
     <span class="sub">${escapeHtml(flowStateNote(row))}</span>`;
 }
 

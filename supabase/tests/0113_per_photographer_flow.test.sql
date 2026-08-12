@@ -49,6 +49,26 @@
 --      allowance re-bills a month the Organisation had already bought. Case 13,
 --      and case 14 for the reconcile, which is the column's second writer and can
 --      undo the rule on its own.
+--  11. AND WHAT A LICENCE CAN RAISE IT BY IS THAT LICENCE'S OWN REMAINDER FOR THE
+--      MONTH (founder decision 2026-08-12, the SECOND correction of that day;
+--      ADR-0055 §2.3). A PHOTOGRAPHER LICENCE FUNDS 200 GB PER CALENDAR MONTH, IN
+--      TOTAL, HOWEVER MANY ACCOUNTS HOLD IT. Cases 15 to 19: one seat and three
+--      holders funds 200 GB and not 600 (15); a round trip through the same person
+--      does not re-fund it and does not put it back (16); a spent seat never leaves
+--      somebody worse off than no seat, and a fresh seat beside an open trial is not
+--      allowed to look unspent (17); the funder label is written by BOTH writers of
+--      the allowance, or the billing path funds a month off a seat that can then
+--      fund somebody else (18); and both stamps bind at the first debit and never
+--      re-bind (19).
+--
+--      WHAT MOVED IN THE CASES ABOVE, so a reader does not go looking for a bug. A
+--      bundle can no longer exceed 200 GB -- the owner-held-inventory arm that used
+--      to SUM is capped -- so cases 8 and 9, which raised one photographer from 200
+--      to 400, now raise a SECOND holder of a spent seat from 0 to 200. Same
+--      contract, reachable numbers, and both are now on the production path rather
+--      than through sync_subscription, which is granted to nobody. Cases 10, 14a and
+--      14b now pin WHICH spare seat they take, because spare seats stopped being
+--      interchangeable the moment a seat could be spent.
 --
 -- A personal publisher never carrying an exhaustion stamp is asserted in 0107
 -- case K, at the point where the rest of the personal-publisher contract lives.
@@ -81,6 +101,27 @@ declare
     v_k     uuid := gen_random_uuid();
     v_l     uuid := gen_random_uuid();
     v_m     uuid := gen_random_uuid();
+    -- Cases 8 and 9 re-fixtured 2026-08-12 (second correction): a bundle can no longer
+    -- exceed 200 GB, so the licence that undoes a crossing is now a FRESH seat handed
+    -- to somebody holding a SPENT one, and each of those cases needs its own
+    -- photographer rather than raising an existing one past 200.
+    v_n     uuid := gen_random_uuid();
+    v_o     uuid := gen_random_uuid();
+    -- Cases 15-19: the seat funds the month, not the holder.
+    v_p     uuid := gen_random_uuid();
+    v_q     uuid := gen_random_uuid();
+    v_r     uuid := gen_random_uuid();
+    v_s     uuid := gen_random_uuid();
+    v_t     uuid := gen_random_uuid();
+    v_u     uuid := gen_random_uuid();
+    v_v     uuid := gen_random_uuid();
+    v_w     uuid := gen_random_uuid();
+    v_x     uuid := gen_random_uuid();
+    v_y     uuid := gen_random_uuid();
+    v_z     uuid := gen_random_uuid();
+    v_aa    uuid := gen_random_uuid();
+    v_ab    uuid := gen_random_uuid();
+    v_ac    uuid := gen_random_uuid();
     v_org   uuid;
     v_org2  uuid;
     v_org3  uuid;
@@ -89,7 +130,16 @@ declare
     v_org6  uuid;
     v_org7  uuid;
     v_org8  uuid;
+    v_org9  uuid;
+    v_org10 uuid;
+    v_org11 uuid;
+    v_org12 uuid;
+    v_org13 uuid;
     v_int   integer;
+    -- The seats cases 15-19 follow by identity: which licence funded what.
+    v_seat  uuid;
+    v_seat2 uuid;
+    v_fund  uuid;
     v_tok   text;
     v_lic   uuid;
     v_drawA numeric;
@@ -115,7 +165,15 @@ begin
         (v_g, 'ppf-g@test.local'),         (v_h, 'ppf-h@test.local'),
         (v_i, 'ppf-i@test.local'),         (v_j, 'ppf-j@test.local'),
         (v_k, 'ppf-k@test.local'),         (v_l, 'ppf-l@test.local'),
-        (v_m, 'ppf-m@test.local');
+        (v_m, 'ppf-m@test.local'),         (v_n, 'ppf-n@test.local'),
+        (v_o, 'ppf-o@test.local'),         (v_p, 'ppf-p@test.local'),
+        (v_q, 'ppf-q@test.local'),         (v_r, 'ppf-r@test.local'),
+        (v_s, 'ppf-s@test.local'),         (v_t, 'ppf-t@test.local'),
+        (v_u, 'ppf-u@test.local'),         (v_v, 'ppf-v@test.local'),
+        (v_w, 'ppf-w@test.local'),         (v_x, 'ppf-x@test.local'),
+        (v_y, 'ppf-y@test.local'),         (v_z, 'ppf-z@test.local'),
+        (v_aa, 'ppf-aa@test.local'),       (v_ab, 'ppf-ab@test.local'),
+        (v_ac, 'ppf-ac@test.local');
     perform pg_temp.become(v_admin); perform public.create_account('ppf-admin@test.local');
     perform pg_temp.become(v_a);     perform public.create_account('ppf-a@test.local');
     perform pg_temp.become(v_b);     perform public.create_account('ppf-b@test.local');
@@ -129,6 +187,22 @@ begin
     perform pg_temp.become(v_k);     perform public.create_account('ppf-k@test.local');
     perform pg_temp.become(v_l);     perform public.create_account('ppf-l@test.local');
     perform pg_temp.become(v_m);     perform public.create_account('ppf-m@test.local');
+    perform pg_temp.become(v_n);     perform public.create_account('ppf-n@test.local');
+    perform pg_temp.become(v_o);     perform public.create_account('ppf-o@test.local');
+    perform pg_temp.become(v_p);     perform public.create_account('ppf-p@test.local');
+    perform pg_temp.become(v_q);     perform public.create_account('ppf-q@test.local');
+    perform pg_temp.become(v_r);     perform public.create_account('ppf-r@test.local');
+    perform pg_temp.become(v_s);     perform public.create_account('ppf-s@test.local');
+    perform pg_temp.become(v_t);     perform public.create_account('ppf-t@test.local');
+    perform pg_temp.become(v_u);     perform public.create_account('ppf-u@test.local');
+    perform pg_temp.become(v_v);     perform public.create_account('ppf-v@test.local');
+    perform pg_temp.become(v_w);     perform public.create_account('ppf-w@test.local');
+    perform pg_temp.become(v_x);     perform public.create_account('ppf-x@test.local');
+    perform pg_temp.become(v_y);     perform public.create_account('ppf-y@test.local');
+    perform pg_temp.become(v_z);     perform public.create_account('ppf-z@test.local');
+    perform pg_temp.become(v_aa);    perform public.create_account('ppf-aa@test.local');
+    perform pg_temp.become(v_ab);    perform public.create_account('ppf-ab@test.local');
+    perform pg_temp.become(v_ac);    perform public.create_account('ppf-ac@test.local');
 
     -- ------------------------------------------------------------------
     -- Organisation one: three photographers, NO pack.
@@ -157,8 +231,13 @@ begin
      where l.organisation_id = v_org and l.product = 'photographer' and l.assignee_id is null limit 1;
     perform public.assign_licence(v_lic, v_c);
 
-    assert public._flow_bundled_gb(v_a) = 200,
-        '1: precondition — one paid photographer seat is 200 GB, got ' || public._flow_bundled_gb(v_a);
+    --    ONE FRESH PAID PHOTOGRAPHER SEAT IS 200 GB. Since 2026-08-12 that figure is
+    --    the seat's REMAINDER for this calendar month rather than a flat literal --
+    --    a licence funds 200 GB per month in total however many accounts hold it --
+    --    and nobody has drawn on this one, so the two readings coincide here. Cases
+    --    15-19 are where they come apart.
+    assert public._flow_bundled_gb(v_a, c_period) = 200,
+        '1: precondition — one paid photographer seat is 200 GB, got ' || public._flow_bundled_gb(v_a, c_period);
 
     -- ==================================================================
     -- 1. A PHOTOGRAPHER CANNOT SPEND A COLLEAGUE'S 200 GB.
@@ -414,47 +493,105 @@ begin
 
     -- ==================================================================
     -- 8. overflow_started_at IS CLEARED WHEN A LATER LICENCE UNDOES THE CROSSING.
-    --    F is 216 GB in with one seat. Raise their bundle to 400 GB and they are
-    --    no longer over it at all. A stale stamp would leave them holding pack
-    --    priority on a crossing that no longer happened, quietly pushing every
-    --    colleague down the queue.
+    --    A photographer 150 GB in against a bundle of NOTHING is over it. Raise their
+    --    bundle to 200 GB and they are no longer over it at all. A stale stamp would
+    --    leave them holding pack priority on a crossing that no longer happened,
+    --    quietly pushing every colleague down the queue.
     --
-    --    THE BUNDLE IS RAISED BY A SELF-FUNDED SUBSCRIPTION, NOT BY A SECOND
-    --    ORGANISATION SEAT, and that is forced rather than chosen. This case used
-    --    to hand F a second organisation photographer seat; since the 2026-08-09
-    --    founder decision (docs/data-model.md §7.8, enforced by 0119's index) one
-    --    account cannot be assigned two paid photographer seats and assign_licence
-    --    refuses it. _flow_bundled_gb's other arm is untouched by that invariant —
-    --    it counts a paid photographer licence the account OWNS while it is still
-    --    unassigned — so an account holding its school's seat and its own
-    --    subscription's unassigned seat reads 400 GB, and that is the arm this case
-    --    now uses. Stated exactly: sync_subscription is currently granted to NOBODY,
-    --    so this is a schema path rather than one a client can reach today. What is
-    --    under test is unchanged either way — the upsert rewriting bundled_gb from
-    --    current licences, and the stamps the reconcile then clears.
+    --    THE CROSSING IS UNDONE BY A FRESH ORGANISATION SEAT, AND THAT IS FORCED
+    --    RATHER THAN CHOSEN -- twice over, and the second reason is new.
     --
-    --    The reconcile is called DIRECTLY rather than through _flow_debit, and
-    --    that is not a shortcut: _flow_debit deliberately SKIPS the fan-out while
-    --    an account is inside its own bundle, because nothing below that line can
-    --    move a colleague's share. credit_organisation_flow_pack calls it
-    --    unconditionally for the same reason this case does.
+    --    Until 2026-08-09 this case handed one photographer a SECOND organisation
+    --    photographer seat and raised them from 200 GB to 400. docs/data-model.md
+    --    §7.8, enforced by 0119's index, made that impossible, so it was rewritten to
+    --    use a self-funded subscription's owned-but-unassigned seat -- an arm that
+    --    summed, and a path sync_subscription is granted to nobody on.
+    --
+    --    The second correction of 2026-08-12 closes that arm too: a bundle is now a
+    --    MAXIMUM over the licences applicable to an account and can never exceed
+    --    200 GB, so no fixture can raise anybody from 200 to 400. The rise this case
+    --    needs is 0 -> 200, and the seat rule itself supplies it: a photographer given
+    --    a seat whose 200 GB has ALREADY been granted to a departed colleague this
+    --    month is metered against nothing, and giving them a seat nobody has drawn on
+    --    raises them to the full 200. So the case is now entirely on the production
+    --    path -- two organisation seats, no schema-only subscription -- and it is a
+    --    better test of the same contract than either version it replaces.
+    --
+    --    The reconcile is called DIRECTLY rather than through _flow_debit, and that is
+    --    not a shortcut: _flow_debit deliberately SKIPS the fan-out while an account is
+    --    inside its own bundle, because nothing below that line can move a colleague's
+    --    share. credit_organisation_flow_pack calls it unconditionally for the same
+    --    reason this case does. Case 9 is the same shape through the delivery path.
     -- ==================================================================
-    perform pg_temp.become(v_f);
-    perform public.sync_subscription(
-        'web'::public.subscription_provider, 'ppf-f-personal', 1, 'pro',
-        now() + interval '30 days', null);
     perform pg_temp.become(v_admin);
-    assert public._flow_bundled_gb(v_f) = 400,
-        '8: a self-funded paid photographer licence did not add a second bundle, got ' || public._flow_bundled_gb(v_f);
+    v_tok := public.create_organisation_invitation(v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_n); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+
+    --    THE SIGNUP TRIAL IS LAPSED ON PURPOSE. With it open the bundle is 200 with or
+    --    without a seat -- a spent seat must never leave somebody worse off than no
+    --    seat, which is case 17 -- and nothing here could tell a spent seat from a
+    --    fresh one.
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id = v_n and kind = 'free_personal' and product = 'photographer';
+
+    --    F's seat, which F's own row has already recorded a 200 GB grant against.
+    select l.id into v_lic from public.licence l
+     where l.organisation_id = v_org2 and l.product = 'photographer' and l.assignee_id = v_f;
+    assert v_lic is not null, '8: precondition -- F should still be holding their seat';
+    assert exists (select 1 from public.flow_usage_period f
+                    where f.account_id = v_f and f.period_start = c_period
+                      and f.funding_licence_id = v_lic),
+        '8: precondition -- F''s period should record their seat as the licence that funded it';
+    perform public.revoke_licence(v_lic);
+    perform public.assign_licence(v_lic, v_n);
+    assert public._flow_bundled_gb(v_n, c_period) = 0,
+        '8: precondition -- a seat whose 200 GB was already granted to a colleague this month '
+        || 'still funded a second holder, got ' || public._flow_bundled_gb(v_n, c_period);
+
+    --    150 GB against a bundle of nothing. The crossing is stamped by the fan-out
+    --    _flow_debit runs for them, because consumption is past a bundle of zero.
+    perform public._flow_debit(v_n, 150 * c_gb);
+    select f.overflow_started_at, f.bundled_gb, f.organisation_id, f.funding_licence_id
+      into v_ovF, v_gb, v_orgid, v_fund
+      from public.flow_usage_period f
+     where f.account_id = v_n and f.period_start = c_period;
+    assert v_gb = 0,
+        '8: precondition -- the second holder of a spent seat was funded ' || v_gb || ' GB';
+    assert v_fund is null,
+        '8: precondition -- a grant of nothing recorded a funding licence, which would freeze the '
+        || 'row at the wrong licence and let a later rise land unattributed';
+    assert v_orgid = v_org2,
+        '8: precondition -- a photographer holding an Organisation seat was not attributed to it';
+    assert v_ovF is not null,
+        '8: precondition -- 150 GB against a bundle of nothing should have stamped the crossing';
+
+    --    The licence that undoes it: the Organisation's still-spare third seat, which
+    --    nobody has drawn on this month.
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org2 and l.product = 'photographer' and l.assignee_id is null
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_seat is not null,
+        '8: precondition -- Eastvale should still hold a seat nobody has drawn on this month';
+    perform public.revoke_licence(v_lic);
+    perform public.assign_licence(v_seat, v_n);
+    assert public._flow_bundled_gb(v_n, c_period) = 200,
+        '8: precondition -- a seat nobody has drawn on did not fund its holder, got '
+        || public._flow_bundled_gb(v_n, c_period);
 
     perform public._organisation_flow_reconcile_exhaustion(v_org2, c_period);
 
-    select f.overflow_started_at, f.bundled_gb, f.exhausted_at
-      into v_ovF, v_gb, v_exB
+    select f.overflow_started_at, f.bundled_gb, f.exhausted_at, f.funding_licence_id
+      into v_ovF, v_gb, v_exB, v_fund
       from public.flow_usage_period f
-     where f.account_id = v_f and f.period_start = c_period;
-    assert v_gb = 400,
-        '8: the reconcile did not recompute the bundle from CURRENT licences, got ' || v_gb;
+     where f.account_id = v_n and f.period_start = c_period;
+    assert v_gb = 200,
+        '8: the reconcile did not raise the bundle to what a CURRENT licence can still grant, got ' || v_gb;
+    assert v_fund = v_seat,
+        '8: the reconcile raised the allowance without recording WHICH licence granted it, so that '
+        || 'seat still looks unspent and can fund a second holder in the same month';
     assert v_ovF is null,
         '8: a crossing that a later licence undid still held pack priority';
     assert v_exB is null,
@@ -467,24 +604,42 @@ begin
     assert v_was is not null,
         '8: the reconcile cleared the overflow stamp of a photographer who is still over their bundle';
 
+    --    AND THE DEPARTED HOLDER KEEPS WHAT THEY WERE GRANTED. F handed their seat over
+    --    two statements ago and the seat has since funded nobody else, but F's month was
+    --    funded at 200 GB and stays funded at 200 GB. That is the monotonic rule holding
+    --    across a REASSIGNMENT rather than across a bare revocation, which is the shape
+    --    the second correction of 2026-08-12 had to leave untouched.
+    select f.bundled_gb into v_gb from public.flow_usage_period f
+     where f.account_id = v_f and f.period_start = c_period;
+    assert v_gb = 200,
+        '8: handing a seat to somebody else took back the allowance it had already granted, to ' || v_gb;
+
     -- ==================================================================
     -- 9. THE SAME SHAPE AS CASE 8, THROUGH THE PATH PRODUCTION ACTUALLY TAKES.
     --
     --    Case 8 above proves the RECONCILE is right, and says so: it calls
-    --    _organisation_flow_reconcile_exhaustion by hand because _flow_debit skipped
-    --    the fan-out while an account was inside its own bundle. That skip is what
+    --    _organisation_flow_reconcile_exhaustion by hand because _flow_debit skips
+    --    the fan-out while an account is inside its own bundle. That skip is what
     --    the production path hits, and nothing else re-reconciles -- a seat
     --    assignment does not: set_organisation_member_licence delegates to
     --    assign_licence, and _flow_debit and credit_organisation_flow_pack are the
     --    only callers of the reconcile there are.
     --
-    --    So a photographer exhausted at 250 GB against one seat's 200, whose bundle
-    --    then rose to 400, then debited, kept their exhausted_at while the upsert
-    --    rewrote bundled_gb to 400. The Members table then read "250 GB of their own
-    --    400 GB" and "Publishing is paused for them" off ONE row -- and the pause was
+    --    So a photographer exhausted at 150 GB against a bundle of NOTHING, whose
+    --    bundle then rose to 200, then debited, kept their exhausted_at while the
+    --    upsert rewrote bundled_gb. The Members table then read "150 GB of their own
+    --    200 GB" and "Publishing is paused for them" off ONE row -- and the pause was
     --    the real one, because _flow_admits_publish keys on the same stamp.
     --
-    --    A THIRD Organisation and a fresh photographer, so every number below is in
+    --    THE NUMBERS MOVED ON 2026-08-12 AND THE CONTRACT DID NOT. This case used to
+    --    run 250 GB against a bundle rising 200 -> 400. A bundle can no longer exceed
+    --    200 GB, so the rise is now 0 -> 200 and the consumption 150 GB; see case 8's
+    --    header for why that is forced and why it is a better fixture than what it
+    --    replaces. What is under test -- the upsert raising bundled_gb, and the guard
+    --    that stops the fan-out being skipped while a stamp is still standing -- is
+    --    untouched.
+    --
+    --    A THIRD Organisation and its own photographers, so every number below is in
     --    reach of somebody reading it. No pack anywhere, so the allowance is exactly
     --    the bundle.
     -- ==================================================================
@@ -496,71 +651,113 @@ begin
     perform pg_temp.become(v_admin);
     v_tok := public.create_organisation_invitation(v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
     perform pg_temp.become(v_h); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_o); perform public.accept_organisation_invitation(v_tok);
 
     perform pg_temp.become(v_admin);
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id = v_o and kind = 'free_personal' and product = 'photographer';
+
     select l.id into v_lic from public.licence l
-     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null limit 1;
+     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
     perform public.assign_licence(v_lic, v_g);
 
-    --    250 GB against one seat's 200, with no pack: exhausted, and aged past the
-    --    grace window so the pause is real rather than pending.
+    --    G spends the seat's whole 200 GB for the month. 250 GB against it with no
+    --    pack: exhausted, and aged past the grace window so the pause is real rather
+    --    than pending.
     perform public._flow_debit(v_g, 250 * c_gb);
-    select f.exhausted_at into v_exA from public.flow_usage_period f
+    select f.exhausted_at, f.funding_licence_id into v_exA, v_fund
+      from public.flow_usage_period f
      where f.account_id = v_g and f.period_start = c_period;
     assert v_exA is not null,
         '9: precondition — 250 GB against a 200 GB bundle with no pack was not exhausted';
+    assert v_fund = v_lic,
+        '9: precondition -- G''s period did not record the seat that funded it';
     update public.flow_usage_period
        set exhausted_at = now() - interval '8 days'
      where account_id = v_g and period_start = c_period;
     assert not public._flow_admits_publish(v_g),
         '9: precondition — the photographer is not actually paused before the seat lands';
 
+    --    THE SEAT PASSES TO SOMEBODY ELSE, and it has nothing left to give this month.
+    perform public.revoke_licence(v_lic);
+    perform public.assign_licence(v_lic, v_o);
+    assert public._flow_bundled_gb(v_o, c_period) = 0,
+        '9: precondition -- a spent seat funded its second holder ' 
+        || public._flow_bundled_gb(v_o, c_period) || ' GB';
+
+    --    150 GB against nothing: over their bundle from the first byte, and exhausted
+    --    immediately because Eastgate has no pack behind them. Aged past the grace
+    --    window so the pause is real.
+    perform public._flow_debit(v_o, 150 * c_gb);
+    select f.exhausted_at into v_exA from public.flow_usage_period f
+     where f.account_id = v_o and f.period_start = c_period;
+    assert v_exA is not null,
+        '9: precondition — 150 GB against a bundle of nothing with no pack was not exhausted';
+    update public.flow_usage_period
+       set exhausted_at = now() - interval '8 days'
+     where account_id = v_o and period_start = c_period;
+    assert not public._flow_admits_publish(v_o),
+        '9: precondition — the second holder is not actually paused before the fresh seat lands';
+
     --    The licence that undoes the crossing, then ANY debit. This is the whole
-    --    case: no hand-called reconcile, exactly what a delivery does. As in case 8
-    --    the bundle is raised by G's own unassigned paid licence rather than a second
-    --    organisation seat, because §7.8 no longer allows one account two ASSIGNED
-    --    paid photographer seats — see case 8 on what that path is and is not. The
-    --    thing under test — the upsert rewriting bundled_gb from current licences,
-    --    and the guard that stops the fan-out being skipped while a stamp is still
-    --    standing — is the same either way.
-    perform pg_temp.become(v_g);
-    perform public.sync_subscription(
-        'web'::public.subscription_provider, 'ppf-g-personal', 1, 'pro',
-        now() + interval '30 days', null);
-    perform pg_temp.become(v_admin);
-    assert public._flow_bundled_gb(v_g) = 400,
-        '9: a self-funded paid photographer licence did not add a second bundle, got ' || public._flow_bundled_gb(v_g);
+    --    case: no hand-called reconcile, exactly what a delivery does.
+    perform public.revoke_licence(v_lic);
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_seat is not null,
+        '9: precondition -- Eastgate should hold a seat nobody has drawn on this month';
+    perform public.assign_licence(v_seat, v_o);
+    assert public._flow_bundled_gb(v_o, c_period) = 200,
+        '9: a seat nobody has drawn on did not fund its holder, got '
+        || public._flow_bundled_gb(v_o, c_period);
 
-    perform public._flow_debit(v_g, 1);
+    perform public._flow_debit(v_o, 1);
 
-    select f.bundled_gb, f.exhausted_at, f.overflow_started_at
-      into v_gb, v_exA, v_ovF
+    select f.bundled_gb, f.exhausted_at, f.overflow_started_at, f.funding_licence_id
+      into v_gb, v_exA, v_ovF, v_fund
       from public.flow_usage_period f
-     where f.account_id = v_g and f.period_start = c_period;
-    assert v_gb = 400,
-        '9: the debit did not rewrite the bundle from CURRENT licences, got ' || v_gb;
+     where f.account_id = v_o and f.period_start = c_period;
+    assert v_gb = 200,
+        '9: the debit did not raise the bundle to what a CURRENT licence can still grant, got ' || v_gb;
+    assert v_fund = v_seat,
+        '9: the delivery raised the allowance without recording WHICH licence granted it';
     assert v_exA is null,
-        '9: a photographer 150 GB INSIDE their bundle is still stamped exhausted, so the row says '
+        '9: a photographer 50 GB INSIDE their bundle is still stamped exhausted, so the row says '
         || 'they have room and the server refuses their publishes';
     assert v_ovF is null,
-        '9: a crossing the second seat undid still holds pack priority over colleagues';
-    assert public._flow_admits_publish(v_g),
+        '9: a crossing the fresh seat undid still holds pack priority over colleagues';
+    assert public._flow_admits_publish(v_o),
         '9: publishing is still refused for a photographer well inside their own bundle';
 
     --    AND THE ROW THE ADMINISTRATOR READS IS COHERENT WITH ITSELF. This is the
     --    sentence the console renders: consumed, bundle, and the state word, all off
-    --    one row. "250 GB of their own 400 GB" beside "Publishing is paused for them"
+    --    one row. "150 GB of their own 200 GB" beside "Publishing is paused for them"
     --    is the defect, stated as the reader met it.
     perform pg_temp.become(v_admin);
     select r.flow_bundled_gb, r.flow_consumed_gb, r.flow_state
       into v_gb, v_avail, v_state
-      from public.list_organisation_member_rows(v_org3) r where r.account_id = v_g;
-    assert v_gb = 400, '9: the Members row lost the second seat''s bundle, got ' || v_gb;
+      from public.list_organisation_member_rows(v_org3) r where r.account_id = v_o;
+    assert v_gb = 200, '9: the Members row lost the fresh seat''s bundle, got ' || v_gb;
     assert v_avail < v_gb,
         '9: precondition — this case only means something while consumption is inside the bundle';
     assert v_state = 'ok',
         '9: a photographer inside their own bundle is described as ' || v_state
         || ' on a row that also says they have room';
+
+    --    AND G, WHO SPENT THE SEAT, IS STILL PAUSED AND STILL FUNDED AT 200. Nothing
+    --    the seat did after leaving them moved either.
+    select f.bundled_gb into v_gb from public.flow_usage_period f
+     where f.account_id = v_g and f.period_start = c_period;
+    assert v_gb = 200,
+        '9: passing the seat on took back the 200 GB it had already granted G, leaving ' || v_gb;
+    assert not public._flow_admits_publish(v_g),
+        '9: passing the seat on un-paused the photographer who had genuinely run out';
 
     -- ==================================================================
     -- 10. NO SEAT, NO FLOW STATE. flow_state was the ONE Flow column written as a
@@ -577,9 +774,19 @@ begin
     --     prints it today, because the console draws no bar at all once
     --     flow_bundled_gb is null. The next surface to read the word would.
     -- ==================================================================
+    --     A SEAT NOBODY HAS DRAWN ON, chosen explicitly. Eastgate's spare seats are no
+    --     longer interchangeable: since 2026-08-12 a licence funds 200 GB per calendar
+    --     month in total, so the seat case 9 spent would fund this photographer NOTHING
+    --     and every number below would move on which row the planner happened to hand
+    --     back. This case is about the flow_state column and not about the seat rule, so
+    --     the fixture pins the seat rather than letting it decide.
     select l.id into v_lic from public.licence l
-     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null limit 1;
-    assert v_lic is not null, '10: precondition — the Organisation should still hold a spare seat';
+     where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_lic is not null,
+        '10: precondition — the Organisation should still hold a seat nobody has drawn on';
     perform public.assign_licence(v_lic, v_h);
     perform public._flow_debit(v_h, 250 * c_gb);
 
@@ -905,9 +1112,9 @@ begin
 
     update public.licence set created_at = now() - interval '400 days'
      where owner_id = v_k and kind = 'free_personal' and product = 'photographer';
-    assert public._flow_bundled_gb(v_k) = 0,
+    assert public._flow_bundled_gb(v_k, c_period) = 0,
         '13: precondition -- the signup trial was supposed to be lapsed, bundle is '
-        || public._flow_bundled_gb(v_k);
+        || public._flow_bundled_gb(v_k, c_period);
 
     --     A row that exists BEFORE the seat, carrying an allowance of nothing.
     perform public._flow_debit(v_k, 10 * c_gb);
@@ -943,9 +1150,9 @@ begin
     --     live bundle really is zero again -- and the month it already funded keeps
     --     its 200 GB. Recompute the allowance live and this is the line that fails.
     perform public.revoke_licence(v_lic);
-    assert public._flow_bundled_gb(v_k) = 0,
+    assert public._flow_bundled_gb(v_k, c_period) = 0,
         '13: precondition -- handing the seat back should drop the LIVE bundle to zero, got '
-        || public._flow_bundled_gb(v_k);
+        || public._flow_bundled_gb(v_k, c_period);
     perform public._flow_debit(v_k, 1);
     select f.bundled_gb, f.organisation_id into v_gb, v_orgid from public.flow_usage_period f
      where f.account_id = v_k and f.period_start = c_period;
@@ -1009,8 +1216,14 @@ begin
      where owner_id in (v_l, v_m) and kind = 'free_personal' and product = 'photographer';
 
     --     14a -- the delivery path, with the guard fired by a standing overflow stamp.
+    --     Denby's two seats are minted by one generate_series inside a transaction with
+    --     a frozen now(), so their created_at values are IDENTICAL and `limit 1` alone
+    --     returns whichever the planner hands back. Both are unspent at this point so it
+    --     did not matter until 2026-08-12; under the seat rule 14b's answers turn on
+    --     which seat 14a took, so both halves pin it.
     select l.id into v_lic from public.licence l
-     where l.organisation_id = v_org7 and l.product = 'photographer' and l.assignee_id is null limit 1;
+     where l.organisation_id = v_org7 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
     perform public.assign_licence(v_lic, v_l);
     perform public._flow_debit(v_l, 250 * c_gb);
     select f.overflow_started_at into v_ovE from public.flow_usage_period f
@@ -1032,9 +1245,17 @@ begin
 
     --     14b -- the billing path. A top-up must not quietly re-bill the month it
     --     is topping up.
+    --     THE OTHER SEAT, chosen by the one property that distinguishes them: it has
+    --     funded nobody this month. 14a's seat has already granted its 200 GB to v_l and
+    --     under the seat rule would fund v_m NOTHING -- which is correct behaviour and
+    --     the wrong fixture for a case about whether a TOP-UP re-bills a month.
     select l.id into v_lic from public.licence l
      where l.organisation_id = v_org7 and l.product = 'photographer' and l.assignee_id is null
-     order by l.created_at limit 1;
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_lic is not null,
+        '14b: precondition -- Denby should hold a second seat nobody has drawn on this month';
     perform public.assign_licence(v_lic, v_m);
     perform public._flow_debit(v_m, 150 * c_gb);
     perform public.revoke_licence(v_lic);
@@ -1048,6 +1269,445 @@ begin
      where f.organisation_id = v_org7 and f.period_start = c_period and f.account_id = v_m;
     assert v_gb = 0,
         '14b: buying a pack charged ' || v_gb || ' GB of it against spending already covered by a seat';
+
+    -- ==================================================================
+    -- 15. A SEAT FUNDS 200 GB PER CALENDAR MONTH, IN TOTAL, HOWEVER MANY ACCOUNTS
+    --     HOLD IT (founder decision 2026-08-12, the second correction of that day;
+    --     ADR-0055 section 2.3).
+    --
+    --     THE MEASURED FIXTURE, ASSERTED. One organisation seat, passed to three
+    --     photographers inside one calendar month, each of whom publishes 250 GB --
+    --     750 GB delivered. Under the monotonic floor as it stood that morning the
+    --     seat funded 200 GB against EACH of the three: 600 GB of allowance off a seat
+    --     worth 200, leaving 150 GB of overflow and dropping the school's 500 GB pack
+    --     to 350. Under this rule the seat funds 200 GB once, the drawdown is 550 GB,
+    --     and a 500 GB pack cannot cover it.
+    --
+    --     550 IS NOT THE OLD BUG RETURNING, and the difference is the whole property.
+    --     The re-charging bug the floor replaced also billed this fixture at 550 -- by
+    --     TAKING HOLDER ONE'S GRANTED 200 GB BACK. Here holder one keeps their 200 GB
+    --     permanently for the month and holders two and three are simply never granted
+    --     anything to lose. Same figure, opposite mechanism, and the last assertions in
+    --     this case are what tell them apart.
+    --
+    --     EVERY SIGNUP TRIAL IS LAPSED. With one open, its holder reads 200 GB from the
+    --     trial whatever the seat has left (case 17), and nothing here would move.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org9 := public.create_organisation('Padstow School', 'billing@padstow.test');
+    perform public.sync_organisation_subscription(v_org9, 'ppf-009', 1, 0, 'org', null);
+    perform public.credit_organisation_flow_pack(v_org9, 500, now() + interval '365 days');
+    v_tok := public.create_organisation_invitation(v_org9, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_p); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org9, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_q); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org9, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_r); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_p, v_q, v_r) and kind = 'free_personal' and product = 'photographer';
+
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org9 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
+    assert v_seat is not null, '15: precondition -- the Organisation should hold its one seat spare';
+
+    --     HOLDER ONE takes the whole of the seat's month.
+    perform public.assign_licence(v_seat, v_p);
+    perform public._flow_debit(v_p, 250 * c_gb);
+
+    --     HOLDER TWO inherits the REMAINDER, which is nothing.
+    perform public.revoke_licence(v_seat);
+    perform public.assign_licence(v_seat, v_q);
+    assert public._flow_bundled_gb(v_q, c_period) = 0,
+        '15: the seat re-funded its second holder ' || public._flow_bundled_gb(v_q, c_period)
+        || ' GB; a licence funds 200 GB per month in total, however many accounts hold it';
+    perform public._flow_debit(v_q, 250 * c_gb);
+
+    --     HOLDER THREE, the same.
+    perform public.revoke_licence(v_seat);
+    perform public.assign_licence(v_seat, v_r);
+    assert public._flow_bundled_gb(v_r, c_period) = 0,
+        '15: the seat re-funded its third holder ' || public._flow_bundled_gb(v_r, c_period) || ' GB';
+    perform public._flow_debit(v_r, 250 * c_gb);
+
+    --     THE THREE ROWS, AND THE ONE GRANT BEHIND THEM.
+    select f.bundled_gb, f.funding_licence_id, f.organisation_id into v_gb, v_fund, v_orgid
+      from public.flow_usage_period f where f.account_id = v_p and f.period_start = c_period;
+    assert v_gb = 200, '15: the first holder was not funded by the seat, got ' || v_gb;
+    assert v_fund = v_seat, '15: the first holder''s period did not record the seat that funded it';
+    assert v_orgid = v_org9, '15: the first holder''s period was not attributed to the Organisation';
+
+    select f.bundled_gb, f.funding_licence_id, f.organisation_id into v_gb, v_fund, v_orgid
+      from public.flow_usage_period f where f.account_id = v_q and f.period_start = c_period;
+    assert v_gb = 0, '15: the second holder was funded ' || v_gb || ' GB off a seat with nothing left';
+    assert v_fund is null, '15: a grant of nothing recorded a funding licence';
+    assert v_orgid = v_org9,
+        '15: the second holder draws the Organisation''s pack from their first byte and must be '
+        || 'attributed to it even though it funded them no bundle';
+
+    select f.bundled_gb, f.funding_licence_id into v_gb, v_fund
+      from public.flow_usage_period f where f.account_id = v_r and f.period_start = c_period;
+    assert v_gb = 0, '15: the third holder was funded ' || v_gb || ' GB off a seat with nothing left';
+    assert v_fund is null, '15: a grant of nothing recorded a funding licence';
+
+    --     200 GB IN TOTAL. This is the sentence, as one number: everything that seat
+    --     granted anybody this month, summed. It read 600 before the correction.
+    select coalesce(sum(f.bundled_gb), 0) into v_gb
+      from public.flow_usage_period f
+     where f.funding_licence_id = v_seat and f.period_start = c_period;
+    assert v_gb = 200,
+        '15: one seat funded ' || v_gb || ' GB across the month; a seat funds 200 GB in total, '
+        || 'however many accounts hold it';
+
+    --     AND THAT IS THE MONEY. 750 GB published against 200 GB of funding is 550 GB
+    --     drawn from the pack, which a 500 GB pack cannot cover.
+    select coalesce(sum(greatest(f.consumed_gb - f.bundled_gb, 0)), 0) into v_gb
+      from public.flow_usage_period f
+     where f.organisation_id = v_org9 and f.period_start = c_period;
+    assert v_gb = 550,
+        '15: the Organisation''s drawdown is ' || v_gb || ' GB against 750 GB published on one seat '
+        || 'worth 200; 150 is what a seat re-funding every holder produces';
+    v_avail := public._organisation_flow_pack_available(v_org9, (c_period + interval '1 month')::date);
+    assert v_avail = 0,
+        '15: a 500 GB pack survived a 550 GB drawdown with ' || v_avail || ' GB left';
+    select d.photographers_over_bundle into v_int
+      from public.get_organisation_dashboard(v_org9) d;
+    assert v_int = 3,
+        '15: the dashboard counts ' || v_int || ' photographers over their bundle, and three are';
+
+    --     AND NOBODY'S RECORDED ALLOWANCE EVER FELL. The seat has moved twice since it
+    --     funded the first holder, and the second and third holders published 500 GB
+    --     between them on it. The first holder's month is still funded at 200 GB and
+    --     still names the Organisation. THIS is what separates the rule from the
+    --     re-charging bug that produced the same 550: that bug reached it by taking
+    --     this number back.
+    select f.bundled_gb, f.organisation_id, f.funding_licence_id into v_gb, v_orgid, v_fund
+      from public.flow_usage_period f where f.account_id = v_p and f.period_start = c_period;
+    assert v_gb = 200,
+        '15: a later holder''s publishing took back an allowance the first holder had already '
+        || 'been granted, leaving ' || v_gb;
+    assert v_orgid = v_org9,
+        '15: the first holder''s attribution moved when the seat did';
+    assert v_fund = v_seat,
+        '15: the first holder''s funding licence was rewritten when the seat moved on';
+
+    -- ==================================================================
+    -- 16. A SEAT REVOKED AND RE-ASSIGNED TO THE SAME PERSON INSIDE ONE MONTH DOES NOT
+    --     RE-FUND, AND NEEDS NO SPECIAL CASE TO SAY SO.
+    --
+    --     _flow_bundle_grant counts what a licence has granted to OTHER accounts, so
+    --     coming back to a holder who already has that grant changes nothing: the same
+    --     200 GB is offered to the same person, on the same row, and the monotonic floor
+    --     makes it true a second time over. NO REVOCATION EVENT IS RECORDED ANYWHERE and
+    --     nothing has to remember that this seat already funded this person; that
+    --     ABSENCE is what keeps the rule inside one accumulator.
+    --
+    --     WHAT MAKES THIS CASE ABLE TO FAIL, stated rather than assumed. The first half
+    --     -- the same person's own bundle after the round trip -- is protected TWICE, by
+    --     the exclusion of their own row and by the monotonic floor, so on its own it
+    --     cannot tell those two apart. The second half can: after the round trip the
+    --     seat must still have NOTHING left for anybody else. Make the grant ignore
+    --     prior grants and the last assertion reads 200 instead of 0.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org10 := public.create_organisation('Quarry Hill School', 'billing@quarryhill.test');
+    perform public.sync_organisation_subscription(v_org10, 'ppf-010', 1, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org10, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_s); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org10, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_t); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_s, v_t) and kind = 'free_personal' and product = 'photographer';
+
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org10 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
+    perform public.assign_licence(v_seat, v_s);
+    perform public._flow_debit(v_s, 250 * c_gb);
+
+    --     THE ROUND TRIP: out and straight back to the same person.
+    perform public.revoke_licence(v_seat);
+    perform public.assign_licence(v_seat, v_s);
+    assert public._flow_bundled_gb(v_s, c_period) = 200,
+        '16: coming back to the holder who already has this seat''s grant offered them '
+        || public._flow_bundled_gb(v_s, c_period) || ' GB rather than the 200 they already hold';
+    perform public._flow_debit(v_s, 1);
+
+    select f.bundled_gb, f.funding_licence_id into v_gb, v_fund
+      from public.flow_usage_period f where f.account_id = v_s and f.period_start = c_period;
+    assert v_gb = 200,
+        '16: a revoke-and-re-assign to the SAME person funded them a second time, to ' || v_gb;
+    assert v_fund = v_seat,
+        '16: the round trip rewrote which licence funded the month';
+    select coalesce(sum(f.bundled_gb), 0) into v_gb
+      from public.flow_usage_period f
+     where f.funding_licence_id = v_seat and f.period_start = c_period;
+    assert v_gb = 200,
+        '16: the seat has granted ' || v_gb || ' GB this month after a round trip through one person';
+
+    --     AND IT PUT NOTHING BACK. The seat is spent, and a genuinely new holder gets
+    --     the same nothing they would have got without the round trip. This is the
+    --     assertion that can fail.
+    perform public.revoke_licence(v_seat);
+    perform public.assign_licence(v_seat, v_t);
+    assert public._flow_bundled_gb(v_t, c_period) = 0,
+        '16: a round trip through the previous holder replenished the seat, funding a new holder '
+        || public._flow_bundled_gb(v_t, c_period) || ' GB out of a month already spent';
+
+    -- ==================================================================
+    -- 17. A SPENT SEAT MUST NEVER LEAVE SOMEBODY WORSE OFF THAN NO SEAT AT ALL, AND A
+    --     FRESH SEAT MUST NOT HIDE BEHIND AN OPEN TRIAL.
+    --
+    --     Both halves are the same line: the bundle is a MAXIMUM over the licences
+    --     applicable to an account, not a strict "paid seat wins outright, else the
+    --     trial" ladder, and its tie-break goes to the PAID licence.
+    --
+    --     FIRST HALF. A photographer whose signup trial is open has 200 GB with NO SEAT.
+    --     Under a strict ladder, handing them a seat whose month is already spent drops
+    --     them to nothing -- a seat that makes its holder poorer. Under a maximum they
+    --     keep the trial's 200.
+    --
+    --     SECOND HALF, AND IT IS MONEY RATHER THAN TASTE. With a FRESH seat and an open
+    --     trial both worth 200 the two arms tie, and in the beta -- where create_account
+    --     mints every account a trial -- that tie is the COMMON case. Bind it to the
+    --     trial and the seat is left looking unspent, free to fund a second holder a
+    --     full 200 GB in the same month. The last assertion here is that leak, asserted
+    --     as a quantity.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org11 := public.create_organisation('Ravensworth School', 'billing@ravensworth.test');
+    perform public.sync_organisation_subscription(v_org11, 'ppf-011', 2, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_u); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_v); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_w); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_x); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+
+    --     u and x have lapsed trials; v and w keep theirs OPEN, which is the whole case.
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_u, v_x) and kind = 'free_personal' and product = 'photographer';
+
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org11 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
+    perform public.assign_licence(v_seat, v_u);
+    perform public._flow_debit(v_u, 250 * c_gb);
+
+    --     FIRST HALF: the spent seat passes to somebody whose trial is still running.
+    perform public.revoke_licence(v_seat);
+    perform public.assign_licence(v_seat, v_v);
+    assert public._flow_bundled_gb(v_v, c_period) = 200,
+        '17: a seat with nothing left dropped its new holder to '
+        || public._flow_bundled_gb(v_v, c_period) || ' GB, below the 200 their own open signup '
+        || 'trial gives them with no seat at all';
+    perform public._flow_debit(v_v, 50 * c_gb);
+    select f.bundled_gb, f.funding_licence_id into v_gb, v_fund
+      from public.flow_usage_period f where f.account_id = v_v and f.period_start = c_period;
+    assert v_gb = 200, '17: the row recorded ' || v_gb || ' GB for a holder whose trial is open';
+    assert v_fund is not null and v_fund <> v_seat,
+        '17: the allowance was booked against the spent SEAT rather than the open trial that '
+        || 'actually funded it, which would let the seat''s 200 GB be granted twice';
+    assert exists (select 1 from public.licence l
+                    where l.id = v_fund and l.kind = 'free_personal' and l.owner_id = v_v),
+        '17: the funding licence is not this account''s own signup trial';
+
+    --     SECOND HALF: a FRESH seat beside an open trial, both worth 200. The tie must
+    --     go to the seat.
+    select l.id into v_seat2 from public.licence l
+     where l.organisation_id = v_org11 and l.product = 'photographer' and l.assignee_id is null
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_seat2 is not null,
+        '17: precondition -- the Organisation should hold a second seat nobody has drawn on';
+    perform public.assign_licence(v_seat2, v_w);
+    perform public._flow_debit(v_w, 10 * c_gb);
+    select f.bundled_gb, f.funding_licence_id into v_gb, v_fund
+      from public.flow_usage_period f where f.account_id = v_w and f.period_start = c_period;
+    assert v_gb = 200, '17: a fresh seat funded its holder ' || v_gb || ' GB';
+    assert v_fund = v_seat2,
+        '17: with a fresh seat and an open trial both worth 200 the grant was booked against the '
+        || 'TRIAL, leaving the seat looking unspent';
+
+    --     AND THAT TIE-BREAK IS WORTH 200 GB. The seat has now funded somebody, so it
+    --     has nothing for a second holder. Bind the tie to the trial instead and this
+    --     reads 200.
+    perform public.revoke_licence(v_seat2);
+    perform public.assign_licence(v_seat2, v_x);
+    assert public._flow_bundled_gb(v_x, c_period) = 0,
+        '17: a seat that already funded a holder whose trial was open funded a second holder '
+        || public._flow_bundled_gb(v_x, c_period) || ' GB';
+
+    -- ==================================================================
+    -- 18. THE FUNDING LICENCE IS RECORDED BY BOTH WRITERS OF bundled_gb, NOT ONLY BY
+    --     _flow_debit'S.
+    --
+    --     This is case 14's lesson, one column across.
+    --     _organisation_flow_reconcile_exhaustion is the SECOND writer of the allowance
+    --     -- its UPDATE sets bundled_gb outright -- so a raise that lands THERE and does
+    --     not carry the label leaves the licence that funded it looking unspent, free to
+    --     grant a second full 200 GB in the same month. The route to that writer with no
+    --     delivery behind it is credit_organisation_flow_pack, which calls the reconcile
+    --     unconditionally.
+    --
+    --     Strip funding_licence_id = d.grant_licence_id out of the reconcile's UPDATE
+    --     and the last assertion here reads 200.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org12 := public.create_organisation('Selbourne School', 'billing@selbourne.test');
+    perform public.sync_organisation_subscription(v_org12, 'ppf-012', 2, 0, 'org', null);
+    perform public.credit_organisation_flow_pack(v_org12, 100, now() + interval '365 days');
+    v_tok := public.create_organisation_invitation(v_org12, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_y); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org12, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_z); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org12, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_aa); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_y, v_z, v_aa) and kind = 'free_personal' and product = 'photographer';
+
+    --     The first seat is spent by y, then handed to z, who publishes against nothing.
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org12 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
+    perform public.assign_licence(v_seat, v_y);
+    perform public._flow_debit(v_y, 250 * c_gb);
+    perform public.revoke_licence(v_seat);
+    perform public.assign_licence(v_seat, v_z);
+    perform public._flow_debit(v_z, 100 * c_gb);
+    select f.bundled_gb, f.funding_licence_id into v_gb, v_fund
+      from public.flow_usage_period f where f.account_id = v_z and f.period_start = c_period;
+    assert v_gb = 0 and v_fund is null,
+        '18: precondition -- the second holder of a spent seat should carry no allowance and no '
+        || 'funder, got ' || v_gb || ' GB';
+
+    --     Now a FRESH seat, and NO delivery afterwards -- so the only writer that can
+    --     see it is the reconcile, reached through a pack top-up.
+    perform public.revoke_licence(v_seat);
+    select l.id into v_seat2 from public.licence l
+     where l.organisation_id = v_org12 and l.product = 'photographer' and l.assignee_id is null
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_seat2 is not null,
+        '18: precondition -- Selbourne should hold a seat nobody has drawn on this month';
+    perform public.assign_licence(v_seat2, v_z);
+    perform public.credit_organisation_flow_pack(v_org12, 50, now() + interval '365 days');
+
+    select f.bundled_gb, f.funding_licence_id into v_gb, v_fund
+      from public.flow_usage_period f where f.account_id = v_z and f.period_start = c_period;
+    assert v_gb = 200,
+        '18: the reconcile did not raise the allowance to what the new seat can still grant, got ' || v_gb;
+    assert v_fund = v_seat2,
+        '18: the reconcile raised an allowance without recording WHICH licence granted it, so the '
+        || 'billing path funds a month off a seat that still looks unspent';
+
+    --     AND THAT IS THE LEAK, ASSERTED AS A QUANTITY. The fresh seat has now funded z,
+    --     so it has nothing for a third holder.
+    perform public.revoke_licence(v_seat2);
+    perform public.assign_licence(v_seat2, v_aa);
+    assert public._flow_bundled_gb(v_aa, c_period) = 0,
+        '18: a seat whose 200 GB was granted by the RECONCILE rather than by a delivery funded a '
+        || 'second holder ' || public._flow_bundled_gb(v_aa, c_period) || ' GB in the same month';
+
+    -- ==================================================================
+    -- 19. ATTRIBUTION BINDS AT THE FIRST DEBIT AND NEVER RE-BINDS -- IN BOTH COLUMNS.
+    --
+    --     Cases 11 and 12 pin organisation_id, in all three directions it can be
+    --     pushed: away to NULL, from NULL to somebody, and away to a DIFFERENT
+    --     Organisation. This case adds funding_licence_id, which is written on the same
+    --     coalesce-freeze and is what makes a licence's remainder a stable quantity
+    --     rather than one that can be re-derived away -- the lesson 0120 recorded for
+    --     the other column.
+    --
+    --     AND IT PINS THE ACCEPTED CONSEQUENCE (ADR-0055 section 2.3). One person
+    --     holding two seats IN SEQUENCE inside one month does not raise their own
+    --     allowance (200 to 200), so the SECOND seat records no grant and stays free to
+    --     fund a later holder in full. Two seats hand out 400 GB, which is what the
+    --     school paid for, so no seat over-funds; the DISTRIBUTION is odd rather than the
+    --     total. It is accepted, and it is asserted here so it cannot change silently:
+    --     re-deriving the funder whenever the allowance rises would make the stamp
+    --     mutable, which is the class of fault the two corrections of 2026-08-12 exist to
+    --     close, and it reaches the same 400 GB anyway.
+    --
+    --     Put funding_licence_id = excluded.funding_licence_id into _flow_debit's
+    --     do-update set and the freeze assertion below fails.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+    v_org13 := public.create_organisation('Thornleigh School', 'billing@thornleigh.test');
+    perform public.sync_organisation_subscription(v_org13, 'ppf-013', 2, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org13, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_ab); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    v_tok := public.create_organisation_invitation(v_org13, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_ac); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    update public.licence set created_at = now() - interval '400 days'
+     where owner_id in (v_ab, v_ac) and kind = 'free_personal' and product = 'photographer';
+
+    select l.id into v_seat from public.licence l
+     where l.organisation_id = v_org13 and l.product = 'photographer' and l.assignee_id is null
+     order by l.created_at, l.id limit 1;
+    perform public.assign_licence(v_seat, v_ab);
+    perform public._flow_debit(v_ab, 250 * c_gb);
+    select f.funding_licence_id, f.organisation_id into v_fund, v_orgid
+      from public.flow_usage_period f where f.account_id = v_ab and f.period_start = c_period;
+    assert v_fund = v_seat,
+        '19: precondition -- the first debit did not bind the period to the licence that funded it';
+    assert v_orgid = v_org13,
+        '19: precondition -- the first debit did not bind the period to the Organisation';
+
+    --     The same person, a SECOND seat, inside the same month. 0119's index makes
+    --     revoke-then-assign the only way that can happen.
+    perform public.revoke_licence(v_seat);
+    select l.id into v_seat2 from public.licence l
+     where l.organisation_id = v_org13 and l.product = 'photographer' and l.assignee_id is null
+       and not exists (select 1 from public.flow_usage_period f
+                        where f.funding_licence_id = l.id and f.period_start = c_period)
+     order by l.created_at, l.id limit 1;
+    assert v_seat2 is not null, '19: precondition -- Thornleigh should hold a second, unspent seat';
+    perform public.assign_licence(v_seat2, v_ab);
+    perform public._flow_debit(v_ab, 1);
+
+    select f.bundled_gb, f.funding_licence_id, f.organisation_id into v_gb, v_fund, v_orgid
+      from public.flow_usage_period f where f.account_id = v_ab and f.period_start = c_period;
+    assert v_gb = 200,
+        '19: a second seat inside one month raised one person''s allowance to ' || v_gb
+        || '; a maximum over the licences applicable to an account cannot exceed 200';
+    assert v_fund = v_seat,
+        '19: a later delivery re-bound the period to a DIFFERENT licence, so the first seat looks '
+        || 'unspent and can grant its 200 GB a second time';
+    assert v_orgid = v_org13,
+        '19: a later delivery moved the Organisation stamp';
+
+    --     THE ACCEPTED CONSEQUENCE, pinned. The second seat recorded no grant, so it can
+    --     still fund a later holder in full. Two seats, 400 GB, and no seat over-funds.
+    select coalesce(sum(f.bundled_gb), 0) into v_gb
+      from public.flow_usage_period f
+     where f.funding_licence_id = v_seat2 and f.period_start = c_period;
+    assert v_gb = 0,
+        '19: the second seat recorded ' || v_gb || ' GB of grant on a delivery that raised nobody''s '
+        || 'allowance';
+    perform public.revoke_licence(v_seat2);
+    perform public.assign_licence(v_seat2, v_ac);
+    assert public._flow_bundled_gb(v_ac, c_period) = 200,
+        '19: a seat that has granted nothing this month funded its first holder '
+        || public._flow_bundled_gb(v_ac, c_period) || ' GB';
 
     raise notice '0113 per-photographer flow arithmetic: all assertions passed';
 end $$;

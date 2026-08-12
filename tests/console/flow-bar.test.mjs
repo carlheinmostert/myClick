@@ -90,12 +90,55 @@ test("consuming MORE than bundle plus pack share fills the bar and does not over
   assert.ok(w.own <= 100 && w.packWidth <= 100);
 });
 
-test("two photographer seats mean a 400 GB bundle, and the bar scales to it", () => {
-  // _flow_bundled_gb counts 200 per applicable photographer licence, so the bar
-  // must read the bundle off the row rather than assume the literal 200.
-  const w = widths(bar({ flow_bundled_gb: 400, flow_consumed_gb: 100, flow_pack_drawn_gb: 0 }));
-  assert.equal(w.own, 25, "100 of 400 is a quarter, not a half");
-  assert.ok(bar({ flow_bundled_gb: 400, flow_consumed_gb: 100 }).includes("of their own 400 GB"));
+test("the bar reads the bundle off the row rather than assuming the literal 200", () => {
+  // THIS CASE USED TO CLAIM "two photographer seats mean a 400 GB bundle", and that
+  // claim about the server is now false twice over: docs/data-model.md section 7.8
+  // stopped an account being ASSIGNED two paid photographer seats, and the founder
+  // decision of 2026-08-12 capped _flow_bundled_gb at ONE licence and at that
+  // licence's REMAINING share for the month, so no account can reach 400 by any
+  // route. What the case actually pins is unchanged and still worth pinning: the bar
+  // scales to the denominator ON THE ROW. A literal 200 written into the renderer
+  // would draw every photographer against a bundle the server may not have given
+  // them -- and under the seat rule the server hands out 0 as readily as 200.
+  const w = widths(bar({ flow_bundled_gb: 50, flow_consumed_gb: 25, flow_pack_drawn_gb: 0 }));
+  assert.equal(w.own, 50, "25 of 50 is half the track, whatever the literal 200 would say");
+  assert.ok(bar({ flow_bundled_gb: 50, flow_consumed_gb: 25 }).includes("of their own 50 GB"));
+});
+
+test("a photographer metered against a SPENT seat is told why their denominator is zero", () => {
+  // ADR-0055 section 2.3 (corrected 2026-08-12): a photographer licence funds 200 GB
+  // per calendar month IN TOTAL, however many accounts hold it. The second holder of
+  // a seat inside one month is granted nothing from it and is in overflow on their
+  // first byte. "250 GB of their own 0 GB" is true and useless -- it reads as a
+  // broken row rather than as the thing the administrator can act on, which is a
+  // second seat or a pack top-up.
+  const html = bar({
+    licence_product: "photographer",
+    flow_bundled_gb: 0,
+    flow_consumed_gb: 250,
+    flow_pack_drawn_gb: 60,
+    flow_state: "critical",
+  });
+  assert.ok(!html.includes("of their own 0 GB"), `still printing a bare zero denominator:\n${html}`);
+  assert.ok(html.includes("this seat's 200 GB for the month was already used"), html);
+  // The pack draw is still named: it is the only allowance they actually had.
+  assert.ok(html.includes("60 GB of the shared pack"), html);
+  // And the numbers are unchanged -- this is copy, not arithmetic.
+  assert.ok(html.includes("250 GB"));
+  assert.ok(!html.includes("NaN"));
+});
+
+test("a zero bundle on a NON-photographer row never reaches the seat copy", () => {
+  // renderFlowBar returns "" for a member with no photographer seat, so the branch is
+  // unreachable there -- but the guard is on licence_product as well as on the
+  // bundle, because a streaming seat with a zero bundle must never be told its
+  // photographer allowance was spent.
+  assert.equal(
+    renderFlowBar({ ...MEMBER, licence_product: "streaming", flow_bundled_gb: null }),
+    "",
+  );
+  const html = bar({ licence_product: "streaming", flow_bundled_gb: 0, flow_consumed_gb: 0 });
+  assert.ok(!html.includes("already used"), `a streaming row was given photographer copy:\n${html}`);
 });
 
 test("a zero bundle does not divide by zero -- NaN must never reach a style attribute", () => {
@@ -136,11 +179,18 @@ test("a negative consumption is floored, so the sentence never prints a negative
 
 test("a negative bundle is floored, so the denominator is never printed as a negative", () => {
   const html = bar({ flow_bundled_gb: -200, flow_consumed_gb: 10, flow_pack_drawn_gb: 0 });
+  // WHAT THIS EXPECTS MOVED ON 2026-08-12 AND THE CONTRACT DID NOT. The floor is
+  // unchanged: -200 becomes 0. What changed is what a photographer row with a bundle
+  // of ZERO now says -- it names the reason (this seat's month is already spent)
+  // instead of printing a bare "of their own 0 GB", which reads as a broken row.
+  // Either way no denominator is printed as a negative, which is the whole case.
   assert.ok(
-    html.includes("of their own 0 GB"),
-    `a negative bundle reached the copy:\n${html}`,
+    html.includes("with none of their own"),
+    `a negative bundle reached the copy unfloored:\n${html}`,
   );
+  assert.ok(!html.includes("-200"), `a negative bundle reached the copy:\n${html}`);
   assert.ok(!/-\d/.test(html), "a negative number reached the screen");
+  assert.ok(!html.includes("NaN"));
 });
 
 test("a negative pack draw does not stretch their own usage across the track", () => {

@@ -360,9 +360,9 @@ begin
       from public.invite_organisation_members_by_email(v_org, array['rs-e@test.local']) i;
     perform public.set_organisation_invitation_licence(v_org, v_inv_e, 'photographer');
 
-    assert public._flow_bundled_gb(v_e) = 0,
+    assert public._flow_bundled_gb(v_e, date_trunc('month', now())::date) = 0,
         'E: a seat merely HELD for somebody already conferred a Flow bundle, got ' ||
-        public._flow_bundled_gb(v_e)::text;
+        public._flow_bundled_gb(v_e, date_trunc('month', now())::date)::text;
     --    NOT _flow_admits_publish HERE, deliberately. That function answers "is this
     --    account PAUSED" — it reads flow_usage_period alone and returns true for
     --    anybody with no usage row at all, seat or no seat. Asserting it would look
@@ -381,9 +381,14 @@ begin
     perform public.accept_organisation_invitation(v_inv_e::text);
     perform pg_temp.become(v_admin);
 
-    assert public._flow_bundled_gb(v_e) = 200,
+    --    The seat is FRESH -- nobody has drawn on it this month -- so its whole
+    --    200 GB is still available to bind to. Since 2026-08-12 a licence funds
+    --    200 GB per calendar month in total (ADR-0055 section 2.3), so this figure is
+    --    the seat's REMAINDER and not a flat literal; on a seat already spent on a
+    --    departed colleague the same assertion would read 0.
+    assert public._flow_bundled_gb(v_e, date_trunc('month', now())::date) = 200,
         'E: the bundle did not arrive the moment the seat bound, got ' ||
-        public._flow_bundled_gb(v_e)::text;
+        public._flow_bundled_gb(v_e, date_trunc('month', now())::date)::text;
     assert public._flow_pool_for_publisher(v_e) = v_org,
         'E: the bound photographer is not funded by the Organisation that seated them';
 

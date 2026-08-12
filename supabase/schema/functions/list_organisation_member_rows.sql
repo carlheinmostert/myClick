@@ -234,9 +234,20 @@ as $$
                -- A photographer who has published nothing this month has no period
                -- row, so the bundle is resolved live rather than defaulted to a
                -- literal: "200" written here would be a second copy of a number
-               -- _flow_bundled_gb owns, and would lie about anybody holding two seats.
+               -- _flow_bundled_gb owns, and would lie about anybody whose seat has
+               -- already funded a colleague this month (2026-08-12: a licence funds
+               -- 200 GB per calendar month in total, so the live answer for a
+               -- second holder of a spent seat is ZERO, and that zero is exactly what
+               -- the console must be able to print).
+               --
+               -- THE PERIOD IS THE CURRENT MONTH, which is the only period these Flow
+               -- columns describe: f is joined on date_trunc('month', now()) too. It is
+               -- passed rather than assumed inside the helper so nothing that reconciles
+               -- a CLOSED period silently reads this month's remainder.
                case when s.product = 'photographer'
-                    then coalesce(f.bundled_gb, public._flow_bundled_gb(m.account_id)) end as flow_bundled_gb,
+                    then coalesce(f.bundled_gb,
+                                  public._flow_bundled_gb(m.account_id,
+                                                          date_trunc('month', now())::date)) end as flow_bundled_gb,
                case when s.product = 'photographer' then coalesce(f.consumed_gb, 0) end  as flow_consumed_gb,
                case when s.product = 'photographer'
                     then least(coalesce(f.overflow, 0), coalesce(f.share, 0)) end        as flow_pack_drawn_gb,

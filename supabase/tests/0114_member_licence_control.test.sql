@@ -317,6 +317,24 @@ begin
     assert public._flow_admits_publish(v_m4),
         'G: a freshly seated photographer was not admitted to publish';
 
+    --    AND A SEAT HANDED ROUND PEOPLE WHO NEVER PUBLISH STAYS WHOLE. Since
+    --    2026-08-12 a photographer licence funds 200 GB per calendar month IN TOTAL,
+    --    however many accounts hold it (ADR-0055 §2.3), so 200 GB above is no longer
+    --    a constant -- it is this seat's REMAINDER, and a seat that had already
+    --    funded somebody this month would read 0. What keeps it at 200 here is that a
+    --    seat is spent by a DELIVERY and not by an assignment: nothing in this file
+    --    calls _flow_debit, so no grant has ever been recorded against it. Case E
+    --    released this very seat from m1 moments ago and it arrives at m4 intact.
+    --    That is now a PROPERTY rather than an accident, so it is asserted rather
+    --    than left to be inferred from a number that happens to match.
+    assert not exists (
+        select 1 from public.flow_usage_period f
+          join public.licence l on l.id = f.funding_licence_id
+         where l.organisation_id = v_org
+           and f.period_start    = date_trunc('month', now())::date),
+        'G: an assignment recorded a Flow grant against one of this Organisation''s seats; a seat '
+        || 'is spent by a delivery, never by being handed to somebody';
+
     -- ==================================================================
     -- H. A REMOVED member cannot be given a seat. The console renders
     --    "None - reinstate them first" on that row, and this is what backs it.

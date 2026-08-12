@@ -23,14 +23,16 @@
 --
 --     consumed(a,P) = bytes_used / 2^30                     -- the generated column
 --     bundle(a,P)   = greatest(the bundle the row already carries,
---                              _flow_bundled_gb(a) as it stands NOW -- a PRECEDENCE
---                              LADDER and not a sum: 200 GB per PAID photographer
---                              seat, ELSE 200 GB for a signup trial still in its
---                              window, ELSE nothing. Counting licences instead
---                              returns 400 GB for every organisation photographer,
---                              since create_account mints each account a
---                              free_personal photographer licence at signup;
---                              _flow_bundled_gb's header records that measurement)
+--                              _flow_bundle_grant(a, P) as it stands NOW -- the
+--                              largest REMAINING share of any one photographer
+--                              licence applicable to a, where a licence's remaining
+--                              share is 200 GB less what it has already granted to
+--                              OTHER accounts in P. A MAXIMUM over the arms and not a
+--                              sum: create_account mints each account a free_personal
+--                              photographer licence at signup, so counting licences
+--                              returns 400 GB for every organisation photographer;
+--                              _flow_bundle_grant's header records that measurement
+--                              and the rest of the argument)
 --     overflow(a,P) = greatest(consumed - bundle, 0)
 --
 --     avail(O,P)    = the pack headroom P starts with, from
@@ -44,20 +46,30 @@
 --     allowance(a,P)     = bundle(a,P) + share(a,P)
 --     exhausted(a,P)    <=> consumed(a,P) >= allowance(a,P)
 --
--- "PER PAID PHOTOGRAPHER SEAT" INCLUDES SEATS NOBODY IS SITTING IN. _flow_bundled_gb
--- counts a seat ASSIGNED to a, and also one a OWNS while it is still unassigned --
--- a personal subscription's inventory before it is handed out. Its own header books
--- that arm as pre-existing behaviour it neither introduced nor blesses, and greatest()
--- above now makes whatever it returns permanent for the calendar month. So an
--- organisation photographer who buys a personal multi-seat subscription raises this
--- row's bundle while those seats sit spare, and handing them out, or cancelling,
--- cannot lower it again before the month ends. Measured: 600 GB delivered against a
--- 200 GB seat leaves the organisation 400 GB of recorded overflow; four spare personal
--- seats and one byte take that to nothing, the overflow stamp is cleared, and
--- cancelling the subscription does not put any of it back. Narrowing this floor to
--- GRANTED seats is a change with its own behaviour to argue -- an ordinary personal
--- subscriber's own seat is owner-held and unassigned too, so it would meter them
--- against nothing -- and is recorded here rather than folded in with a comment.
+-- OWNED-BUT-UNASSIGNED SEATS ARE NO LONGER SUMMED (2026-08-12, the second correction
+-- of that day). This paragraph used to record a measured harm and leave the fix on the
+-- table: _flow_bundled_gb's owner arm SUMMED over paid photographer licences the
+-- account owns while they sit spare -- a personal subscription's inventory -- and
+-- greatest() above made whatever it returned permanent for the month, so 600 GB
+-- delivered against a 200 GB seat left the organisation 400 GB of recorded overflow
+-- while four spare personal seats and one byte took that to nothing. The narrowing is
+-- now taken, in _flow_bundle_grant, because the seat rule makes the sum actively
+-- contradictory rather than merely untidy: counting inventory as allowance is the same
+-- abuse the founder decision closes, one level down. The objection recorded here
+-- against narrowing -- that an ordinary personal subscriber's own seat is owner-held
+-- and unassigned too, so it would meter them against nothing -- does NOT apply to the
+-- narrowing that was taken: their single owner-held seat still funds them the full
+-- 200 GB. What is gone is only the second and subsequent seat of an unhanded-out
+-- multi-seat subscription.
+--
+-- AND WHAT A LICENCE CAN RAISE THIS ROW BY IS THAT LICENCE'S OWN REMAINDER FOR THE
+-- MONTH. A photographer licence funds 200 GB per calendar month in total, however many
+-- accounts hold it, so a seat that has already granted its 200 GB to a departed
+-- colleague raises nobody else's bundle this month. The monotonic floor is untouched:
+-- a recomputed remainder of zero cannot LOWER a row already standing at 200, so an
+-- allowance already granted is still never taken back -- the seat's remainder is
+-- monotone non-increasing within a month, because it is 200 less the grants already
+-- made and no grant is ever unmade, so it cannot oscillate either.
 --
 -- THIS IS A DISJOINT PREFIX DECOMPOSITION, which is what makes "global, uncapped,
 -- first-come" well-defined rather than a slogan: the shares PARTITION the pack, so
@@ -80,14 +92,21 @@
 --
 -- WHAT IT WRITES, in one statement, per row:
 --
---   1. bundled_gb is raised to the account's CURRENT seats when those are worth more
---      than the row already carries, so a seat handed out mid-period raises that
---      person's allowance rather than the row carrying whatever the count was when
---      the period opened. It is NEVER lowered: a seat handed back does not reduce an
---      allowance the period already recorded, because the row also carries a frozen
---      payer and a moving allowance beside a frozen payer re-bills a month the
---      organisation had already bought. That is the monotonic rule, and _flow_debit's
---      header is where it is argued in full.
+--   1. bundled_gb is raised to what a photographer licence can STILL GRANT this
+--      account THIS MONTH when that is worth more than the row already carries, so a
+--      seat handed out mid-period raises that person's allowance rather than the row
+--      carrying whatever the count was when the period opened. It is NEVER lowered: a
+--      seat handed back does not reduce an allowance the period already recorded,
+--      because the row also carries a frozen payer and a moving allowance beside a
+--      frozen payer re-bills a month the organisation had already bought. That is the
+--      monotonic rule, and _flow_debit's header is where it is argued in full.
+--   1b. funding_licence_id is written on the SAME coalesce-freeze as _flow_debit's,
+--      and this statement carrying it is not optional. The UPDATE below writes
+--      bundled_gb = d.bundle OUTRIGHT, so a label applied in one writer and not the
+--      other is undone by the other -- which is 0121's headline finding, restated for
+--      a second column. A grant made through credit_organisation_flow_pack with no
+--      funder recorded would leave the licence looking unspent and free to fund a
+--      later holder in the same month: a 200 GB leak on the billing path only.
 --   2. overflow_started_at is stamped while the row is over its own bundle and
 --      CLEARED when it is not. Both directions matter: a stale stamp would grant
 --      pack priority on a crossing that a later seat assignment has undone, which
@@ -145,10 +164,17 @@ begin
                -- path. It would also undo it inside _flow_debit, whose own greatest()
                -- runs one statement earlier. See _flow_debit's header for why the rule
                -- exists and what it costs.
-               greatest(f.bundled_gb, public._flow_bundled_gb(f.account_id)) as bundle,
+               --
+               -- g IS A LATERAL AND NOT TWO SCALAR CALLS, so the number and the licence
+               -- that justifies it come from ONE evaluation and cannot name different
+               -- licences. _flow_bundle_grant always returns exactly one row, so the
+               -- cross join can never drop a period row it was reconciling.
+               greatest(f.bundled_gb, g.bundled_gb)                       as bundle,
+               coalesce(f.funding_licence_id, g.funding_licence_id)       as grant_licence_id,
                f.overflow_started_at,
                f.exhausted_at
           from public.flow_usage_period f
+          cross join lateral public._flow_bundle_grant(f.account_id, p_period_start) g
          where f.organisation_id = p_organisation_id
            and f.period_start    = p_period_start
     ),
@@ -169,6 +195,7 @@ begin
     decided as (
         select d.account_id,
                d.bundle,
+               d.grant_licence_id,
                d.consumed_gb,
                d.overflow_started_at,
                d.exhausted_at,
@@ -177,6 +204,7 @@ begin
     )
     update public.flow_usage_period f
        set bundled_gb          = d.bundle,
+           funding_licence_id  = d.grant_licence_id,
            overflow_started_at = case
                when d.consumed_gb >= d.bundle then coalesce(d.overflow_started_at, now())
                else null
@@ -194,6 +222,6 @@ end;
 $$;
 
 comment on function public._organisation_flow_reconcile_exhaustion(uuid, date) is
-    'ADR-0042 §2.5 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12) — internal helper: for one organisation and one period, RAISES EVERY attributed photographer''s own bundle to what their current seats are worth when that is more than the row already carries — never lowers it, because an allowance a period recorded may not be taken back from it — and stamps or clears their own overflow_started_at and exhausted_at. The organisation''s prepaid pack is a single global balance, so it is decomposed into DISJOINT PREFIX SHARES ordered by first overflow — whoever overflows first draws first — which is what stops the same gigabyte being handed to two photographers. Fans out over the whole organisation because one photographer''s debit changes what is left for the others. Stamps only organisation-attributed rows: a personal publisher is never paused. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
+    'ADR-0042 §2.5 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12 twice) — internal helper: for one organisation and one period, RAISES EVERY attributed photographer''s own bundle to what a photographer licence can STILL GRANT them THIS MONTH when that is more than the row already carries — never lowers it, because an allowance a period recorded may not be taken back from it — records WHICH licence justified it, on the same write-once freeze the delivery meter uses, and stamps or clears their own overflow_started_at and exhausted_at. A licence funds 200 GB per calendar month in total however many accounts hold it, so a seat that has already granted its 200 GB raises nobody else''s bundle that month; carrying the funder label HERE as well as in _flow_debit is not optional, because this statement writes bundled_gb outright and a floor applied in one writer is undone by the other. The organisation''s prepaid pack is a single global balance, so it is decomposed into DISJOINT PREFIX SHARES ordered by first overflow — whoever overflows first draws first — which is what stops the same gigabyte being handed to two photographers. Fans out over the whole organisation because one photographer''s debit changes what is left for the others. Stamps only organisation-attributed rows: a personal publisher is never paused. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
 
 revoke all on function public._organisation_flow_reconcile_exhaustion(uuid, date) from public, anon, authenticated;

@@ -48,6 +48,15 @@
 -- frozen and this answer is discarded (ADR-0055 §2.3 as amended). So a revocation
 -- changes what this returns and deliberately does not change what an
 -- already-attributed period is attributed to.
+--
+-- IT IS STILL "WHOSE PACK", AND THAT IS UNCHANGED BY THE SEAT-FUNDING CORRECTION OF
+-- 2026-08-12. A licence now funds 200 GB per calendar month in total however many
+-- accounts hold it, which changes what a photographer's BUNDLE is worth -- that is
+-- _flow_bundle_grant's question, and flow_usage_period.funding_licence_id is where its
+-- answer is recorded. This function answers neither. A photographer holding a seat
+-- whose 200 GB was already spent on a departed colleague still draws THIS
+-- organisation's prepaid pack from their first byte, so this must keep returning the
+-- organisation for them. No edit; the comment is what tracks that it was considered.
 -- Internal: no client EXECUTE.
 -- ---------------------------------------------------------------------------
 create or replace function public._flow_pool_for_publisher(p_account uuid)

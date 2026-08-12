@@ -278,9 +278,9 @@ begin
         'F: the second photographer''s bundle is not their own 200 GB, got ' || v_gb2;
     assert v_gb + v_gb2 = 400,
         'F: precondition — the two bundles should still sum to 400; what changed is that the sum is not an allowance';
-    assert public._flow_bundled_gb(v_p1) = 200,
+    assert public._flow_bundled_gb(v_p1, c_period) = 200,
         'F: _flow_bundled_gb double-counted the signup trial alongside the paid seat, got '
-        || public._flow_bundled_gb(v_p1);
+        || public._flow_bundled_gb(v_p1, c_period);
 
     -- G.2 The dashboard's counts and its gate.
     perform pg_temp.become(v_admin);
@@ -535,10 +535,17 @@ begin
     update public.organisation_flow_pack
        set charged_from = c_prev
      where organisation_id = v_org2;
+    --    THE SEAT IS NAMED ON THE ROW. Since 2026-08-12 an allowance carries WHICH
+    --    photographer licence granted it (ADR-0055 section 2.3), and this is the only
+    --    place in the suite that writes an allowance by hand. A fixture that left it
+    --    null would be the one shape a reader could mistake for the real thing while
+    --    it modelled a state _flow_debit cannot produce. The period is a CLOSED one,
+    --    so it is outside every current-month remainder either way.
     insert into public.flow_usage_period
-        (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb, updated_at)
+        (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb,
+         funding_licence_id, updated_at)
     values
-        (v_ph2, c_prev, c_period, 205 * c_gb, v_org2, 200, now());
+        (v_ph2, c_prev, c_period, 205 * c_gb, v_org2, 200, v_lic, now());
 
     perform public._flow_debit(v_ph2, 1 * c_gb);
     select d.pack_period_opening_gb, d.pack_expires_at into v_pack, v_pexp
@@ -658,11 +665,15 @@ begin
     --     Then 230 GB spent against the 200 GB bundle: 30 GB of overflow, 20 of it
     --     funded by the pack and 10 funded by nothing. The bytes are stamped rather
     --     than published for the same frozen-clock reason as every case above.
+    --     The seat is named on the row, as in case L. Here the period IS the current
+    --     one, so leaving it null would leave this seat's 200 GB looking unspent for
+    --     the month it has plainly just funded.
     insert into public.flow_usage_period
-        (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb, updated_at)
+        (account_id, period_start, period_end, bytes_used, organisation_id, bundled_gb,
+         funding_licence_id, updated_at)
     values
         (v_ph3, c_period, (date_trunc('month', now()) + interval '1 month')::date,
-         230 * c_gb, v_org3, 200, now());
+         230 * c_gb, v_org3, 200, v_lic, now());
     perform public._organisation_flow_reconcile_exhaustion(v_org3, c_period);
 
     --     Age the exhaustion past the grace window so the photographer is genuinely
@@ -716,8 +727,16 @@ begin
         'E: authenticated can call _flow_debit';
     assert not has_function_privilege('authenticated', 'public._flow_pool_for_publisher(uuid)', 'EXECUTE'),
         'E: authenticated can call _flow_pool_for_publisher';
-    assert not has_function_privilege('authenticated', 'public._flow_bundled_gb(uuid)', 'EXECUTE'),
+    --    THE SIGNATURE IS (uuid, date) SINCE 2026-08-12. has_function_privilege
+    --    RESOLVES the signature it is handed, so naming the retired one-argument form
+    --    here would raise "function does not exist" rather than fail an assertion --
+    --    a test that errors out reads as a broken file, not as a posture regression.
+    assert not has_function_privilege('authenticated', 'public._flow_bundled_gb(uuid, date)', 'EXECUTE'),
         'E: authenticated can call _flow_bundled_gb';
+    --    And the helper it now wraps, which is where the whole ladder lives and which
+    --    reads public.licence for any account it is handed.
+    assert not has_function_privilege('authenticated', 'public._flow_bundle_grant(uuid, date)', 'EXECUTE'),
+        'E: authenticated can call _flow_bundle_grant';
     assert not has_function_privilege('authenticated', 'public._flow_admits_publish(uuid)', 'EXECUTE'),
         'E: authenticated can call _flow_admits_publish';
     assert not has_function_privilege('authenticated', 'public._organisation_flow_pack_available(uuid, date)', 'EXECUTE'),
@@ -741,6 +760,14 @@ begin
         'E: get_organisation_flow_pool still exists; it reports an organisation allowance that no longer exists';
     assert to_regprocedure('public._organisation_flow_bundled_gb(uuid)') is null,
         'E: _organisation_flow_bundled_gb still exists; assigned seats x 200 as ONE allowance is the abolished quantity';
+    --    AND THE ONE-ARGUMENT _flow_bundled_gb IS GONE TOO (0122). Its body answered
+    --    "200 GB per applicable photographer licence they hold" -- the per-PERSON
+    --    reading the founder decision of 2026-08-12 replaced with a per-LICENCE one.
+    --    create or replace cannot change an argument list, so leaving it standing
+    --    beside the two-argument form would leave a live function returning the
+    --    superseded number to anything that still called it.
+    assert to_regprocedure('public._flow_bundled_gb(uuid)') is null,
+        'E: the one-argument _flow_bundled_gb still exists; it answers the per-holder allowance the seat rule replaced';
     assert to_regprocedure('public._organisation_flow_admits_publish(uuid)') is null,
         'E: _organisation_flow_admits_publish still exists; the pause is per photographer now';
 

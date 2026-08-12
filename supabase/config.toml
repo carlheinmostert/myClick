@@ -259,6 +259,7 @@ sql_paths = [
   "./schema/functions/_organisation_flow_grace_window.sql",
   "./schema/functions/_flow_admits_publish.sql",
   "./schema/functions/_signup_trial_window.sql",
+  "./schema/functions/_flow_bundle_grant.sql",
   "./schema/functions/_flow_bundled_gb.sql",
   "./schema/functions/_flow_pool_for_publisher.sql",
   "./schema/functions/_is_inviter_with_used_invite.sql",
