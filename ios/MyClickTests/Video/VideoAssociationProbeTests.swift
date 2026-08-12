@@ -42,15 +42,12 @@ final class VideoAssociationProbeTests: XCTestCase {
         return ctx.makeImage()!
     }
 
-    /// A stranger detection. Almost every fixture here uses strangers, and deliberately: `finalize`
-    /// backtrack-clears `associationAmbiguous` on a track it decides to KEEP, so a fixture with a recognised
-    /// face would erase the very flags the crossing test reads back.
-    ///
-    /// THAT CHOICE HAS A COST AND IT IS NOT FREE TO IGNORE: on a stranger-only fixture the `keep` branch of
-    /// `finalize` never runs, so no test built on this helper exercises the promote-on-single-match and
-    /// backtrack-clear behaviour the crossing test's own prose is about. The one test that does is
-    /// `test_marginAmbiguousDivergesFromTheSealedFlagsOnceATrackIsRecognised`, which uses `recognised` below
-    /// and pins the direction that divergence takes on real device data.
+    /// A stranger detection. Almost every fixture here uses strangers — historically because the old
+    /// `finalize` backtrack-cleared `associationAmbiguous` on a KEPT track and would have erased the very
+    /// flags the crossing test reads back. A88 removed that rewrite, so the choice is now convention rather
+    /// than necessity, and the one identity-carrying fixture
+    /// (`test_marginAmbiguousMatchesTheSealedFlagsOnceATrackIsRecognised`, using `recognised` below) pins
+    /// that the sealed flags and the probe's meter agree on the KEEP path too.
     private func stranger(_ rect: CGRect) -> RecognizedFace {
         RecognizedFace(rect: rect, isMatch: false, personName: nil, similarity: 0.1, personID: nil)
     }
@@ -541,8 +538,8 @@ final class VideoAssociationProbeTests: XCTestCase {
         XCTAssertGreaterThan(sealedAmbiguous, 0, "the fixture must actually produce a contested crossing")
 
         let result = replay(timeline, control)
-        // EXACT EQUALITY HOLDS ONLY BECAUSE EVERY FACE HERE IS A STRANGER — see the test below for the
-        // identity-carrying case, where `finalize` erases the sealed flags and the two part company.
+        // Exact equality — and since A88 made the sealed record append-only it holds on the
+        // identity-carrying path too (the test below), not only on stranger clips.
         XCTAssertEqual(result.marginAmbiguousDetections, sealedAmbiguous,
                        "on a stranger-only clip the probe's near-tie count must match the flags Pass 1 sealed")
         XCTAssertGreaterThanOrEqual(result.contestedDetections, sealedAmbiguous,
@@ -550,19 +547,16 @@ final class VideoAssociationProbeTests: XCTestCase {
         XCTAssertGreaterThan(result.contestedDetections, 0)
     }
 
-    /// **THE ONE DIFFERENTIAL TIE BETWEEN THE PROBE'S AMBIGUITY METER AND PRODUCTION IS PROVEN ONLY ON THE
-    /// IDENTITY-FREE PATH, AND IS KNOWABLY VIOLATED ON THE OTHER ONE.**
+    /// **THE PROBE'S AMBIGUITY METER AND THE SEALED FLAGS NOW AGREE ON THE IDENTITY-CARRYING PATH TOO.**
     ///
-    /// The test above asserts `marginAmbiguousDetections == sealedAmbiguous`. That equality is a property of
-    /// stranger fixtures. On a real sealed timeline any track that gets recognised has its
-    /// `associationAmbiguous` flags REWRITTEN TO FALSE by `VideoTrackAnalyser.finalize`'s backtrack
-    /// correction, so the flags surviving on disk systematically UNDER-count the near-ties Pass 1 actually
-    /// saw — while the probe, which never looks at identity, counts them all.
-    ///
-    /// The direction matters. A reader diffing the probe's `marginAmbiguous` against the sealed flags on a
-    /// device clip will find the probe higher and could read that as the probe over-reporting. It is not: it
-    /// is the flags having been cleared on purpose. Same clip, same association, two different questions.
-    func test_marginAmbiguousDivergesFromTheSealedFlagsOnceATrackIsRecognised() {
+    /// This test used to pin the opposite: `finalize`'s backtrack correction REWROTE a kept track's
+    /// `associationAmbiguous` flags to false, so on any recognised clip the sealed flags systematically
+    /// UNDER-counted the near-ties Pass 1 actually saw and the probe (which never looks at identity) read
+    /// higher. A88 removed that rewrite — the sealed record is append-only truth — so the erasure is now a
+    /// property of LEGACY timelines only, and on a new seal the two counts must match whether or not
+    /// anybody was recognised. If this ever diverges again, something has started editing the sealed
+    /// record after the fact, which is exactly what the corroboration floor cannot survive.
+    func test_marginAmbiguousMatchesTheSealedFlagsOnceATrackIsRecognised() {
         let person = UUID()
         let recognisedCrossing = Crossing.script().map { frame in
             frame?.map { recognised($0, person: person) }
@@ -572,11 +566,12 @@ final class VideoAssociationProbeTests: XCTestCase {
         XCTAssertTrue(timeline.tracks.allSatisfy { $0.verdict == .keep },
                       "the fixture must actually drive finalize's KEEP branch")
         let sealedAmbiguous = timeline.tracks.flatMap(\.observations).filter(\.associationAmbiguous).count
-        XCTAssertEqual(sealedAmbiguous, 0, "backtrack correction erases every ambiguous flag on a kept track")
+        XCTAssertGreaterThan(sealedAmbiguous, 0,
+                             "the flags must survive finalize on kept tracks — sealed as raised (A88)")
 
         let result = replay(timeline, control)
-        XCTAssertGreaterThan(result.marginAmbiguousDetections ?? 0, sealedAmbiguous,
-                             "the probe counts near-ties the sealed flags no longer record")
+        XCTAssertEqual(result.marginAmbiguousDetections, sealedAmbiguous,
+                       "same association, same margin rule, same count — the record is no longer edited")
     }
 
     /// **A SWAPPED CROSSING PRINTS IDENTICALLY TO A CORRECT ONE. Pinned, so nobody reads the report's rows as

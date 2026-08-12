@@ -208,10 +208,12 @@ enum VideoAssociationProbe {
         /// assignment — i.e. the rule had a genuine choice and the greedy step picked one.
         ///
         /// **IT COUNTS THE OPPORTUNITY FOR AN IDENTITY SWAP. IT CANNOT COUNT THE SWAPS.** The live code
-        /// promotes a whole track's `personID` off a single matched observation and then backtrack-corrects
-        /// the earlier ambiguous ones, so a detection landing on the wrong track at a crossing hands one
-        /// person's frames the other person's keep-or-obscure verdict. This number says the rule was in a
-        /// position to do that and how often. It does NOT say whether it did: `ReplayTrack` carries frames
+        /// gives a whole track its `personID` from its matched observations (at least
+        /// `VideoTrackAnalyser.minPromotionMatches` of them since A87), so a detection landing on the wrong
+        /// track at a crossing hands one person's frames the other person's keep-or-obscure verdict — the
+        /// A87 corroboration floor then bounds what that wrong verdict can SHOW at render time, but the
+        /// verdict itself is still the swap this counts opportunities for. This number says the rule was in
+        /// a position to do that and how often. It does NOT say whether it did: `ReplayTrack` carries frames
         /// and rects and no identity at all (deliberately — association reads only geometry), so a rule that
         /// swaps two people at every crossing produces the same `trackCount`, the same `observationCounts`,
         /// the same handoffs and the same `contestedDetections` as a rule that gets every crossing right.

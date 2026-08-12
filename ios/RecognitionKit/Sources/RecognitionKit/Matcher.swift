@@ -29,6 +29,26 @@ public struct Matcher {
     /// all read this; there is no second home for the number.
     public static let defaultThreshold: Double = 0.47
 
+    /// **VIDEO_CLEAR_CORROBORATION_FLOOR** (PROTOCOL §8.15, amended 2026-08-12) — the similarity an
+    /// observation on a KEPT video track must itself carry to render clear. Evidence-local clearance: the
+    /// per-track verdict decides WHO a track is, but it no longer suffices, on its own, to show a frame —
+    /// a device-proven field failure (clip 2a7c955e, build 2405) showed one track holding two people across
+    /// an occlusion handoff, so a whole-track keep verdict shipped ~272 frames of an unconsented face clear.
+    ///
+    /// A CALIBRATED CONSTANT, NOT A MAGIC NUMBER. It is the bench-measured STRANGER CEILING — the highest
+    /// similarity any stranger observation reached on the labelled recognition bench (0.32 as of bench run
+    /// #104, the same run that calibrated `defaultThreshold` above; the field clip's own 127 stranger
+    /// observations peaked at 0.28, under it). It moves only with a new bench calibration, under the same
+    /// discipline as the recognition thresholds. Deliberately BELOW `defaultThreshold` (0.47): the floor is
+    /// not a second match bar — it asks "could this observation plausibly be the person the track was
+    /// promoted to?", and anything in the genuine band (>= 0.47) or the gap between the bands clears it,
+    /// while anything inside the stranger band does not.
+    ///
+    /// Lives here beside `defaultThreshold` because RecognitionKit is the single home for bench-calibrated
+    /// operating points — the app's verdict-application layer (`VideoTrack.shouldObscure`) and the tests
+    /// read this one number.
+    public static let videoClearCorroborationFloor: Double = 0.32
+
     /// The STRICTER bar an eyes-occluded capture (sunglasses / goggles) must clear to count as a match
     /// (spec §13, the sunglasses trust tier). Larger than `defaultThreshold` because an eyes-occluded
     /// capture is less discriminative — the eyes, the most information-rich region, are hidden — so it

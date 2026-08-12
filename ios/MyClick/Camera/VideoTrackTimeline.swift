@@ -1,16 +1,21 @@
 import CoreGraphics
 import Foundation
+import RecognitionKit
 
 /// One keep-or-obscure verdict for a person-track across a clip (PROTOCOL §8.15).
 /// A track is kept clear ONLY when confidently recognised; anything short of that is obscured.
+/// Since the 2026-08-12 amendment the verdict decides WHO a track is, not which frames render clear —
+/// clearance is per-observation (see `VideoTrack.shouldObscure`).
 enum VideoTrackVerdict: String, Codable, Equatable, Sendable {
     case keep
     case obscure
 }
 
 /// One detection of a track in a single frame — the compact Pass-1 observation (no pixels).
-/// `associationAmbiguous` marks a crossing / identity-ambiguity span that was provisionally obscured
-/// until identity re-established (backtrack-corrected in the final decision map before Pass 2 writes).
+/// The sealed record is APPEND-ONLY TRUTH (A88): `finalize` no longer rewrites any observation, so
+/// `similarity` is always the score Pass 1 actually computed on that frame and `associationAmbiguous`
+/// is always the flag association actually raised. The A87 corroboration floor reads `similarity`
+/// at render time; a rewritten record would defeat it, which is why the rewrite had to go.
 struct VideoTrackObservation: Codable, Equatable, Sendable {
     let frameIndex: Int
     let rect: CGRect
@@ -19,8 +24,9 @@ struct VideoTrackObservation: Codable, Equatable, Sendable {
     let personID: UUID?
     let personName: String?
     /// True when Pass-1 association could not be sure which track this detection continued (crossing /
-    /// near-tie IoU). Those frames stay provisionally obscured until the track's identity re-establishes;
-    /// once it does, Pass-1 backtrack-corrects them to the track's final verdict before Pass 2 runs.
+    /// near-tie IoU). Those frames render obscured whatever the track's verdict says. Before A88 a kept
+    /// track's ambiguous observations were rewritten to matches at `finalize`; they are now sealed as
+    /// recorded, so the flag survives into the timeline and keeps its frame covered.
     let associationAmbiguous: Bool
 }
 
@@ -40,9 +46,29 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// Frame indices where this track was present.
     var frameIndices: Set<Int> { Set(observations.map(\.frameIndex)) }
 
-    /// The verdict for a frame this track was OBSERVED on. Fail-closed whole-clip rule (PROTOCOL §8.15):
-    /// an obscure track blurs every frame; a keep / editorial-reveal track stays clear EXCEPT on frames
-    /// that remain association-ambiguous after backtrack (unresolved crossing spans).
+    /// The verdict for a frame this track was OBSERVED on. Fail-closed rule (PROTOCOL §8.15, amended
+    /// 2026-08-12): an obscure track blurs every frame; a keep track clears a frame ONLY when that frame's
+    /// own observation earns it — not association-ambiguous, AND carrying its own recorded similarity at or
+    /// above the corroboration floor (or riding a bounded bridge across a short dip — see `isBridged`).
+    ///
+    /// A87 — EVIDENCE-LOCAL CLEARANCE, AND WHY IT LIVES HERE AND NOT IN THE ANALYSER. A track can hold two
+    /// people across an occlusion handoff (device-proven, clip 2a7c955e: one person's track went dark 39
+    /// frames behind another, survived on the expiry hold, and re-acquired the OTHER person on the far
+    /// side), so the whole-track keep verdict alone shipped ~272 frames of an unconsented face clear. The
+    /// crossing-ambiguity rule cannot see this class — in an occlusion handoff one face simply disappears
+    /// behind the other, so there is never a competing pair of detections to flag. The verdict continues to
+    /// decide WHO the track is; each observation must now show its own evidence to render clear. Enforced
+    /// in this verdict-APPLICATION layer at render time, not in the analysis pass, so every already-sealed
+    /// timeline gets it on any re-render without re-analysis.
+    ///
+    /// EDITORIAL REVEAL BYPASSES THE FLOOR BY DESIGN. Show-anyway is the user's explicit whole-track call,
+    /// asserts no identity (`applyingEditorialReveal` clears `personID`), and Stream publish re-obscures it
+    /// regardless — so there is no identity claim for the floor to corroborate.
+    ///
+    /// KNOWN RESIDUAL — LEGACY REWRITTEN RECORDS. Timelines sealed BEFORE A88 removed the backtrack rewrite
+    /// may carry observations rewritten to `isMatch: true` with the track's best similarity; on those the
+    /// floor reads falsified scores and cannot un-falsify them. The exposure is bounded: old clips live only
+    /// on the Light Table for the dwell, and the field clip that motivated this had no rewrites (atBest=1).
     ///
     /// NOT THE BLUR SEAM, AND DELIBERATELY SO (A67). `false` here means EITHER "observed and cleared" OR
     /// "this track has no observation on that frame", and those two are not the same fact — the second is
@@ -55,7 +81,38 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
         guard let obs = observations.first(where: { $0.frameIndex == frameIndex }) else { return false }
         if editorialReveal == true { return obs.associationAmbiguous }
         if verdict == .obscure { return true }
-        return obs.associationAmbiguous
+        if obs.associationAmbiguous { return true }
+        // A87 — the corroboration floor: a kept track's observation renders clear only on its own evidence.
+        return !(clearsFloor(obs) || isBridged(obs))
+    }
+
+    /// Does this observation carry its OWN evidence to render clear on a kept track? The floor is the
+    /// bench-measured stranger ceiling (`Matcher.videoClearCorroborationFloor`, 0.32 from bench run #104) —
+    /// see that constant for the calibration discipline. `isMatch` is deliberately not consulted: the
+    /// recorded similarity is the evidence, and the crossing clip's handoff frames (boxes still
+    /// overlapping, moderate scores, no match) are exactly the frames this keeps clear at the boundary.
+    private func clearsFloor(_ obs: VideoTrackObservation) -> Bool {
+        obs.similarity >= Matcher.videoClearCorroborationFloor
+    }
+
+    /// A87 — THE FAIL-CLOSED BRIDGE: a sub-floor observation stays clear only when two observations that
+    /// clear on their OWN evidence (at-or-above-floor AND not association-ambiguous) sit close around it —
+    /// at most `maxHeldMisses` (2) frames of uncorroborated daylight between the two flankers, the same
+    /// bound the render timeline uses to coast a box past its last sighting.
+    ///
+    /// WHY FLANKERS MUST BE GENUINE. A bridged observation renders clear but is NOT itself evidence, so it
+    /// can never flank another dip — otherwise alternating sub-floor patterns would chain bridges into a
+    /// corridor and the floor would be self-defeating. The bound is on the daylight BETWEEN the flankers,
+    /// not per side: a 1–2 frame dip (a blink, a motion-blurred head turn) rides through; a 3-frame dip
+    /// blurs whole, including its middle frame, because no pair of genuine sightings sits close enough
+    /// around any of its frames.
+    private func isBridged(_ obs: VideoTrackObservation) -> Bool {
+        guard let left = observations.last(where: {
+            $0.frameIndex < obs.frameIndex && !$0.associationAmbiguous && clearsFloor($0)
+        }), let right = observations.first(where: {
+            $0.frameIndex > obs.frameIndex && !$0.associationAmbiguous && clearsFloor($0)
+        }) else { return false }
+        return right.frameIndex - left.frameIndex - 1 <= Self.maxHeldMisses
     }
 
     /// How many un-observed frames this track's last known box is held across AFTER its last sighting (A67).
@@ -72,6 +129,10 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// fail-closed synthetic whole-frame track — one observation, no span — from covering the whole picture
     /// for a second and a half over a single detector hiccup, and what keeps the trailing edge exactly as it
     /// has always behaved.
+    ///
+    /// THE SAME 2 ALSO BOUNDS THE A87 BRIDGE (see `isBridged`): at most this many frames of uncorroborated
+    /// daylight between two genuine sightings can ride through clear. One tolerance for "how far the
+    /// pipeline may coast on a recent sighting", used in both directions, so the two cannot drift apart.
     static let maxHeldMisses = 2
 
     /// The box this track contributes to the obscure set on `frameIndex`, or nil when it contributes none.
@@ -99,18 +160,36 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// two tracks, and neither has an interior gap longer than the horizon. Without the expiry this hold
     /// would blur a stale box across those 899 frames.
     ///
-    /// STRICTLY MORE OBSCURED, NEVER LESS. The hold only ever ADDS a box where there was none: an observed
-    /// frame takes the unchanged verdict path, and the hold is refused for any track that would not have
-    /// blurred anyway (a keep track, an editorial reveal), so no face that was previously shown clear is
-    /// newly covered and no face that was previously covered is newly shown. It does not resize, reshape or
-    /// grow the box — the held rect is the previous rect verbatim.
+    /// STRICTLY MORE OBSCURED, NEVER LESS. Holds only ever ADD a box where there was none: an observed
+    /// frame takes the `shouldObscure` path, the A67 hold covers an obscure track's gaps, and the A87 hold
+    /// covers a KEPT track's uncorroborated gaps — a gap between two corroborated sightings of a recognised
+    /// person stays clear, and an editorial reveal never holds. No face that ships clear under the floor is
+    /// newly covered by a hold, and no face that was covered is newly shown. A hold does not resize,
+    /// reshape or grow the box — the held rect is the previous rect verbatim.
     func obscuringBox(onFrame frameIndex: Int) -> CGRect? {
         if let obs = observations.first(where: { $0.frameIndex == frameIndex }) {
             return shouldObscure(onFrame: frameIndex) ? obs.rect : nil
         }
-        // No observation on this frame. Hold ONLY for a track that is obscured for the whole clip — a keep
-        // track contributes no blur on the frames it IS seen on, so holding it would newly cover a
-        // recognised face, which is a change in the wrong direction even though it obscures more.
+        // A87 — AN UNCORROBORATED INTERIOR GAP ON A KEPT TRACK HOLDS OBSCURED. The A67 hold below covers
+        // obscure tracks; this extends the same interior hold to the stretches of a kept track whose
+        // clearance the floor has withdrawn. A gap frame is the detector deciding nothing, so it can only
+        // be cleared by its neighbours' evidence: it stays clear ONLY when the nearest observation on each
+        // side renders clear on its OWN evidence (at-or-above-floor, not ambiguous). A gap inside a
+        // sub-floor stretch — or with even one uncorroborated side — holds the previous box obscured, and a
+        // gap is NEVER bridged clear: a bridged neighbour renders clear but is not evidence, so it cannot
+        // vouch for a frame that has none of its own. The recognised-person blink (a gap between two
+        // corroborated sightings) renders exactly as before: clear, no box.
+        if verdict == .keep, editorialReveal != true {
+            guard let held = observations.last(where: { $0.frameIndex < frameIndex }),
+                  let next = observations.first(where: { $0.frameIndex > frameIndex })
+            else { return nil }   // outside the span: no evidence anyone is there, unchanged for keep tracks
+            let corroborated = { (obs: VideoTrackObservation) in
+                !obs.associationAmbiguous && obs.similarity >= Matcher.videoClearCorroborationFloor
+            }
+            return corroborated(held) && corroborated(next) ? nil : held.rect
+        }
+        // No observation on this frame. The A67 hold below is for a track that is obscured for the whole
+        // clip — a keep track's gaps are handled above, where the neighbours' own evidence decides.
         guard verdict == .obscure, editorialReveal != true else { return nil }
         // `last(where:)` searches from the end, so the usual case (a gap right after the track's most
         // recent observation) resolves immediately. Observations are appended in ascending frame order by
@@ -134,8 +213,9 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// develop-time re-check lands; nil means "no stamp — always eligible for re-render".
     var rosterVersionStamp: String? = nil
 
-    /// Boxes to blur on a given frame, derived from the final (backtrack-corrected) track verdicts, in the
-    /// movie's NATIVE (undisplayed) pixel space — the raw `naturalSize` frame, before `preferredTransform`.
+    /// Boxes to blur on a given frame, derived from the per-track verdicts under per-observation clearance
+    /// (PROTOCOL §8.15 as amended — see `VideoTrack.shouldObscure`), in the movie's NATIVE (undisplayed)
+    /// pixel space — the raw `naturalSize` frame, before `preferredTransform`.
     ///
     /// FOR PASS 2 ONLY. Pass 2 obscures the frames exactly as the decoder hands them over — native, unrotated —
     /// and hands the rotation to the writer (`writerInput.transform`), so native boxes on native frames is the
@@ -307,10 +387,14 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 } else {
                     run = 0
                 }
-                // MIRRORS `VideoTrack.obscuringBox` EXACTLY, and is spelled out rather than delegated to it
-                // so this stays O(1) per frame — `obscuringBox` scans a track's observations, and calling it
-                // here would turn an O(tracks x frames) diagnostic into O(tracks x frames x observations).
-                // Interior: held for the whole gap. Past the last sighting: the trailing bound.
+                // MIRRORS the A67 arm of `VideoTrack.obscuringBox` (obscure tracks), and is spelled out
+                // rather than delegated to it so this stays O(1) per frame — `obscuringBox` scans a track's
+                // observations, and calling it here would turn an O(tracks x frames) diagnostic into
+                // O(tracks x frames x observations). Interior: held for the whole gap. Past the last
+                // sighting: the trailing bound. The A87 hold on a KEPT track's uncorroborated gaps is
+                // deliberately NOT counted here — `heldTrackFrames` is the A67 meter and adding a second
+                // mechanism's boxes to it would destroy its before/after comparability; the A87 numbers
+                // live in `clearanceStats()`.
                 if holds, let last = lastObserved,
                    frame < lastSeen || frame - last <= VideoTrack.maxHeldMisses {
                     stats.heldTrackFrames += 1
@@ -332,6 +416,37 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         }
         stats.observationCounts.sort()
         stats.handoffGaps.sort()
+        return stats
+    }
+
+    /// A87 — HOW HARD THE CORROBORATION FLOOR IS BITING ON THIS TIMELINE. Diagnostic only: nothing renders
+    /// off these numbers, and both are derived by asking `shouldObscure` itself, so the count and the
+    /// render cannot disagree about which observations the floor demoted.
+    struct ClearanceStats: Equatable, Sendable {
+        /// Observations on kept, non-editorial tracks that render OBSCURED purely because their own
+        /// similarity sits under the corroboration floor and no bridge spans them — the frames A87 takes
+        /// back from the whole-track verdict. Ambiguous observations are not counted: they were obscured
+        /// before the floor existed.
+        var floorDemotedObservations = 0
+        /// Sub-floor observations on kept, non-editorial tracks the fail-closed bridge held CLEAR — the
+        /// 1–2 frame dips absorbed. Read against `floorDemotedObservations`: demotions high with this at
+        /// zero says the floor is withdrawing whole stretches, not absorbing blinks.
+        var bridgeHeldObservations = 0
+    }
+
+    /// Walk the sealed timeline and count what the A87 floor decided (see `ClearanceStats`).
+    func clearanceStats() -> ClearanceStats {
+        var stats = ClearanceStats()
+        for track in tracks where track.verdict == .keep && track.editorialReveal != true {
+            for obs in track.observations
+            where !obs.associationAmbiguous && obs.similarity < Matcher.videoClearCorroborationFloor {
+                if track.shouldObscure(onFrame: obs.frameIndex) {
+                    stats.floorDemotedObservations += 1
+                } else {
+                    stats.bridgeHeldObservations += 1
+                }
+            }
+        }
         return stats
     }
 

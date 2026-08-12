@@ -202,12 +202,14 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
         XCTAssertNil(reading.maxCentroidJump)
     }
 
-    // MARK: - The backtrack-rewrite guard
+    // MARK: - The backtrack-rewrite guard (legacy records)
 
-    /// `atBest=` IS THE GUARD ON `promote=`, and this is the shape that needs it. `finalize` rewrites every
-    /// association-ambiguous observation on a KEPT track to isMatch with the track's BEST similarity, so a
-    /// frame that never matched anybody ends up looking exactly like the promoting one and sitting earlier in
-    /// the track. Three observations carrying the identical best score is the signature.
+    /// `atBest=` IS THE GUARD ON `promote=` FOR LEGACY RECORDS, and this is the shape that needs it. Before
+    /// A88 made the sealed record append-only, `finalize` rewrote every association-ambiguous observation on
+    /// a KEPT track to isMatch with the track's BEST similarity, so a frame that never matched anybody ended
+    /// up looking exactly like the promoting one and sitting earlier in the track. Timelines sealed back then
+    /// still exist on Light Tables, so the tell must keep working on them: three observations carrying the
+    /// identical best score is the signature.
     func test_atBest_countsTheObservationsTiedOnTheBestScore_soARewriteIsVisible() {
         let carl = UUID()
         let reading = VideoIdentityProgressionReport.read(track([
@@ -243,8 +245,9 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
                       "the sentinel is explained in the file, not only in the source")
     }
 
-    /// The ambiguous flags are counted as SEALED. The report does not try to reconstruct the ones `finalize`
-    /// cleared — it says what the timeline says, and the preamble says why that reads low on keep tracks.
+    /// The ambiguous flags are counted as SEALED. On a legacy record the report does not try to reconstruct
+    /// the ones the old `finalize` cleared — it says what the timeline says, and the preamble says why that
+    /// reads low on keep tracks sealed before A88 (new seals keep every flag as raised).
     func test_ambiguousCount_isWhatTheTimelineCarries() {
         let reading = VideoIdentityProgressionReport.read(track([
             obs(0, ambiguous: true), obs(1, ambiguous: true), obs(2), obs(3, ambiguous: true),

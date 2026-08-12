@@ -96,10 +96,10 @@ enum VideoIdentityProgressionReport {
 
         /// The highest similarity any observation on this track carries.
         ///
-        /// DERIVED, NOT STORED, AND THAT IS NOT A SHORTCUT. `VideoTrackAnalyser` keeps a `bestSimilarity` on
-        /// its private `MutableTrack` while Pass 1 runs and does NOT persist it — `VideoTrack` has no such
-        /// field — so the sealed timeline's only record of it is the observations themselves. Max over the
-        /// observations is therefore the same number, not an approximation of it.
+        /// DERIVED, NOT STORED, AND THAT IS NOT A SHORTCUT. `VideoTrack` has no best-similarity field and
+        /// Pass 1 no longer keeps one anywhere (the analyser's private copy went with the A88 rewrite it
+        /// existed to feed) — the sealed timeline's only record is the observations themselves. Max over
+        /// the observations is therefore the same number, not an approximation of it.
         ///
         /// The `-1` sentinel a whole-frame fail-closed observation carries (`VideoTrackAnalyser.ingest`,
         /// detector returned nil) is NOT filtered out: a track whose only observation is the synthetic
@@ -110,10 +110,11 @@ enum VideoIdentityProgressionReport {
         /// this track carrying `isMatch`, or nil when the track was never promoted.
         ///
         /// FIRST, NOT BEST. The question is which frame handed the WHOLE track its identity, and Pass 1
-        /// promotes on the first match it sees (`VideoTrackAnalyser.ingest` sets `personID` the moment a
-        /// matched detection lands, and `finalize` reads `keep = personID != nil`). The highest-scoring
-        /// frame is a different question with a different answer, and `bestSimilarity` above already
-        /// answers it.
+        /// takes the identity from the first match it sees (`VideoTrackAnalyser.ingest` sets `personID`
+        /// the moment a matched detection lands; `finalize` then keeps the track only when at least
+        /// `minPromotionMatches` observations matched, so on NEW seals the promoting frame is the first of
+        /// at least two). The highest-scoring frame is a different question with a different answer, and
+        /// `bestSimilarity` above already answers it.
         ///
         /// Taken as the smallest FRAME INDEX rather than the first array element. The analyser appends in
         /// ascending frame order so the two agree on anything it produced; going by frame index means a
@@ -123,27 +124,31 @@ enum VideoIdentityProgressionReport {
         let matchedObservationCount: Int
         let ambiguousObservationCount: Int
 
-        /// How many observations carry EXACTLY `bestSimilarity` — the backtrack-rewrite detector, and the
-        /// reason `promote=` must be read with one eye open.
+        /// How many observations carry EXACTLY `bestSimilarity` — the LEGACY-RECORD TELL, kept because old
+        /// timelines cannot be un-falsified.
         ///
-        /// `VideoTrackAnalyser.finalize` backtrack-corrects a KEPT track: every observation flagged
-        /// `associationAmbiguous` is rewritten to `isMatch: true` with
-        /// `similarity: max(own, track.bestSimilarity)` and its ambiguous flag CLEARED. So on a keep track
-        /// an observation that never matched anything can end up looking exactly like the one that
-        /// promoted the track, and it will sit EARLIER in the timeline. Every such rewrite lands on the
-        /// track's best score, so a value above 1 here means rewrites happened and `promote=` may be one of
-        /// them rather than the true promoting frame. A value of 1 means the promoting observation printed
-        /// above is the genuine article.
+        /// REWRITES NO LONGER HAPPEN FOR NEW SEALS (A88). `VideoTrackAnalyser.finalize` used to
+        /// backtrack-correct a KEPT track: every observation flagged `associationAmbiguous` was rewritten
+        /// to `isMatch: true` with `similarity: max(own, track.bestSimilarity)` and its ambiguous flag
+        /// CLEARED — so an observation that never matched anything ended up looking exactly like the one
+        /// that promoted the track, sitting EARLIER in the timeline. Every such rewrite landed on the
+        /// track's best score, so on a timeline sealed BEFORE the rewrite was removed, a value above 1
+        /// means rewrites happened and `promote=` may be one of them; a value of 1 means the promoting
+        /// observation is the genuine article. On a timeline sealed AFTER, the record is append-only truth
+        /// and a value above 1 is an honest coincidence of scores, nothing more.
         ///
-        /// The same rewrite is why `ambiguous=` reads LOW on keep tracks — the flags it counts were cleared.
-        /// `VideoAssociationProbeReport`'s preamble makes the same point about the same erasure.
+        /// The old rewrite is also why `ambiguous=` reads LOW on legacy keep tracks — the flags it counts
+        /// were cleared at seal time. `VideoAssociationProbeReport`'s preamble makes the same point about
+        /// the same (now historical) erasure.
         let observationsAtBestSimilarity: Int
 
         let maxCentroidJump: CentroidJump?
 
-        /// Whether Pass 1 gave this track an identity. `personID != nil` is exactly what `finalize` reads to
-        /// decide `keep`, so this is the promotion fact and not a proxy for it. `personName` is included for
-        /// a timeline written by something other than the analyser; the analyser always sets both together.
+        /// Whether Pass 1 gave this track an identity. `finalize` writes `personID` onto a track exactly
+        /// when it decided `keep` (which since A87 also requires `minPromotionMatches` matched
+        /// observations), so a non-nil id on a sealed track IS the promotion fact and not a proxy for it.
+        /// `personName` is included for a timeline written by something other than the analyser; the
+        /// analyser always sets both together.
         var isPromoted: Bool { personID != nil || personName != nil }
 
         /// Whether this track's boxes move further between two consecutive observations than one person can.
@@ -291,13 +296,15 @@ enum VideoIdentityProgressionReport {
         "  was obscured. A track with verdict=keep and promote=none is not a contradiction ONLY when",
         "  editorial=1: a loupe Show-anyway reveal clears the identity and keeps the verdict.",
         "",
-        "  AND HERE IS WHERE `promote=` CAN LIE TO YOU, so read `atBest=` next to it. finalize() backtrack-",
-        "  corrects a KEPT track: every observation flagged association-ambiguous is rewritten to isMatch",
-        "  with the track's BEST similarity, and its ambiguous flag is cleared. A rewritten observation is",
-        "  therefore indistinguishable from a genuine match and sits EARLIER in the track. Every rewrite",
-        "  lands on the same value, so atBest=1 means `promote=` is the genuine promoting frame, and",
-        "  atBest>1 means rewrites happened and `promote=` may be one of them. For the same reason",
-        "  `ambiguous=` reads LOW on keep tracks: the flags it counts were erased by the same rewrite.",
+        "  AND HERE IS WHERE `promote=` CAN LIE TO YOU ON AN OLD CLIP, so read `atBest=` next to it. Before",
+        "  the sealed record became append-only (A88), finalize() backtrack-corrected a KEPT track: every",
+        "  observation flagged association-ambiguous was rewritten to isMatch with the track's BEST",
+        "  similarity, and its ambiguous flag was cleared. A rewritten observation is indistinguishable from",
+        "  a genuine match and sits EARLIER in the track. Every rewrite landed on the same value, so on a",
+        "  clip sealed before the change, atBest=1 means `promote=` is the genuine promoting frame and",
+        "  atBest>1 means rewrites happened and `promote=` may be one of them; `ambiguous=` also reads LOW",
+        "  on those keep tracks, because the flags it counts were erased at seal time. Clips sealed after",
+        "  the change carry no rewrites: what was recorded is what is printed.",
         "",
         "  maxJump IS IN FACE WIDTHS, not pixels: the centre-to-centre distance between two CONSECUTIVE",
         "  observations, divided by the mean of the two boxes' widths. A face moves a fraction of its own",

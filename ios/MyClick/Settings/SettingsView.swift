@@ -631,8 +631,8 @@ struct SettingsView: View {
 
                 // Track identity progression. Prints every sealed track's observations in order with the
                 // identity decision attached, so the ONE field that separates an association error from a
-                // false accept — the first matched observation on the track, which is what promoted it — can
-                // be read directly. Built for the live defect where a marker read "Carl (0.16)" on somebody
+                // false accept — the first matched observation on the track, the one its identity came
+                // from — can be read directly. Built for the live defect where a marker read "Carl (0.16)" on somebody
                 // who is not Carl: the name comes from the track, the score from one observation, and both
                 // an association error and a false accept produce that identical marker.
                 //
@@ -641,7 +641,7 @@ struct SettingsView: View {
                 // compiled OUT of Release and ReleaseDev rather than merely hidden. This one ALSO writes the
                 // roster name on every promoted track — see the dump's header for why that is the point.
                 Button("Track identity progression (dev)") { runIdentityProgression() }
-                devCaption("Prints every rendered clip's sealed Pass-1 tracks and, inside each, every observation in order: box, match, score. The first matched observation is the one that promoted the whole track, which is what separates a tracker association error from a recognition false accept. Reads only; changes nothing about what gets blurred.")
+                devCaption("Prints every rendered clip's sealed Pass-1 tracks and, inside each, every observation in order: box, match, score. The first matched observation is the one the track's identity came from, which is what separates a tracker association error from a recognition false accept. Reads only; changes nothing about what gets blurred.")
 
                 if let identityProgressionStatus {
                     Text(identityProgressionStatus)

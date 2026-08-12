@@ -122,13 +122,15 @@ final class RenderPauseGate: @unchecked Sendable {
 /// OBSCURED render movie via **two bounded streaming passes** (never a whole-clip decode in RAM):
 ///
 /// 1. **Pass 1 — analyse, track, decide.** Detect faces, associate person-tracks, match against the current
-///    roster, produce one keep-or-obscure verdict per track with provisional-obscure + backtrack correction.
-///    Writes only a compact `VideoTrackTimeline`.
+///    roster, produce one keep-or-obscure verdict per track (a keep needs at least
+///    `VideoTrackAnalyser.minPromotionMatches` matched observations). Writes only a compact
+///    `VideoTrackTimeline`, sealed exactly as recorded (A88 — no rewrite).
 /// 2. **Pass 2 — render.** Re-stream frames, blur every box the timeline says to obscure, write the obscured
 ///    movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).
 ///
-/// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
-/// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
+/// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A kept track clears a
+/// frame only on that observation's own evidence — the A87 corroboration floor in `VideoTrack.shouldObscure`,
+/// applied HERE at render time so already-sealed timelines get it on any re-render. Develop still only ever saves the RENDER movie — never the original.
 ///
 /// GOVERNANCE: SINGLE-FLIGHT + SUSPEND-WHILE-RECORDING. The suspension has TWO halves (A21): `kick()` will not
 /// START a render while a clip is recording, and `pauseGate` PARKS one already running at its next frame
@@ -400,6 +402,13 @@ final class VideoRenderWorker: @unchecked Sendable {
         var p1HandoffCount = 0, p1ZeroGapHandoffs = 0
         var p1MedianHandoffGap: Double?
         var p1MedianObservations: Double?
+        /// A87 — HOW HARD THE CORROBORATION FLOOR BIT ON THIS RENDER. `demoted` is observations on kept
+        /// tracks the floor demoted to blur (frames the whole-track verdict used to ship clear); `bridged`
+        /// is sub-floor observations the fail-closed bridge held clear (the 1–2 frame dips absorbed).
+        /// Copied from one `VideoTrackTimeline.clearanceStats()` at the Pass-2 boundary — AFTER the
+        /// timeline is resolved on BOTH paths, so a re-render of an already-sealed timeline (where the
+        /// floor bites without Pass 1 ever running) still reports them. Instrumentation only.
+        var a87FloorDemoted = 0, a87BridgeHeld = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
         /// A69: how many Pass-2 frames the obscurer FAILED on — returned nil. This sized the fail-open that
         /// used to write those frames into the render in the CLEAR; the render now THROWS on the first nil
@@ -1498,6 +1507,14 @@ final class VideoRenderWorker: @unchecked Sendable {
             onPass1Complete?(timeline)
         }
 
+        // A87 sizing — off the timeline Pass 2 will actually apply, on BOTH paths (fresh analysis and
+        // `timelineOverride`), because the floor is enforced at verdict-application time and so bites on
+        // re-renders of already-sealed timelines too. A82F above fills only when Pass 1 runs; this must not
+        // share that blind spot — the sealed-timeline re-render is exactly where the floor's work shows.
+        let clearance = timeline.clearanceStats()
+        diag.a87FloorDemoted = clearance.floorDemotedObservations
+        diag.a87BridgeHeld = clearance.bridgeHeldObservations
+
         // --- Pass 2: apply verdicts, write obscured movie (+ audio passthrough) ---
         let width = max(2, Int(naturalSize.width.rounded()) & ~1)
         let height = max(2, Int(naturalSize.height.rounded()) & ~1)
@@ -2350,6 +2367,7 @@ final class VideoRenderWorker: @unchecked Sendable {
     //   A67[missedTrackFrames=<n> longestGap=<n> heldTrackFrames=<n> expiredTracks=<n>]
     //   A82F[tracks=<n> obs1=<n> obs2to5=<n> obs6to30=<n> obs31plus=<n>
     //        handoffs=<n> zeroGap=<n> medGap=<f|-> medObs=<f|->]
+    //   A87[demoted=<n> bridged=<n>]
     //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
     //   A69[obscureFailures=<n>]
     //   A70O[seg=<ms> graph=<ms> raster=<ms> boxes=<n> boxesPerFrame=<f> maxBoxW=<px> emptyBoxFrames=<n>]
@@ -2466,6 +2484,13 @@ final class VideoRenderWorker: @unchecked Sendable {
             + "obs31plus=\(diag.p1Obs31PlusTracks) handoffs=\(diag.p1HandoffCount) "
             + "zeroGap=\(diag.p1ZeroGapHandoffs) medGap=\(Self.diagDecimal(diag.p1MedianHandoffGap)) "
             + "medObs=\(Self.diagDecimal(diag.p1MedianObservations))]"
+        // A87 — the corroboration floor's work on this render: observations demoted to blur on kept tracks,
+        // and sub-floor dips the fail-closed bridge held clear. Filled at the Pass-2 boundary on BOTH the
+        // fresh-analysis and timeline-override paths (unlike A82F, which only Pass 1 fills), because the
+        // floor is applied at render time and bites on re-renders of sealed timelines. Both fields present
+        // on every line, including OUTCOME=FAILED — a render that failed before the Pass-2 boundary simply
+        // reads 0, which is the fixed-shape rule every section on this line follows.
+        let clearanceSection = "A87[demoted=\(diag.a87FloorDemoted) bridged=\(diag.a87BridgeHeld)]"
         let obscureSection = "A70O[seg=\(ms(diag.p2Segmentation)) graph=\(ms(diag.p2MaskGraph)) "
             + "raster=\(ms(diag.p2Rasterise)) boxes=\(diag.p2Boxes) "
             + "boxesPerFrame=\(mean(diag.p2Boxes, diag.p2Frames)) maxBoxW=\(px(diag.p2MaxBoxWidth)) "
@@ -2507,6 +2532,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             // defect A67 cannot see. Read the two together: A67 all-zero with A82F handoffs non-zero is the
             // shape that says "the tracker is not gapping, it is giving up and starting again".
             + "\(fragmentSection) "
+            // A87 — beside A82F: fragmentation says how the tracker cut people up, this says how much of a
+            // kept track's clearance the corroboration floor took back at render time.
+            + "\(clearanceSection) "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
             // A69 — the obscure-failure count, in the SAME bracketed shape as A67 above so the two read alike.
             // It sits next to P2 because that is the pass it happened in. Now that the render THROWS on the

@@ -194,7 +194,8 @@ enum VideoAssociationProbeReport {
         "",
         "  READ IT LIKE THIS. Fewer tracks is better ONLY down to the number of people who were actually in shot;",
         "  past that a rule is merging strangers, which is a worse failure than splitting one person because a",
-        "  single confident match then promotes the whole merged track to KEEP. contested is the counterweight:",
+        "  couple of confident matches then promote the whole merged track to KEEP (render-time clearance bounds",
+        "  what a wrong keep can show, but the verdict is still wrong). contested is the counterweight:",
         "  it counts detections more than one track could legitimately have taken. A rule that collapses the track",
         "  count while running the contested count up is buying continuity with identity, not earning it.",
         "",
@@ -213,11 +214,12 @@ enum VideoAssociationProbeReport {
         "      handoffs and contested count as two people followed correctly. contested says the rule was in a",
         "      position to swap them, and how often. It never says whether it did.",
         "  marginAmbiguous (machine-readable half) is production's own near-tie test and is IoU-only; it prints",
-        "  n/a — never 0 — for the scale-normalised rules, which do not define it. It is also NOT comparable",
-        "  with the associationAmbiguous flags stored in the sealed timeline: Pass 1 backtrack-clears those",
-        "  flags on any track it ends up KEEPING, so on a clip with a recognised person the stored flags are",
-        "  systematically fewer than the near-ties association really saw. The probe counts them all. A gap",
-        "  between the two is that erasure, not the probe over-reporting.",
+        "  n/a — never 0 — for the scale-normalised rules, which do not define it. On a timeline sealed BEFORE",
+        "  the record became append-only (A88) it is also NOT comparable with the stored associationAmbiguous",
+        "  flags: Pass 1 used to backtrack-clear those flags on any track it ended up KEEPING, so on such a",
+        "  clip the stored flags are systematically fewer than the near-ties association really saw, and a gap",
+        "  between the two is that erasure, not the probe over-reporting. Timelines sealed after A88 keep",
+        "  every flag as raised, so on new clips the two columns can be read side by side.",
     ]
 
     // MARK: - Blocks

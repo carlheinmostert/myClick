@@ -664,6 +664,19 @@
           "statement": "If myClick cannot blur a frame while it works through a clip, it stops there and says so instead of finishing the clip with that frame in the open. The tile reads Couldn't finish this video, tells you nothing was saved to Photos, and offers Retry. Your recording is untouched underneath, so the retry is a real second attempt, and you can still throw the clip away instead. The alternative was to write that frame through exactly as it was, which would have put faces the clip was meant to cover into your Photos and into any copy published to a Click."
         },
         {
+          "hash": "ab7275428c4727f82825dd11df0c7ab2d2b26473564ae6cec517c224eec430b2",
+          "id": "a-face-shown-clear-in-a-clip-proves-itself-frame-by-frame",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "camera",
+            "capture-review"
+          ],
+          "statement": "A recognised person is shown clear in a clip only on the frames where recognition itself backs it being them. Deciding who someone is once and then showing every frame of them used to be enough, and a real clip showed why it is not - two people crossed, one slipped behind the other, and the app came out the far side following the wrong person, showing a stranger clear for around nine seconds on the strength of a decision made about somebody else. Now every frame shown clear has to carry its own match score at or above a bar measured from what strangers actually score, a dip of a frame or two between solid sightings rides through rather than flickering, and anything longer is covered. A clip also has to recognise a face on at least two frames before it will treat it as a known person at all. The check runs when a clip is drawn, not when it was first analysed, so clips already on the Light Table get it too when they render again."
+        },
+        {
           "hash": "3d6c17a2131cff6a6f489069f38f74dfdf790a9631959e25671e807715e6dbd6",
           "id": "a-face-that-comes-back-much-later-is-treated-as-someone-new",
           "load_bearing": true,
@@ -771,6 +784,8 @@
         "How long myClick follows a face is counted in frames, not in seconds, so it is half as long in time at Better, which records twice as many frames a second. Choosing Better therefore buys smoother video at the cost of a shorter window in which a face that drops out and comes back is still recognised as the same person. It never makes the app show more than it would have — a face it is no longer sure about is covered.",
         "The blur also holds for a moment past the last time the app saw someone, but only a moment. Once a person has left the picture there is nothing to say they are still there, and covering the spot they used to occupy for as long as myClick follows a face would blank out most of a clip.",
         "Leaving myClick for more than a short while with a clip still finishing will still stop the work. The extra time is a grace window iOS grants, not an open-ended one, and myClick does not carry on working in the background past it. The clip is set aside rather than lost, and it starts again from where the app can pick it up rather than from the exact frame it stopped on, so a long clip left for a long while can take a while to finish once you are back.",
+        "Asking every frame to prove itself costs a little the other way - someone the clip correctly recognises can blur for a stretch where the match genuinely drops, a long look away from the camera being the usual case. On those frames the score cannot tell them from a stranger, and myClick covers what it cannot back rather than extending trust across it. That trade is deliberate.",
+        "Clips finished before frame-by-frame checking existed carry decision records written under the old rule, which in places overwrote the very scores the new check reads. On those clips the check cannot see through the overwrite, so an old clip can still show what it showed when it was made. New recordings do not have this - what the app measured is what is kept, untouched.",
         "The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a different fault and this does not fire for it, so not every camera problem ends in a Camera restarted message.",
         "Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera stopped; there is no way to pick it up again from there."
       ],

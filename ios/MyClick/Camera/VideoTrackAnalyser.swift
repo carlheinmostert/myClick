@@ -18,14 +18,18 @@ extension RecognitionEngine: VideoFrameRecognizing {
 
 /// Pass 1 of the video render pipeline (PROTOCOL §8.14–8.15): stream frames once to detect faces,
 /// associate them into person-tracks, match each observation against the roster, then produce one
-/// whole-clip keep-or-obscure verdict per track with provisional-obscure + backtrack correction.
+/// whole-clip keep-or-obscure verdict per track. The verdict decides WHO a track is; which frames
+/// render clear is decided per observation at render time (A87 — `VideoTrack.shouldObscure`), off the
+/// similarity each observation actually recorded.
 ///
-/// Writes ONLY a compact `VideoTrackTimeline` — no pixels. Pass 2 consumes the timeline to render.
+/// Writes ONLY a compact `VideoTrackTimeline` — no pixels, and APPEND-ONLY TRUTH (A88): `finalize`
+/// seals every observation exactly as Pass 1 recorded it. Pass 2 consumes the timeline to render.
 ///
 /// Association is geometric (IoU continuity), mirroring enrolment's subject-track gate. Crossing /
-/// near-tie IoU is marked `associationAmbiguous` and stays provisionally obscured until a later
-/// confident match on the same track re-establishes identity; `finalize` then backtrack-corrects
-/// earlier ambiguous frames so the whole-clip keep verdict applies.
+/// near-tie IoU is marked `associationAmbiguous`; those observations render obscured whatever the
+/// track's verdict, and the flag is sealed as raised — the pre-A88 backtrack rewrite that cleared it
+/// (and inflated the observation's similarity to the track's best) falsified the exact record the A87
+/// corroboration floor reads, so it is gone.
 ///
 /// A track stops being JOINABLE once the detector has not seen it for `trackExpiryFrames` (A67). That horizon
 /// is what keeps a track from spanning a whole clip — and what lets `VideoTrack.obscuringBox` hold a box
@@ -72,6 +76,15 @@ struct VideoTrackAnalyser {
     /// by construction, because a longer gap is no longer one track. `expiredTrackCount` is the number to read
     /// instead when asking whether this value is biting.
     static let trackExpiryFrames = 45
+
+    /// **A87 — THE PROMOTION FLOOR: how many MATCHED observations a track needs before `finalize` gives it
+    /// a keep verdict.** One matched frame used to promote a whole track, which left the verdict standing
+    /// on a single sample — the pure chance-single-frame class of false keep. Two kills that class at zero
+    /// measured recall cost: across all 8 kept tracks on the device pull there is no single-match
+    /// promotion, so nothing that keeps today stops keeping. This is a floor on the VERDICT; the
+    /// per-observation corroboration floor (`VideoTrack.shouldObscure`) then decides which of a kept
+    /// track's frames actually render clear.
+    static let minPromotionMatches = 2
 
     private let recognizer: any VideoFrameRecognizing
     /// Tracks a new detection may JOIN. Expired tracks still compete for detections but cannot be joined —
@@ -147,10 +160,11 @@ struct VideoTrackAnalyser {
         // A67 REPAIR — EXPIRED TRACKS STILL COMPETE. Association is a greedy assignment over a candidate list,
         // and taking a candidate OUT of that list does not merely drop one pairing: it re-runs the whole
         // assignment, so a detection that used to land on the expired track lands on the next-best OPEN one
-        // instead. That is a fail-OPEN, and a quiet one. One match promotes an ENTIRE track (`finalize` reads
-        // `personID != nil`), so a confident match re-routed onto a stranger who has been in shot for two
-        // seconds hands their whole span a `keep` verdict — frames that were obscured before the horizon
-        // existed ship CLEAR, into Photos and into any Stream copy made from them.
+        // instead. That is a fail-OPEN, and a quiet one. A couple of matches promote an ENTIRE track
+        // (`finalize` keeps on `personID != nil` with at least `minPromotionMatches` matched observations),
+        // so confident matches re-routed onto a stranger who has been in shot for two seconds hand their
+        // whole span a `keep` verdict — and though the A87 floor would still demote the stranger's own
+        // sub-floor frames at render, the verdict itself must not be up for inheritance.
         //
         // So expiry changes exactly one thing and not two: an expired track can still WIN a detection (which
         // keeps the assignment identical to the pre-horizon one), it just cannot ABSORB it. The winning
@@ -196,8 +210,6 @@ struct VideoTrackAnalyser {
             if face.isMatch {
                 openTracks[trackIdx].personID = face.personID
                 openTracks[trackIdx].personName = face.personName
-                openTracks[trackIdx].bestSimilarity = max(
-                    openTracks[trackIdx].bestSimilarity, face.similarity)
             }
         }
 
@@ -208,35 +220,30 @@ struct VideoTrackAnalyser {
         }
     }
 
-    /// Close Pass 1: emit the final timeline with whole-clip verdicts and backtrack correction.
+    /// Close Pass 1: emit the final timeline with whole-clip verdicts.
     ///
-    /// Backtrack rule (PROTOCOL §8.15): once a track is confidently recognised, earlier frames that
-    /// were provisionally obscured solely for association ambiguity are corrected to KEEP — the
-    /// whole-clip verdict applies to every frame the track appears in. A never-resolved track stays
-    /// obscure for its entire span.
+    /// Verdict rule (PROTOCOL §8.15, amended 2026-08-12): a track is KEPT when it was confidently
+    /// recognised on at least `minPromotionMatches` observations; anything short of that stays obscure
+    /// for its entire span. The verdict names WHO the track is — which frames render clear is decided
+    /// per observation at render time by the A87 corroboration floor (`VideoTrack.shouldObscure`).
+    ///
+    /// THE SEALED RECORD IS APPEND-ONLY TRUTH (A88). Observations are sealed exactly as Pass 1 recorded
+    /// them — similarity, `isMatch`, `associationAmbiguous`, all untouched. This function used to rewrite
+    /// a kept track's ambiguous observations to matches carrying `max(own, bestSimilarity)` and clear the
+    /// flag ("backtrack correction"), which made a never-matched observation indistinguishable from the
+    /// one that promoted the track — and falsified the exact record the corroboration floor reads, so the
+    /// floor was defeatable while it existed. Timelines sealed BEFORE this change may still carry such
+    /// rewritten observations; `VideoIdentityProgressionReport`'s `atBest` field is the tell for them.
     mutating func finalize(rosterVersionStamp: String? = nil) -> VideoTrackTimeline {
         // A67 — the two lists rejoined in the order Pass 1 first saw each track, so expiring a track cannot
         // reorder the timeline. Track order is the order of `blurBoxes`' array and of the poster's markers.
         let merged = (expiredTracks + openTracks).sorted { $0.sequence < $1.sequence }
         let tracks: [VideoTrack] = merged.map { mutable in
-            let keep = mutable.personID != nil
-            var observations = mutable.observations
-            if keep {
-                observations = observations.map { obs in
-                    guard obs.associationAmbiguous else { return obs }
-                    return VideoTrackObservation(
-                        frameIndex: obs.frameIndex,
-                        rect: obs.rect,
-                        isMatch: true,
-                        similarity: max(obs.similarity, mutable.bestSimilarity),
-                        personID: mutable.personID,
-                        personName: mutable.personName,
-                        associationAmbiguous: false)
-                }
-            }
+            let matchedObservations = mutable.observations.filter(\.isMatch).count
+            let keep = mutable.personID != nil && matchedObservations >= Self.minPromotionMatches
             return VideoTrack(
                 id: mutable.id,
-                observations: observations,
+                observations: mutable.observations,
                 personID: keep ? mutable.personID : nil,
                 personName: keep ? mutable.personName : nil,
                 verdict: keep ? .keep : .obscure)
@@ -314,7 +321,6 @@ struct VideoTrackAnalyser {
         var observations: [VideoTrackObservation] = []
         var personID: UUID?
         var personName: String?
-        var bestSimilarity: Double = -1
     }
 
     /// A brand-new track carrying exactly one observation. Both minting sites go through this — the detection
@@ -326,7 +332,6 @@ struct VideoTrackAnalyser {
         if face.isMatch {
             track.personID = face.personID
             track.personName = face.personName
-            track.bestSimilarity = face.similarity
         }
         track.observations.append(observation(frameIndex: frameIndex, face: face, ambiguous: ambiguous))
         return track
