@@ -26,7 +26,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makePage, makeClient, bootMain, flush, OK, BOOM } from "./page-stub.mjs";
-import { MEMBER, HELD_INVITATION, DASH } from "./fixtures.mjs";
+import { MEMBER, HELD_INVITATION, INVITATION, DASH } from "./fixtures.mjs";
 
 const ORG = {
   organisation_id: "org-1",
@@ -55,10 +55,13 @@ const client = makeClient({
         return OK([ORG]);
       case "get_organisation_dashboard":
         return OK([DASH]);
-      // An active member and somebody INVITED who already has a photographer seat
-      // held for them, which is the pair the licence column now has to serve.
+      // An active member, somebody INVITED who already has a photographer seat held
+      // for them, and somebody invited who holds nothing. The third row is what lets
+      // the cancel dialog be tested on BOTH of its data-driven branches: a sentence
+      // read off the row is only proved to be read off the row if two rows on the
+      // same screen produce two different sentences.
       case "list_organisation_member_rows":
-        return OK([MEMBER, HELD_INVITATION]);
+        return OK([MEMBER, HELD_INVITATION, INVITATION]);
       // The read that fails all the way through this file. Its notice is the one a
       // cancelled confirmation must not erase.
       case "list_organisation_invitations":
@@ -297,4 +300,71 @@ test("and refusing that confirmation sends nothing at all", async () => {
 
   assertDriven(select, "the invited row's select");
   assert.deepEqual(issued.slice(before), [], "a refused reservation still reached the server");
+});
+
+// ---------------------------------------------------------------------------
+// THE CANCEL DIALOG'S SEAT SENTENCE, THROUGH THE REAL main.js.
+//
+// actions.test.mjs proves the sentence for a given heldProduct. It cannot prove the
+// WIRING, and the wiring is the half that was missing: main.js has to find the row in
+// what it painted and carry its licence_product across. If it passed nothing, every
+// dialog would fall to the "we could not read their row" branch and actions.test.mjs
+// would stay green -- so this drives the real dispatch against the real fixture and
+// reads the dialog the browser would have shown.
+//
+// Escape rather than confirm: the confirmation is rendered before the write is
+// issued, so refusing it isolates the copy from revoke_organisation_invitation, which
+// these fakes do not stub.
+// ---------------------------------------------------------------------------
+
+test("CANCELLING THE HELD ROW NAMES ITS PHOTOGRAPHER SEAT, taken from the row itself", async () => {
+  page.confirmAnswer = "";
+  const button = actionButton("cancel-invitation", { token: "inv-held" });
+  const before = issued.length;
+  await page.fire("admin-region", "click", { target: button });
+  await flush();
+
+  assertDriven(button, "the cancel button");
+  assert.deepEqual(issued.slice(before), [], "a refused cancellation still reached the server");
+
+  const dialog = page.get("confirm-dialog").innerHTML;
+  assert.match(dialog, /Cancel the invitation to newteacher@greenfield\.test\?/);
+  assert.match(
+    dialog,
+    /photographer seat being held for them returns to the Organisation/,
+    "the dialog did not name the seat the row says is held -- main.js is not carrying " +
+      "licence_product across",
+  );
+  assert.ok(
+    !/could not read their row/.test(dialog),
+    "main.js passed no held product at all, so the dialog fell to the unknown branch",
+  );
+});
+
+test("cancelling a row that holds NO seat says so, rather than naming one", async () => {
+  // INVITATION (inv-1) is on screen too and holds nothing. Same press, other branch:
+  // this is what proves the sentence is read off the row and not hard-coded.
+  page.confirmAnswer = "";
+  const button = actionButton("cancel-invitation", { token: "inv-1" });
+  await page.fire("admin-region", "click", { target: button });
+  await flush();
+
+  assertDriven(button, "the cancel button");
+  const dialog = page.get("confirm-dialog").innerHTML;
+  assert.match(dialog, /Cancel the invitation to newparent@greenfield\.test\?/);
+  assert.match(dialog, /No seat is being held for them, so none returns/);
+});
+
+test("cancelling a token that is NOT on screen admits it does not know", async () => {
+  // The undefined branch, reached the way it is actually reached: a token whose row
+  // is not in what the console painted. It must not claim no seat is held.
+  page.confirmAnswer = "";
+  const button = actionButton("cancel-invitation", { token: "inv-not-painted" });
+  await page.fire("admin-region", "click", { target: button });
+  await flush();
+
+  assertDriven(button, "the cancel button");
+  const dialog = page.get("confirm-dialog").innerHTML;
+  assert.match(dialog, /could not read their row/);
+  assert.ok(!/No seat is being held/.test(dialog), "an unknown seat was reported as no seat");
 });

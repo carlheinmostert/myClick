@@ -151,11 +151,24 @@
                  otherwise would be contradicted by the paragraph under it. -->
             <button class="btn" id="invite-button" type="button">Create invitations</button>
           </div>
+          <!-- THE SEPARATOR LIST IS THE ONLY PROMISE THIS PARAGRAPH MAKES ABOUT THE
+               PASTE, and it is the only one parseAddressList can keep. It used to add
+               "paste straight out of a mail client's To: field and it will work",
+               which the parser disproves: a To: field carries display names, and
+               "Carl Mostert <carl@x.test>" fails the server's shape rule
+               ^[^[:space:]@]+@[^[:space:]@]+$. Worse, since the split widened to
+               commas, Outlook's '"Mostert, Carl" <carl@x.test>' splits INSIDE the
+               quoted name and one person comes back as two refused rows. Saying so
+               is cheaper than an administrator discovering it against a class list.
+               A quote-aware splitter is owed and is deliberately not bolted on here;
+               it is a new parser, not a sentence. -->
           <p class="hint">
-            Type or paste addresses, separated by commas, semicolons, tabs or new lines -
-            paste straight out of a mail client's To: field or a spreadsheet and it will
-            work. We create one invitation per address, each one locked to that address -
-            forwarding it to somebody else does nothing.
+            Type or paste addresses, separated by commas, semicolons, tabs or new lines.
+            Addresses only, so strip the names off first: Carl Mostert
+            &lt;carl@x.test&gt; comes back refused, and a name with a comma in it splits
+            into two refused lines. A column of bare addresses out of a spreadsheet
+            pastes cleanly. We create one invitation per address, each one locked to
+            that address - forwarding it to somebody else does nothing.
           </p>
           <p class="hint">
             We do not send the email yet. Copy each person's link from their row and send it

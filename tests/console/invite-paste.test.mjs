@@ -154,6 +154,80 @@ test("a two-hundred-address paste is passed on whole, so the server's own cap is
 });
 
 // ---------------------------------------------------------------------------
+// A DISPLAY-NAME PASTE DOES NOT WORK, and the page must not say it does.
+//
+// The panel's hint promised "paste straight out of a mail client's To: field and it
+// will work" for exactly one release. It is false in two different ways, and the
+// second one is worse than the first:
+//
+//   * A To: field carries DISPLAY NAMES. Nothing in this client strips them and
+//     nothing on the server tolerates them -- the shape rule is
+//     ^[^[:space:]@]+@[^[:space:]@]+$, which a space or an angle bracket fails.
+//   * Since the split widened to commas, Outlook's quoted "Last, First" form splits
+//     INSIDE the quoted name. One person becomes two segments, so one human comes
+//     back as TWO not_an_address rows -- the silently-multiplied address the space
+//     test above exists to prevent, arriving through the front door.
+//
+// These pin the FACTS the hint now states, so the copy and the parser cannot drift
+// apart: views.test.mjs asserts the page says it, and this asserts it is true. The
+// quote-aware splitter that would make these pastes work is owed and is deliberately
+// not in this change -- it needs a split that respects quotes, then last-<...>-wins
+// extraction, then its own matrix for unclosed quotes, an @ inside a display name,
+// and RFC group syntax. That is a parser. A false sentence is a sentence.
+// ---------------------------------------------------------------------------
+
+// The server's own rule, transcribed. POSIX [[:space:]] inside a bracket expression
+// is \s here; the anchors and the two negated classes are otherwise character for
+// character what invite_organisation_members_by_email applies to every address.
+const SERVER_ADDRESS_RULE = /^[^\s@]+@[^\s@]+$/;
+
+const serverAccepts = (segment) => {
+  const norm = segment.trim().toLowerCase();
+  return norm !== "" && norm.length <= 320 && SERVER_ADDRESS_RULE.test(norm);
+};
+
+test("the server's rule refuses a display-name address, which is what a To: field holds", () => {
+  assert.equal(serverAccepts("carl@x.test"), true, "a bare address must still be accepted");
+  // THE SPACE is what fails it, not the angle brackets. This is the form the hint
+  // names, and it is refused.
+  assert.equal(serverAccepts("Carl Mostert <carl@x.test>"), false);
+});
+
+test("an angle-bracketed address with NO space passes the shape rule, and that is not a refusal", () => {
+  // Worth pinning because it is counterintuitive and it bounds what the hint is
+  // allowed to claim. The shape rule only forbids whitespace and a second @, so
+  // "<carl@x.test>" and "Carl<carl@x.test>" are ADMITTED as addresses and stored
+  // with the brackets in them. They then resolve to no account and come back as
+  // no_account_yet rather than not_an_address -- a confusing answer, but a different
+  // defect from the one being fixed here, and not one the hint asserts either way.
+  // The hint deliberately names the SPACED form, which really is refused.
+  assert.equal(serverAccepts("<carl@x.test>"), true);
+  assert.equal(serverAccepts("Carl<carl@x.test>"), true);
+});
+
+test("an Apple Mail To: paste splits per person and EVERY segment is refused", () => {
+  const parsed = parseAddressList("Carl Mostert <carl@x.test>, Cat Hermida <cat@x.test>");
+  assert.deepEqual(parsed, ["Carl Mostert <carl@x.test>", "Cat Hermida <cat@x.test>"]);
+  assert.deepEqual(parsed.map(serverAccepts), [false, false]);
+});
+
+test("an Outlook quoted Last, First paste turns TWO people into FOUR refused rows", () => {
+  // The comma inside the quoted display name is a separator to this parser, so the
+  // person is torn in half before the address is ever looked at. This is the exact
+  // shape the hint now warns about.
+  const parsed = parseAddressList('"Mostert, Carl" <carl@x.test>; "Hermida, Cat" <cat@x.test>');
+  assert.equal(parsed.length, 4, "the quoted name no longer splits -- update the hint");
+  assert.deepEqual(parsed.map(serverAccepts), [false, false, false, false]);
+});
+
+test("the paste shapes the hint DOES promise still work", () => {
+  // The sentence keeps two promises and both are checked here, so narrowing the
+  // claim cannot quietly narrow the behaviour too.
+  assert.deepEqual(parseAddressList("carl@x.test; cat@x.test").map(serverAccepts), [true, true]);
+  assert.deepEqual(parseAddressList("carl@x.test\ncat@x.test").map(serverAccepts), [true, true]);
+});
+
+// ---------------------------------------------------------------------------
 // The per-address report
 // ---------------------------------------------------------------------------
 

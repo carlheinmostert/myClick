@@ -52,6 +52,58 @@ export const INSUFFICIENT_PRIVILEGE = "42501";
 // The two ownership refusals above, matched on the shape they actually take.
 const OWNERSHIP_REFUSAL = /\bcaller does not own licence\b/i;
 
+// THE THIRD EXCEPTION: THE SECOND-SEAT REFUSAL (docs/data-model.md section 7.8).
+//
+// Nobody may be assigned two paid seats of the same product, from any combination of
+// Organisations. Three console-reachable RPCs enforce it and all raise the same
+// sentence in the same shape:
+//
+//   assign_licence:                        account <uuid> already holds a <product> licence
+//   sponsor_stream_seat:                   account <uuid> already holds a streaming licence
+//   set_organisation_invitation_licence:   the person at that address already holds a <product> licence
+//
+// IT IS REWRITTEN, WHICH THE REST OF THIS FILE DELIBERATELY DOES NOT DO, for a
+// reason that is specific to this refusal and does not generalise. The server is
+// under a hard constraint here: it must never name the other Organisation
+// (ADR-0055 section 2.1 -- an Organisation learns commercial facts about its OWN
+// relationship only, and somebody's other affiliation is not one). So the sentence
+// it can write is necessarily incomplete, and an administrator reading it has no way
+// to tell whether the blocking seat is one of their own or somebody else's, nor what
+// to do next. Two of the three also interpolate a raw account id where the console
+// is holding the person's address on screen.
+//
+// The console can close both gaps WITHOUT disclosing anything the server withheld:
+// it substitutes a label it already has for an id it already has, and it says out
+// loud that the other seat's origin is not being disclosed, rather than leaving a
+// silence an administrator will fill by assuming it is theirs.
+//
+// WHAT IT MUST NOT SAY, and this is the line: not "take the other seat back first",
+// because if the seat belongs to another Organisation this administrator cannot
+// reach it and the instruction would be an impossible one.
+//
+// IT ALSO MUST NOT HELP THEM WORK OUT WHERE THE SEAT IS. A first draft of this
+// sentence ended "if it is one of this Organisation's seats it is showing in their
+// row's licence column; if that column says None, the seat is somebody else's to
+// release." That was wrong twice over. It is FALSE whenever the column shows the
+// other product -- an admin moving somebody from streaming to photographer sees
+// "Streaming" there, which is neither of the two cases the sentence enumerates. And
+// the corrected version would be a DISCLOSURE: whenever this refusal reaches the
+// console the blocking seat is never one this Organisation can reach (the members
+// path cannot refuse a product the row already shows, because re-selecting it writes
+// nothing; and the invitation path names somebody who is not yet a member, so D8
+// means no seat here is theirs). Handing the administrator the rule to infer that
+// tells them the person is affiliated elsewhere -- exactly the fact ADR-0055 section
+// 2.1 keeps from them. So the sentence stops at the honest limit and offers the one
+// next step that is both true and discloses nothing.
+//
+// "NOBODY CAN HOLD TWO OF THE SAME KIND AT ONCE, WHOEVER IS PAYING FOR THEM" is
+// worded that way on purpose. The rule constrains PAID licences only: free_personal,
+// which every account is minted at signup, is carved out, so a flat "nobody can hold
+// two" would be a wider claim than the index enforces. The paying clause is also
+// what explains, without naming anybody, why a seat this Organisation cannot see is
+// standing in the way.
+const SECOND_SEAT_REFUSAL = /\balready holds an? (\w+) licence\b/i;
+
 const STALE_ROW = {
   title: "That seat no longer exists.",
   body: "The list has been refreshed, so what you are looking at now is what the Organisation holds. Nothing was changed.",
@@ -61,10 +113,31 @@ const CONCURRENT = {
   body: "Another change landed at the same moment, so nothing was written. The list has been refreshed. Try again.",
 };
 
+// The second-seat sentence. subjectLabel is the person as the console already names
+// them everywhere else -- their address, or "you", or an account id when there is
+// nothing better. It is never required: with no label the sentence says "This
+// person", which is duller but true, and a missing label must never turn into a
+// missing explanation. "This person" rather than "They" so the verb agrees either
+// way -- "They already holds" was the first draft of this line.
+function secondSeatBody({ product, subjectLabel }) {
+  const who = subjectLabel || "This person";
+  return (
+    `${who} already holds a ${product} seat, and nobody can hold two of the same kind at once, ` +
+    "whoever is paying for them. We cannot tell you where the other one comes from - an " +
+    "Organisation only ever sees its own relationship with somebody, never their other " +
+    "affiliations. If they need a seat from this Organisation, that other one has to be " +
+    "released first - ask them."
+  );
+}
+
 // action is a short human phrase naming the act, e.g. "assign that seat". It
 // becomes the title, so every failure says which thing failed rather than leaving
 // an administrator to guess from a bare database sentence.
-export function describeFailure({ error, action, rowStillPresent }) {
+//
+// subjectLabel is the person the write was about, when the caller has one. It is
+// used only by the second-seat rewrite, and only to replace an id with the name the
+// same administrator is already reading two columns to the left.
+export function describeFailure({ error, action, rowStillPresent, subjectLabel }) {
   const message = error?.message ?? "";
   const code = error?.code ?? null;
 
@@ -75,6 +148,18 @@ export function describeFailure({ error, action, rowStillPresent }) {
   // hence the explicit === false.
   if (OWNERSHIP_REFUSAL.test(message) && rowStillPresent === false) {
     return { title: STALE_ROW.title, body: STALE_ROW.body, retry: false };
+  }
+
+  // The second-seat refusal. Matched before the serialisation check only for
+  // readability -- the two cannot collide, because this one is raised with
+  // insufficient_privilege.
+  const secondSeat = SECOND_SEAT_REFUSAL.exec(message);
+  if (secondSeat) {
+    return {
+      title: `We could not ${action}.`,
+      body: secondSeatBody({ product: secondSeat[1].toLowerCase(), subjectLabel }),
+      retry: false,
+    };
   }
 
   if (code === SERIALISATION_FAILURE) {

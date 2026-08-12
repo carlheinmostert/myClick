@@ -494,6 +494,86 @@ export function renderInviteLink(invitationId) {
 // an owed transparency obligation, and this wave widens it rather than paying it:
 // addresses are now CONFIRMED for people whose only surface is this console. Do not
 // read this comment as though a member can already see any of it.
+// THE STRANDED INVITATION, AND WHY THE CONSOLE CAN SEE IT WITHOUT BEING TOLD.
+//
+// accept_organisation_invitation binds the held seat to the token ACTUALLY REDEEMED.
+// So if the person an addressed invitation was written for joins on the COHORT LINK
+// instead, their addressed invitation is untouched: used_count stays 0, revoked_at
+// stays null, expiry stays in the future. _organisation_invitation_is_live therefore
+// stays TRUE, the seat it holds stays out of the pool until the invitation runs out
+// -- fourteen days by default -- and nothing sweeps it, because 0117 releases by
+// predicate and no cron, trigger or stamp fires at expiry. The same mechanism puts
+// the person on this table twice: list_organisation_member_rows drops a redeemed
+// addressed invitation on `used_count = 0`, which cohort-link redemption never trips.
+//
+// IT IS MADE VISIBLE, NOT SELF-HEALING, and that is a deliberate choice rather than
+// the cheaper one. A cohort-link join records contact_email_provenance = 'snapshot':
+// the address is read off the account and was never proven to THIS Organisation.
+// Cancelling or releasing an invitation on an unproven address would be an
+// availability attack -- point an account's address at somebody else's, join on the
+// open cohort link, and their invitation dies and their seat moves. The addressed
+// path is the only proven one, and it is the one path where this never happens. So
+// there is no safe trigger for a self-heal, and the admin gets a sentence and the
+// Cancel button that is already on the row.
+//
+// NO SERVER CHANGE IS NEEDED FOR THIS. Both arms of list_organisation_member_rows
+// already carry `address` -- the member arm from organisation_membership.contact_email
+// and the invitation arm from organisation_invitation.addressee_email -- and both
+// arms are in the SAME array this function is mapping. The duplicate is therefore
+// already on screen; all that was missing was a sentence saying what it means.
+//
+// WHAT IT DELIBERATELY DOES NOT CLAIM. It does not say they joined on a join link,
+// because the console cannot know that -- it can see two rows, not a route. It does
+// not name a seat unless licence_product actually names one. Both would be the
+// failure this branch keeps repeating: a sentence asserting more than the data.
+function normaliseAddress(value) {
+  // lower(btrim()) is what the server normalises with everywhere an address is
+  // compared -- _organisation_account_for_address and
+  // invite_organisation_members_by_email both -- so matching any other way here
+  // would make the console disagree with the rule that produced these rows.
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function strandedInvitationNote(row, rows) {
+  // Only a LIVE invitation strands anything. A cancelled or expired one is already
+  // out of _organisation_invitation_is_live, so its seat is back in the pool and
+  // there is nothing to tell anybody.
+  if (row.member_status !== "invited") return null;
+  const address = normaliseAddress(row.address);
+  if (!address) return null;
+
+  const alreadyAMember = rows.some(
+    (other) =>
+      other.row_kind !== "invitation" &&
+      other.member_status === "active" &&
+      normaliseAddress(other.address) === address,
+  );
+  if (!alreadyAMember) return null;
+
+  // The server refuses to mint an addressed invitation for somebody who is already
+  // an active member, so this pair can only exist if the membership happened AFTER
+  // the invitation was written -- which is the stranded case exactly.
+  // WHAT THIS SENTENCE ADDS, AND WHAT IT DELIBERATELY LEAVES TO ANOTHER COLUMN. The
+  // licence cell already says "<Product> seat held for them. It is out of the pool
+  // already." (heldSeatNote), so repeating the seat's status here would be two
+  // copies of one fact on one row. The NEW fact is that the addressee is already in,
+  // which is what makes this reservation pointless rather than pending.
+  //
+  // THE REMEDIES ARE NAMED EXACTLY, and both earlier drafts of them were wrong. "the
+  // seat stays out of the pool until you cancel it or it runs out" ignored the
+  // licence control sitting on this very row -- setting it to None frees the seat
+  // and leaves the invitation alone, which is verified against the database. And
+  // "cancel the invitation to clear the row as well" was simply false: a cancelled
+  // addressed invitation is still returned by list_organisation_member_rows (the
+  // dedupe is on used_count, not on revoked_at) and still renders, labelled
+  // "Cancelled". Nothing an admin can press makes this row disappear.
+  const product = row.licence_product ?? null;
+  if (product === "photographer" || product === "streaming") {
+    return `Somebody with this address is already a member here, so this invitation can no longer let anybody in - it is only holding the seat. Set its licence to None to free the seat and leave the invitation alone, or cancel the invitation, which frees the seat too and marks this row Cancelled.`;
+  }
+  return "Somebody with this address is already a member here, so this invitation can no longer let anybody in. It holds no seat. Cancelling it marks this row Cancelled; it does not remove it.";
+}
+
 export function renderMemberRows(rows, viewerAccountId, options = {}) {
   const { canAdmin = false, dash = null } = options;
   return rows
@@ -516,6 +596,8 @@ export function renderMemberRows(rows, viewerAccountId, options = {}) {
             ? `Invited ${invited}, the invitation runs out ${expires}`
             : `Invited ${invited}`,
         );
+        const stranded = strandedInvitationNote(row, rows);
+        if (stranded) notes.push(stranded);
       } else {
         notes.push(isYou && row.address ? `${row.address} - ${contactNote(row)}` : contactNote(row));
         if (row.member_status === "active" && row.has_identity_key === false) {

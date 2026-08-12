@@ -64,6 +64,7 @@ declare
     v_e      uuid := gen_random_uuid();   -- invited, reserved, redeems    (E)
     v_payer  uuid := gen_random_uuid();   -- self-funding subscriber       (F)
     v_g      uuid := gen_random_uuid();   -- invited, reserved, expires    (G)
+    v_j      uuid := gen_random_uuid();   -- invited, holds a STREAMING reservation (J4)
     v_org    uuid;
     v_inv_a  uuid;
     v_inv_b  uuid;
@@ -71,6 +72,10 @@ declare
     v_inv_e  uuid;
     v_inv_p  uuid;
     v_inv_g  uuid;
+    v_inv_h  uuid;   -- a LIVE invitation, minted for the admin gate in case H
+    v_inv_j  uuid;   -- a LIVE invitation holding a STREAMING seat, for case J4
+    v_click  uuid;   -- case J3 needs a Click to offer the held seat through
+    v_ctok   text;
     v_cohort text;
     v_seat   uuid;
     v_seat2  uuid;
@@ -487,12 +492,43 @@ begin
         'H: the dead-invitation refusal is not the one written for it: ' || v_msg;
 
     --    AND AN ORDINARY MEMBER CANNOT RESERVE ANYTHING.
+    --
+    --    THIS NEEDS A LIVE INVITATION AND A SPARE SEAT, and it used to have neither.
+    --    It reused v_inv_b, which case C revoked at the top of this block, so the
+    --    call fell through to the liveness guard and raised whether the admin gate
+    --    existed or not: deleting the gate outright left this file green. It also
+    --    never inspected sqlerrm, unlike the two gates directly above, so even a
+    --    refusal for a completely different reason would have satisfied it.
+    --
+    --    A fresh invitation to the same address mints cleanly:
+    --    invite_organisation_members_by_email short-circuits only on a LIVE
+    --    unredeemed invitation, and rs-b@test.local's was cancelled. The pool has a
+    --    spare photographer seat at this point (3 owned, v_d and v_e assigned,
+    --    v_inv_g's reservation released by expiry in case G), so a caller who got
+    --    past the gate really would succeed -- which is what makes this an assertion
+    --    about the gate rather than about the seat supply.
+    select i.invitation_id into v_inv_h
+      from public.invite_organisation_members_by_email(v_org, array['rs-b@test.local']) i;
+    assert v_inv_h is not null,
+        'H: precondition — no fresh invitation was minted, so the gate is untested again';
+
     perform pg_temp.become(v_mem);
-    v_raised := false;
-    begin perform public.set_organisation_invitation_licence(v_org, v_inv_b, 'photographer');
-    exception when others then v_raised := true; end;
+    v_raised := false; v_msg := '';
+    begin perform public.set_organisation_invitation_licence(v_org, v_inv_h, 'photographer');
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
     assert v_raised, 'H: an ordinary member reserved a seat';
+    assert v_msg like '%is not an admin of%',
+        'H: the refusal is not the admin gate''s own sentence, so this is testing '
+        'something else: ' || v_msg;
     perform pg_temp.become(v_admin);
+
+    --    AND THE SEAT IS STILL SPARE, so the refusal really did refuse. Without
+    --    this, a gate that raised AFTER taking the seat would pass the assertions
+    --    above while having already spent it.
+    select d.photographer_seats_held into v_heldc
+      from public.get_organisation_dashboard(v_org) d;
+    assert v_heldc = 0,
+        'H: the refused reservation still took a seat out of the pool, got ' || v_heldc;
 
     --    EXECUTE POSTURE. Same shape as every other organisation write.
     assert not has_function_privilege('anon',
@@ -524,6 +560,120 @@ begin
                     where conname = 'licence_reservation_is_organisation_seat'
                       and conrelid = 'public.licence'::regclass),
         'H: licence_reservation_is_organisation_seat is missing; a personal seat could be reserved and _flow_bundled_gb would count it as a live bundle';
+
+    -- ==================================================================
+    -- J. THE FOUR FUNCTIONS THAT CAN NAME A HELD SEAT BY ID.
+    --
+    --    Every seat control in the console goes through _take_spare_seat, which
+    --    never returns a held seat. These four do not: each takes a licence id
+    --    from its CALLER, so nothing between the caller and the reservation exists
+    --    except the guard being tested here. assign_licence's own header states the
+    --    harm exactly -- naming that seat by id hands it to somebody else, the
+    --    UPDATE silently drops the reservation, and the invitee joins to nothing
+    --    with no read RPC able to say why.
+    --
+    --    NONE OF THE FOUR WAS ASSERTED ANYWHERE before this case: the refusal
+    --    sentence appeared in no test in the repository, and all four guards could
+    --    be deleted with every suite staying green. Verified by deleting them.
+    --
+    --    EACH CASE ASSERTS THE SEAT WAS NOT TAKEN, not merely that a call was
+    --    refused. A guard that raised after writing would satisfy the weaker
+    --    assertion while having already committed the theft.
+    -- ==================================================================
+    perform pg_temp.become(v_admin);
+
+    --    J1. assign_licence. A photographer seat, reserved for the live invitation
+    --        minted in case H, then named by id and offered to an active member.
+    perform public.set_organisation_invitation_licence(v_org, v_inv_h, 'photographer');
+    select l.id into v_seat from public.licence l where l.held_for_invitation_id = v_inv_h;
+    assert v_seat is not null, 'J: precondition — no seat is held, so nothing below is a test';
+
+    v_raised := false; v_msg := '';
+    begin perform public.assign_licence(v_seat, v_mem);
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert v_raised, 'J1: assign_licence handed out a seat held for somebody who has not arrived';
+    assert v_msg like '%has not joined yet%',
+        'J1: the refusal is not the held-seat guard''s own sentence: ' || v_msg;
+    select l.assignee_id, l.held_for_invitation_id into v_assign, v_held
+      from public.licence l where l.id = v_seat;
+    assert v_assign is null and v_held = v_inv_h,
+        'J1: THE SEAT WAS STOLEN — the reservation was dropped and the invitee will join to nothing';
+
+    --    J2. transfer_licence. Same seat, same reservation, the other write that
+    --        re-points an existing seat.
+    v_raised := false; v_msg := '';
+    begin perform public.transfer_licence(v_seat, v_mem);
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert v_raised, 'J2: transfer_licence moved a seat held for somebody who has not arrived';
+    assert v_msg like '%has not joined yet%',
+        'J2: the refusal is not the held-seat guard''s own sentence: ' || v_msg;
+    select l.assignee_id, l.held_for_invitation_id into v_assign, v_held
+      from public.licence l where l.id = v_seat;
+    assert v_assign is null and v_held = v_inv_h,
+        'J2: THE SEAT WAS STOLEN by transfer_licence';
+
+    --    J3. propose_capture, which offers a seat as part of the capture grant. Break
+    --        the guard here and assign_licence's becomes cosmetic: an admin need only
+    --        offer the held seat through this RPC instead. Needs a Click the caller
+    --        admins and a target who is a member of it.
+    v_click := public.create_click(encode('rs-sports-day'::bytea, 'base64'), 'school');
+    v_ctok  := public.create_invite(v_click, now() + interval '7 days', null);
+    perform pg_temp.become(v_mem); perform public.join_click(v_ctok);
+    perform pg_temp.become(v_admin); perform public.admit_member(v_click, v_mem);
+
+    v_raised := false; v_msg := '';
+    begin perform public.propose_capture(v_click, v_mem, v_seat);
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert v_raised, 'J3: propose_capture offered a seat held for somebody who has not arrived';
+    assert v_msg like '%has not joined yet%',
+        'J3: the refusal is not the held-seat guard''s own sentence: ' || v_msg;
+    select l.assignee_id, l.held_for_invitation_id into v_assign, v_held
+      from public.licence l where l.id = v_seat;
+    assert v_assign is null and v_held = v_inv_h,
+        'J3: THE SEAT WAS STOLEN by propose_capture';
+
+    --    J4. sponsor_stream_seat. It checks the PRODUCT before the reservation, so
+    --        reaching its held-seat guard needs a STREAMING seat held for a live
+    --        invitation -- a photographer seat is refused earlier and would test
+    --        nothing. A second live invitation carries it, addressed to an account
+    --        minted here: invite_organisation_members_by_email returns a null
+    --        invitation id for an address nobody holds, which would make the
+    --        precondition below the only thing this case ever proved.
+    insert into auth.users (id, email, email_confirmed_at)
+    values (v_j, 'rs-j@test.local', now());
+    perform pg_temp.become(v_j); perform public.create_account('rs-j@test.local');
+
+    perform pg_temp.become(v_admin);
+    --        The one streaming seat this Organisation owned is spoken for by case F,
+    --        and scarcity is not what J4 is about -- a reservation that could not be
+    --        made would leave the guard untested for a second reason.
+    perform public.sync_organisation_subscription(v_org, 'rs-001', 3, 3, 'org', null);
+    select i.invitation_id into v_inv_j
+      from public.invite_organisation_members_by_email(v_org, array['rs-j@test.local']) i;
+    assert v_inv_j is not null, 'J4: precondition — no invitation was minted';
+    perform public.set_organisation_invitation_licence(v_org, v_inv_j, 'streaming');
+    select l.id into v_seat2 from public.licence l where l.held_for_invitation_id = v_inv_j;
+    assert v_seat2 is not null, 'J4: precondition — no streaming seat is held';
+
+    v_raised := false; v_msg := '';
+    begin perform public.sponsor_stream_seat(v_seat2, v_mem);
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert v_raised, 'J4: sponsor_stream_seat handed out a seat held for somebody who has not arrived';
+    assert v_msg like '%has not joined yet%',
+        'J4: the refusal is not the held-seat guard''s own sentence: ' || v_msg;
+    select l.assignee_id, l.held_for_invitation_id into v_assign, v_held
+      from public.licence l where l.id = v_seat2;
+    assert v_assign is null and v_held = v_inv_j,
+        'J4: THE SEAT WAS STOLEN by sponsor_stream_seat';
+
+    --    AND A LAPSED RESERVATION IS DELIBERATELY NOT DEFENDED. Release by predicate
+    --    is the whole design: once the invitation is dead the seat is spare, and a
+    --    guard that still refused would strand it exactly as case G describes.
+    perform public.revoke_organisation_invitation(v_inv_h::text);
+    perform public.assign_licence(v_seat, v_mem);
+    select l.assignee_id into v_assign from public.licence l where l.id = v_seat;
+    assert v_assign = v_mem,
+        'J: a seat whose reservation has LAPSED was still refused — released-by-predicate is broken';
 end $$;
 
 rollback;

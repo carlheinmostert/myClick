@@ -323,6 +323,144 @@ test("cancelling an invitation ALWAYS stops -- the person may already hold the l
 });
 
 // ---------------------------------------------------------------------------
+// THE CANCEL DIALOG NAMES THE SEAT.
+//
+// removeMember names its seat count on the stated grounds that an administrator
+// moving seats must be told before they press. Cancelling an invitation has had the
+// same property since the reservable seat landed -- it drops the invitation out of
+// _organisation_invitation_is_live, so the held seat is back in the pool in the same
+// transaction -- and the dialog said nothing about it.
+//
+// All four branches are covered, and the two that are easy to get wrong are the
+// point: "no seat" must be reachable only from a row that was actually read, and an
+// unknown product must not be swallowed.
+// ---------------------------------------------------------------------------
+
+test("cancelling an invitation that holds a PHOTOGRAPHER seat says so, and says it returns", async () => {
+  const h = harness();
+  await h.actions.cancelInvitation({
+    invitationToken: "inv-1",
+    addressLabel: "newteacher@x.test",
+    heldProduct: "photographer",
+  });
+  assert.match(h.confirms[0].body, /photographer seat being held for them returns to the Organisation/);
+});
+
+test("cancelling an invitation that holds a STREAMING seat names that product, not the other one", async () => {
+  const h = harness();
+  await h.actions.cancelInvitation({
+    invitationToken: "inv-1",
+    addressLabel: "parent@x.test",
+    heldProduct: "streaming",
+  });
+  assert.match(h.confirms[0].body, /streaming seat being held for them returns/);
+  assert.ok(!/photographer/i.test(h.confirms[0].body), "it named the wrong product");
+});
+
+test("cancelling an invitation holding NO seat says none returns, rather than staying silent", async () => {
+  const h = harness();
+  await h.actions.cancelInvitation({
+    invitationToken: "inv-1",
+    addressLabel: "parent@x.test",
+    heldProduct: null,
+  });
+  assert.match(h.confirms[0].body, /No seat is being held for them, so none returns/);
+});
+
+test("an UNREAD row does not get the reassuring sentence -- undefined is not 'no seat'", async () => {
+  // The trap this exists for: main.js cannot find the invitation in the rows it
+  // painted, so it passes undefined. Collapsing that into null would make the dialog
+  // state as a fact that nothing is held, on exactly the press where the console has
+  // no idea. Same rule as seatSentence on the removal dialog.
+  const h = harness();
+  await h.actions.cancelInvitation({
+    invitationToken: "inv-1",
+    addressLabel: "that address",
+    heldProduct: undefined,
+  });
+  assert.match(h.confirms[0].body, /could not read their row/);
+  assert.ok(
+    !/No seat is being held/.test(h.confirms[0].body),
+    "an unknown seat was reported as no seat",
+  );
+});
+
+test("the cancel dialog never claims anything is switched off for the invitee", async () => {
+  // A reservation lights no entitlement, so every "they lose" verb that is correct
+  // on removeMember is false here. This is the constraint the branch keeps breaking.
+  for (const heldProduct of ["photographer", "streaming", null, undefined]) {
+    const h = harness();
+    await h.actions.cancelInvitation({
+      invitationToken: "inv-1",
+      addressLabel: "parent@x.test",
+      heldProduct,
+    });
+    const body = h.confirms[0].body;
+    assert.ok(!/\bthey lose\b/i.test(body), `"they lose" reached the cancel dialog: ${body}`);
+    assert.ok(!/\bends\b/i.test(body), `the dialog claims something ends: ${body}`);
+    assert.ok(!/\bemailed\b/i.test(body), `the dialog claims somebody is emailed: ${body}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// THE SECOND-SEAT REFUSAL REACHES THE ADMIN WITH THE PERSON'S NAME ON IT.
+//
+// errors.test.mjs proves the rewrite. These prove the WIRING -- that the two licence
+// controls hand their label to it. Without them the label can be deleted from
+// actions.js and the whole suite stays green, which is how the raw account id gets
+// back in front of an administrator. (Verified: deleting `subjectLabel: memberLabel`
+// left 378/378 passing before these were added.)
+//
+// The message is the literal one, captured off a live database.
+// ---------------------------------------------------------------------------
+
+const SECOND_SEAT_ERROR =
+  "set_organisation_member_licence failed: assign_licence: account " +
+  "2c52dc83-2297-47e2-97e5-018580480213 already holds a photographer licence, so a " +
+  "second one cannot be assigned";
+
+test("the members control hands the PERSON'S NAME to the second-seat refusal", async () => {
+  const h = harness({
+    fail: { name: "setOrganisationMemberLicence", error: pgError(SECOND_SEAT_ERROR, "42501") },
+  });
+  const result = await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-1",
+    memberLabel: "parent@greenfield.test",
+    from: null,
+    to: "photographer",
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.failure.body, /parent@greenfield\.test already holds a photographer seat/);
+  assert.ok(
+    !/2c52dc83-2297-47e2-97e5-018580480213/.test(result.failure.body),
+    "the raw account id reached the administrator",
+  );
+});
+
+test("the INVITED row's control hands the invitee's address to the same refusal", async () => {
+  const reserveError =
+    "set_organisation_invitation_licence failed: set_organisation_invitation_licence: the " +
+    "person at that address already holds a photographer licence, so a second seat cannot " +
+    "be held for them";
+  const h = harness({
+    fail: { name: "setOrganisationInvitationLicence", error: pgError(reserveError, "42501") },
+  });
+  const result = await h.actions.setInvitationLicence({
+    organisationId: "org-1",
+    invitationId: "inv-held",
+    inviteeLabel: "newteacher@greenfield.test",
+    from: null,
+    to: "photographer",
+  });
+  assert.equal(result.ok, false);
+  assert.match(
+    result.failure.body,
+    /newteacher@greenfield\.test already holds a photographer seat/,
+  );
+});
+
+// ---------------------------------------------------------------------------
 // Seat change requests
 // ---------------------------------------------------------------------------
 
@@ -521,10 +659,15 @@ test("a cohort-link write re-reads the links region, not the members", async () 
   assert.deepEqual(h.reloads, [[REGION.LINKS, REGION.HEADER]]);
 });
 
-test("cancelling an ADDRESSED invitation re-reads the members, because that is where its row is", async () => {
+test("cancelling an ADDRESSED invitation re-reads the DASHBOARD as well, because it frees the seat held for them", async () => {
+  // This expectation used to be [MEMBERS, HEADER], and it was pinning a defect
+  // rather than guarding a behaviour: cancelling drops the invitation out of the
+  // dashboard's `held` CTE, so the seat figures move on exactly the press this test
+  // covers. The members row vanished while the card above it went on claiming a seat
+  // was held for them. Same reason as the removal test directly below.
   const h = harness();
   await h.actions.cancelInvitation({ invitationToken: "inv-1", addressLabel: "a@x.test" });
-  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.HEADER]]);
+  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]]);
 });
 
 test("removing a member re-reads the DASHBOARD as well, because the removal frees their seats", async () => {

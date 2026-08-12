@@ -2,11 +2,16 @@ name: Console tests
 
 # WHY THIS WORKFLOW EXISTS
 #
-# tests/console/ has never run in CI, not once. Verified on this branch: `grep -rniE
-# 'node|npm|setup-node|\.mjs|tests/console' .github/workflows/` matches NOTHING across
-# every other workflow file, and `git log -S "tests/console" --all -- .github/` is
-# empty — the string has never appeared in a CI file in any reachable commit. The
-# suite was hand-run only, which is the same "a test nobody runs is worse than no
+# tests/console/ had never run in CI, not once, until this file. Verified on this
+# branch: `grep -rniE 'node|npm|setup-node|\.mjs|tests/console' .github/workflows/`
+# matches NOTHING across every other workflow file — still true, this file is the
+# only match. The companion claim used to read "`git log -S "tests/console" --all --
+# .github/` is empty — the string has never appeared in a CI file in any reachable
+# commit", and that stopped being true the moment this file was committed: the search
+# now returns 3ee30364, the commit that added it. Stated in the past tense, because a
+# claim its own command disproves is worse than no claim.
+#
+# The suite was hand-run only, which is the same "a test nobody runs is worse than no
 # test" that supabase-sql-tests.yml was written to end for supabase/tests.
 #
 # It is not a theoretical gap. Two of the defects this branch fixes were sitting under

@@ -33,6 +33,18 @@
 -- surplus reclaim in sync_organisation_subscription -- is server-side and is fixed
 -- in this same change.
 --
+-- ---------------------------------------------------------------------------
+-- AMENDMENT, 2026-08-12. The paragraph above is left exactly as it was applied,
+-- because rewriting an applied migration's history is worse than a stale sentence.
+-- Its interim state has since ENDED: the console half landed in 523ad5c8, and
+-- web/console/views.js now reads photographer_seats_held and streaming_seats_held in
+-- licenceAvailability, in the stepper floor and in the down-stepper guard. So "until
+-- the console reads the new numbers it will believe a held seat is still available"
+-- describes a window that is closed. The console no longer offers a held seat and
+-- the legible server refusal it describes is now a backstop rather than the way an
+-- administrator finds out.
+-- ---------------------------------------------------------------------------
+--
 -- ===========================================================================
 -- WHY THIS MIGRATION IS DROPS AND NOTHING ELSE
 -- ===========================================================================

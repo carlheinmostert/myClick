@@ -119,7 +119,7 @@ export function makeActions({ api, confirm, reload }) {
     return fresh.rows.some((r) => r.licence_id === licenceId);
   }
 
-  async function perform({ confirmWith, call, regions, action, licenceId }) {
+  async function perform({ confirmWith, call, regions, action, licenceId, subjectLabel }) {
     if (confirmWith) {
       const agreed = await confirm(confirmWith);
       if (!agreed) return CANCELLED;
@@ -137,6 +137,7 @@ export function makeActions({ api, confirm, reload }) {
           error,
           action,
           rowStillPresent: rowStillPresent(fresh, licenceId),
+          subjectLabel,
         }),
       };
     }
@@ -175,6 +176,10 @@ export function makeActions({ api, confirm, reload }) {
         call: () => api.setOrganisationMemberLicence(organisationId, accountId, to),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "change that licence",
+        // For the second-seat refusal (data-model.md section 7.8). assign_licence and
+        // sponsor_stream_seat both raise naming the ACCOUNT ID; this is the name the
+        // administrator is already reading in the same row.
+        subjectLabel: memberLabel,
       });
     },
 
@@ -212,6 +217,11 @@ export function makeActions({ api, confirm, reload }) {
         // other seat control on the screen decides availability from.
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "change the seat held for them",
+        // set_organisation_invitation_licence's own second-seat refusal says "the
+        // person at that address", which is already human -- but the rewrite gives
+        // the same explanation of WHY the other seat is not named, and the invitee's
+        // address reads better than the phrase.
+        subjectLabel: inviteeLabel,
       });
     },
 
@@ -238,15 +248,36 @@ export function makeActions({ api, confirm, reload }) {
     // ALWAYS STOPS. The person may already be holding the link -- there is no email
     // rail, so the administrator sent it themselves and cannot unsend it -- and
     // cancelling it turns a live invitation into a dead one with no warning to them.
-    async cancelInvitation({ invitationToken, addressLabel }) {
+    //
+    // IT NAMES THE SEAT, on removeMember's grounds: an administrator pressing this is
+    // moving a seat and must be told so before they press, not after. Cancelling
+    // takes the invitation out of _organisation_invitation_is_live, which drops it
+    // from the dashboard's `held` CTE and returns the seat to the pool in the same
+    // transaction -- so this press has exactly the property that made the removal
+    // dialog name its count.
+    //
+    // WHAT IT MUST NOT SAY is that anything is switched off for the invitee. A
+    // reservation lights no entitlement and confers no Flow bundle until it binds at
+    // redemption, so "they lose" copy would be false here in the same way it is false
+    // on setInvitationLicence. The register to match is that dialog's, not
+    // removeMember's.
+    async cancelInvitation({ invitationToken, addressLabel, heldProduct }) {
       return perform({
         confirmWith: {
           title: `Cancel the invitation to ${addressLabel}?`,
-          body: "Their link stops working immediately. You sent it to them yourself, so nothing tells them it is dead - if they try it they will be refused. You can invite the same address again afterwards.",
+          body: `${heldSeatSentence(heldProduct)} Their link stops working immediately. You sent it to them yourself, so nothing tells them it is dead - if they try it they will be refused. You can invite the same address again afterwards.`,
           confirmLabel: "Cancel the invitation",
         },
         call: () => api.revokeOrganisationInvitation(invitationToken),
-        regions: [REGION.MEMBERS, REGION.HEADER],
+        // The DASHBOARD is re-read for the same reason setInvitationLicence re-reads
+        // it, and for the same reason removeMember does: cancelling moves the HELD
+        // count. _organisation_invitation_is_live goes false, so the dashboard's
+        // `held` CTE drops this invitation and the seat is spare again in the same
+        // transaction. Leaving it out left the card above the table still saying a
+        // seat was held for somebody whose row had just disappeared, and every seat
+        // control on the screen -- availability, the stepper floor, the down-stepper
+        // -- decides from that figure.
+        regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "cancel that invitation",
       });
     },
@@ -395,6 +426,36 @@ export function makeActions({ api, confirm, reload }) {
 
 function roleWord(role) {
   return role === "admin" ? "a Seat Admin" : "a Member";
+}
+
+// WHAT CANCELLING AN INVITATION DOES TO THE SEAT HELD FOR IT.
+//
+// Same discipline as seatSentence directly below, and for the same reason: the
+// reassuring branch must never be reached by guessing. undefined means the row could
+// not be read at all -- main.js passes it when the invitation is not in the members
+// list it just painted -- and that is NOT "no seat is held", so it says what it does
+// not know. null is a row that was read and holds nothing.
+//
+// The verb is deliberately "returns to the Organisation" and never "they lose": a
+// held seat has switched nothing on for the invitee, so there is nothing of theirs
+// to end. The Cancel button only renders on a LIVE invitation (member_status
+// "invited"), which is also the only state whose licence_product the server's `held`
+// CTE populates -- so on every press that can actually reach here, this product is
+// the seat really out of the pool.
+function heldSeatSentence(heldProduct) {
+  if (heldProduct === undefined) {
+    return "We could not read their row, so we cannot tell you whether a seat is being held for them - if one is, it returns to the Organisation.";
+  }
+  if (heldProduct === null) return "No seat is being held for them, so none returns to the Organisation.";
+  if (heldProduct === "photographer") {
+    return "The photographer seat being held for them returns to the Organisation.";
+  }
+  if (heldProduct === "streaming") {
+    return "The streaming seat being held for them returns to the Organisation.";
+  }
+  // A product added server-side that this build has never heard of. Naming it is
+  // better than swallowing it, and better than claiming it is nothing.
+  return `The ${heldProduct} seat being held for them returns to the Organisation.`;
 }
 
 // A count we do not have must never be reported as zero. "They hold no seats" is

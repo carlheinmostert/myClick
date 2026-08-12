@@ -264,11 +264,22 @@ begin
         -- concurrent race must all bind nothing, and the winner of that race does
         -- the bind exactly once.
         --
-        -- LOCK ORDER STEP 3 — LICENCE. The invitation row is already held; taking the
-        -- seat now extends the chain to ORGANISATION -> INVITATION -> LICENCE ->
-        -- STREAM_ENTITLEMENT without inverting it, which holds only for as long as
-        -- this function never reaches back for the organisation row after taking the
-        -- invitation. It does not, and must not be made to.
+        -- LOCK ORDER STEP 2 — LICENCE. This function takes exactly TWO locks: the
+        -- invitation above, then the seat here. It never locks the organisation row
+        -- at all, so it simply STARTS BELOW that level in the global order
+        -- ORGANISATION -> INVITATION -> LICENCE -> STREAM_ENTITLEMENT rather than
+        -- holding every rung of it.
+        --
+        -- This used to be numbered STEP 3, which asserted a level this function does
+        -- not hold and collided with _light_sponsored_receive -- whose own STREAM_
+        -- ENTITLEMENT lock is also called STEP 3, and which this function calls
+        -- immediately after taking the seat. Two different step 3s, sequential, in
+        -- one chain. Renumbering here keeps that helper's number correct as the level
+        -- beneath this one.
+        --
+        -- What actually has to hold is the direction, not the count: nothing after
+        -- this point may reach back for the organisation row. It does not, and must
+        -- not be made to.
         --
         -- Looked up by the raw pointer rather than through the liveness predicate,
         -- and that is deliberate: used_count was incremented immediately above, so

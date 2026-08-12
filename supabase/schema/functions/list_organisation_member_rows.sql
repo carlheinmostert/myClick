@@ -44,6 +44,24 @@
 -- person is now a member, and they are already on this list as a member row. Showing
 -- both would be one human rendered twice.
 --
+-- THAT DEDUPE IS KEYED ON THE TOKEN REDEEMED, SO ONE CASE ESCAPES IT, and this
+-- paragraph used to claim it could not. If the person an addressed invitation was
+-- written for joins on the COHORT LINK instead, the cohort link's used_count is the
+-- one that moves. The addressed invitation keeps used_count = 0, stays unrevoked and
+-- unexpired, and is therefore still returned by the arm below AND still live to
+-- _organisation_invitation_is_live -- so the human really is rendered twice, and any
+-- seat held for them stays out of the pool until the invitation expires. Nothing
+-- sweeps it: 0117 releases by predicate and no cron or trigger fires at expiry.
+--
+-- IT IS NOT REPAIRED HERE, deliberately. A cohort-link join records
+-- contact_email_provenance = 'snapshot' -- an address read off the account and never
+-- proven to this Organisation -- so cancelling or releasing on the strength of it
+-- would let somebody kill a stranger's invitation by pointing their own account at
+-- that address and walking in on the open link. The console detects the pair from
+-- the two rows it is already given and says so on the invitation's row, leaving the
+-- admin to press Cancel. See the header on strandedInvitationNote in
+-- web/console/views.js.
+--
 -- "ADDRESS CONFIRMED" AND "AWAITING FIRST SIGN-IN" ARE NOT STATES HERE, and this is
 -- the one place the ladder is deliberately narrower than it was drawn.
 --   * The proof of the address and the bind are ONE atomic RPC, so a

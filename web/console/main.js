@@ -674,6 +674,13 @@ async function dispatch(button, act) {
     return actions.cancelInvitation({
       invitationToken: token,
       addressLabel: invitation?.address ?? "that address",
+      // THE HELD SEAT, TAKEN FROM THE ROW RATHER THAN ASSUMED. The distinction
+      // between "read the row, it holds nothing" and "could not find the row" is
+      // load-bearing and is why this is not a bare optional chain: null is a fact
+      // and undefined is an admission, and the confirmation says a different
+      // sentence for each. Collapsing them would make the dialog claim no seat is
+      // held whenever the members read had failed.
+      heldProduct: invitation ? invitation.licence_product ?? null : undefined,
     });
   }
 

@@ -344,6 +344,172 @@ test("an invitation row shows when it was sent, when it runs out, and its link",
   assert.ok(html.includes("https://myclick.camera/console?invite=inv-1"));
 });
 
+// ---------------------------------------------------------------------------
+// THE STRANDED INVITATION.
+//
+// The invitee joins on the COHORT LINK instead of the link addressed to them. Their
+// addressed invitation is untouched -- used_count 0, unrevoked, unexpired -- so it
+// stays live, any seat it holds stays out of the pool until expiry, and they are
+// rendered twice on this table. Nothing sweeps it and no read RPC said why, so an
+// admin looking at a full seat count had no way to find the reason.
+//
+// The console can see it without being told: both arms of
+// list_organisation_member_rows carry `address`, and both are in the array
+// renderMemberRows is handed.
+// ---------------------------------------------------------------------------
+
+// The pair as it actually arrives: an active member, and a live addressed invitation
+// to the same address holding a photographer seat.
+const STRANDED_MEMBER = {
+  ...MEMBER,
+  account_id: "acc-joined",
+  address: "newteacher@greenfield.test",
+  member_status: "active",
+};
+const STRANDED_INVITATION = {
+  ...INVITATION,
+  invitation_id: "inv-stranded",
+  address: "newteacher@greenfield.test",
+  licence_product: "photographer",
+};
+
+test("an invitation whose address is ALREADY A MEMBER says so, and says the seat is still out", () => {
+  const html = renderMemberRows([STRANDED_MEMBER, STRANDED_INVITATION], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.match(html, /Somebody with this address is already a member here/);
+  assert.match(html, /can no longer let anybody in/);
+  assert.match(html, /only holding the seat/);
+});
+
+test("the stranded note names BOTH remedies, and the non-destructive one first", () => {
+  // Verified against a live database: setting the invitation's licence to None takes
+  // photographer_seats_held from 1 to 0 and leaves _organisation_invitation_is_live
+  // true. An earlier draft named only cancelling, which sent an admin to the
+  // destructive exit for a problem the row's own licence control solves.
+  const html = renderMemberRows([STRANDED_MEMBER, STRANDED_INVITATION], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.match(html, /Set its licence to None to free the seat and leave the invitation alone/);
+  assert.match(html, /cancel the invitation, which frees the seat too/);
+  const setIndex = html.indexOf("Set its licence to None");
+  const cancelIndex = html.indexOf("cancel the invitation, which frees");
+  assert.ok(setIndex < cancelIndex, "the destructive remedy is offered first");
+});
+
+test("the note does NOT promise that cancelling makes the row go away, because it does not", () => {
+  // Verified against a live database: after revoke_organisation_invitation the row is
+  // STILL returned by list_organisation_member_rows with member_status
+  // 'invitation_cancelled' -- the dedupe is on used_count, not on revoked_at. A draft
+  // of this sentence said "cancel the invitation to clear the row as well", which is
+  // simply false. Nothing an admin can press removes this row.
+  const html = renderMemberRows([STRANDED_MEMBER, STRANDED_INVITATION], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.ok(!/clear the row/.test(html), "the note promises the row can be cleared");
+  assert.match(html, /marks this row Cancelled/);
+});
+
+test("the stranded note names the seat that is held, not a seat it assumed", () => {
+  const html = renderMemberRows(
+    [STRANDED_MEMBER, { ...STRANDED_INVITATION, licence_product: "streaming" }],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  // The WHO column's note is deliberately product-neutral -- the licence column
+  // already names the product -- so what is checked here is that it still points at
+  // the seat, and that the no-seat wording never appears on a row that holds one.
+  assert.match(html, /only holding the seat/);
+  assert.ok(!/It holds no seat/.test(html), "a row holding a seat said it holds none");
+});
+
+test("a stranded invitation holding NO seat does not invent one", () => {
+  const html = renderMemberRows(
+    [STRANDED_MEMBER, { ...STRANDED_INVITATION, licence_product: null }],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.match(html, /Somebody with this address is already a member here/);
+  assert.match(html, /It holds no seat/);
+  assert.ok(!/only holding the seat/.test(html), "it claimed a seat was held when none is");
+});
+
+test("the note NEVER claims to know how they joined -- the console sees two rows, not a route", () => {
+  // The tempting sentence is "they joined on a join link". Nothing in these rows
+  // records the route, so asserting it would be the exact class of defect this
+  // branch keeps shipping.
+  const html = renderMemberRows([STRANDED_MEMBER, STRANDED_INVITATION], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.ok(!/join link/i.test(html), "the row claims a route it cannot know");
+  assert.ok(!/cohort/i.test(html), "the row claims a route it cannot know");
+});
+
+test("an ORDINARY invitation to somebody who is not a member says nothing about it", () => {
+  // The note must be rare. If it fired on every invitation it would be noise, and
+  // the one row that matters would be indistinguishable from the rest.
+  const html = renderMemberRows([MEMBER, INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(!/already a member here/.test(html));
+});
+
+test("a REMOVED member's address does not strand a fresh invitation", () => {
+  // Removal frees the seat and the row stays on the table for reinstatement. An
+  // invitation to that address is not holding a seat hostage on their behalf, so
+  // the note would be false.
+  const html = renderMemberRows(
+    [{ ...STRANDED_MEMBER, member_status: "removed" }, STRANDED_INVITATION],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.ok(!/already a member here/.test(html));
+});
+
+test("a CANCELLED or EXPIRED invitation strands nothing, so it says nothing", () => {
+  // Both are already out of _organisation_invitation_is_live, so the seat is back in
+  // the pool and there is nothing to tell anybody.
+  for (const status of ["invitation_expired", "invitation_cancelled"]) {
+    const html = renderMemberRows(
+      [STRANDED_MEMBER, { ...STRANDED_INVITATION, member_status: status }],
+      null,
+      { canAdmin: true, dash: DASH },
+    );
+    assert.ok(!/already a member here/.test(html), `a ${status} invitation claimed to strand a seat`);
+  }
+});
+
+test("the address match is case-insensitive, the way the server compares addresses", () => {
+  // The server normalises with lower(btrim()) everywhere it compares an address.
+  // Matching any other way here would make the console disagree with the rule that
+  // produced these rows, and the note would silently stop firing.
+  const html = renderMemberRows(
+    [
+      { ...STRANDED_MEMBER, address: "  NewTeacher@Greenfield.test " },
+      STRANDED_INVITATION,
+    ],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.match(html, /Somebody with this address is already a member here/);
+});
+
+test("a row with no address at all never matches another row with no address", () => {
+  // Two nulls are not a match. Without the empty-address guard every addressless
+  // invitation would accuse every addressless member.
+  const html = renderMemberRows(
+    [
+      { ...STRANDED_MEMBER, address: null, address_status: "none_recorded" },
+      { ...STRANDED_INVITATION, address: null },
+    ],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.ok(!/already a member here/.test(html));
+});
+
 test("a LIVE invitation can be cancelled; a dead one offers nothing to press", () => {
   const live = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
   assert.ok(live.includes(`data-act="cancel-invitation" data-token="inv-1"`));
@@ -605,6 +771,31 @@ test("the invite button says what it does -- it CREATES invitations, it does not
   // The hint it must stay consistent with. If somebody deletes this sentence, the
   // label above is no longer explained and this test says so.
   assert.match(html, /We do not send the email yet/);
+});
+
+test("the paste hint does not promise a mail-client To: paste works, because it does not", () => {
+  // The page used to say "paste straight out of a mail client's To: field or a
+  // spreadsheet and it will work". The parser disproves it, and the companion
+  // assertions in invite-paste.test.mjs run the proof: a To: field carries display
+  // names, and every display-name form comes back refused by the server's shape
+  // rule. Since the split widened to commas, Outlook's quoted "Last, First" form is
+  // worse than refused -- it splits inside the name, so ONE person becomes TWO
+  // refused rows.
+  //
+  // This is pinned on the PAGE rather than left to review because the sentence has
+  // already been written once. Both halves matter: the broken promise must be gone,
+  // and the warning that replaced it must still be there. Asserting only the absence
+  // would go green on a hint that says nothing at all.
+  assert.ok(
+    !/mail client's To: field[^<]*will\s+work/i.test(html),
+    "the page promises a To:-field paste works again",
+  );
+  assert.match(html, /Addresses only/, "the page no longer warns that names are refused");
+  assert.match(
+    html,
+    /comes back refused/,
+    "the page no longer says what happens to a display-name paste",
+  );
 });
 
 // EVERY id main.js REACHES FOR, INCLUDING THE ONES IT DOES NOT SPELL AT THE CALL
