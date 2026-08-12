@@ -27,12 +27,24 @@
 -- reservation leaves held_for_invitation_id SET while this function says "spare".
 -- 0117's licence_assignee_or_reservation forbids assignee_id and
 -- held_for_invitation_id being set together, so re-using that seat WITHOUT clearing
--- the dead pointer throws a constraint violation instead of working. Every writer
--- that sets a non-null assignee_id therefore nulls held_for_invitation_id in the
--- SAME statement -- _take_spare_seat, assign_licence, sponsor_stream_seat,
--- transfer_licence, propose_capture and the redemption bind in
--- accept_organisation_invitation. If a ninth seat writer is ever added, that is the
--- line it needs.
+-- the dead pointer throws a constraint violation instead of working -- and it
+-- surfaces as a raw 23514 naming a constraint, which is nothing an administrator can
+-- act on.
+--
+-- So every writer that sets a NON-NULL assignee_id nulls held_for_invitation_id in
+-- the SAME statement. There are FIVE of them: assign_licence, sponsor_stream_seat,
+-- transfer_licence, propose_capture, and the redemption bind in
+-- accept_organisation_invitation. The three writers that only ever set assignee_id
+-- to NULL -- revoke_licence, withdraw_stream_sponsorship and
+-- remove_organisation_member -- need nothing, because the constraint cannot be
+-- violated by clearing a column.
+--
+-- _take_spare_seat is deliberately NOT on that list: it writes nothing at all, it
+-- only picks. set_organisation_invitation_licence is not on it either -- it
+-- OVERWRITES the pointer with the new invitation rather than nulling it, which
+-- satisfies the constraint the same way because assignee_id stays null.
+--
+-- If a NINTH writer of assignee_id is ever added, this is the line it needs.
 --
 -- STABLE, not IMMUTABLE, because the helper it calls reads a table and calls now().
 -- ---------------------------------------------------------------------------

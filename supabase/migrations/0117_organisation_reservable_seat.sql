@@ -6,12 +6,32 @@
 -- words: "The license should be assignable to a user in any state." An admin
 -- inviting forty staff allocates every seat in one sitting and never comes back.
 --
--- ONE COLUMN. The seat names the INVITATION it is held for, not an account, because
--- an invited person HAS no account row of the kind a seat can point at -- there is
--- no organisation_membership row for them at all, since 0114 deliberately added no
--- 'invited' value to organisation_member_state (an invitation names an ADDRESS, not
--- an ACCOUNT). That is the whole of the difficulty ADR-0058 recorded, and it is a
--- data-model problem rather than a policy one.
+-- ONE COLUMN. The seat names the INVITATION it is held for, not an account.
+--
+-- AND THE REASON IS NOT THE ONE THE BRIEF GAVE, SO IT IS WORTH STATING CORRECTLY.
+-- The deferral was recorded as "an invited person has no account row yet, because
+-- create_account is iOS-only and nothing under web/ calls it, so there is nothing to
+-- point the seat at". That premise does not hold:
+-- invite_organisation_members_by_email REFUSES to mint an invitation for an address
+-- with no confirmed open account -- outcome 'no_account_yet' -- precisely because
+-- the console has no signup rail. So every addressed invitation names somebody who
+-- already HAS an account, and assignee_id could physically have been pointed at it.
+--
+-- The real obstacles are two, and both are about MEANING rather than availability:
+--   1. There is no organisation_membership row for an invited person, and 0114
+--      deliberately added no 'invited' value to organisation_member_state (an
+--      invitation names an ADDRESS, not an account). assign_licence's D8 guard and
+--      sponsor_stream_seat's both require an ACTIVE membership, so assignee_id is
+--      unreachable for them by design, not by accident.
+--   2. assignee_id means "this person HOLDS this seat" everywhere it is read --
+--      _flow_bundled_gb grants 200 GB off it, _licence_applies_to_click grants
+--      capture off it, _stream_entitlement_admits and _flow_pool_for_publisher both
+--      key on it. Pointing it at somebody who has not arrived would hand them the
+--      bundle and the entitlement early, which is exactly what a HELD seat must not
+--      do.
+-- A separate column keeps "allocated to" and "held by" as two different facts, and
+-- the invitation is also the thing that CANCELS and EXPIRES, which is what gives the
+-- release below a predicate to derive from. An account has no such lifecycle.
 --
 -- A RESERVED SEAT IS RELEASED BY PREDICATE, NOT BY A SWEEP, AND THAT IS THE DESIGN.
 -- Nothing in this schema fires at an invitation's expiry -- no cron, no trigger, no

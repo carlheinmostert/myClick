@@ -210,12 +210,20 @@ begin
     --    row-count guard would NOT fire, because the delete succeeds — it just eats
     --    the wrong row. The invitee would arrive to a seat that no longer exists.
     -- ==================================================================
+    --    THE SURVIVAL OF THE SEAT IS ASSERTED FIRST, BEFORE THE REFUSAL, and the
+    --    order is deliberate. The D4 pre-flight and the surplus reclaim BACK EACH
+    --    OTHER UP: revert only the reclaim and the pre-flight still refuses; revert
+    --    only the pre-flight and the reclaim finds no spare row and raises 40001. So
+    --    neither predicate is independently observable, and only the pair reverted
+    --    together loses the seat. Checking survival first means that combined
+    --    failure reports the HARM — a seat destroyed under a live invitation —
+    --    rather than the milder "a downgrade was allowed".
     v_raised := false; v_msg := '';
     begin perform public.sync_organisation_subscription(v_org, 'rs-001', 0, 0, 'org', null);
     exception when others then v_raised := true; v_msg := sqlerrm; end;
-    assert v_raised, 'I: a downgrade to zero seats was allowed while a seat was held';
     assert exists (select 1 from public.licence l where l.id = v_seat),
         'I: the downgrade DELETED the seat that was being held for an invited person';
+    assert v_raised, 'I: a downgrade to zero seats was allowed while a seat was held';
 
     -- ==================================================================
     -- C. CANCELLING THE INVITATION RETURNS THE SEAT TO THE POOL, with nothing
@@ -249,11 +257,42 @@ begin
     assert v_held = v_inv_b,
         'C: the released seat could not be re-reserved for the next person';
 
+    --    THE STALE-POINTER TRAP, AND IT IS THE EASIEST THING IN THIS WHOLE CHANGE TO
+    --    GET WRONG. Cancel that invitation and the seat is spare again by predicate
+    --    -- but held_for_invitation_id is STILL SET on the row, because nothing
+    --    swept it. licence_assignee_or_reservation forbids assignee_id and
+    --    held_for_invitation_id being set together, so any writer that assigns this
+    --    seat WITHOUT nulling the dead pointer in the same statement throws a
+    --    constraint violation instead of working. Every re-use of a lapsed seat
+    --    would fail, and it would fail as a raw 23514 naming a constraint rather
+    --    than as anything an administrator could act on.
+    perform public.revoke_organisation_invitation(v_inv_b::text);
+    select l.held_for_invitation_id into v_held from public.licence l where l.id = v_seat;
+    assert v_held = v_inv_b,
+        'C: precondition — the dead pointer should still be on the row, that is the point of this case';
+
+    --    Wrapped so the failure reports THIS sentence rather than a raw 23514
+    --    naming a constraint, which is what an unwrapped call surfaces and is
+    --    exactly the unactionable error the production path would show.
+    v_raised := false; v_msg := '';
+    begin perform public.set_organisation_member_licence(v_org, v_mem, 'photographer');
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert not v_raised,
+        'C: a seat whose reservation had lapsed could not be handed to a member: ' || v_msg;
+
+    select l.assignee_id, l.held_for_invitation_id into v_assign, v_held
+      from public.licence l where l.id = v_seat;
+    assert v_assign = v_mem,
+        'C: a seat whose reservation had lapsed could not be handed to a member';
+    assert v_held is null,
+        'C: assigning a lapsed-reservation seat left the dead pointer on the row';
+
     --    Hand it back so the pool is clean for the cases below.
-    perform public.set_organisation_invitation_licence(v_org, v_inv_b, null);
-    select d.photographer_seats_held into v_heldc
+    perform public.set_organisation_member_licence(v_org, v_mem, null);
+    select d.photographer_seats_held, d.photographer_seats_assigned into v_heldc, v_asgn
       from public.get_organisation_dashboard(v_org) d;
-    assert v_heldc = 0, 'C: releasing with no product left the seat held, got ' || v_heldc;
+    assert v_heldc = 0 and v_asgn = 0,
+        'C: the pool is not clean after the release, held ' || v_heldc || ' / assigned ' || v_asgn;
 
     -- ==================================================================
     -- D. REDEMPTION BINDS THE RESERVATION TO THE ACCOUNT THAT PROVED THE ADDRESS,
