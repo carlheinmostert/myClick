@@ -15,11 +15,11 @@
 #
 # This script builds the chain once into a Postgres TEMPLATE database and then hands every test
 # its OWN database, created from that template. CREATE DATABASE ... TEMPLATE is a file copy:
-# measured at ~0.11s for this schema. So:
+# measured at 0.11-0.17s for this schema. So:
 #
-#     one test, chain already built .................... 0.5-0.7s
-#     one mutation proof (break, run, restore, run) ..... 1-2s
-#     full suite, every test isolated ................... 8.9-13.9s, or 3.4-10.1s at -j8
+#     one test, chain already built .................... 0.6-0.8s
+#     one mutation proof (break, run, restore, run) ..... 1.3-1.9s
+#     full suite, every test isolated ................... 8.9-13.9s, or 3.5-10.1s at -j4/-j8
 #
 # HONEST ABOUT THE BASELINE
 #
@@ -27,10 +27,11 @@
 # true — but it is the most expensive baseline available, and for the commonest case it is not
 # the one you would otherwise have reached for. For a CANONICAL-FUNCTION edit you never had to
 # rebuild anything: applying the broken file and then the pristine one straight onto an
-# already-built shared database is a correct proof and costs ~0.4s. The rig is about 2x slower
-# than that. What the rig buys over it is that nothing is left dirty when a restore is skipped
-# or the process is killed, that proofs can run in parallel, and that a MIGRATION edit — where
-# the in-place trick does not work at all — costs `rebuild` rather than a full cold boot.
+# already-built shared database is a correct proof and costs 0.24s measured. The rig is about
+# 5x slower than that, not the 2x an earlier version of this header claimed. What the rig buys
+# over it is that nothing is left dirty when a restore is skipped or the process is killed, that
+# proofs can run in parallel, and that a MIGRATION edit — where the in-place trick does not work
+# at all — costs `rebuild` rather than a full cold boot.
 #
 # WHAT IS NOT TRADED AWAY
 #
@@ -49,20 +50,32 @@
 # ---------------------------------------------------------------------------------------------
 # THIS SCRIPT DROPS DATABASES. IT WILL ONLY DO THAT TO A STACK IT CAN PROVE IS THIS CHECKOUT'S.
 #
-# One machine here routinely runs a dozen Supabase stacks at once, one per agent worktree, and
-# `postgres` on 127.0.0.1:54322 is somebody's long-running stack, not a safe default. So:
+# One machine here routinely runs a dozen Supabase stacks at once, and `postgres` on
+# 127.0.0.1:54322 is somebody's long-running stack, not a safe default. So:
 #
 #   - The connection is never guessed. If `supabase status` yields nothing and no live cached
 #     URL exists and DB_URL is unset, the rig REFUSES and says how to fix it. There is no
 #     fallback port.
-#   - Whatever URL is resolved, the rig then proves the container publishing that port carries
-#     the label com.supabase.cli.project=<project_id from THIS checkout's supabase/config.toml>.
-#     A stack that is not this checkout's is refused before any statement is issued. Set
-#     MYCLICK_RIG_ASSUME_OWNED=1 to assert ownership yourself (for a stack docker cannot see);
-#     it announces itself every time.
-#   - Nothing is destroyed until its replacement is proven to exist. `rebuild` mints a probe
-#     database from the base snapshot and checks it is cold BEFORE it drops `postgres`.
-#   - `drop` only removes databases named rig_*, and only bare identifiers.
+#   - Ownership is proven in TWO steps, because the obvious one is not sufficient:
+#       1. The container publishing the resolved port must carry the label
+#          com.supabase.cli.project=<project_id from THIS checkout's supabase/config.toml>.
+#       2. That is necessary and NOT enough, and it is worth being blunt about why. `project_id`
+#          is committed to git, so EVERY checkout of this repo is the same project to the CLI and
+#          they all resolve to the same stack. Step 1 therefore proves "this is the myclick
+#          stack", not "this is MY stack" — and a second worktree of this repo is precisely the
+#          thing most likely to destroy your work. So `up` STAMPS the base snapshot with the
+#          path of the checkout that built it, and every destructive command reads that stamp
+#          back and refuses a stack some other checkout built.
+#     MYCLICK_RIG_ASSUME_OWNED=1 asserts both of those yourself; it announces itself every time.
+#   - Nothing is destroyed until its replacement EXISTS — not until a check says it should exist.
+#     `rebuild` creates the replacement `postgres` from the base snapshot first, under a rig_
+#     name, proves it is cold, and only then drops `postgres` and renames the replacement into
+#     place. Snapshots work the same way: the new copy is made before the old one is dropped.
+#     Signals are blocked across the swap, and if the process is killed anyway the staged
+#     database is still on disk, so the next command finds it and finishes the swap.
+#   - `down` deletes a data volume, which is the most destructive thing here, so it is held to
+#     the same proof as everything else rather than trusting config.toml alone.
+#   - `drop` only removes databases named rig_<this checkout>_*, and only bare identifiers.
 #   - Everything the rig keeps in /tmp — the parked migrations, the config backup, the logs, the
 #     URL cache — is namespaced per checkout, so two worktrees running at once cannot swap each
 #     other's git-tracked files.
@@ -88,13 +101,24 @@
 #     --with-changed    apply every supabase/schema/functions/*.sql that git reports modified —
 #                       unstaged, staged, or untracked. Each file applied once.
 #     --expect-fail     invert the verdict: a test that FAILS passes. For mutation proofs.
+#                       READ THIS BEFORE TRUSTING A GREEN --expect-fail. It proves "my edit made
+#                       this test fail". It does NOT prove "this test guards the behaviour I
+#                       edited" — deleting the function outright also turns the test red and also
+#                       reports PASS. It is a floor, not a certificate. Two failures that are
+#                       NEVER counted as the expected one, because they mean the mutation never
+#                       reached the database: a clone that will not mint (CLONE-FAIL) and a
+#                       --with file that will not apply (WITH-FAIL) both stay FAIL under
+#                       --expect-fail. Step 4 of the proof — the plain `run` after restoring —
+#                       is what closes the loop, so do not skip it.
 #
 #   `name` is a test file, a basename, or a basename PREFIX: `0097`, `0097_publish_stream_blob…`,
 #   or supabase/tests/0097_….test.sql all select the same file.  No name means all of them.
 #
 #   environment:
 #     DB_URL                     name the database yourself; skips discovery, still ownership-checked
-#     MYCLICK_RIG_ASSUME_OWNED=1 assert the resolved stack is yours (skips the docker check)
+#     MYCLICK_RIG_ASSUME_OWNED=1 assert the resolved stack is yours (skips BOTH the docker label
+#                                check and the checkout stamp). For a stack docker cannot see, or
+#                                to adopt one another checkout built. Announces itself every time.
 #     MYCLICK_PARK_DIR           where migrations are parked while the stack boots empty
 #     MYCLICK_RIG_TMPDIR         where the rig keeps its logs, config backup and URL cache
 #     MYCLICK_TEMPLATE_DB / MYCLICK_BASE_DB   snapshot names (bare identifiers, not reserved)
@@ -129,8 +153,10 @@
 #     snapshot therefore sets datallowconn=false FIRST to close the door, then terminates, then
 #     copies, then re-opens. Both services reconnect on their own afterwards; the SQL tests never
 #     use them. datallowconn lives in the catalogue, so a process killed inside that window would
-#     leave the stack unable to boot — every command therefore checks for a shut door on the way
-#     in and re-opens it.
+#     leave the stack unable to boot — every command, `down` included, therefore checks the stack
+#     on the way in and repairs what it finds: a shut door is re-opened, and a `postgres` that is
+#     missing entirely is restored from the staged replacement, or failing that from the base
+#     snapshot. A wrecked stack is the one state from which the rig used to have no way back.
 #   - Both of those statements need superuser. `postgres` is NOT superuser in the local stack
 #     (rolsuper = f); supabase_admin is. Snapshots run as supabase_admin.
 #   - CREATE DATABASE ... TEMPLATE copies neither pg_db_role_setting nor datacl. `up` promotes the
@@ -156,6 +182,21 @@ mkdir -p "$RIGTMP"
 TMPL=${MYCLICK_TEMPLATE_DB:-myclick_tmpl}
 BASE=${MYCLICK_BASE_DB:-myclick_base}
 PARK=${MYCLICK_PARK_DIR:-$RIGTMP/migrations-parked}
+
+# Two checkouts of this repo share a project_id, so they share a stack, so they share a database
+# namespace. Every throwaway database this checkout mints therefore carries the checkout's key in
+# its name, and `drop --all` only ever names its own. Without this, one worktree's cleanup reaches
+# into another worktree's live run and drops the clone a test is sitting in.
+RIGPREFIX="rig_${RIGKEY}_"
+
+# The stamp `up` writes onto the base snapshot, naming the checkout that built this stack. A
+# single-quote in a checkout path would otherwise end the SQL string literal, so it is doubled.
+# (Doubling via a variable, not `${x//\'/\'\'}` — inside double quotes bash keeps those
+# backslashes and you get it\'\'s, which is not the same string and not valid SQL either.)
+RIG_STAMP_PREFIX='myclick-rig checkout='
+RIG_STAMP="${RIG_STAMP_PREFIX}${REPO}"
+RIG_SQ="'"
+RIG_STAMP_SQL="${RIG_STAMP//$RIG_SQ/$RIG_SQ$RIG_SQ}"
 
 say() { printf '%s\n' "$*"; }
 
@@ -311,6 +352,81 @@ assert_stack_is_ours() {
   exit 1
 }
 
+# --- and WHICH CHECKOUT's stack is it? -----------------------------------------------------
+# assert_stack_is_ours proves the stack belongs to this PROJECT. That is not the same question.
+# project_id is git-tracked, so every worktree of this repo is the same project and resolves to
+# the same stack; the label check cannot tell them apart. `up` therefore stamps the base snapshot
+# with the checkout that built it — a database comment, which costs nothing, survives everything
+# short of dropping the snapshot, and keeps the base COLD (a marker table would not).
+stamp_base_with_checkout() {
+  q "$CTL_URL" "comment on database ${BASE} is '${RIG_STAMP_SQL}';"
+}
+
+read_base_stamp() {
+  qt "$CTL_URL" "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='${BASE}';"
+}
+
+# `up` is the command that MINTS the stamp, so it cannot demand one. It only refuses a base that
+# some other checkout has already stamped — otherwise `up` from a second worktree would silently
+# overwrite the first worktree's snapshots.
+assert_up_may_overwrite_snapshots() {
+  local stamp
+  if [ "${MYCLICK_RIG_ASSUME_OWNED:-0}" = "1" ]; then return 0; fi
+  stamp="$(read_base_stamp)"
+  [ -z "$stamp" ] && return 0
+  [ "$stamp" = "$RIG_STAMP" ] && return 0
+  say "Refusing to build on ${HOSTPORT}: another checkout's snapshots are already here."
+  say "  this checkout : $REPO"
+  case "$stamp" in
+    "${RIG_STAMP_PREFIX}"*) say "  built by      : ${stamp#"$RIG_STAMP_PREFIX"}" ;;
+    *)                      say "  '${BASE}' is stamped, but not by this rig: '$stamp'" ;;
+  esac
+  say ""
+  say "'up' overwrites '${BASE}' and '${TMPL}'. Both checkouts resolve to this stack because"
+  say "project_id is committed to git, so building here would destroy that checkout's template"
+  say "underneath a run that may be in progress."
+  say ""
+  say "Give this checkout its own stack by setting a unique project_id (and ports) in"
+  say "supabase/config.toml, or take this one over with MYCLICK_RIG_ASSUME_OWNED=1."
+  exit 1
+}
+
+# $1 is the verb for the message ("rebuild", "delete the volume of"). Called before anything
+# destructive, and AFTER assert_stack_is_ours, so HOSTPORT is known.
+assert_built_by_this_checkout() {
+  local what="$1" stamp
+  if [ "${MYCLICK_RIG_ASSUME_OWNED:-0}" = "1" ]; then return 0; fi
+  stamp="$(read_base_stamp)"
+  [ "$stamp" = "$RIG_STAMP" ] && return 0
+  say "Refusing to $what the stack on ${HOSTPORT}: this checkout did not build it."
+  say "  this checkout : $REPO"
+  if [ -z "$stamp" ]; then
+    say "  the '${BASE}' snapshot : absent, or carries no stamp"
+    say ""
+    say "'up' stamps the base snapshot with the checkout that built it, and that stamp is the only"
+    say "thing that can tell two worktrees of this repo apart — they share a project_id, so they"
+    say "share this stack. With no stamp there is nothing to distinguish your work from someone"
+    say "else's, and this command destroys data."
+    say ""
+    say "Build this checkout's own stack:  scripts/sql-test-rig.sh up"
+  else
+    case "$stamp" in
+      "${RIG_STAMP_PREFIX}"*) say "  built by      : ${stamp#"$RIG_STAMP_PREFIX"}" ;;
+      *)                      say "  base snapshot is stamped, but not by this rig: '$stamp'" ;;
+    esac
+    say ""
+    say "That is a different checkout of this repo. It shares this stack because project_id is"
+    say "committed to git. Destroying it would take out work that is not yours."
+    say ""
+    say "Give this checkout its own stack by setting a unique project_id (and ports) in"
+    say "supabase/config.toml, or let that checkout finish."
+  fi
+  say ""
+  say "If you are certain you should take this stack over:"
+  say "  MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh ..."
+  exit 1
+}
+
 now() { python3 -c 'import time;print(time.time())'; }
 mark() { python3 -c "import sys;print('  %-44s %7.2fs' % (sys.argv[1], float(sys.argv[2])))" "$1" "$(python3 -c "print($(now)-$2)")"; }
 
@@ -320,28 +436,65 @@ qt() { "$PSQL" "$1" -t -A -c "$2"; }
 # A snapshot killed between "shut the door" and "open it again" leaves datallowconn=false in the
 # catalogue, which survives `supabase stop`/`start` and stops auth, storage and PostgREST passing
 # their health checks — the CLI then tears the stack back down and there is nothing left to
-# connect to and fix. Check on the way in, from template1, which is never closed.
-heal_allow_connections() {
-  local a
+# connect to and fix. A process killed a moment later, inside `rebuild`'s swap, leaves no
+# `postgres` at all. Both are repaired here, on the way in, from template1, which is never closed.
+#
+# This never exits non-zero. It is a healer, not a gate: `down` has to be able to run against a
+# stack too broken to repair, because destroying it is the remedy. Commands that actually need
+# `postgres` fail on their own assertions immediately after, with the diagnosis already printed.
+heal_stack() {
+  local a staged n
   a="$(qt "$CTL_URL" "select coalesce((select datallowconn::text from pg_database where datname='postgres'),'absent');" 2>/dev/null || echo unknown)"
   if [ "$a" = "f" ]; then
     q "$CTL_URL" "alter database postgres with allow_connections true;"
     say "Repaired: 'postgres' on ${HOSTPORT} was closed to connections (a snapshot died mid-copy). Re-opened it."
+    return 0
   fi
+  [ "$a" = "absent" ] || return 0
+  # `postgres` is gone. `rebuild` stages its replacement under a rig_ name BEFORE dropping the
+  # old one precisely so that this is recoverable: if the staged database is sitting there, the
+  # process died mid-swap and all that is left to do is finish it.
+  staged="$(qt "$CTL_URL" "select datname from pg_database where starts_with(datname, '${RIGPREFIX}newpg_') order by datname limit 1;" 2>/dev/null || echo "")"
+  if [ -n "$staged" ]; then
+    q "$CTL_URL" "alter database ${staged} rename to postgres;"
+    say "Repaired: 'postgres' on ${HOSTPORT} was missing and a staged replacement was waiting."
+    say "          Renamed ${staged} into place — a 'rebuild' died between the drop and the swap."
+    say "          The chain is NOT applied to it. Run: scripts/sql-test-rig.sh rebuild"
+    return 0
+  fi
+  n="$(qt "$CTL_URL" "select count(*) from pg_database where datname='${BASE}';" 2>/dev/null || echo 0)"
+  if [ "$n" = "1" ]; then
+    q "$CTL_URL" "create database postgres template ${BASE} owner postgres;"
+    say "Repaired: 'postgres' on ${HOSTPORT} was missing. Recreated it from the cold snapshot '${BASE}'."
+    say "          The chain is NOT applied to it. Run: scripts/sql-test-rig.sh rebuild"
+    return 0
+  fi
+  say "'postgres' does not exist on ${HOSTPORT}, and there is no '${BASE}' snapshot to restore it from."
+  say "Nothing this rig can do repairs that — the stack has no primary database left."
+  say "Start over: scripts/sql-test-rig.sh down && scripts/sql-test-rig.sh up"
+  return 0
 }
 
 # --- snapshot ----------------------------------------------------------------------------
 # Copy `postgres` into $1, having first shut the door on the stack's reconnecting clients.
+#
+# The copy is made under a staging name and renamed over the old snapshot at the end, so the
+# existing snapshot survives until its replacement is on disk. Dropping first and copying second
+# meant an interrupted snapshot left no template at all; it also held the stack's door shut for
+# the whole copy instead of just the copy.
 snapshot_from_postgres() {
-  local target="$1"
-  q "$CTL_URL" "alter database ${target} with is_template false;" 2>/dev/null || true
-  q "$CTL_URL" "drop database if exists ${target};"
+  local target="$1" staged="${RIGPREFIX}snap_$$"
+  q "$CTL_URL" "drop database if exists ${staged};"
   q "$CTL_URL" "alter database postgres with allow_connections false;"
   RIG_DOOR_SHUT=1          # rig_cleanup re-opens it on any exit, including Ctrl-C
   qt "$CTL_URL" "select pg_terminate_backend(pid) from pg_stat_activity where datname='postgres' and pid <> pg_backend_pid();" > /dev/null
-  q "$CTL_URL" "create database ${target} template postgres owner postgres;"
+  q "$CTL_URL" "create database ${staged} template postgres owner postgres;"
   q "$CTL_URL" "alter database postgres with allow_connections true;"
   RIG_DOOR_SHUT=0
+  # The replacement exists. Only now is the old snapshot touched.
+  q "$CTL_URL" "alter database ${target} with is_template false;" 2>/dev/null || true
+  q "$CTL_URL" "drop database if exists ${target};"
+  q "$CTL_URL" "alter database ${staged} rename to ${target};"
   q "$CTL_URL" "alter database ${target} with is_template true;"
 }
 
@@ -368,7 +521,7 @@ promote_db_settings_cluster_wide() {
 # DATABASE copies neither database-level settings nor the database ACL. Mint one throwaway clone
 # and check the things that would otherwise fail silently or, worse, pass for the wrong reason.
 verify_template() {
-  local probe="rig_canary_$$" bad=0 a b ta fa k sv cv nset=0 sacl cacl
+  local probe="${RIGPREFIX}canary_$$" bad=0 a b ta fa k sv cv nset=0 sacl cacl
   q "$CTL_URL" "create database ${probe} template ${TMPL} owner postgres;"
   if [ "$(qt "${OWNER_BASE}/${probe}" "select has_schema_privilege('postgres','public','CREATE');")" != "t" ]; then
     say "CANARY FAILED: postgres cannot CREATE in public on a clone (check OWNER on CREATE DATABASE)."; bad=1
@@ -494,12 +647,16 @@ cmd_up() {
   # We have just started this checkout's stack; ask it directly rather than trusting a cache that
   # may name a port some other project has since taken over.
   resolve_urls fresh
-  heal_allow_connections
+  heal_stack
+  # `up` overwrites both snapshots, so it is destructive to whoever built them. An absent or
+  # unstamped base is fine here — `up` is the command that creates and stamps it — but a base
+  # another checkout built is not, and assert_cold would not catch that on its own.
+  assert_up_may_overwrite_snapshots
   assert_cold
   # Deviation B is a CLUSTER-level role grant, so it covers `postgres` and every clone at once.
   q "$SUPER_URL" 'grant supabase_auth_admin to postgres;'
   promote_db_settings_cluster_wide
-  ts=$(now); snapshot_from_postgres "$BASE"; mark "snapshot $BASE (cold)" "$ts"
+  ts=$(now); snapshot_from_postgres "$BASE"; stamp_base_with_checkout; mark "snapshot $BASE (cold)" "$ts"
   apply_chain
   ts=$(now); snapshot_from_postgres "$TMPL"; mark "snapshot $TMPL (built)" "$ts"
   verify_template
@@ -507,46 +664,66 @@ cmd_up() {
   say "Template ready. scripts/sql-test-rig.sh run"
 }
 
-# Prove, before anything is destroyed, that the base snapshot exists AND can actually produce the
-# cold `postgres` this is about to drop. A count(*) would only prove a catalogue row; minting a
-# throwaway from it and looking inside proves the replacement.
-assert_base_restorable() {
-  local n probe="rig_baseprobe_$$" tables
+# BUILD the replacement `postgres`, before anything is destroyed, and prove it is the cold
+# database `rebuild` promises to restore. A count(*) on pg_database would only prove a catalogue
+# row exists; creating the replacement and looking inside it proves the replacement.
+#
+# The database this mints is not a probe that gets thrown away — it IS the new `postgres`,
+# waiting under a staging name. That is what makes the swap at the end a rename rather than a
+# copy, and what leaves something recoverable on disk if the process is killed mid-swap.
+#
+# The name comes back in the global RIG_STAGED rather than on stdout, deliberately. Read through
+# `staged="$(stage_replacement_from_base)"` every `say` in it would be captured into the variable
+# instead of reaching the operator, and a refusal would abort in total silence.
+assert_base_present() {
+  local n
   n="$(qt "$CTL_URL" "select count(*) from pg_database where datname='${BASE}';")"
-  if [ "$n" != "1" ]; then
-    say "There is no base snapshot '${BASE}' on ${HOSTPORT}."
-    say "'rebuild' works by dropping 'postgres' and recreating it from that snapshot. Without the"
-    say "snapshot the drop would leave this stack with no primary database and no way back —"
-    say "'rebuild' itself could not repair it, because its first statement assumes 'postgres' exists."
-    say "Refusing to drop 'postgres' with nothing to put back."
-    say ""
-    say "This is exactly the state 'down' leaves behind: 'supabase stop --no-backup' deletes the"
-    say "volume and '${BASE}' with it. Build it again: scripts/sql-test-rig.sh up"
-    exit 1
-  fi
-  q "$CTL_URL" "drop database if exists ${probe};"
-  if ! q "$CTL_URL" "create database ${probe} template ${BASE} owner postgres;"; then
+  [ "$n" = "1" ] && return 0
+  say "There is no base snapshot '${BASE}' on ${HOSTPORT}."
+  say "'rebuild' works by replacing 'postgres' with a fresh copy of that snapshot. Without the"
+  say "snapshot there is nothing to replace it with, and dropping it would leave this stack with"
+  say "no primary database."
+  say "Refusing to touch 'postgres' with nothing to put in its place."
+  say ""
+  say "This is exactly the state 'down' leaves behind: 'supabase stop --no-backup' deletes the"
+  say "volume and '${BASE}' with it. Build it again: scripts/sql-test-rig.sh up"
+  exit 1
+}
+
+RIG_STAGED=""
+stage_replacement_from_base() {
+  local staged="${RIGPREFIX}newpg_$$" tables
+  RIG_STAGED=""
+  q "$CTL_URL" "drop database if exists ${staged};"
+  if ! q "$CTL_URL" "create database ${staged} template ${BASE} owner postgres;"; then
     say "'${BASE}' exists but a database cannot be created from it, so it is not a usable replacement."
-    say "Refusing to drop 'postgres'. Rebuild the stack from scratch: scripts/sql-test-rig.sh down && up"
+    say "Refusing to touch 'postgres'. Rebuild the stack from scratch: scripts/sql-test-rig.sh down && up"
     exit 1
   fi
-  tables="$(qt "${OWNER_BASE}/${probe}" "select count(*) from pg_tables where schemaname='public';")"
-  q "$CTL_URL" "drop database ${probe};"
+  tables="$(qt "${OWNER_BASE}/${staged}" "select count(*) from pg_tables where schemaname='public';")"
   if [ "$tables" != "0" ]; then
+    q "$CTL_URL" "drop database ${staged};"
     say "'${BASE}' is not a COLD snapshot — a database made from it already has $tables public tables."
     say "Restoring 'postgres' from it would not be a from-zero rebuild. Refusing."
     say "Rebuild the stack from scratch: scripts/sql-test-rig.sh down && up"
     exit 1
   fi
+  RIG_STAGED="$staged"
 }
 
 cmd_rebuild() {
   resolve_urls
-  heal_allow_connections
-  local t0 ts; t0=$(now)
+  heal_stack
+  # Order matters for the message, not just the safety. "There is no base snapshot" is the more
+  # useful thing to hear when there is nothing here at all; the stamp check only has something
+  # meaningful to say once a base exists to be stamped.
+  assert_base_present
+  assert_built_by_this_checkout "rebuild"
+  local t0 ts staged; t0=$(now)
   # Restore `postgres` from the cold base snapshot instead of restarting the stack. The SQL costs
   # about what it costs in CI; what `rebuild` saves is the ~30s Docker boot around it.
-  assert_base_restorable
+  stage_replacement_from_base
+  staged="$RIG_STAGED"
   # The database-level ACL and settings of `postgres` are not carried by CREATE DATABASE, so
   # capture them now and replay them onto the recreated database — otherwise every rebuild
   # quietly strips the developer's own stack of state the rig never put there.
@@ -572,8 +749,16 @@ cmd_rebuild() {
   q "$CTL_URL" "alter database postgres with allow_connections false;"
   RIG_DOOR_SHUT=1          # rig_cleanup re-opens it on any exit, including Ctrl-C
   qt "$CTL_URL" "select pg_terminate_backend(pid) from pg_stat_activity where datname='postgres' and pid <> pg_backend_pid();" > /dev/null
+  # THE SWAP. The replacement is already on disk, built and proven cold by
+  # stage_replacement_from_base, so this is a drop and a rename rather than a drop and a hope.
+  # Ctrl-C used to land between these two statements and leave a stack with no `postgres` at all
+  # — a state the rig itself could not repair — so INT and TERM are ignored across the pair. A
+  # SIGKILL still cannot be caught, but it no longer destroys anything: `$staged` survives on
+  # disk and heal_stack renames it into place on the next command.
+  trap '' INT TERM
   q "$CTL_URL" "drop database postgres;"
-  q "$CTL_URL" "create database postgres template ${BASE} owner postgres;"
+  q "$CTL_URL" "alter database ${staged} rename to postgres;"
+  trap rig_cleanup INT TERM
   RIG_DOOR_SHUT=0
   if [ -n "$saved_grants" ]; then q "$CTL_URL" "$saved_grants"; fi
   if [ -n "$saved_settings" ]; then q "$CTL_URL" "$saved_settings"; fi
@@ -608,11 +793,14 @@ cmd_run() {
       --with-changed)
         # Unstaged, staged AND untracked — a brand-new canonical function used to be skipped
         # from a proof that claims to cover every change. sort -u so a file that is both staged
-        # and further modified is applied once, not twice.
+        # and further modified is applied once, not twice. The pathspec is the DIRECTORY, so the
+        # .sql filter has to be applied here: without it a README or a stray .bak dropped in that
+        # directory would be handed to `psql -f` and the proof would die on it.
         while IFS= read -r f; do [ -n "$f" ] && withs+=("$f"); done \
           < <( { git diff --name-only -- supabase/schema/functions
                  git diff --cached --name-only -- supabase/schema/functions
-                 git ls-files --others --exclude-standard -- supabase/schema/functions; } | sort -u )
+                 git ls-files --others --exclude-standard -- supabase/schema/functions; } \
+               | grep '\.sql$' | sort -u )
         shift ;;
       --expect-fail) expect_fail=1; shift ;;
       *) names+=("$1"); shift ;;
@@ -651,7 +839,7 @@ cmd_run() {
   if [ "${#files[@]}" -eq 0 ]; then say "No test files. Refusing to report success."; exit 1; fi
 
   mkdir -p "$RIGTMP/logs"
-  export PSQL CTL_URL OWNER_BASE TMPL expect_fail
+  export PSQL CTL_URL OWNER_BASE TMPL expect_fail RIGPREFIX
   export RIG_LOGDIR="$RIGTMP/logs"
   export RIG_WITH="$(printf '%s\n' "${withs[@]+"${withs[@]}"}" | tr '\n' '|')"
 
@@ -659,7 +847,7 @@ cmd_run() {
   printf '%s\n' "${files[@]}" | xargs -P "$jobs" -I{} bash -c '
     t="$1"
     name="$(basename "$t" .test.sql)"
-    db="rig_$(printf "%s%s" "$name" "$$" | cksum | cut -d" " -f1)_$$"
+    db="${RIGPREFIX}$(printf "%s%s" "$name" "$$" | cksum | cut -d" " -f1)_$$"
     log="$RIG_LOGDIR/$name.log"
     # OWNER postgres is load-bearing, not tidiness. The `public` schema is owned by the special
     # role pg_database_owner, which resolves to the owner of the CURRENT database. Clone without
@@ -704,20 +892,31 @@ cmd_run() {
 
 cmd_clone() {
   resolve_urls
-  heal_allow_connections
+  heal_stack
   local tag="${1:-scratch}"
   case "$tag" in *[!A-Za-z0-9_]* ) say "clone tag must be letters, digits or underscore: '$tag'. Refusing."; exit 1 ;; esac
-  local db="rig_${tag}_$$"
+  local db="${RIGPREFIX}${tag}_$$"
   q "$CTL_URL" "create database ${db} template ${TMPL} owner postgres;"
   say "${OWNER_BASE}/${db}"
 }
 
 cmd_drop() {
   resolve_urls
-  heal_allow_connections
+  heal_stack
   if [ "${1:-}" = "--all" ]; then
+    # Scoped to THIS checkout's clones. It used to match every rig_ database on the stack, and a
+    # sibling worktree's clones are rig_ databases too — one checkout's tidy-up would drop the
+    # database another checkout's test was running inside. Postgres refuses to drop a database
+    # with a live session, so it surfaced as a loud failure rather than a wrong verdict, but the
+    # per-checkout key the rest of the file already uses belongs here too.
+    local n_foreign
     while IFS= read -r d; do [ -n "$d" ] && q "$CTL_URL" "drop database ${d};" && say "dropped $d"; done \
-      < <(qt "$CTL_URL" "select datname from pg_database where datname like 'rig\\_%';")
+      < <(qt "$CTL_URL" "select datname from pg_database where starts_with(datname, '${RIGPREFIX}');")
+    n_foreign="$(qt "$CTL_URL" "select count(*) from pg_database where starts_with(datname,'rig_') and not starts_with(datname,'${RIGPREFIX}');")"
+    if [ "${n_foreign:-0}" != "0" ]; then
+      say "$n_foreign other rig_ clone(s) on this stack belong to a different checkout. Left alone."
+      say "Name one explicitly if you really mean it: scripts/sql-test-rig.sh drop <name>"
+    fi
   else
     local d="${1:?db name}"
     # `drop` bins throwaway clones. It is not a general database-deleting tool, and its argument
@@ -737,20 +936,50 @@ cmd_drop() {
 
 cmd_status() {
   resolve_urls
-  heal_allow_connections
+  heal_stack
   say "checkout $REPO -> project $(stack_project) -> ${HOSTPORT}${RIG_STACK_CONTAINER:+ (container $RIG_STACK_CONTAINER)}"
+  local stamp; stamp="$(read_base_stamp)"
+  case "$stamp" in
+    "$RIG_STAMP")           say "'${BASE}' was built by THIS checkout." ;;
+    "")                     say "'${BASE}' carries no checkout stamp, so destructive commands will refuse. Run 'up'." ;;
+    "${RIG_STAMP_PREFIX}"*) say "'${BASE}' was built by a DIFFERENT checkout: ${stamp#"$RIG_STAMP_PREFIX"}" ;;
+    *)                      say "'${BASE}' carries an unrecognised stamp: '$stamp'" ;;
+  esac
   "$PSQL" "$CTL_URL" -c "select datname, datistemplate, pg_size_pretty(pg_database_size(datname)) as size from pg_database where datname in ('postgres','${BASE}','${TMPL}') or datname like 'rig\\_%' order by datname;"
 }
 
+# `down` deletes a data volume. It used to be the one destructive command that proved nothing at
+# all: it read project_id out of config.toml and handed it to the CLI, so a fresh clone of this
+# repo — which carries the committed project_id and therefore resolves to whatever stack booted
+# first — would stop and DELETE that stack, and setting DB_URL could not steer it away. It now
+# goes through the same two proofs as everything else before it destroys anything.
 cmd_down() {
   local proj before after
   proj="$(stack_project)"
   if [ -z "$proj" ]; then say "supabase/config.toml has no project_id; there is no stack to stop."; exit 1; fi
-  say "Stopping this checkout's stack: project '$proj'."
+  if ! command -v docker > /dev/null 2>&1; then
+    say "docker is not on PATH, so the containers for '$proj' cannot be counted or identified."
+    say "Refusing to delete a data volume this rig cannot see."
+    exit 1
+  fi
+  before="$(docker ps -q --filter "label=com.supabase.cli.project=${proj}" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$before" = "0" ]; then
+    rm -f "$RIGTMP/dburl"
+    say "Nothing is running for project '$proj'. Nothing to stop."
+    exit 0
+  fi
+  # resolve_urls proves the port carries this project's label; the stamp proves the stack is this
+  # checkout's rather than a sibling worktree's. heal_stack is deliberately before the stamp read
+  # so a stack left mid-snapshot can still be identified and stopped.
+  resolve_urls
+  heal_stack
+  assert_built_by_this_checkout "delete the volume of"
+  say "Stopping this checkout's stack: project '$proj' on ${HOSTPORT}${RIG_STACK_CONTAINER:+ (container $RIG_STACK_CONTAINER)}."
   say "'supabase stop --no-backup' DELETES the database volume, so the '$BASE' and '$TMPL'"
   say "snapshots go with it. 'rebuild' needs '$BASE' — after this the next command is 'up'."
-  before="$(docker ps -q --filter "label=com.supabase.cli.project=${proj}" 2>/dev/null | wc -l | tr -d ' ')"
-  supabase stop --no-backup
+  # --project-id names the target explicitly instead of letting the CLI re-derive it from the
+  # working directory, so what is stopped is what was just proven.
+  supabase stop --project-id "$proj" --no-backup
   after="$(docker ps -q --filter "label=com.supabase.cli.project=${proj}" 2>/dev/null | wc -l | tr -d ' ')"
   rm -f "$RIGTMP/dburl"
   say "containers for '$proj': $before before, $after after."

@@ -27,9 +27,15 @@
 #     `drop database postgres` must appear ZERO times.
 #
 # Every refusal test is paired with an anti-vacuity control, or a script that refused everything
-# would pass.
+# would pass. And every assertion here has been watched to FAIL: each was checked by breaking the
+# behaviour it covers in the rig, confirming this suite goes red on that group, restoring, and
+# confirming green. A test nobody has seen fail is not evidence.
 #
-# Pure POSIX sh + python3. No Postgres, no Docker, no stack. Runs in about a second.
+# Pure POSIX sh + python3. No Postgres, no Docker, no stack. It costs about 40s of CPU: 24s
+# wall on an idle machine, ~60s with half a dozen other agents' stacks running, which is the
+# state this box is usually in. (An earlier version of this header said "about a second". It
+# was never true, and this file is the wrong place of all places to round a number in the
+# flattering direction.)
 #
 # Run: scripts/test-sql-test-rig.sh   (exit 0 = all assertions passed)
 
@@ -84,8 +90,11 @@ PY
 }
 
 # set_state <fixture> <python-dict-overrides>
+# Also clears the recordings: a fixture reused for a second scenario would otherwise be judged on
+# statements the FIRST scenario issued, which reads as a pass where there was none.
 set_state() {
     _sf="$1"; shift
+    rm -f "$_sf/transcript" "$_sf/clilog"
     PORT="$PORT" PROJECT="$PROJECT" LIVE_URL="$LIVE_URL" python3 - "$_sf/state.json" "$1" <<'PY'
 import json, os, sys
 path, overrides = sys.argv[1], sys.argv[2]
@@ -102,16 +111,19 @@ st = {
     "public_tables": 0,
     "base_probe_tables": 0,
     "start_fails": False,
+    "comments": {},
+    "fail_files": [],
 }
 st.update(json.loads(overrides))
 open(path, "w").write(json.dumps(st))
 PY
 }
 
-# stack_up <fixture> <extra-overrides-json> — the ordinary healthy world.
+# stack_up <fixture> <extra-overrides-json> — the ordinary healthy world: this checkout's own
+# stack, with a base snapshot this checkout built and stamped.
 stack_up() {
     _sf="$1"; _extra="$2"
-    PORT="$PORT" PROJECT="$PROJECT" LIVE_URL="$LIVE_URL" python3 - "$_extra" > "$_sf/.ov.json" <<'PY'
+    PORT="$PORT" PROJECT="$PROJECT" LIVE_URL="$LIVE_URL" FIX="$_sf" python3 - "$_extra" > "$_sf/.ov.json" <<'PY'
 import json, os, sys
 base = {
     "status_url": os.environ["LIVE_URL"],
@@ -120,6 +132,7 @@ base = {
                     "port": int(os.environ["PORT"]),
                     "project": os.environ["PROJECT"]}],
     "dbs": ["postgres", "template0", "template1", "myclick_base", "myclick_tmpl"],
+    "comments": {"myclick_base": "myclick-rig checkout=" + os.environ["FIX"]},
 }
 base.update(json.loads(sys.argv[1]))
 print(json.dumps(base))
@@ -127,12 +140,17 @@ PY
     set_state "$_sf" "$(cat "$_sf/.ov.json")"
 }
 
+# The per-checkout key the rig derives from its own path, and the clone-name prefix built from it.
+rigkey() { printf '%s' "$1" | cksum | cut -d' ' -f1; }
+rigprefix() { echo "rig_$(rigkey "$1")_"; }
+
 # run_rig <fixture> <args...> — sets OUT and RC.
 run_rig() {
     _f="$1"; shift
     RC=0
     OUT=$(cd "$_f" && PATH="$_f/bin:$PATH" \
         RIG_TEST_STATE="$_f/state.json" RIG_TEST_TRANSCRIPT="$_f/transcript" \
+        RIG_TEST_CLI="$_f/clilog" \
         MYCLICK_RIG_TMPDIR="$_f/rigtmp" \
         bash scripts/sql-test-rig.sh "$@" 2>&1) || RC=$?
 }
@@ -140,6 +158,9 @@ run_rig() {
 tlines() { if [ -f "$1/transcript" ]; then wc -l < "$1/transcript" | tr -d ' '; else echo 0; fi; }
 tcount() { if [ -f "$1/transcript" ]; then grep -c -- "$2" "$1/transcript" || true; else echo 0; fi; }
 tindex() { if [ -f "$1/transcript" ]; then grep -n -- "$2" "$1/transcript" | head -1 | cut -d: -f1; else echo ""; fi; }
+# what the rig asked the supabase CLI to do — `down` issues no SQL, so the psql transcript alone
+# cannot see the most destructive command in the file.
+ccount() { if [ -f "$1/clilog" ]; then grep -c -- "$2" "$1/clilog" || true; else echo 0; fi; }
 # how many statements are destructive, ignoring the read-only liveness probe
 tdestructive() {
     if [ -f "$1/transcript" ]; then
@@ -190,27 +211,45 @@ F=$(make_fixture)
 stack_up "$F" '{"dbs": ["postgres", "template0", "template1", "myclick_tmpl"]}'
 run_rig "$F" rebuild
 assert_ne "$RC" 0 "rebuild without a base snapshot exits non-zero"
-assert_contains "$OUT" "Refusing to drop" "it says what it is refusing to do"
+assert_contains "$OUT" "Refusing to touch 'postgres'" "it says what it is refusing to do"
+assert_contains "$OUT" "There is no base snapshot" "and why"
 assert_eq "$(tcount "$F" 'drop database postgres')" 0 "'drop database postgres' was never issued"
 assert_eq "$(tcount "$F" 'allow_connections false')" 0 "the connection door was never shut"
 rm -rf "$F"
 
-echo "== 6. anti-vacuity control: with a base present, rebuild proceeds, guard first =="
+echo "== 6. anti-vacuity control: with a base present, rebuild proceeds, replacement built first =="
 F=$(make_fixture); stack_up "$F" '{}'
 run_rig "$F" rebuild
 assert_eq "$RC" 0 "rebuild succeeds when the base snapshot is there"
 assert_eq "$(tcount "$F" 'drop database postgres')" 1 "it does drop postgres"
-I_PROBE=$(tindex "$F" 'create database rig_baseprobe')
+I_MAKE=$(tindex "$F" 'template myclick_base')
 I_DROP=$(tindex "$F" 'drop database postgres')
-I_MAKE=$(tindex "$F" 'create database postgres template myclick_base')
-if [ -n "$I_PROBE" ] && [ -n "$I_DROP" ] && [ "$I_PROBE" -lt "$I_DROP" ]; then
-    pass "the replacement is PROVEN (a probe database is minted from the base) before the drop"
-else fail "the base probe does not precede the drop (probe=$I_PROBE drop=$I_DROP)"; fi
-if [ -n "$I_MAKE" ] && [ "$I_DROP" -lt "$I_MAKE" ]; then
-    pass "postgres is recreated from the base after the drop"
-else fail "postgres is not recreated from the base (drop=$I_DROP create=$I_MAKE)"; fi
+I_SWAP=$(tindex "$F" 'rename to postgres')
+# The property, not the wording: the replacement must EXIST before the old one is destroyed, and
+# the swap must be a rename of that already-built database. A version that drops first and creates
+# from the template afterwards has I_MAKE > I_DROP and fails here.
+if [ -n "$I_MAKE" ] && [ -n "$I_DROP" ] && [ "$I_MAKE" -lt "$I_DROP" ]; then
+    pass "the replacement is BUILT from the base before postgres is dropped"
+else fail "the replacement is not built before the drop (make=$I_MAKE drop=$I_DROP)"; fi
+if [ -n "$I_SWAP" ] && [ "$I_DROP" -lt "$I_SWAP" ]; then
+    pass "and is renamed into place after it"
+else fail "the staged database is not renamed into place (drop=$I_DROP swap=$I_SWAP)"; fi
+assert_eq "$(tcount "$F" 'create database postgres')" 0 "postgres is never created from scratch mid-swap — it is renamed in"
 assert_eq "$(migcount "$F")" 60 "the migrations are back in the tree afterwards"
 rm -rf "$F"
+
+echo "== 6b. the swap window ignores INT/TERM, so Ctrl-C cannot land between drop and rename =="
+# The guard in test 5 does not cover this: with a healthy base present it passes, and a signal
+# delivered between the two statements still left the stack with no `postgres` at all.
+SWAP=$(sed -n '/^cmd_rebuild()/,/^}/p' "$RIG")
+I_BLOCK=$(printf '%s\n' "$SWAP" | grep -n "trap '' INT TERM" | head -1 | cut -d: -f1)
+I_D=$(printf '%s\n' "$SWAP" | grep -n 'drop database postgres' | head -1 | cut -d: -f1)
+I_R=$(printf '%s\n' "$SWAP" | grep -n 'rename to postgres' | head -1 | cut -d: -f1)
+I_REST=$(printf '%s\n' "$SWAP" | grep -n 'trap rig_cleanup INT TERM' | head -1 | cut -d: -f1)
+if [ -n "$I_BLOCK" ] && [ -n "$I_D" ] && [ -n "$I_R" ] && [ -n "$I_REST" ] \
+   && [ "$I_BLOCK" -lt "$I_D" ] && [ "$I_R" -lt "$I_REST" ]; then
+    pass "INT/TERM are ignored across the drop+rename pair and restored after it"
+else fail "the swap window is not signal-blocked (block=$I_BLOCK drop=$I_D rename=$I_R restore=$I_REST)"; fi
 
 echo "== 7. down then rebuild: refuses cleanly, never half-destroys =="
 F=$(make_fixture); stack_up "$F" '{}'
@@ -242,15 +281,27 @@ assert_eq "$RC" 0 "a real rig_ clone drops"
 assert_eq "$(tcount "$F" 'drop database rig_ok')" 1 "exactly one drop, of the clone that was named"
 rm -rf "$F"
 
-echo "== 10. drop --all only ever names rig_ databases =="
+echo "== 10. drop --all only ever names THIS checkout's rig_ clones =="
 F=$(make_fixture)
-stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_base","myclick_tmpl","rig_a","rig_b"]}'
+P=$(rigprefix "$F")
+stack_up "$F" "$(printf '{"dbs": ["postgres","template0","template1","myclick_base","myclick_tmpl","%sa","%sb","rig_999999_theirs"]}' "$P" "$P")"
 run_rig "$F" drop --all
 assert_eq "$RC" 0 "drop --all succeeds"
-assert_eq "$(tcount "$F" 'drop database rig_')" 2 "it dropped the two rig_ clones"
+assert_eq "$(tcount "$F" "drop database ${P}")" 2 "it dropped this checkout's two clones"
+assert_eq "$(tcount "$F" 'drop database rig_999999_theirs')" 0 "another checkout's clone is LEFT ALONE"
+assert_contains "$OUT" "belong to a different checkout" "and it says one was left alone"
 assert_eq "$(tcount "$F" 'drop database myclick')" 0 "it did not touch the snapshots"
 assert_eq "$(tcount "$F" 'drop database postgres')" 0 "it did not touch postgres"
 rm -rf "$F"
+
+echo "== 10b. two checkouts get different clone namespaces =="
+F1=$(make_fixture); F2=$(make_fixture)
+assert_ne "$(rigprefix "$F1")" "$(rigprefix "$F2")" "two checkouts derive different rig_ prefixes"
+stack_up "$F1" '{}'
+run_rig "$F1" run 0097
+assert_eq "$RC" 0 "a run succeeds"
+assert_eq "$(tcount "$F1" "create database $(rigprefix "$F1")")" 1 "the clone it minted carries this checkout's key"
+rm -rf "$F1" "$F2"
 
 echo "== 11. the snapshot names come from the environment and are validated =="
 F=$(make_fixture); stack_up "$F" '{}'
@@ -347,15 +398,222 @@ assert_eq "$(tcount "$F" 'FILE supabase/schema/functions/alpha.sql')" 1 "a stage
 assert_eq "$(tcount "$F" 'FILE supabase/schema/functions/brandnew.sql')" 1 "a brand-new untracked function is applied, not silently skipped"
 rm -rf "$F"
 
-echo "== 19. static checks =="
+echo "== 19. --expect-fail: the verdict inversion, in all four directions =="
+# This is the rig's headline feature and it had no test at all. The inversion is one `if`; were
+# it wired backwards every mutation proof in the repo would report PASS and the whole suite would
+# still have been green. All four cells of the truth table are asserted, so neither a flipped
+# conditional nor a hard-coded verdict survives.
+F=$(make_fixture); stack_up "$F" '{"fail_files": ["0097_alpha_gate.test.sql"]}'
+run_rig "$F" run 0097
+assert_ne "$RC" 0 "a genuinely failing test turns a plain run RED"
+assert_contains "$OUT" "FAIL" "and reports FAIL"
+run_rig "$F" run --expect-fail 0097
+assert_eq "$RC" 0 "the same failing test under --expect-fail turns the run GREEN"
+assert_contains "$OUT" "failed as expected" "and says the mutation bit"
+rm -rf "$F"
+F=$(make_fixture); stack_up "$F" '{}'
+run_rig "$F" run 0097
+assert_eq "$RC" 0 "anti-vacuity: a passing test passes a plain run"
+run_rig "$F" run --expect-fail 0097
+assert_ne "$RC" 0 "anti-vacuity: a test that STILL PASSES fails under --expect-fail"
+assert_contains "$OUT" "did not bite" "and says the mutation did not bite"
+rm -rf "$F"
+
+echo "== 20. a mutation that never reached the database is never 'the expected failure' =="
+# --expect-fail inverts on test failure. It must NOT invert on a --with file that would not apply
+# or a clone that would not mint, because in both cases the thing being proved never ran.
+F=$(make_fixture); stack_up "$F" '{"fail_files": ["functions/alpha.sql"]}'
+run_rig "$F" run --with supabase/schema/functions/alpha.sql --expect-fail 0097
+assert_ne "$RC" 0 "a --with file that will not apply stays FAIL even under --expect-fail"
+assert_contains "$OUT" "WITH-FAIL" "and is reported as WITH-FAIL, not as a passing proof"
+rm -rf "$F"
+F=$(make_fixture); stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_base"]}'
+run_rig "$F" run --expect-fail 0097
+assert_ne "$RC" 0 "a missing template is refused rather than counted as the expected failure"
+rm -rf "$F"
+
+echo "== 21. a stack another CHECKOUT built is refused, even though the project matches =="
+# assert_stack_is_ours cannot catch this: project_id is git-tracked, so a second worktree of this
+# repo carries the same project_id, resolves to the same stack, and passes the docker label check.
+F=$(make_fixture)
+stack_up "$F" '{"comments": {"myclick_base": "myclick-rig checkout=/somewhere/else/worktree"}}'
+run_rig "$F" rebuild
+assert_ne "$RC" 0 "rebuild against a sibling checkout's stack exits non-zero"
+assert_contains "$OUT" "this checkout did not build it" "it says whose stack it is not"
+assert_contains "$OUT" "/somewhere/else/worktree" "it names the checkout that did build it"
+assert_eq "$(tcount "$F" 'drop database postgres')" 0 "nothing was dropped"
+assert_eq "$(tcount "$F" 'allow_connections false')" 0 "the door was never shut"
+run_rig "$F" up
+assert_ne "$RC" 0 "up refuses to overwrite that checkout's snapshots too"
+assert_contains "$OUT" "another checkout's snapshots" "and says why"
+assert_eq "$(migcount "$F")" 60 "and puts this tree's migrations back"
+echo "== 21b. anti-vacuity: our own stamp is accepted, and an unstamped base is not =="
+stack_up "$F" '{}'
+run_rig "$F" rebuild
+assert_eq "$RC" 0 "a base stamped by THIS checkout rebuilds normally"
+stack_up "$F" '{"comments": {}}'
+run_rig "$F" rebuild
+assert_ne "$RC" 0 "an unstamped base is refused rather than assumed to be ours"
+assert_contains "$OUT" "carries no stamp" "and says the stamp is missing"
+assert_eq "$(tcount "$F" 'drop database postgres')" 0 "still nothing dropped"
+stack_up "$F" '{"comments": {}}'
+RC=0
+OUT=$(cd "$F" && PATH="$F/bin:$PATH" RIG_TEST_STATE="$F/state.json" RIG_TEST_TRANSCRIPT="$F/transcript" \
+      RIG_TEST_CLI="$F/clilog" MYCLICK_RIG_TMPDIR="$F/rigtmp" \
+      MYCLICK_RIG_ASSUME_OWNED=1 bash scripts/sql-test-rig.sh rebuild 2>&1) || RC=$?
+assert_eq "$RC" 0 "MYCLICK_RIG_ASSUME_OWNED=1 takes it over deliberately"
+assert_contains "$OUT" "ownership check skipped" "and announces itself"
+rm -rf "$F"
+
+echo "== 22. down proves ownership before it deletes a volume =="
+# `down` issues no SQL, so the psql transcript cannot see it at all — assert on the CLI log.
+F=$(make_fixture)
+stack_up "$F" '{"comments": {"myclick_base": "myclick-rig checkout=/somewhere/else/worktree"}}'
+run_rig "$F" down
+assert_ne "$RC" 0 "down against a sibling checkout's stack exits non-zero"
+assert_contains "$OUT" "delete the volume of" "it says what it is refusing to do"
+assert_eq "$(ccount "$F" 'stop')" 0 "supabase stop was NEVER invoked"
+rm -rf "$F"
+F=$(make_fixture); stack_up "$F" '{"comments": {}}'
+run_rig "$F" down
+assert_ne "$RC" 0 "down on an unstamped stack is refused too"
+assert_eq "$(ccount "$F" 'stop')" 0 "and again, nothing was stopped"
+rm -rf "$F"
+echo "== 22b. anti-vacuity: our own stack stops, and a stopped one is a clean no-op =="
+F=$(make_fixture); stack_up "$F" '{}'
+run_rig "$F" down
+assert_eq "$RC" 0 "down succeeds against the stack this checkout built"
+assert_eq "$(ccount "$F" 'stop --project-id')" 1 "it names the project explicitly rather than re-deriving it"
+run_rig "$F" down
+assert_eq "$RC" 0 "a second down is a clean no-op"
+assert_contains "$OUT" "Nothing to stop" "and says there was nothing to stop"
+assert_eq "$(ccount "$F" 'stop --project-id')" 1 "it did not call stop again"
+rm -rf "$F"
+
+echo "== 23. a stack wrecked mid-swap is repaired, not left dead =="
+# postgres gone, the staged replacement still on disk: the rebuild died between the drop and the
+# rename. Finishing the swap is the whole reason the replacement is staged under a rig_ name.
+F=$(make_fixture); P=$(rigprefix "$F")
+stack_up "$F" "$(printf '{"dbs": ["template0","template1","myclick_base","myclick_tmpl","%snewpg_123"]}' "$P")"
+run_rig "$F" status
+assert_eq "$RC" 0 "status against a stack with no postgres still works"
+assert_contains "$OUT" "staged replacement was waiting" "it recognises the interrupted swap"
+assert_eq "$(tcount "$F" "alter database ${P}newpg_123 rename to postgres")" 1 "it renames the staged database into place"
+rm -rf "$F"
+F=$(make_fixture)
+stack_up "$F" '{"dbs": ["template0","template1","myclick_base","myclick_tmpl"]}'
+run_rig "$F" status
+assert_eq "$RC" 0 "status against a stack with no postgres and no staged copy still works"
+assert_contains "$OUT" "Recreated it from the cold snapshot" "it rebuilds postgres from the base"
+assert_eq "$(tcount "$F" 'create database postgres template myclick_base')" 1 "from the base snapshot"
+rm -rf "$F"
+F=$(make_fixture)
+stack_up "$F" '{"dbs": ["template0","template1"]}'
+run_rig "$F" status
+assert_contains "$OUT" "no primary database left" "with nothing to restore from, it says so plainly"
+assert_contains "$OUT" "down && scripts/sql-test-rig.sh up" "and names the only way out"
+rm -rf "$F"
+echo "== 23b. anti-vacuity: a healthy stack is not 'repaired' =="
+F=$(make_fixture); stack_up "$F" '{}'
+run_rig "$F" status
+assert_absent "$OUT" "Repaired" "a healthy stack triggers no repair"
+rm -rf "$F"
+
+echo "== 24. snapshots build the replacement before dropping the old one =="
+# Exercised through `up` over pre-existing snapshots, because `rebuild` deliberately drops the
+# stale template early and separately — while a rebuild is in flight there IS no valid template,
+# and a concurrent run must fail loudly rather than quietly use the old one.
+F=$(make_fixture); stack_up "$F" '{"status_url": null, "alive_ports": [], "containers": []}'
+run_rig "$F" up
+assert_eq "$RC" 0 "up succeeds over snapshots this checkout already owns"
+I_NEW=$(tindex "$F" "create database $(rigprefix "$F")snap_")
+I_OLD=$(tindex "$F" 'drop database if exists myclick_base')
+if [ -n "$I_NEW" ] && [ -n "$I_OLD" ] && [ "$I_NEW" -lt "$I_OLD" ]; then
+    pass "the new copy exists before the snapshot it replaces is dropped"
+else fail "the snapshot is dropped before its replacement exists (new=$I_NEW old=$I_OLD)"; fi
+assert_eq "$(tcount "$F" "rename to myclick_base")" 1 "and is renamed into place"
+# The same property, asserted structurally so it holds for every caller of the helper.
+SNAP=$(sed -n '/^snapshot_from_postgres()/,/^}/p' "$RIG")
+I_C=$(printf '%s\n' "$SNAP" | grep -n 'create database ${staged} template postgres' | head -1 | cut -d: -f1)
+I_D=$(printf '%s\n' "$SNAP" | grep -n 'drop database if exists ${target}' | head -1 | cut -d: -f1)
+if [ -n "$I_C" ] && [ -n "$I_D" ] && [ "$I_C" -lt "$I_D" ]; then
+    pass "snapshot_from_postgres creates the replacement before dropping the target"
+else fail "snapshot_from_postgres drops before it creates (create=$I_C drop=$I_D)"; fi
+rm -rf "$F"
+
+echo "== 25. rebuild replays the database settings and ACL it cannot copy =="
+# CREATE DATABASE ... TEMPLATE carries neither pg_db_role_setting nor datacl, so a rebuild used to
+# strip the developer's own stack of state the rig never put there. The replay and the cluster-wide
+# promotion are given DIFFERENT marker text on purpose: they both mention the same setting name in
+# real life, so a test keyed on the setting name would stay green with the replay deleted.
+F=$(make_fixture)
+stack_up "$F" '{"guc_replay": "alter database postgres set x = '"'"'REPLAYED'"'"';", "guc_promote": "alter role all set x = '"'"'PROMOTED'"'"';", "guc_grants": "grant connect on database postgres to GRANTEE;"}'
+run_rig "$F" rebuild
+assert_eq "$RC" 0 "rebuild succeeds"
+I_SWAP=$(tindex "$F" 'rename to postgres')
+I_REPLAY=$(tindex "$F" 'REPLAYED')
+I_GRANT=$(tindex "$F" 'GRANTEE')
+if [ -n "$I_REPLAY" ] && [ -n "$I_SWAP" ] && [ "$I_SWAP" -lt "$I_REPLAY" ]; then
+    pass "the captured settings are replayed onto the recreated postgres, after the swap"
+else fail "the settings are not replayed after the swap (swap=$I_SWAP replay=$I_REPLAY)"; fi
+if [ -n "$I_GRANT" ] && [ -n "$I_SWAP" ] && [ "$I_SWAP" -lt "$I_GRANT" ]; then
+    pass "and so is the database ACL it captured"
+else fail "the database ACL is not replayed after the swap (swap=$I_SWAP grant=$I_GRANT)"; fi
+assert_eq "$(tcount "$F" 'PROMOTED')" 1 "the cluster-wide promotion still happens too"
+rm -rf "$F"
+
+echo "== 25b. a base that is not COLD is refused, out loud =="
+# The refusal has to REACH the operator. Returning the staged name on stdout would capture every
+# say() into the caller's variable and abort in silence, which is worse than not checking at all.
+F=$(make_fixture); stack_up "$F" '{"base_probe_tables": 48}'
+run_rig "$F" rebuild
+assert_ne "$RC" 0 "rebuild refuses a base that is not a cold snapshot"
+assert_contains "$OUT" "is not a COLD snapshot" "and SAYS so, rather than exiting silently"
+assert_contains "$OUT" "48 public tables" "naming what it found"
+assert_eq "$(tcount "$F" 'drop database postgres')" 0 "postgres is untouched"
+assert_eq "$(tcount "$F" "drop database $(rigprefix "$F")newpg_")" 1 "and the staged database is cleaned up"
+rm -rf "$F"
+
+echo "== 25c. a checkout path containing a quote does not break the stamp SQL =="
+F=$(make_fixture)
+# Derived from the mktemp name, not a fixed one: two suites running at once (CI matrix, two
+# agents) must not share a path. A hardcoded /tmp/it's-a-checkout would be the very bug this
+# file exists to catch.
+QD="$F-it's-a-checkout"
+mv "$F" "$QD"
+stack_up "$QD" '{"status_url": null, "alive_ports": [], "containers": [], "dbs": ["postgres","template0","template1"], "comments": {}}'
+run_rig "$QD" up
+assert_eq "$RC" 0 "up succeeds from a checkout whose path contains a single quote"
+assert_eq "$(tcount "$QD" "checkout=.*it''s-a-checkout")" 1 "the quote is DOUBLED for SQL, not backslash-escaped"
+assert_eq "$(tcount "$QD" "it..s-a-checkout'")" 1 "and the string literal is still closed properly"
+rm -rf "$QD"
+
+echo "== 26. --with-changed applies .sql files and nothing else =="
+F=$(make_fixture); stack_up "$F" '{}'
+(cd "$F" && git init -q . && git add -A && git -c user.email=t@t -c user.name=t commit -qm seed)
+printf 'select 9;\n' > "$F/supabase/schema/functions/gamma.sql"
+printf 'not sql at all\n' > "$F/supabase/schema/functions/NOTES.md"
+printf 'backup\n' > "$F/supabase/schema/functions/alpha.sql.bak"
+run_rig "$F" run --with-changed 0097
+assert_eq "$RC" 0 "run --with-changed succeeds"
+assert_eq "$(tcount "$F" 'FILE supabase/schema/functions/gamma.sql')" 1 "the new .sql function is applied"
+assert_eq "$(tcount "$F" 'NOTES.md')" 0 "a non-SQL file in that directory is NOT handed to psql"
+assert_eq "$(tcount "$F" '\.sql\.bak')" 0 "and neither is a .bak"
+rm -rf "$F"
+
+echo "== 27. static checks =="
 if bash -n "$RIG"; then pass "bash -n is clean"; else fail "bash -n failed"; fi
 assert_eq "$(grep -cE '://[^ \"]*:[0-9]{4,5}' "$RIG" || true)" 0 "no connection string in the file hardcodes a port"
 # A helper that installs its own EXIT handler and then clears it deletes whatever the caller had
 # installed. There is one handler in this file, at the top, and the helpers only flip flags.
 assert_eq "$(sed -n '/^snapshot_from_postgres()/,/^}/p' "$RIG" | grep -c 'trap' || true)" 0 \
     "snapshot_from_postgres installs no EXIT handler of its own"
-assert_eq "$(sed -n '/^cmd_rebuild()/,/^}/p' "$RIG" | grep -c 'trap' || true)" 0 \
-    "cmd_rebuild installs no EXIT handler of its own"
+# cmd_rebuild does now touch INT/TERM — it has to, to make the swap uninterruptible — but it must
+# never touch EXIT, which is what used to delete the caller's cleanup handler.
+assert_eq "$(sed -n '/^cmd_rebuild()/,/^}/p' "$RIG" | grep -c 'EXIT' || true)" 0 \
+    "cmd_rebuild never touches the EXIT handler"
+assert_eq "$(grep -cE '^[[:space:]]+trap - EXIT' "$RIG" || true)" 1 \
+    "the only place EXIT is cleared is inside the cleanup handler itself"
 assert_eq "$(grep -cE '^trap ' "$RIG" || true)" 1 "there is exactly one handler, installed once at the top"
 if grep -q 'BASH_SOURCE\[0\]}" = "\$0"' "$RIG"; then pass "the file can be sourced without running a command"
 else fail "the dispatch is not guarded, so the rig cannot be sourced by its own tests"; fi

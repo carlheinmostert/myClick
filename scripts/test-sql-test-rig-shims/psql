@@ -66,7 +66,41 @@ def answer(st, url, sql):
     low = s.lower()
     db = dbname(url)
 
+    # --- the checkout stamp --------------------------------------------------------------
+    # Matched before the generic pg_database queries below, which would otherwise swallow it.
+    if "shobj_description" in low:
+        m = re.search(r"datname='(\w+)'", low)
+        target = m.group(1) if m else ""
+        if target not in st["dbs"]:
+            return "", 0
+        return st.get("comments", {}).get(target, ""), 0
+    m = re.match(r"comment on database (\w+) is '(.*)';?$", s, re.I | re.S)
+    if m:
+        target, body = m.group(1), m.group(2).replace("''", "'")
+        if target not in st["dbs"]:
+            sys.stderr.write('ERROR:  database "%s" does not exist\n' % target)
+            return None, 1
+        st.setdefault("comments", {})[target] = body
+        save(st)
+        return "", 0
+
     # --- statements that change the fixture's world -------------------------------------
+    m = re.match(r"alter database (\w+) rename to (\w+)", low)
+    if m:
+        old, new = m.group(1), m.group(2)
+        if old not in st["dbs"]:
+            sys.stderr.write('ERROR:  database "%s" does not exist\n' % old)
+            return None, 1
+        if new in st["dbs"]:
+            sys.stderr.write('ERROR:  database "%s" already exists\n' % new)
+            return None, 1
+        st["dbs"][st["dbs"].index(old)] = new
+        # A comment belongs to the database, so it travels with the rename.
+        cm = st.setdefault("comments", {})
+        if old in cm:
+            cm[new] = cm.pop(old)
+        save(st)
+        return "", 0
     m = re.match(r"create database (\w+)(?: template (\w+))?", low)
     if m:
         new, tmpl = m.group(1), m.group(2)
@@ -104,17 +138,34 @@ def answer(st, url, sql):
             return "1", 0
         sys.stderr.write("psql: error: connection refused\n")
         return None, 2
+    # A `postgres` that is not in dbs has no datallowconn to report. The rig distinguishes
+    # "closed" from "gone" and repairs them differently, so the double MUST model both.
+    def door():
+        return st.get("allowconn", "t") if "postgres" in st["dbs"] else "absent"
+
     # the combined template-present + door-open probe cmd_run issues
     if "datallowconn" in low and "datname='" + st["tmpl"] + "'" in low:
         n = 1 if st["tmpl"] in st["dbs"] else 0
-        return "%d %s" % (n, st.get("allowconn", "t")), 0
+        return "%d %s" % (n, door()), 0
     if "datallowconn" in low:
-        return st.get("allowconn", "t"), 0
+        return door(), 0
     m = re.search(r"count\(\*\) from pg_database where datname='(\w+)'", low)
     if m:
         return "1" if m.group(1) in st["dbs"] else "0", 0
+    # `drop --all` reports how many rig_ clones belong to somebody else. Answer the predicate
+    # honestly, so a scoping bug shows up as the wrong count rather than as silence.
+    if "count(*) from pg_database" in low and "starts_with" in low:
+        pats = re.findall(r"starts_with\(datname\s*,\s*'([^']*)'\)", low)
+        neg = "not starts_with" in low
+        if neg and len(pats) == 2:
+            n = [d for d in st["dbs"] if d.startswith(pats[0]) and not d.startswith(pats[1])]
+        else:
+            n = [d for d in st["dbs"] if d.startswith(pats[0])] if pats else []
+        return str(len(n)), 0
     if "count(*) from pg_tables where schemaname='public'" in low:
-        if db.startswith("rig_baseprobe"):
+        # The staged replacement is asked whether it is COLD. Answering it from the same knob as
+        # the live database would make "the base is not a cold snapshot" untestable.
+        if "newpg_" in db:
             return str(st.get("base_probe_tables", 0)), 0
         return str(st.get("public_tables", 0)), 0
     if "count(*) from pg_proc" in low:
@@ -123,8 +174,18 @@ def answer(st, url, sql):
         return "t", 0
     if "pg_terminate_backend" in low:
         return "", 0
+    # Three different queries read pg_db_role_setting and they must be answerable separately, or a
+    # test cannot tell the rebuild REPLAY (alter database postgres set ...) apart from the
+    # cluster-wide PROMOTION (alter role all set ...) — deleting the replay would still leave the
+    # promotion's text in the transcript and the test would stay green over a real regression.
+    if "aclexplode" in low:
+        return st.get("guc_grants", ""), 0
     if "pg_db_role_setting" in low:
-        return st.get("guc_answer", ""), 0
+        if "alter role all set" in low:
+            return st.get("guc_promote", ""), 0
+        if "alter database postgres set" in low:
+            return st.get("guc_replay", ""), 0
+        return st.get("guc_keys", ""), 0
     if "datacl" in low:
         return st.get("datacl", "(default)"), 0
     if "pg_size_pretty" in low:
@@ -133,10 +194,15 @@ def answer(st, url, sql):
         # Answer the WHERE clause honestly, so a filter that stops filtering shows up as the
         # extra databases it would then hand to `drop database`.
         out = list(st["dbs"])
-        if "like 'rig" in low:
+        m = re.search(r"starts_with\(datname\s*,\s*'([^']*)'\)", low)
+        if m:
+            out = [d for d in out if d.startswith(m.group(1))]
+        elif "like 'rig" in low:
             out = [d for d in out if d.startswith("rig_")]
         elif "not in ('template0','template1')" in low:
             out = [d for d in out if d not in ("template0", "template1")]
+        if "limit 1" in low:
+            out = out[:1]
         return "\n".join(out), 0
     return "", 0
 
@@ -144,8 +210,16 @@ def answer(st, url, sql):
 def main():
     url, stmts, files = parse_argv(sys.argv[1:])
     st = load()
+    # `fail_files` makes a -f file fail, which is the only way to reach a FAIL verdict and
+    # therefore the only way to test --expect-fail at all. Each entry is a substring of the path:
+    # a test file to fail the test, a --with file to fail the mutation before it is applied.
+    fail_files = st.get("fail_files", [])
     for f in files:
         record(url, "FILE %s" % f)
+        for pat in fail_files:
+            if pat in f:
+                sys.stderr.write('psql:%s:1: ERROR:  assertion failed\n' % f)
+                sys.exit(1)
     rc = 0
     for s in stmts:
         record(url, s)
