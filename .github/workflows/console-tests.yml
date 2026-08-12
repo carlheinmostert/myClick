@@ -69,9 +69,20 @@ on:
 
 # NOTE: the pull_request trigger deliberately carries NO `branches:` filter, so it
 # fires on PRs into an integration wave branch too — which ios-ci.yml does not. The
-# push list is deliberately short: four workflows in this repo still name
+# push list is deliberately short: FIVE workflows in this repo still name
 # integ/light-table-wave-july, which is no longer the wave, so a push to the current
 # one triggers none of them. Naming a wave branch here would rot the same way.
+#
+# THE FIVE ARE NAMED so the number cannot rot the way it already did -- this comment
+# said "four" while `grep -rn integ/light-table-wave-july .github/workflows/` returned
+# these:
+#
+#   help-contracts.yml          help-projection-sync.yml
+#   migration-function-diff.yml migration-hygiene.yml
+#   supabase-sql-tests.yml
+#
+# A count with nothing to check it against is a fact that drifts silently; a list is
+# one grep away from being checked.
 
 concurrency:
   group: console-tests-${{ github.ref }}

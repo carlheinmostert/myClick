@@ -87,6 +87,63 @@ test("MALFORMED ADDRESSES SURVIVE THE PARSE, so they come back as not_an_address
   ]);
 });
 
+// ---------------------------------------------------------------------------
+// COMMAS AND TABS. Founder decision, 2026-08-09: "A mail client's To: field and a
+// spreadsheet row must both work."
+//
+// A comma- or tab-joined run fails the server's shape check
+// (`^[^[:space:]@]+@[^[:space:]@]+$`) as a whole -- two @ in one string, or an
+// internal tab that .trim() does not touch -- and comes back as ONE not_an_address
+// row covering several real addresses. That is the silently merged address the panel
+// exists to prevent, arriving by a different door.
+// ---------------------------------------------------------------------------
+
+test("A COMMA-SEPARATED LIST SPLITS -- this is what a mail client's To: field hands you", () => {
+  assert.deepEqual(parseAddressList("a@x.test,b@x.test,c@x.test"), [
+    "a@x.test",
+    "b@x.test",
+    "c@x.test",
+  ]);
+  assert.deepEqual(parseAddressList("a@x.test, b@x.test,  c@x.test"), [
+    "a@x.test",
+    "b@x.test",
+    "c@x.test",
+  ]);
+});
+
+test("A TAB-SEPARATED LIST SPLITS -- this is what a spreadsheet ROW pastes as", () => {
+  assert.deepEqual(parseAddressList("a@x.test\tb@x.test\tc@x.test"), [
+    "a@x.test",
+    "b@x.test",
+    "c@x.test",
+  ]);
+});
+
+test("a messy real paste mixing all four separators splits into exactly its addresses", () => {
+  // A class list assembled from a mail client, a spreadsheet row and a spreadsheet
+  // column, which is how one actually arrives.
+  const pasted = "a@x.test, b@x.test;c@x.test\td@x.test\ne@x.test\r\nf@x.test,;\tg@x.test";
+  assert.deepEqual(parseAddressList(pasted), [
+    "a@x.test",
+    "b@x.test",
+    "c@x.test",
+    "d@x.test",
+    "e@x.test",
+    "f@x.test",
+    "g@x.test",
+  ]);
+});
+
+test("A SPACE IS NOT A SEPARATOR, and this is the trap in widening the split", () => {
+  // `[;,\s]+` looks like the obvious generalisation and is wrong: it breaks
+  // "also bad@" into "also" and "bad@", turning ONE honest not_an_address row into
+  // two. Silently multiplying an address is the same broken promise as silently
+  // dropping one. The malformed-address test above is the other half of this pin;
+  // this states the rule directly so the reason cannot be mistaken for an accident.
+  assert.deepEqual(parseAddressList("also bad@"), ["also bad@"]);
+  assert.deepEqual(parseAddressList("a@x.test,also bad@"), ["a@x.test", "also bad@"]);
+});
+
 test("case is NOT normalised in the browser -- the server normalises before it compares", () => {
   assert.deepEqual(parseAddressList("A@X.test;a@x.TEST"), ["A@X.test", "a@x.TEST"]);
 });

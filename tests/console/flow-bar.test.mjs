@@ -164,9 +164,109 @@ test("a whole number of GB is shown without a trailing decimal, and a fraction k
 // ---------------------------------------------------------------------------
 
 test("each Flow state says what it means for THAT photographer, and only for them", () => {
-  assert.match(flowStateNote({ flow_state: "ok" }), /Inside their own allowance/);
+  assert.match(flowStateNote({ flow_state: "ok" }), /Inside their allowance/);
   assert.match(flowStateNote({ flow_state: "warning" }), /80%/);
   assert.match(flowStateNote({ flow_state: "critical" }), /90%/);
+});
+
+// ---------------------------------------------------------------------------
+// THE DENOMINATOR THE STATE WORD IS ACTUALLY COMPUTED AGAINST.
+//
+// "Inside their own allowance" was a claim about the private 200 GB, and the server
+// does not compute the word that way. list_organisation_member_rows:
+//
+//     fr.bundled_gb + greatest(p.avail - fr.funded_before, 0)  as allowance
+//     ... when consumed * 100 / allowance >= 90 then 'critical'
+//
+// so the percentage counts the photographer's own bundle PLUS what is left of the
+// shared pack for them. A photographer at 250 GB against a 200 GB bundle with a live
+// pack is 43% of 580 -- state 'ok' -- and the bar rendered "250 GB of their own
+// 200 GB" one line above "Inside their own allowance."
+//
+// The word "own" is what made it false, and it was false in all three of ok, warning
+// and critical. grace and paused never carried it.
+// ---------------------------------------------------------------------------
+
+// The two <span class="sub"> lines the bar renders, in order: the numbers, then the
+// state note. Read back out of the markup so this measures what a browser shows.
+function subLines(html) {
+  return [...html.matchAll(/<span class="sub">([\s\S]*?)<\/span>/g)].map((m) => m[1]);
+}
+
+test("THE STATE NOTE AND THE 'X of their own Y' LINE ON THE SAME BAR CANNOT CONTRADICT", () => {
+  // The invariant, not three string assertions: whatever the copy is reworded to, a
+  // bar whose own numbers show the photographer PAST their own allowance must not
+  // carry a note claiming they are inside it.
+  //
+  // Every row below is a shape the server can actually return. The first is the
+  // shipped DASH fixture's own arithmetic: bundle 200, consumed 250, pack available
+  // 380, funded_before 0 -> allowance 580 -> 43% -> 'ok'.
+  const rows = [
+    { flow_consumed_gb: 250, flow_bundled_gb: 200, flow_pack_drawn_gb: 50, flow_state: "ok" },
+    { flow_consumed_gb: 480, flow_bundled_gb: 200, flow_pack_drawn_gb: 280, flow_state: "warning" },
+    { flow_consumed_gb: 540, flow_bundled_gb: 200, flow_pack_drawn_gb: 340, flow_state: "critical" },
+    { flow_consumed_gb: 250, flow_bundled_gb: 200, flow_pack_drawn_gb: 50, flow_state: "grace" },
+    { flow_consumed_gb: 300, flow_bundled_gb: 200, flow_pack_drawn_gb: 100, flow_state: "paused" },
+    // The under-allowance rows, so the invariant is not vacuously satisfied by a
+    // renderer that simply never says "own" anywhere.
+    { flow_consumed_gb: 40, flow_bundled_gb: 200, flow_pack_drawn_gb: 0, flow_state: "ok" },
+  ];
+
+  let sawOver = 0;
+  for (const row of rows) {
+    const html = renderFlowBar({ ...PHOTOGRAPHER, ...row });
+    const [numbers, note] = subLines(html);
+    assert.ok(numbers && note !== undefined, `the bar did not render both sub-lines:\n${html}`);
+
+    const pair = /([\d.]+) GB of their own ([\d.]+) GB/.exec(numbers);
+    assert.ok(pair, `the numbers line changed shape, so this pin measures nothing:\n${numbers}`);
+    const consumed = Number(pair[1]);
+    const bundle = Number(pair[2]);
+
+    if (consumed > bundle) {
+      sawOver += 1;
+      assert.ok(
+        !/own allowance/.test(note),
+        `the bar says "${consumed} GB of their own ${bundle} GB" and the note says ` +
+          `"${note}" -- one line claims they are past their own allowance and the next ` +
+          "claims they are inside it",
+      );
+    }
+  }
+  // If the fixtures ever stop producing an over-bundle row, this pin is measuring
+  // nothing and must say so rather than passing.
+  assert.ok(sawOver >= 5, `only ${sawOver} rows were past their own allowance`);
+});
+
+test("ok, warning and critical say the shared pack is counted, once a draw proves there is one", () => {
+  // The server's denominator is bundle + what is left of the pack, so a note naming
+  // only the private allowance understates what the photographer may still spend as
+  // badly as it overstated where they stand.
+  for (const state of ["ok", "warning", "critical"]) {
+    const note = flowStateNote({ flow_state: state, flow_pack_drawn_gb: 50 });
+    assert.match(note, /shared pack/, `the ${state} note does not name the pack in the denominator`);
+    assert.ok(
+      !/own allowance/.test(note),
+      `the ${state} note still calls the denominator their OWN allowance`,
+    );
+  }
+});
+
+test("no state note invents a shared pack for a photographer who has drawn nothing", () => {
+  // The row carries no pack availability -- only what this photographer has actually
+  // drawn -- and an Organisation with NO pack is an ordinary state, where the
+  // allowance really is just their own bundle. Naming a pack there would be the same
+  // class of over-claim as "their own allowance" was, pointing the other way.
+  for (const state of ["ok", "warning", "critical", "grace", "paused"]) {
+    for (const drawn of [0, null, undefined]) {
+      const note = flowStateNote({ flow_state: state, flow_pack_drawn_gb: drawn });
+      assert.ok(
+        !/shared pack/.test(note),
+        `the ${state} note names a pack on a row that has drawn ${drawn} from one`,
+      );
+      assert.ok(!/own allowance/.test(note), `the ${state} note still says "own allowance"`);
+    }
+  }
 });
 
 test("grace names the date publishing stops, and says colleagues are unaffected", () => {

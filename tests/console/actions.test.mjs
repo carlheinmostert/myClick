@@ -4,6 +4,7 @@ import { makeActions, REGION } from "../../web/console/actions.js";
 
 const WRITES = [
   "setOrganisationMemberLicence",
+  "setOrganisationInvitationLicence",
   "inviteOrganisationMembersByEmail",
   "requestOrganisationSeatChange",
   "withdrawOrganisationSeatChangeRequest",
@@ -159,6 +160,105 @@ test("the licence write names the PERSON and the PRODUCT, never a seat", async (
   assert.deepEqual(h.calls, [
     { name: "setOrganisationMemberLicence", args: ["org-1", "acc-2", "photographer"] },
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// THE SAME CONTROL FOR SOMEBODY WHO HAS NOT ARRIVED (0117).
+//
+// Founder decision, 2026-08-09: a seat is assignable in any joining state. The write
+// is a different RPC because it points the seat at an INVITATION rather than an
+// ACCOUNT, and the CONFIRMATION COPY IS DIFFERENT because every reassurance the
+// member version gives would be false for somebody who is not here yet.
+// ---------------------------------------------------------------------------
+
+const INVITE = { organisationId: "org-1", invitationId: "inv-1", inviteeLabel: "new@x.test" };
+
+test("HOLDING a seat for an invited person fires straight away, like giving one does", async () => {
+  for (const [from, to] of [
+    [null, "streaming"],
+    [null, "photographer"],
+    ["streaming", "photographer"],
+  ]) {
+    const h = harness();
+    await h.actions.setInvitationLicence({ ...INVITE, from, to });
+    assert.deepEqual(h.confirms, [], `${from} -> ${to} stopped for a confirmation it does not need`);
+    assert.equal(h.calls[0].name, "setOrganisationInvitationLicence");
+  }
+});
+
+test("the reservation write names the INVITATION and the PRODUCT, never an account", async () => {
+  const h = harness();
+  await h.actions.setInvitationLicence({ ...INVITE, from: null, to: "photographer" });
+  assert.deepEqual(h.calls, [
+    { name: "setOrganisationInvitationLicence", args: ["org-1", "inv-1", "photographer"] },
+  ]);
+});
+
+test("GIVING BACK a held seat stops, and the sentence is TRUE of somebody not here yet", async () => {
+  const h = harness();
+  await h.actions.setInvitationLicence({ ...INVITE, from: "photographer", to: null });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].title, /Give back the seat held for new@x.test\?/);
+  // The risk that is real: a colleague can take the seat in between, so pressing
+  // again does not necessarily undo it.
+  assert.match(h.confirms[0].body, /if it is handed out before they join they will arrive with no seat/);
+});
+
+test("AND IT DOES NOT REPEAT THE MEMBER COPY, because every word of it would be false here", async () => {
+  // A reservation lights no entitlement and confers no Flow bundle until it binds at
+  // redemption, and there is no email rail and nobody to email regardless. The member
+  // version promises all three.
+  const h = harness();
+  await h.actions.setInvitationLicence({ ...INVITE, from: "streaming", to: null });
+  const body = h.confirms[0].body;
+  assert.ok(!/emailed/i.test(body), "it claims somebody who has not arrived is emailed");
+  assert.ok(!/signup trial/i.test(body), "it claims a trial that no reservation is funding");
+  assert.match(body, /Nothing is taken away from them/);
+});
+
+test("moving a HELD photographer seat down to streaming stops, and names what they will arrive to", async () => {
+  const h = harness();
+  await h.actions.setInvitationLicence({ ...INVITE, from: "photographer", to: "streaming" });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].title, /Hold a streaming seat for new@x.test instead\?/);
+  assert.match(h.confirms[0].body, /receive photos but not publish them/);
+  assert.ok(!/already published stays where it is/.test(h.confirms[0].body),
+    "it talks about photos somebody who has never arrived has published");
+});
+
+test("a reservation re-reads the DASHBOARD, because it moves the held count", async () => {
+  // Every other seat control on the screen decides availability from that count.
+  const h = harness();
+  await h.actions.setInvitationLicence({ ...INVITE, from: null, to: "photographer" });
+  assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]]);
+});
+
+test("a refused reservation issues no RPC and re-reads nothing", async () => {
+  const h = harness({ answer: false });
+  const result = await h.actions.setInvitationLicence({
+    ...INVITE,
+    from: "photographer",
+    to: null,
+  });
+  assert.deepEqual(result, { ok: false, cancelled: true });
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.reloads, []);
+});
+
+test("a refused reservation says which act failed, in the invited row's own words", async () => {
+  const h = harness({
+    fail: {
+      name: "setOrganisationInvitationLicence",
+      error: new Error(
+        "set_organisation_invitation_licence: that invitation has been cancelled, has expired, or has already been accepted, so a seat cannot be held for it",
+      ),
+    },
+  });
+  const result = await h.actions.setInvitationLicence({ ...INVITE, from: null, to: "streaming" });
+  assert.equal(result.ok, false);
+  assert.match(result.failure.title, /We could not change the seat held for them\./);
+  // The server's own sentence, passed through rather than paraphrased.
+  assert.match(result.failure.body, /has been cancelled, has expired, or has already been accepted/);
 });
 
 // ---------------------------------------------------------------------------

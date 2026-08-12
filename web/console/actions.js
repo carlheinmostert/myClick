@@ -50,14 +50,36 @@ const CANCELLED = { ok: false, cancelled: true };
 //   * Lower-casing here would make the echoed address differ from what was typed
 //     for no gain: the server normalises before every comparison anyway.
 //
-// It splits on SEMICOLONS AND NEWLINES. The panel asks for semicolons -- that is
-// what a mail client's address field hands you -- but a list pasted out of a
-// spreadsheet column arrives newline-separated, and treating "a@x.test\nb@x.test"
-// as a single address would report two good addresses as one bad one. A newline
-// here is whitespace between entries, not a second format.
+// IT SPLITS ON SEMICOLONS, COMMAS, TABS AND NEWLINES. Founder decision, 2026-08-09:
+// "A mail client's To: field and a spreadsheet row must both work."
+//
+// All four are what a real paste actually contains. A mail client hands you
+// semicolons or commas depending on which one; a spreadsheet column pastes as
+// newlines and a spreadsheet ROW pastes as tabs. Treating any of them as part of an
+// address turns a run of good addresses into ONE bad one: the server's shape check is
+// `^[^[:space:]@]+@[^[:space:]@]+$`, so "a@x.test,b@x.test" has two @ and comes back
+// as a single `not_an_address` row covering both, and a tab-joined run fails the same
+// way -- the client's .trim() only strips OUTER whitespace, so an internal tab
+// survives to the server. Both are exactly the silently-merged address the panel
+// exists to prevent.
+//
+// AN EXPLICIT CHARACTER CLASS, NEVER \s. This is the one detail that matters here.
+// `[;,\s]+` also splits on a SPACE, which breaks "also bad@" into "also" and "bad@"
+// and turns one honest `not_an_address` row into two -- silently multiplying an
+// address, which is the same promise broken from the other end. Verified both ways:
+// the explicit class keeps the malformed-address test intact, `\s` fails it.
+//
+// WHAT WIDENING ON COMMAS ACTUALLY COSTS, stated honestly because the obvious
+// justification is wrong. The server's rule rejects whitespace inside an address but
+// it ACCEPTS commas, so this is not a change that "cannot break a valid one": a
+// quoted local part like "a,b"@x.test is admitted by the server today and is now
+// split in two. It is done on RFC-frequency grounds instead -- a quoted local part
+// containing a comma is vanishingly rare and has never appeared in a school roster,
+// while comma-separated pastes are the common case this panel is for -- and not on
+// the false claim that nothing valid can be affected.
 export function parseAddressList(raw) {
   return String(raw ?? "")
-    .split(/[;\n\r]+/)
+    .split(/[;,\t\n\r]+/)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
 }
@@ -153,6 +175,43 @@ export function makeActions({ api, confirm, reload }) {
         call: () => api.setOrganisationMemberLicence(organisationId, accountId, to),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "change that licence",
+      });
+    },
+
+    // THE SAME CONTROL ON A ROW FOR SOMEBODY WHO HAS NOT ARRIVED.
+    //
+    // A REDUCTION STILL STOPS, for the members control's reason: releasing a held
+    // seat when nothing is spare cannot be undone by pressing again, because a
+    // colleague can take it in between. But the SENTENCE is different, and it has to
+    // be -- every reassurance the member version gives would be false here. Nothing
+    // is taken away from the invitee, because a reservation lights no entitlement
+    // and confers no Flow bundle until it binds at redemption; and nobody is emailed,
+    // because they have not arrived and there is no email rail regardless.
+    //
+    // Writing the member copy on this path would be the exact failure this console
+    // keeps finding in itself: a sentence promising something the server does not do.
+    async setInvitationLicence({ organisationId, invitationId, inviteeLabel, from, to }) {
+      const losesSomething = to === null || (from === "photographer" && to === "streaming");
+      return perform({
+        confirmWith: losesSomething
+          ? {
+              title:
+                to === null
+                  ? `Give back the seat held for ${inviteeLabel}?`
+                  : `Hold a streaming seat for ${inviteeLabel} instead?`,
+              body:
+                to === null
+                  ? `Nothing is taken away from them - they have not arrived, so the seat has switched nothing on for them and they have not been told about it. It returns to the Organisation for somebody else, and if it is handed out before they join they will arrive with no seat. You can hold another one for them while one is spare.`
+                  : "The photographer seat returns to the Organisation. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
+              confirmLabel: to === null ? "Give the seat back" : "Hold a streaming seat",
+            }
+          : null,
+        call: () => api.setOrganisationInvitationLicence(organisationId, invitationId, to),
+        // The DASHBOARD is re-read for the same reason the members control re-reads
+        // it: a reservation moves the held count, and the held count is what every
+        // other seat control on the screen decides availability from.
+        regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
+        action: "change the seat held for them",
       });
     },
 

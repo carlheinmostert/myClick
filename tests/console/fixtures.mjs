@@ -75,6 +75,37 @@ export const INVITATION = {
   flow_grace_expires_at: null,
 };
 
+// An invited person with a seat ALREADY HELD for them (0117). licence_id and
+// licence_product were hard-coded null on every invitation row until
+// list_organisation_member_rows grew its `held` CTE; they now carry the reserved
+// seat, joined through licence.held_for_invitation_id.
+//
+// THE FLOW COLUMNS STAY NULL, and that is the shape the server actually returns, not
+// an omission here. A reserved photographer seat confers NO bundled GB until it binds
+// at redemption (ADR-0055 section 2.3 as amended: the bundle follows the
+// photographer, and a reserved seat has no photographer yet), so there is no Flow
+// position to report and the bar correctly renders nothing.
+export const HELD_INVITATION = {
+  ...INVITATION,
+  invitation_id: "inv-held",
+  address: "newteacher@greenfield.test",
+  licence_id: "lic-held-1",
+  licence_product: "photographer",
+};
+
+// The same invitation after it was cancelled. The server's `held` CTE is gated on
+// _organisation_invitation_is_live, so a dead invitation shows NO product on any row:
+// that seat went back to the pool the instant the invitation died, and printing a
+// product beside "Cancelled" would name a seat the person no longer has.
+export const CANCELLED_INVITATION = {
+  ...INVITATION,
+  invitation_id: "inv-dead",
+  address: "gone@greenfield.test",
+  member_status: "invitation_cancelled",
+  licence_id: null,
+  licence_product: null,
+};
+
 // Five photographer seats spare, twenty-eight streaming seats spare, a live pack.
 //
 // THE THREE PACK FIGURES ARE A SHAPE THE SERVER CAN ACTUALLY PRODUCE, and the old
@@ -94,8 +125,19 @@ export const DASH = {
   invited_count: 3,
   photographer_seats_owned: 8,
   photographer_seats_assigned: 3,
+  // SEATS ARE THREE NUMBERS PER PRODUCT SINCE 0117, not two. `assigned` still means
+  // assigned to an ACCOUNT; `held` is reserved for somebody invited who has not
+  // arrived. A held seat is out of the pool the instant it is reserved, so
+  // availability is owned - assigned - held and the stepper floor is assigned + held.
+  //
+  // They are separate columns rather than a widened "assigned" for 0116's reason
+  // exactly: a column whose meaning changes without its name changing leaves every
+  // reader compiling and reporting the wrong quantity. Zero here so the existing
+  // arithmetic in this file still reads straight; the held cases set them explicitly.
+  photographer_seats_held: 0,
   streaming_seats_owned: 40,
   streaming_seats_assigned: 12,
+  streaming_seats_held: 0,
   pack_settled_balance_gb: 500,
   pack_period_opening_gb: 500,
   pack_available_gb: 380,

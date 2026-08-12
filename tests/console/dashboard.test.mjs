@@ -171,6 +171,156 @@ test("the card no longer claims the pack never goes down, because it does", () =
   assert.match(html, /no way to ask for less/);
 });
 
+// ---------------------------------------------------------------------------
+// RESERVED SEATS COUNT AS OUT OF THE POOL, EVERYWHERE THIS SCREEN COUNTS (0117).
+//
+// A seat held for somebody who has been invited and has not arrived is spent the
+// instant it is reserved. If the dashboard did not count it, an admin could ask to
+// own fewer seats than are actually spoken for, and the console would send a request
+// the database refuses -- while the whole point of clamping the stepper here is that
+// it never does.
+//
+// But a held seat is NOT "handed out", and the card must not say it is: that would
+// describe a person who has not arrived. get_organisation_dashboard keeps assigned
+// and held as separate columns for exactly this reason, and the sentence keeps them
+// as separate clauses.
+// ---------------------------------------------------------------------------
+
+const WITH_HELD = {
+  ...DASH,
+  photographer_seats_owned: 8,
+  photographer_seats_assigned: 3,
+  photographer_seats_held: 2,
+  streaming_seats_owned: 40,
+  streaming_seats_assigned: 12,
+  streaming_seats_held: 1,
+};
+
+test("THE CARD NAMES HELD SEATS SEPARATELY, and does not call them handed out", () => {
+  const html = render(WITH_HELD, null);
+  assert.match(html, /3 of 8 handed out, and 2 more held for people who have not arrived yet\./);
+  assert.match(html, /12 of 40 handed out, and 1 more held for somebody who has not arrived yet\./);
+  // The distinction is the point: a held seat is gone from the pool but belongs to
+  // nobody who is here, so it must not be folded into the handed-out figure.
+  assert.ok(!/5 of 8 handed out/.test(html), "held seats were counted as handed out");
+});
+
+test("with nothing held the card reads WORD FOR WORD as it always did", () => {
+  // The clause is omitted rather than rendered as "and 0 more held", so the ordinary
+  // Organisation with nobody mid-invitation is not made to read about a case it is
+  // not in, nor a reworded version of a sentence that was already right.
+  const html = render(DASH, null);
+  assert.match(html, /3 of 8 handed out\. Each one carries its own 200 GB\./);
+  assert.match(html, /12 of 40 handed out\. A streaming seat receives photos/);
+  assert.ok(!/held for/.test(html));
+});
+
+test("THE STEPPER FLOOR IS ASSIGNED PLUS HELD, so a reservation cannot be destroyed", () => {
+  // 3 assigned + 2 held = 5 out of the pool. A target of 5 is the floor.
+  const t = pendingTargets({ photographer: 4, streaming: 0, topupGb: 0 }, WITH_HELD);
+  assert.equal(t.photographer, 5, "the target sank below the seats already spoken for");
+  assert.equal(t.streaming, 13, "12 assigned + 1 held is the streaming floor");
+});
+
+test("the down stepper is disabled AT that floor, not one below it", () => {
+  const atFloor = render(WITH_HELD, { photographer: 5, streaming: 13, topupGb: 0 });
+  assert.match(downButton(atFloor, "photographer")[0], / disabled/);
+  assert.match(downButton(atFloor, "streaming")[0], / disabled/);
+
+  const above = render(WITH_HELD, { photographer: 6, streaming: 14, topupGb: 0 });
+  assert.ok(!/ disabled/.test(downButton(above, "photographer")[0]));
+  assert.ok(!/ disabled/.test(downButton(above, "streaming")[0]));
+});
+
+test("a held seat shows in the figure the stepper displays, not only in the floor", () => {
+  // The figure, the basket sentence and the payload are the same three numbers.
+  const html = render(WITH_HELD, { photographer: 4, streaming: 13, topupGb: 0 });
+  assert.match(stepperFor(html, "photographer"), /<span class="figure">5<\/span>/);
+});
+
+// ---------------------------------------------------------------------------
+// THE ROLLOVER CLAUSE, WHICH WAS TRUE OF A LIVE PACK AND FALSE BESIDE A LAPSED ONE
+//
+// "what is left rolls on into next month" was printed unconditionally. It IS true
+// of a live pack -- _organisation_flow_pack_available spends the balance down across
+// months rather than resetting it, so unused headroom really does carry -- and it is
+// false the moment the runway lapses, where that same helper returns zero and
+// nothing carries anywhere.
+//
+// The condition is pack_available_gb > 0 rather than a date comparison, because the
+// server already returns 0 for an expired pack. Keying off the figure means the card
+// and the hero cannot disagree even when the browser clock does.
+// ---------------------------------------------------------------------------
+
+const LAPSED = {
+  ...DASH,
+  pack_settled_balance_gb: 500,
+  pack_period_opening_gb: 0,
+  pack_available_gb: 0,
+  pack_expires_at: "2026-05-03T00:00:00Z",
+};
+
+test("A LAPSED PACK IS NOT TOLD ITS LEFTOVERS ROLL ON -- nothing rolls on, this is the defect", () => {
+  const html = render(LAPSED, null);
+  // The hero directly above the card says the pack ran out. The card said 500 GB was
+  // on it and that what is left rolls on into next month.
+  assert.match(html, /ran out on 2026-05-03/, "the fixture is not actually a lapsed pack");
+  assert.ok(
+    !/rolls on/.test(html),
+    "the card promises a rollover beside a hero saying the pack has lapsed",
+  );
+  // The true half of the sentence must survive: it is what the missing down stepper
+  // is explained by.
+  assert.match(html, /can only be topped up/);
+});
+
+test("a LIVE pack with headroom DOES say the leftovers roll on, because they do", () => {
+  // Deleting the clause outright would have been smaller and would have lost a true,
+  // non-obvious fact -- a school's first question about a prepaid pack is whether it
+  // resets monthly, and it does not.
+  const html = render(DASH, null);
+  assert.match(html, /rolls on into next month/);
+});
+
+test("a spent but still LIVE pack is not promised a rollover either", () => {
+  // available 0 with the runway still open: there is nothing left to roll on, so the
+  // clause would be vacuous at best and read as a promise at worst.
+  const html = render(
+    { ...DASH, pack_settled_balance_gb: 500, pack_period_opening_gb: 0, pack_available_gb: 0 },
+    null,
+  );
+  assert.ok(!/rolls on/.test(html));
+});
+
+// ---------------------------------------------------------------------------
+// THE THIRD-BIGGEST NUMBER ON THE OPENING SCREEN
+//
+// org_consumed_gb is sum(consumed_gb) over flow_usage_period, and consumed_gb is fed
+// only by _flow_debit -- "roll DELIVERED bytes into the publisher's current-period
+// usage" -- whose single call site debits once per recipient per photo. ADR-0042
+// section 2.3 explicitly REJECTS charging by reach at publish: "Rejected as
+// dishonest... Meter actual deliveries instead."
+//
+// So a school publishing 5 GB to 400 parents reads up to 2000 GB under the word
+// "published". The word was the whole defect.
+// ---------------------------------------------------------------------------
+
+test("THE BIG PERIOD FIGURE IS DELIVERED BYTES AND THE SCREEN SAYS DELIVERED", () => {
+  const html = render(DASH, null);
+  assert.match(html, /delivered between 2026-08-01 and 2026-09-01/);
+  assert.ok(
+    !/published between/.test(html),
+    "the delivered-bytes figure is still labelled as what was published",
+  );
+});
+
+test("and it names the multiplication, because one photo to many people counts many times", () => {
+  // Without this a reader still divides by nothing: 620 GB reads as 620 GB of photos
+  // rather than as 620 GB of deliveries.
+  const html = render(DASH, null);
+  assert.match(html, /One photo to ten people is ten deliveries/);
+});
+
 test("A LAPSED PACK STILL NAMES THE MONEY ON IT -- this is the defect, exactly", () => {
   // pack_period_opening_gb is ZERO for a lapsed pack, correctly and by design. When
   // that was the only pack column, a school that had paid for 500 GB read "0 GB

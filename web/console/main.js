@@ -429,8 +429,17 @@ el("admin-region").addEventListener("click", async (event) => {
 
 // The licence column is a <select>, so it fires on change rather than on click.
 // Same delegation, same region, for the same reason.
+//
+// TWO ACTS, ONE HANDLER. A member's row writes through
+// set_organisation_member_licence and names an ACCOUNT; an invited row writes through
+// set_organisation_invitation_licence and names an INVITATION. The control looks
+// identical because it IS the same decision -- which seat this person gets -- so the
+// selector takes both and runSelectAction branches once, rather than two near-copies
+// of the same disable / confirm / re-read dance.
 el("admin-region").addEventListener("change", async (event) => {
-  const select = event.target.closest(`select[data-act="licence"]`);
+  const select = event.target.closest(
+    `select[data-act="licence"], select[data-act="invitation-licence"]`,
+  );
   if (!select) return;
   await runSelectAction(select);
 });
@@ -476,15 +485,40 @@ function resetBasket() {
 // press landing twice.
 async function runAction(button, act) {
   button.disabled = true;
+  const slot = noticeFor(act);
+  // What the slot is explaining RIGHT NOW, kept so a refusal can put it back. See
+  // the cancelled branch below.
+  const standing = el(slot).innerHTML;
   try {
     // THE STALE NOTICE GOES BEFORE THE WRITE, NOT AFTER IT. Clearing it on the way
     // out cleared the wrong thing: a write re-reads its regions, a region whose
     // re-read failed writes its own notice into this same slot, and a success path
     // that cleared afterwards wiped that fresh failure and reported nothing at all.
     // Clearing first leaves whichever message the attempt actually produced.
-    clearNotice(noticeFor(act));
+    clearNotice(slot);
     const result = await dispatch(button, act);
-    if (!result || result.cancelled) return;
+    // A REFUSED CONFIRMATION IS NOT A DECISION ABOUT THE SCREEN. dispatch runs the
+    // confirm dialog, and a refusal returns before any RPC is issued and before any
+    // region is re-read -- so whatever the slot was explaining is still exactly as
+    // true as it was, and clearing it above left the screen with a failure erased and
+    // nothing put in its place. Reachable in one sitting: the join-links read fails,
+    // the notice explains the empty table, the administrator opens "Mint a code" and
+    // presses Escape, and now the table is empty with nothing saying why.
+    //
+    // RESTORING IS SAFE ONLY BECAUSE THE DIALOG IS MODAL. showModal() blocks every
+    // other control on the page, so nothing can write a NEWER message into this slot
+    // while we are awaiting the answer -- which is what would otherwise be clobbered
+    // by putting the old one back. That modality is the browser's, and it is one more
+    // reason confirmWrite uses a native <dialog> rather than an overlay of our own.
+    if (result?.cancelled) {
+      el(slot).innerHTML = standing;
+      return;
+    }
+    // SEPARATE FROM THE BRANCH ABOVE, DELIBERATELY. dispatch returns null for an
+    // invite with an empty address list AFTER writing "Put an address in first."
+    // into this very slot. Restoring the standing notice on that path would wipe the
+    // message it just wrote.
+    if (!result) return;
     if (result.ok) {
       if (act === "mint" && result.token) {
         el("minted-region").innerHTML = renderMintedToken(result.token);
@@ -505,31 +539,83 @@ async function runAction(button, act) {
 
 async function runSelectAction(select) {
   select.disabled = true;
+  const standing = el("members-notice").innerHTML;
   try {
     // Same reason as runAction: the licence write re-reads the Members region, and
     // that region reports its own read failure into this same slot.
+    //
+    // THIS CLEAR IS DEFENSIVE, NOT LOAD-BEARING, and saying so is more useful than
+    // pretending otherwise. Every exit below writes this slot: cancelled restores the
+    // standing notice, ok has already had reload's MEMBERS branch either clear it or
+    // write a fresh failure into it, and not-ok overwrites it. Deleting this line
+    // changes nothing observable today -- proven, not assumed: the suite stays fully
+    // green with it gone.
+    //
+    // It stays because what makes it redundant is an invariant spanning two files
+    // that nothing enforces -- every act in NOTICE_BY_ACT re-reads the region that
+    // owns its notice slot, which is true of all twelve `regions:` lists in
+    // actions.js today and is written down nowhere. An act added tomorrow whose
+    // regions omit that region would leave a stale message standing, which is the
+    // quiet wrong-information failure this console exists to prevent. One line is a
+    // cheap guard against a cross-file coupling going quiet.
     clearNotice("members-notice");
-    const accountId = select.dataset.account;
-    const row = (current.rows ?? []).find((r) => r.account_id === accountId);
-    const result = await actions.setMemberLicence({
-      organisationId: current.row.organisation_id,
-      accountId,
-      memberLabel: labelFor(accountId),
-      from: row?.licence_product ?? null,
-      to: select.value === "" ? null : select.value,
-    });
-    if (!result || result.cancelled) {
+    // "" is the None end of the three-state control and is a CHOSEN value, not an
+    // absence, so it is mapped to null rather than passed through as a blank.
+    const to = select.value === "" ? null : select.value;
+    const result =
+      select.dataset.act === "invitation-licence"
+        ? await invitationLicenceChange(select, to)
+        : await memberLicenceChange(select, to);
+    if (result?.cancelled) {
       // A refused confirmation leaves the menu showing what was chosen and not
       // written. Repaint from what we actually hold, so the screen and the
-      // database agree again.
+      // database agree again -- and put back whatever the slot was explaining,
+      // for runAction's reason exactly: no RPC was issued and no region was
+      // re-read, so a still-true failure from an earlier write must not be erased
+      // by somebody opening a menu and changing their mind. Reachable in one
+      // sitting: a role change fails and lands here, the administrator then opens
+      // a licence menu, picks None, and presses Escape.
+      el("members-notice").innerHTML = standing;
       paintMembers();
       return;
     }
+    if (!result) return;
     if (result.ok) return;
     noticeInto("members-notice", result.failure.title, result.failure.body);
   } finally {
     select.disabled = false;
   }
+}
+
+// A member's seat, resolved by ACCOUNT.
+function memberLicenceChange(select, to) {
+  const accountId = select.dataset.account;
+  const row = (current.rows ?? []).find((r) => r.account_id === accountId);
+  return actions.setMemberLicence({
+    organisationId: current.row.organisation_id,
+    accountId,
+    memberLabel: labelFor(accountId),
+    from: row?.licence_product ?? null,
+    to,
+  });
+}
+
+// A seat HELD for somebody who has not arrived, resolved by INVITATION.
+//
+// The label is the ADDRESS, and there is no "you" case to consider: an invitation row
+// has no account_id at all, so labelFor would return the string it was given rather
+// than a person. An invitation nobody can name says so, rather than putting a raw id
+// into a sentence about giving somebody's seat back.
+function invitationLicenceChange(select, to) {
+  const invitationId = select.dataset.invitation;
+  const row = (current.rows ?? []).find((r) => r.invitation_id === invitationId);
+  return actions.setInvitationLicence({
+    organisationId: current.row.organisation_id,
+    invitationId,
+    inviteeLabel: row?.address ?? "that invitation",
+    from: row?.licence_product ?? null,
+    to,
+  });
 }
 
 // WHERE A FAILURE LANDS. The default must name a region that EXISTS: with an
@@ -567,7 +653,7 @@ async function dispatch(button, act) {
       noticeInto(
         "invite-outcome",
         "Put an address in first.",
-        "Type or paste the email addresses of the people you want to invite, separated by semicolons.",
+        "Type or paste the email addresses of the people you want to invite, separated by commas, semicolons, tabs or new lines.",
       );
       return null;
     }

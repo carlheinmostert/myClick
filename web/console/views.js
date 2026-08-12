@@ -189,6 +189,20 @@ export function memberStatusLabel(row) {
 // photographer can be exhausted while streaming remains -- so they are counted
 // separately and never collapsed into one "seats left" number.
 //
+// SPARE IS OWNED MINUS ASSIGNED MINUS HELD (0117). A seat reserved for somebody who
+// has been invited and has not arrived is OUT OF THE POOL immediately -- it must be,
+// or an admin can over-allocate and the "no seats left" rule this whole console is
+// built on becomes a lie. This mirrors the server's own definition exactly:
+// _seat_is_spare is "assigned to nobody AND not held for a live invitation", and
+// _take_spare_seat raises when nothing is spare by that same test -- which is the
+// backstop for a seat that moved between this read and the press, not the way an
+// administrator is meant to find out.
+//
+// Subtracting held is what stops the control offering a seat that is already spoken
+// for. Without it the console would cheerfully present Photographer as available,
+// the administrator would choose it, and the server would refuse the press -- which
+// is the exact failure mode the disabled option exists to prevent.
+//
 // dash is null when the dashboard read failed. That is not zero spare: it is
 // "we do not know", and the licence control refuses to guess.
 export function licenceAvailability(dash) {
@@ -196,10 +210,43 @@ export function licenceAvailability(dash) {
   return {
     photographer: Math.max(
       0,
-      num(dash.photographer_seats_owned) - num(dash.photographer_seats_assigned),
+      num(dash.photographer_seats_owned) -
+        num(dash.photographer_seats_assigned) -
+        num(dash.photographer_seats_held),
     ),
-    streaming: Math.max(0, num(dash.streaming_seats_owned) - num(dash.streaming_seats_assigned)),
+    streaming: Math.max(
+      0,
+      num(dash.streaming_seats_owned) -
+        num(dash.streaming_seats_assigned) -
+        num(dash.streaming_seats_held),
+    ),
   };
+}
+
+// WHAT A HELD SEAT SAYS ON THE ROW OF THE PERSON IT IS HELD FOR.
+//
+// It must say two things a member's row never has to. First that the seat is ALREADY
+// OUT OF THE POOL -- an admin who allocates forty seats in one sitting is entitled to
+// know they are spent, not pencilled in. Second that it does nothing yet: the
+// entitlement is written at redemption, so nothing has been lit and nobody has been
+// told.
+//
+// THE PHOTOGRAPHER LINE NAMES THE FLOW BUNDLE, because its absence is otherwise
+// unexplained. ADR-0055 section 2.3 as amended says the bundle follows the
+// photographer, and a reserved seat has no photographer yet -- so the Flow column on
+// this row is deliberately empty, and a reader looking at a Photographer seat with no
+// Flow bar beside it deserves the reason rather than a blank cell.
+export function heldSeatNote(product) {
+  if (product === null || product === undefined) {
+    return `<span class="sub">No seat held for them yet.</span>`;
+  }
+  const tail =
+    product === "photographer"
+      ? "Their own 200 GB of Flow starts when they arrive, not now."
+      : "It goes live when they arrive.";
+  return `<span class="sub">${escapeHtml(
+    productLabel(product),
+  )} seat held for them. It is out of the pool already. ${tail}</span>`;
 }
 
 // THE LICENCE COLUMN. A three-state control -- None / Streaming / Photographer --
@@ -213,26 +260,62 @@ export function licenceAvailability(dash) {
 // WHEN WE CANNOT TELL, WE DO NOT OFFER. A failed dashboard read leaves availability
 // unknown, and a control that might silently promise a seat that does not exist is
 // worse than no control -- so the whole select is disabled and the row says why.
+//
+// A SEAT IS ASSIGNABLE IN EVERY JOINING STATE (founder decision, 2026-08-09):
+// "The license should be assignable to a user in any state." An admin inviting forty
+// staff allocates every seat in one sitting and never comes back. So an INVITED row
+// carries the same three-state control a member's does, writing through
+// set_organisation_invitation_licence, which reserves the seat against the INVITATION
+// rather than against an account -- an invited person has no membership row to point
+// a seat at, which was the whole of the difficulty and is a data-model problem rather
+// than a policy one.
 export function licenceControl(row, dash) {
-  if (row.row_kind === "invitation") {
-    return `<span class="muted">None - set one once they join</span>`;
-  }
-  // A REMOVED member is not an active member, and set_organisation_member_licence
-  // refuses anybody who is not -- so a live control on this row could only ever be
-  // refused after the press. Same rule as an exhausted seat type: if it cannot be
-  // chosen, it is not offered. Removal already swept whatever they held.
-  if (row.member_status !== "active") {
+  const invitation = row.row_kind === "invitation";
+
+  // WHICH ROWS CANNOT TAKE ONE, AND WHY NOT. The rule is the same on both kinds and
+  // it is the rule this control has always followed: if the write would be refused,
+  // the control is not offered -- a refusal after the press is not how an
+  // administrator should find out.
+  if (invitation) {
+    // set_organisation_invitation_licence refuses a cancelled, expired or already
+    // redeemed invitation, because holding a seat for somebody who can no longer
+    // arrive is the pool leak the whole design exists to avoid. Those rows are
+    // exactly the ones whose member_status is not 'invited': the server's status CASE
+    // and _organisation_invitation_is_live ask the same three questions of the same
+    // row in the same transaction, and the list already filters used_count = 0.
+    //
+    // Their licence_product is null here too, and correctly so -- the server's `held`
+    // CTE is gated on the same liveness predicate, so a cancelled invitation's seat
+    // has already gone back to the pool and naming a product beside "Cancelled" would
+    // promise a seat nobody holds.
+    if (row.member_status !== "invited") {
+      return `<span class="muted">None - this invitation is no longer live</span>`;
+    }
+  } else if (row.member_status !== "active") {
+    // A REMOVED member is not an active member, and set_organisation_member_licence
+    // refuses anybody who is not. Removal already swept whatever they held.
     return `<span class="muted">None - reinstate them first</span>`;
   }
-  const label = escapeHtml(`Licence for ${accountLabel(row.account_id, null, [row]) ?? "this member"}`);
-  const account = escapeHtml(row.account_id);
+
+  // An invitation names an ADDRESS and has no account, so accountLabel would fall all
+  // the way through to null on it. The label also says HELD rather than "Licence
+  // for", because that is what the control on this row actually does.
+  const who = invitation
+    ? row.address || "this invitation"
+    : accountLabel(row.account_id, null, [row]) ?? "this member";
+  const label = escapeHtml(`${invitation ? "Seat held for" : "Licence for"} ${who}`);
   const spare = licenceAvailability(dash);
   const current = row.licence_product ?? null;
 
   if (!spare) {
+    // The held framing survives the failed read. Without it an invited row would show
+    // a bare "Photographer" with no control and no context, which reads as a live
+    // seat -- the one thing this row must never imply about somebody who has not
+    // arrived.
+    const heldWhenUnknown = invitation ? heldSeatNote(current) : "";
     return `<select class="licence" disabled aria-label="${label}"><option selected>${escapeHtml(
       productLabel(current),
-    )}</option></select><span class="sub">We could not read your seat totals, so this cannot be changed until that read works.</span>`;
+    )}</option></select><span class="sub">We could not read your seat totals, so this cannot be changed until that read works.</span>${heldWhenUnknown}`;
   }
 
   const option = (value, spareCount) => {
@@ -244,10 +327,25 @@ export function licenceControl(row, dash) {
     }>${escapeHtml(productLabel(value))}${suffix}</option>`;
   };
 
-  return `<select class="licence" data-act="licence" data-account="${account}" aria-label="${label}">${option(
+  // TWO DIFFERENT WRITES BEHIND ONE CONTROL, so the row says which one it is and what
+  // it acts on. A member's seat is resolved by ACCOUNT; a reservation by INVITATION.
+  // They are separate RPCs server-side for the same reason they are separate acts
+  // here -- one takes an account and is entirely about a member's active state.
+  const wiring = invitation
+    ? `data-act="invitation-licence" data-invitation="${escapeHtml(row.invitation_id)}"`
+    : `data-act="licence" data-account="${escapeHtml(row.account_id)}"`;
+
+  // Only an invited row explains itself. On a member's row the seat simply IS what
+  // it says, and a sentence saying so would be noise on every line of the table.
+  const heldNote = invitation ? heldSeatNote(current) : "";
+
+  return `<select class="licence" ${wiring} aria-label="${label}">${option(
     null,
     Infinity,
-  )}${option("streaming", spare.streaming)}${option("photographer", spare.photographer)}</select>`;
+  )}${option("streaming", spare.streaming)}${option(
+    "photographer",
+    spare.photographer,
+  )}</select>${heldNote}`;
 }
 
 // A member holding more than one Organisation seat is legal in the schema and
@@ -310,16 +408,43 @@ export function renderFlowBar(row) {
 // than on a percentage, exactly as the server keys them, so the words cannot
 // disagree with the thing that actually stops a publish.
 //
+// "THEIR OWN ALLOWANCE" WAS THE WRONG DENOMINATOR, in all three of ok, warning and
+// critical. Everywhere else in this console "their own" means the private 200 GB no
+// colleague can spend -- and the server does not compute the state word against that.
+// list_organisation_member_rows:
+//
+//     fr.bundled_gb + greatest(p.avail - fr.funded_before, 0)  as allowance
+//     ... when consumed * 100 / allowance >= 90 then 'critical'
+//
+// The percentage counts their own bundle PLUS what is left of the shared pack for
+// them, and _organisation_flow_reconcile_exhaustion keys the pause off the same sum.
+// So a photographer at 250 GB against a 200 GB bundle with a live pack is 43% of 580
+// -- state 'ok' -- and the bar rendered "250 GB of their own 200 GB" directly above
+// "Inside their own allowance." grace and paused already said "their allowance"
+// without "own" and are unchanged.
+//
+// THE PACK IS NAMED ONLY WHERE THE ROW PROVES THERE IS ONE. A reader told merely
+// "inside their allowance" beside a larger number one line above is owed the reason
+// the two figures differ -- but the row carries no pack availability, only what this
+// photographer has actually DRAWN, and an Organisation with no pack at all is an
+// ordinary state where the allowance really is just their own bundle. Naming a
+// shared pack on that row would be this same defect pointing the other way: a
+// sentence promising something the read cannot back up. So the clause is conditional
+// on a draw that has happened, which is the only pack fact this row can support.
+//
 // AN UNRECOGNISED STATE RENDERS VERBATIM. A state added server-side should look
 // odd, not invisible.
 export function flowStateNote(row) {
+  // A draw is proof a pack exists and is funding them. Zero is not proof of the
+  // opposite, so the clause is omitted rather than denied.
+  const drawing = num(row.flow_pack_drawn_gb) > 0 ? ", the shared pack included" : "";
   switch (row.flow_state) {
     case "ok":
-      return "Inside their own allowance.";
+      return `Inside their allowance${drawing}.`;
     case "warning":
-      return "Past 80% of their own allowance.";
+      return `Past 80% of their allowance${drawing}.`;
     case "critical":
-      return "Past 90% of their own allowance.";
+      return `Past 90% of their allowance${drawing}.`;
     case "grace": {
       const when = asDate(row.flow_grace_expires_at);
       return when
@@ -510,22 +635,31 @@ export function renderInviteOutcomes(rows) {
 // colleague hands a seat out. The pack is the exception -- it is a TOP-UP amount,
 // because a pack cannot go down.
 //
-// The floor is the number of seats HANDED OUT, not the number owned, and it is
+// The floor is the number of seats OUT OF THE POOL, not the number owned, and it is
 // applied here rather than only in the markup so the figure on screen, the basket
 // sentence and the payload sent to the database are the same three numbers. A seat
 // assigned by a colleague between two presses raises the floor under a target that
 // was legal when it was chosen; clamping up is what stops the console asking for
 // something the database will refuse.
+//
+// OUT OF THE POOL IS ASSIGNED PLUS HELD (0117). A seat reserved for somebody invited
+// who has not arrived is spent, so asking to own fewer seats than assigned + held is
+// asking us to destroy a reservation an admin deliberately made.
+//
+// request_organisation_seat_change counts exactly the same two -- its floor is
+// `not _seat_is_spare(assignee_id, held_for_invitation_id)` -- and raises below it.
+// So a floor that counted only `assigned` would let this console send a request the
+// database then refuses, and the whole point of clamping here is that it never does.
 export function pendingTargets(pending, dash) {
   const p = pending ?? {};
   return {
     photographer: Math.max(
       num(p.photographer, num(dash?.photographer_seats_owned)),
-      num(dash?.photographer_seats_assigned),
+      num(dash?.photographer_seats_assigned) + num(dash?.photographer_seats_held),
     ),
     streaming: Math.max(
       num(p.streaming, num(dash?.streaming_seats_owned)),
-      num(dash?.streaming_seats_assigned),
+      num(dash?.streaming_seats_assigned) + num(dash?.streaming_seats_held),
     ),
     topupGb: Math.max(0, num(p.topupGb, 0)),
   };
@@ -605,6 +739,24 @@ function stepper(field, value, options) {
   )}">+</button></div>`;
 }
 
+// WHAT IS OUT OF THE POOL, IN TWO CLAUSES, BECAUSE IT IS TWO FACTS.
+//
+// A seat HANDED OUT belongs to somebody who is here. A seat HELD belongs to an
+// invitation for somebody who is not. Both are equally gone from the pool -- that is
+// the whole point of the reservation, and the stepper floor and the availability
+// count both add them -- but calling a held seat "handed out" would describe a person
+// who has not arrived, and get_organisation_dashboard keeps them as separate columns
+// for exactly that reason (0116's lesson, applied by 0117).
+//
+// The second clause is OMITTED when nothing is held, and the first is left WORD FOR
+// WORD as it was, so the ordinary Organisation with nobody mid-invitation reads
+// exactly the sentence it always read rather than a reworded one.
+function seatsOutLine(assigned, held, owned) {
+  if (held <= 0) return `${assigned} of ${owned} handed out.`;
+  const who = held === 1 ? "somebody who has" : "people who have";
+  return `${assigned} of ${owned} handed out, and ${held} more held for ${who} not arrived yet.`;
+}
+
 function seatDelta(noun, from, to) {
   const diff = to - from;
   if (diff === 0) return null;
@@ -633,8 +785,10 @@ export function renderDashboard(dash, pending, options = {}) {
 
   const photographerOwned = num(dash?.photographer_seats_owned);
   const photographerAssigned = num(dash?.photographer_seats_assigned);
+  const photographerHeld = num(dash?.photographer_seats_held);
   const streamingOwned = num(dash?.streaming_seats_owned);
   const streamingAssigned = num(dash?.streaming_seats_assigned);
+  const streamingHeld = num(dash?.streaming_seats_held);
 
   // TWO FIGURES, SAID SEPARATELY, because they are two facts -- and printing one of
   // them under the other's word is exactly what this card used to do. The first is
@@ -645,29 +799,46 @@ export function renderDashboard(dash, pending, options = {}) {
   // settled down to what is still live every time a credit lands. What IS true is
   // that nothing here can ask for less, and that is what the missing down stepper
   // already says -- so the sentence says that instead.
+  //
+  // THE ROLLOVER CLAUSE IS CONDITIONAL, and it was not. It is TRUE of a live pack --
+  // _organisation_flow_pack_available spends the balance down across months rather
+  // than resetting it, so unused headroom really does carry, and whether a prepaid
+  // pack resets monthly is the first thing a school asks. It is FALSE the moment the
+  // runway lapses, where that helper returns zero and nothing carries anywhere: the
+  // card sat directly under a hero reading "Your prepaid pack ran out on 2026-05-03"
+  // and promised a rollover. Same class as the two sentences already cut from here.
+  //
+  // The condition is pack_available_gb rather than a date comparison because the
+  // SERVER already returns zero for an expired pack. Keying off the figure means the
+  // card and the hero cannot disagree even when the browser clock does -- and it
+  // covers the spent-but-live pack too, where there is simply nothing left to carry.
+  const rollover =
+    num(dash?.pack_available_gb) > 0
+      ? " What is left rolls on into next month; a pack is spent down across months, not reset by one."
+      : "";
   const packCardLine = `${gb(dash?.pack_settled_balance_gb)} GB on the pack, ${gb(
     dash?.pack_available_gb,
-  )} GB of it still to draw. A pack can only be topped up - there is no way to ask for less - and what is left rolls on into next month.`;
+  )} GB of it still to draw. A pack can only be topped up - there is no way to ask for less.${rollover}`;
 
   const cards = `<div class="cards">
       <div class="card">
         <strong>Photographer seats</strong>
-        <p>${escapeHtml(photographerAssigned)} of ${escapeHtml(
-          photographerOwned,
-        )} handed out. Each one carries its own 200 GB.</p>
+        <p>${escapeHtml(
+          seatsOutLine(photographerAssigned, photographerHeld, photographerOwned),
+        )} Each one carries its own 200 GB.</p>
         ${stepper("photographer", targets.photographer, {
-          canDecrease: targets.photographer > photographerAssigned,
+          canDecrease: targets.photographer > photographerAssigned + photographerHeld,
           decreaseLabel: "One fewer photographer seat",
           increaseLabel: "One more photographer seat",
         })}
       </div>
       <div class="card">
         <strong>Streaming seats</strong>
-        <p>${escapeHtml(streamingAssigned)} of ${escapeHtml(
-          streamingOwned,
-        )} handed out. A streaming seat receives photos; it does not publish them.</p>
+        <p>${escapeHtml(
+          seatsOutLine(streamingAssigned, streamingHeld, streamingOwned),
+        )} A streaming seat receives photos; it does not publish them.</p>
         ${stepper("streaming", targets.streaming, {
-          canDecrease: targets.streaming > streamingAssigned,
+          canDecrease: targets.streaming > streamingAssigned + streamingHeld,
           decreaseLabel: "One fewer streaming seat",
           increaseLabel: "One more streaming seat",
         })}
@@ -750,8 +921,21 @@ export function renderDashboard(dash, pending, options = {}) {
       </div>
       <div class="stat">
         <div class="big">${escapeHtml(gb(dash?.org_consumed_gb))} GB</div>
+        <!-- DELIVERED, NOT PUBLISHED, and the difference is a multiple rather than a
+             nuance. org_consumed_gb is sum(consumed_gb) over flow_usage_period, and
+             consumed_gb is fed only by _flow_debit -- "roll DELIVERED bytes into the
+             publisher's current-period usage" -- whose single call site debits once
+             per recipient per photo (the stream_delivery primary key). A school
+             publishing 5 GB to 400 parents therefore reads up to 2000 GB here, and
+             under the word "published" that was simply a wrong number to a reader.
+             ADR-0042 section 2.3 rejects the reading the old word implied in as many
+             words: charging by reach at publish was "Rejected as dishonest... Meter
+             actual deliveries instead." The multiplication is named because without
+             it a reader divides by nothing. -->
         <p>${escapeHtml(
-          `published between ${asDate(dash?.period_start)} and ${asDate(dash?.period_end)}`,
+          `delivered between ${asDate(dash?.period_start)} and ${asDate(
+            dash?.period_end,
+          )}. One photo to ten people is ten deliveries.`,
         )}</p>
       </div>
     </div>

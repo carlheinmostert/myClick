@@ -168,6 +168,32 @@ export function makeApi(client) {
       );
     },
 
+    // THE SAME CONTROL, FOR SOMEBODY WHO HAS NOT ARRIVED. Founder decision,
+    // 2026-08-09: a seat is assignable in any joining state, so an admin inviting
+    // forty staff allocates every seat in one sitting.
+    //
+    // A SEPARATE FUNCTION RATHER THAN A WIDENED set_organisation_member_licence,
+    // because it points the seat somewhere else entirely: licence.assignee_id is a
+    // foreign key to an ACCOUNT, and an invited person has no membership row to name.
+    // 0117 adds licence.held_for_invitation_id so the seat has something to point at.
+    // The two share _take_spare_seat server-side, which is the part that matters --
+    // one definition of "spare", so the pool cannot be counted one way for a member
+    // and another for an invitation.
+    //
+    // p_product null RELEASES the reservation and returns the seat to the pool. The
+    // reservation consumes from the pool the moment it is made, which is why every
+    // seat count on this console adds `held` to `assigned`.
+    async setOrganisationInvitationLicence(organisationId, invitationId, product) {
+      return unwrapVoid(
+        await client.rpc("set_organisation_invitation_licence", {
+          p_organisation_id: organisationId,
+          p_invitation_id: invitationId,
+          p_product: product,
+        }),
+        "set_organisation_invitation_licence",
+      );
+    },
+
     // Terminal. Sweeps every seat the account holds and cascades the sponsorship
     // release on each, which is what makes the confirmation copy name a count.
     async removeOrganisationMember(organisationId, accountId) {

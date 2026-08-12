@@ -120,6 +120,16 @@
           A photographer's Flow bar is their own 200 GB up to the divider, then their
           share of the shared pack past it - nobody can spend anybody else's 200 GB.
         </p>
+        <!-- The invited row's licence control. Founder decision, 2026-08-09: a seat is
+             assignable in any joining state, so an admin inviting forty staff
+             allocates every seat in one sitting instead of coming back once each
+             person joins. -->
+        <p class="hint">
+          You can give somebody a seat before they arrive. Set it on their row the
+          moment you invite them - the seat is held for them, comes out of your
+          available seats straight away, and switches on when they join. Cancelling
+          the invitation, or letting it run out, hands the seat back.
+        </p>
 
         <!-- ADDING A MEMBER IS TYPING AN ADDRESS. There is no code to mint here:
              an addressed invitation is locked to the address it names, so
@@ -128,7 +138,7 @@
         <div class="invitepanel">
           <label for="invite-addresses">Email addresses</label>
           <textarea id="invite-addresses" rows="3" spellcheck="false"
-                    placeholder="parent@example.org; teacher@example.org"></textarea>
+                    placeholder="parent@example.org, teacher@example.org"></textarea>
           <div class="invitebar">
             <label for="invite-role">They join as</label>
             <select id="invite-role">
@@ -142,9 +152,10 @@
             <button class="btn" id="invite-button" type="button">Create invitations</button>
           </div>
           <p class="hint">
-            Type or paste addresses, separated by semicolons. We create one invitation per
-            address, each one locked to that address - forwarding it to somebody else does
-            nothing.
+            Type or paste addresses, separated by commas, semicolons, tabs or new lines -
+            paste straight out of a mail client's To: field or a spreadsheet and it will
+            work. We create one invitation per address, each one locked to that address -
+            forwarding it to somebody else does nothing.
           </p>
           <p class="hint">
             We do not send the email yet. Copy each person's link from their row and send it

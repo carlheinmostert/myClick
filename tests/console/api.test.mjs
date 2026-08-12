@@ -229,6 +229,37 @@ test("None is sent as a real null, which is what the three-state control means s
   assert.equal(client.calls[0].args.p_product, null);
 });
 
+test("setOrganisationInvitationLicence names p_organisation_id, p_invitation_id and p_product", async () => {
+  // It takes an INVITATION where the members control takes an account, which is the
+  // entire reason it is a second function rather than a looser first one:
+  // licence.assignee_id is a foreign key to an account and an invited person has no
+  // membership row to point a seat at.
+  const client = fakeClient(VOID_SUCCESS);
+  await makeApi(client).setOrganisationInvitationLicence("org-1", "inv-9", "photographer");
+  assert.deepEqual(client.calls, [
+    {
+      name: "set_organisation_invitation_licence",
+      args: { p_organisation_id: "org-1", p_invitation_id: "inv-9", p_product: "photographer" },
+    },
+  ]);
+});
+
+test("releasing a held seat sends a real null, which is what returns it to the pool", async () => {
+  const client = fakeClient(VOID_SUCCESS);
+  await makeApi(client).setOrganisationInvitationLicence("org-1", "inv-9", null);
+  assert.equal(client.calls[0].args.p_product, null);
+});
+
+test("setOrganisationInvitationLicence is a VOID write, so success must not read as failure", async () => {
+  // PostgREST answers a void function with an empty body, which the vendored SDK
+  // resolves as { data: null }. Routing this through unwrap would report every
+  // successful reservation to the administrator as a failure while it had landed.
+  const client = fakeClient(VOID_SUCCESS);
+  await assert.doesNotReject(() =>
+    makeApi(client).setOrganisationInvitationLicence("org-1", "inv-9", "streaming"),
+  );
+});
+
 test("inviteOrganisationMembersByEmail names all four parameters the function declares", async () => {
   const client = fakeClient({ data: [], error: null });
   await makeApi(client).inviteOrganisationMembersByEmail({

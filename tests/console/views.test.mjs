@@ -657,6 +657,50 @@ const REACHED_INDIRECTLY = [
   "invite-outcome",
 ];
 
+// THE SWEEP ABOVE HAS A BLIND SPOT, AND THIS IS THE PATCH FOR IT.
+//
+// idsMainReachesFor collects el("...") literals, the SCREENS list, the notice
+// helpers' arguments and NOTICE_BY_ACT's values. A bare document.getElementById
+// bypasses every one of those, so the id it names simply drops out of the sweep --
+// silently, with the whole suite green.
+//
+// That was verified rather than argued: swapping el("confirm-dialog") for
+// document.getElementById("confirm-dialog") AND deleting id="confirm-dialog" from
+// index.html left the suite at 290/290, shipping a page with no <dialog> at all. On
+// that page every confirmed write -- remove, role, a licence reduction, a reusable
+// mint, a seat request -- dies on "Cannot set properties of null", which is the exact
+// message el() was written to replace.
+//
+// Guarding the CALLER rather than widening the id list is deliberate and strictly
+// stronger: it protects the named-error message as well as the sweep's reach, and it
+// cannot be defeated by a spelling the regexes do not happen to match.
+test("main.js reaches the document through el() and through nothing else", () => {
+  const main = readFileSync(consoleDir("main.js"), "utf8");
+
+  const helper = /const el = \(id\) => \{[\s\S]*?\n\};/.exec(main);
+  assert.ok(
+    helper,
+    "the el() helper has been renamed or restructured, so this guard is measuring " +
+      "nothing -- point it at the new one rather than deleting it",
+  );
+  const from = helper.index;
+  const to = from + helper[0].length;
+
+  const hits = [...main.matchAll(/document\.getElementById\s*\(/g)].map((m) => m.index);
+  assert.equal(
+    hits.length,
+    1,
+    `main.js calls document.getElementById ${hits.length} times; exactly one is ` +
+      "allowed, inside el(). A bare call drops its id out of the static sweep and " +
+      "loses the error message that names the missing element",
+  );
+  assert.ok(
+    hits[0] > from && hits[0] < to,
+    "the one document.getElementById call is OUTSIDE the el() helper, so an element " +
+      "is being reached without the guard that names it when it is missing",
+  );
+});
+
 test("every element id main.js reaches for exists in the shipped page", () => {
   const main = readFileSync(consoleDir("main.js"), "utf8");
   const { direct, indirect } = idsMainReachesFor(main);

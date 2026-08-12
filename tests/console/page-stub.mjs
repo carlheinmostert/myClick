@@ -117,8 +117,24 @@ class StubElement {
     return [];
   }
 
+  // A NATIVE <dialog> ALWAYS CLOSES, AND THIS ONE DID NOT. showModal used to set a
+  // flag and stop, so confirmWrite's promise never settled and every confirmed write
+  // hung forever under test -- which is exactly why no boot test could reach a
+  // REFUSED confirmation, and why a defect on that path shipped: the notice a
+  // cancelled confirmation wiped was invisible to the suite.
+  //
+  // The close is deferred so the caller has returned first, and the returnValue comes
+  // from page.confirmAnswer, which defaults to "" -- an empty returnValue is what
+  // Escape leaves behind, and confirmWrite reads it as a refusal. A test that wants
+  // the write to go through sets page.confirmAnswer = "confirm".
   showModal() {
     this._shown = true;
+    setImmediate(() => {
+      this.returnValue = this._page.confirmAnswer;
+      for (const fn of [...(this.listeners.get("close") ?? [])]) {
+        fn({ currentTarget: this, target: this });
+      }
+    });
   }
 }
 
@@ -131,6 +147,11 @@ export function makePage({ search = "", href = "https://myclick.camera/console",
     contains,
     live,
     historyCalls,
+    // What the next confirmation dialog closes with. "" is Escape, which is a
+    // refusal; "confirm" is the confirming button. Refusal is the default because it
+    // is the path that writes nothing, so a test that forgets to set it cannot
+    // accidentally issue an RPC.
+    confirmAnswer: "",
     detachChildrenOf(id) {
       for (const child of contains.get(id) ?? []) live.delete(child);
     },
