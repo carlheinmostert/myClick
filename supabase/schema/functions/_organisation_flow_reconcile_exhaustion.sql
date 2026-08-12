@@ -44,6 +44,21 @@
 --     allowance(a,P)     = bundle(a,P) + share(a,P)
 --     exhausted(a,P)    <=> consumed(a,P) >= allowance(a,P)
 --
+-- "PER PAID PHOTOGRAPHER SEAT" INCLUDES SEATS NOBODY IS SITTING IN. _flow_bundled_gb
+-- counts a seat ASSIGNED to a, and also one a OWNS while it is still unassigned --
+-- a personal subscription's inventory before it is handed out. Its own header books
+-- that arm as pre-existing behaviour it neither introduced nor blesses, and greatest()
+-- above now makes whatever it returns permanent for the calendar month. So an
+-- organisation photographer who buys a personal multi-seat subscription raises this
+-- row's bundle while those seats sit spare, and handing them out, or cancelling,
+-- cannot lower it again before the month ends. Measured: 600 GB delivered against a
+-- 200 GB seat leaves the organisation 400 GB of recorded overflow; four spare personal
+-- seats and one byte take that to nothing, the overflow stamp is cleared, and
+-- cancelling the subscription does not put any of it back. Narrowing this floor to
+-- GRANTED seats is a change with its own behaviour to argue -- an ordinary personal
+-- subscriber's own seat is owner-held and unassigned too, so it would meter them
+-- against nothing -- and is recorded here rather than folded in with a comment.
+--
 -- THIS IS A DISJOINT PREFIX DECOMPOSITION, which is what makes "global, uncapped,
 -- first-come" well-defined rather than a slogan: the shares PARTITION the pack, so
 -- it can never be handed out twice. The worked case that proves the ordering is

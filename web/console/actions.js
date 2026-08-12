@@ -169,7 +169,7 @@ export function makeActions({ api, confirm, reload }) {
               body:
                 to === null
                   ? `They lose the seat this Organisation was giving them, and the seat returns to the Organisation for somebody else. If it was funding their streaming, that ends unless they pay for themselves or are still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`
-                  : "They stop being able to publish under this Organisation and can only receive. Their own 200 GB of Flow goes with the photographer seat; anything they have already published stays where it is.",
+                  : "They stop being able to publish under this Organisation and can only receive. The 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
               confirmLabel: to === null ? "Take the seat back" : "Move them to streaming",
             }
           : null,

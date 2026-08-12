@@ -146,6 +146,40 @@ test("moving a photographer DOWN to streaming stops, because they lose the abili
   assert.match(h.confirms[0].body, /already published stays where it is/);
 });
 
+// THE ONE SURFACE THAT TELLS AN ADMINISTRATOR WHAT A SEAT CHANGE COSTS, so it is the
+// one that must not describe the billing rule backwards.
+//
+// Until 2026-08-12 this dialog said "their own 200 GB of Flow goes with the
+// photographer seat", and it was true: both writers of flow_usage_period.bundled_gb
+// recomputed the allowance live, so the next delivery after the change dropped it.
+// The monotonic correction (ADR-0055 section 2.3, corrected 2026-08-12) made that
+// allowance rise-only for the calendar month, and organisation_id was already frozen
+// -- so the month keeps BOTH the 200 GB and this Organisation's name, and
+// _organisation_flow_pack_available scopes the drawdown by that stamp. This
+// Organisation goes on funding that person's overflow until the month closes.
+//
+// An administrator reading the old sentence would move the seat to stop the spending
+// and stop none of it this month. That is the failure this console keeps finding in
+// itself: a sentence promising something the server does not do.
+test("the streaming confirmation says WHEN the 200 GB leaves, because it does not leave today", async () => {
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "teacher@x.test",
+    from: "photographer",
+    to: "streaming",
+  });
+  const body = h.confirms[0].body;
+  assert.ok(
+    !/200 GB of Flow goes with the photographer seat/.test(body),
+    "the dialog still promises the allowance leaves with the seat, which stopped being true on 2026-08-12",
+  );
+  assert.match(body, /is not taken back/);
+  assert.match(body, /still draw this Organisation's pack until the month ends/);
+  assert.match(body, /from next month the 200 GB goes with the seat/);
+});
+
 test("the licence write names the PERSON and the PRODUCT, never a seat", async () => {
   // set_organisation_member_licence resolves the seat server-side, in one
   // transaction, so the console never holds a licence id it could act on stale.

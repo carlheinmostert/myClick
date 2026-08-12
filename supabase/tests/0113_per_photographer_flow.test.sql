@@ -33,12 +33,16 @@
 --      happened, silently re-ordering everybody else's share.
 --   9. THE FIRST ORGANISATION TO FUND A PERIOD OWNS IT (ADR-0055 §2.3 as amended
 --      2026-08-09, corrected 2026-08-12), and the rule has two halves that need
---      two guards. A delivery after the seat was handed back must not move the
+--      three guards. A delivery after the seat was handed back must not move the
 --      period away from the Organisation that funded it -- case 11. And a period
 --      first debited before any seat existed must BIND to the first Organisation
 --      that actually funds it, because a stamp frozen at NULL puts the row in no
 --      reconcile's fan-out and leaves a school unable to pause a photographer it
---      pays for -- case 12.
+--      pays for -- case 12. The freeze then needs pinning in BOTH directions it can
+--      be pushed: away to NULL, and away to a DIFFERENT Organisation. Only the
+--      second tells coalesce(existing, excluded) from coalesce(excluded, existing),
+--      and with those arguments swapped this whole suite USED to pass -- so case 12
+--      ends by seating the same photographer at a second Organisation.
 --  10. THE ALLOWANCE A PERIOD CARRIES MAY RISE AND MAY NEVER FALL (2026-08-12).
 --      A seat granted mid-month raises the allowance of the month in progress; a
 --      seat handed back cannot reduce it, because a frozen payer beside a moving
@@ -84,6 +88,7 @@ declare
     v_org5  uuid;
     v_org6  uuid;
     v_org7  uuid;
+    v_org8  uuid;
     v_int   integer;
     v_tok   text;
     v_lic   uuid;
@@ -821,6 +826,50 @@ begin
      where f.account_id = v_j and f.period_start = c_period;
     assert v_orgid = v_org5,
         '12: a late-bound stamp was not frozen like any other, so a revocation moved it after all';
+
+    --     AND NOT EVEN ANOTHER ORGANISATION CAN TAKE IT. Every fixture in this file
+    --     moves the pool one way only -- NULL to an Organisation, or an Organisation
+    --     to NULL -- and on that traffic coalesce(existing, excluded) and
+    --     coalesce(excluded, existing) return the same answer. Swap those two
+    --     arguments in _flow_debit's do-update set and "a non-null stamp is frozen
+    --     forever" is inverted outright; until this fixture was written all 51 files
+    --     in the suite passed with it inverted, which is how far the guard on the
+    --     coalesce actually reached. The move that separates them is a photographer
+    --     changing employers mid-month, and 0119's one-assigned-seat index makes
+    --     revoke-then-assign the only way that can happen.
+    --
+    --     Larkmead handed the seat back one statement ago, so a second Organisation
+    --     seating them now IS that move. Larkmead funded all 801 GB and Larkmead's
+    --     pack is what paid for it, so the row must stay Larkmead's: otherwise the
+    --     Organisation that paid has its drawdown refunded and the Organisation that
+    --     funded nothing inherits the bill -- both faults of the write-once rule at
+    --     once, in the one direction nothing else here looks at.
+    perform pg_temp.become(v_admin);
+    v_org8 := public.create_organisation('Wexley School', 'billing@wexley.test');
+    perform public.sync_organisation_subscription(v_org8, 'ppf-008', 1, 0, 'org', null);
+    v_tok := public.create_organisation_invitation(v_org8, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    perform pg_temp.become(v_j); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.become(v_admin);
+    select l.id into v_lic from public.licence l
+     where l.organisation_id = v_org8 and l.product = 'photographer' and l.assignee_id is null limit 1;
+    assert v_lic is not null, '12: precondition -- the second Organisation should hold its one seat spare';
+    perform public.assign_licence(v_lic, v_j);
+    assert public._flow_pool_for_publisher(v_j) = v_org8,
+        '12: precondition -- the second Organisation''s seat did not become the live pool';
+
+    perform public._flow_debit(v_j, 1);
+    select f.organisation_id into v_orgid from public.flow_usage_period f
+     where f.account_id = v_j and f.period_start = c_period;
+    --     One assertion and not two: _organisation_flow_pack_available scopes the
+    --     drawdown by this same column, so a second assertion that the new
+    --     Organisation was charged nothing could never be the first to fail while
+    --     this one holds. The money is what this line is about. The 601 GB it names
+    --     is the DRAWDOWN, consumed less bundle -- not the 501 GB past bundle-plus-
+    --     pack that this case's grace assertions turn on.
+    assert v_orgid = v_org5,
+        '12: a delivery under a SECOND Organisation''s seat moved a period the first '
+        || 'one funded, so the Organisation that paid has its drawdown refunded and the '
+        || 'Organisation that funded nothing is billed for 601 GB of somebody else''s month';
 
     -- ==================================================================
     -- 13. THE ALLOWANCE A PERIOD CARRIES MAY RISE AND MAY NEVER FALL
