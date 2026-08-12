@@ -19,13 +19,14 @@
 ## The one thing to know
 
 **Do not rebuild the database to run one test.** Build it once into a Postgres template, then give
-every test its own copy. A copy costs about a tenth of a second.
+every test its own copy. A copy costs a fraction of a second — 0.22-0.50s here, against the
+minutes a rebuild from zero costs.
 
 ```
 scripts/sql-test-rig.sh up            # once: stack + chain from zero + template   (~50s)
-scripts/sql-test-rig.sh run 0097      # one test, its own fresh database           (~0.7s)
-scripts/sql-test-rig.sh run           # all 45, each isolated                      (~9s)
-scripts/sql-test-rig.sh run -j 4      # same, in parallel                          (~4s)
+scripts/sql-test-rig.sh run 0097      # one test, its own fresh database           (~1s)
+scripts/sql-test-rig.sh run           # all 45, each isolated                      (~13s)
+scripts/sql-test-rig.sh run -j 4      # same, in parallel                          (~5s)
 ```
 
 `.github/workflows/supabase-sql-tests.yml` builds the identical template the identical way. This
@@ -109,13 +110,13 @@ A migration changes the chain, so the template is stale and has to be rebuilt. T
 need a stack restart:
 
 ```
-scripts/sql-test-rig.sh rebuild     # 15-30s, depending on how loaded the machine is
+scripts/sql-test-rig.sh rebuild     # 22s idle-ish, 46s loaded; no stack restart
 ```
 
 It restores `postgres` from the cold `myclick_base` snapshot, asserts it is empty, replays the whole
 chain and the canonical set, and re-snapshots. Still a genuine from-zero build — it just skips the
-30 seconds of Docker. (The SQL itself is most of the remaining time; what `rebuild` saves is the
-boot around it, not the chain.)
+Docker boot, which was 43s of a 51s cold `up` in one measured run. (The SQL itself is most of what
+remains; what `rebuild` saves is the boot around the chain, not the chain.)
 
 Before it destroys anything, `rebuild` **builds** the replacement: it creates the new `postgres`
 from `myclick_base` under a `rig_` name and checks it is cold, and only then drops `postgres` and
@@ -125,8 +126,15 @@ drop-and-rename pair, so a Ctrl-C cannot land between them; and if the process i
 the staged database survives and the next command renames it into place rather than leaving a
 stack with no primary database.
 
-If there is no base snapshot — the state `down` leaves behind — it says so and stops, with
-`postgres` untouched.
+The stale **template** gets the same treatment. It has to stop being `myclick_tmpl` at the start —
+while a rebuild is in flight there is no valid template, and a concurrent `run` must fail loudly
+rather than quietly clone the old one — but it is renamed aside under a `rig_` name, not dropped,
+and binned only once the new template exists and its canary has passed. It used to be dropped
+outright, which is why a rebuild interrupted at the wrong moment left a stack with no template at
+all and nothing to rebuild it from.
+
+If there is no base snapshot, it says so and stops, with `postgres` untouched, and names the
+command that will work from there.
 
 ## Stopping it
 
@@ -138,6 +146,10 @@ scripts/sql-test-rig.sh down
 `myclick_tmpl` go with it. `rebuild` needs `myclick_base`, so after `down` the next command is `up`,
 not `rebuild`. `down` prints that, prints which project it is stopping, and counts the containers
 before and after so it cannot report success for stopping nothing.
+
+`down` followed by `rebuild` is therefore a refusal, not a failure: with the containers gone there
+is nothing for `rebuild` to resolve, so it says so and touches nothing. It never leaves a stack
+half-destroyed.
 
 ## What it refuses to do
 
@@ -153,13 +165,47 @@ default port 54322 belongs to whichever stack booted first. The rig drops databa
 - **And then it proves the stack is this CHECKOUT's, which is a different question.** `project_id`
   is committed to git, so every clone and every worktree of this repo is the same project to the
   CLI and they all resolve to the same stack. The label check alone would happily let a second
-  worktree rebuild the first one's database. So `up` stamps `myclick_base` with the path of the
-  checkout that built it, and `rebuild`, `up` and `down` all read that stamp back and refuse a
-  stack somebody else built. `status` prints which checkout owns the stack it found.
+  worktree rebuild the first one's database. So `up` stamps the stack with the path of the checkout
+  that built it, and `rebuild`, `up` and `down` all read that stamp back and refuse a stack somebody
+  else built. `status` prints which checkout owns the stack it found.
   `MYCLICK_RIG_ASSUME_OWNED=1` overrides both checks and says so every time.
+
+  There are **two** stamps, and the reason is worth stating because getting it wrong produced a
+  dead end on a live stack. `myclick_base` is stamped, which answers "whose *snapshots* are these"
+  — the question `up` needs before it overwrites them. `template1` is stamped too, which answers
+  "whose *stack* is this". Those are different questions, and with the stamp living only on the
+  snapshot, losing the snapshot lost the stack: `rebuild` refused for want of a base, `up` refused
+  because `postgres` already carried the chain, and `down` — the way out, and the command the
+  refusal names — refused as well, because the proof of ownership went with the snapshot. The only
+  exit was the override that switches the whole guard off. `template1` is never dropped and never
+  closed, so the stack's stamp survives everything except the `down` that is supposed to end it.
+  A stamp naming another checkout on **either** object refuses; either one naming this checkout is
+  proof of ownership, which is also what keeps a stack built by an older copy of this script
+  usable after a pull.
 - **It builds the replacement before destroying anything** (see `rebuild`, above) — including for
   snapshots, where the new copy is made and renamed over the old one rather than the old one being
-  dropped first.
+  dropped first, and including the stale template, which is renamed aside and binned at the end.
+  There is no exception left in the file.
+- **The proof comes before the write, including the repairing ones.** The stack healer used to run
+  ahead of the ownership check in `rebuild` and `down`, so a command that was about to refuse had
+  already issued `create database postgres` to the stack it was refusing. Against a sibling
+  worktree mid-rebuild that is not a repair — it takes the exact name that worktree's staged
+  replacement is waiting for, and destroys its only way back. The healer now asks the same
+  ownership question before it writes, and it will not take the `postgres` name while **any**
+  checkout has a replacement staged and waiting.
+- **A refusal names a command that will actually work.** Four separate dead ends used to say
+  "run `up`", and `up` refuses on any stack whose `postgres` already carries the chain — so the
+  commonest way to get stuck (a rebuild interrupted after the template went) had no exit named
+  anywhere. The advice is now derived from what is actually on the stack: `rebuild` when the base
+  snapshot is there and this checkout built it, `down && up` when the volume has to go, `up` when
+  there is nothing running.
+- **An interrupted run exits non-zero.** Ctrl-C used to print a clean `exit 0` for a suite that had
+  run five files of sixty, because bash hands a trap the status of the last completed command and
+  `cmd_run`'s is an assignment. Under `--expect-fail` that turned an abandoned mutation proof into
+  a green one. Signals now exit 128+signo — 130 for `INT`, 143 for `TERM`.
+- **It will not build a template from a partial chain.** The migration count is guarded on the way
+  out of the tree *and* on the way back in; an empty park directory used to apply nothing, report
+  success, and snapshot a chainless database as "Template ready".
 - **`down` is held to the same proof as everything else.** It deletes a data volume, which is the
   most destructive thing in the file, and it used to prove nothing at all — it read `project_id`
   out of `config.toml` and handed it to the CLI, so a fresh clone of this repo would stop and
@@ -176,47 +222,62 @@ default port 54322 belongs to whichever stack booted first. The rig drops databa
   says where the files were.
 - **A stack left broken mid-snapshot is repaired on the way in.** `datallowconn=false` lives in the
   catalogue and survives a restart, so a process killed inside the snapshot window used to leave a
-  stack the CLI could not boot at all. Every command, `down` included, now notices and re-opens it
-  — and a `postgres` that is missing outright is restored, from the staged replacement if a
-  `rebuild` died mid-swap, otherwise from `myclick_base`. A wrecked stack used to be the one state
-  the rig had no way back from: `rebuild` and `up` both failed on it, and the fix was a manual
-  `create database` the script never mentioned.
+  stack the CLI could not boot at all. Every command that goes on to use the stack now notices and
+  re-opens it — and a `postgres` that is missing outright is restored, from the staged replacement
+  if a `rebuild` died mid-swap, otherwise from `myclick_base`. A wrecked stack used to be the one
+  state the rig had no way back from: `rebuild` and `up` both failed on it, and the fix was a
+  manual `create database` the script never mentioned. `down` deliberately does **not** repair —
+  it is about to delete the volume, so the repair would buy nothing and used to mean `down` wrote
+  to a stack it then refused to touch. Neither of its two proofs needs a healthy `postgres`; both
+  read `template1`, which is never closed.
+- **When it cannot read the stack, it says so.** The probe that reads `postgres`'s state used to
+  swallow a connection error as "nothing to do", which is the worst possible reading — the state
+  the healer exists to repair is the same state that makes the connection flaky. It now retries
+  once and then reports that the stack did not answer, so the error you see next is the real one.
 
 ## Measured
 
-On an 8-core M-series Mac, 2026-08-12, with other agents' work running alongside (load average
-swung between 4 and 16, so these are ranges over repeated runs, not single readings).
+On an 8-core M-series Mac, 2026-08-12, with a dozen other agents' Supabase stacks alive alongside
+(load average 10–20). **Every figure below is wall clock**, timed around the whole command, on both
+sides of the comparison — which was not true of the table this replaces.
 
 | | current approach | this rig |
 |---|---|---|
-| build the chain, cold | 44–54s | 42–53s |
-| build the chain, stack already up | not possible without a restart | 15–30s (`rebuild`) |
-| one test file, nothing built yet | 47–54s, then 0.09s | 46–53s, then 0.7s |
-| one test file, chain already built | 0.09s (shared database) | 0.6–0.8s (own database) |
-| whole suite, sequential | 5.6–9.6s (shared) | 8.9–13.9s (isolated) |
-| whole suite, `-j 4`–`-j 8` | not possible on one database | 3.5–10.1s |
-| **break, run, restore, run** | **128.9s** rebuilding from zero, or **0.24s** in place | **1.3–1.9s** |
+| build the chain, cold | ~50s | 49–72s (`up`) |
+| build the chain, stack already up | not possible without a restart | 22s idle-ish, 46s loaded (`rebuild`) |
+| one test file, chain already built | 0.07–0.08s (shared database) | 0.9–1.4s (own database) |
+| whole suite, sequential | 2.6–4.2s (shared) | 12.7s (isolated) |
+| whole suite, `-j 4`–`-j 8` | not possible on one database | 4.6s |
+| **break, run, restore, run** | a full rebuild from zero, or **0.58–0.91s** in place | **1.35–1.38s** |
+| the rig's own test suite | — | 252 assertions, 2m29s wall / 75s CPU, loaded |
 
 **Read the last row, and read both of its baselines.** Rebuilding from zero for every proof costs
-over two minutes, and against that the rig is a hundredfold win. But for a canonical-function edit
-you never had to rebuild: applying the broken file and then the pristine one straight onto the
-already-built shared database is a correct proof and costs **0.24s measured** (three runs, 0.24s
-each), so on that one case the rig is about **five times slower** than the cheapest thing that
-already worked. An earlier version of this file said 0.4s and "roughly twice as slow"; both were
-optimistic in the same direction, and the honest ratio is 5x.
+minutes, and against that the rig is an enormous win. But for a canonical-function edit you never
+had to rebuild: applying the broken file and then the pristine one straight onto the already-built
+shared database is a correct proof, measured here at **0.58–0.91s**. On that one case the rig is
+the **slower** of the two.
+
+By how much is a number this file has now got wrong three times in the same direction — "twice",
+then "five times" — so it is not going to name a fourth. Measured on this box at load ~10 the rig's
+proof cost 1.35–1.38s against 0.58–0.91s in place, about 1.5–2.4x. A reviewer timing the same
+machine under different load got 1.9–2.0s against 0.20s, about 10x. The ratio moves with load; the
+direction does not. Both pairs of readings are above; use whichever matches your box, and do not
+quote a single multiplier.
 
 What the rig buys over the in-place trick is worth having anyway: nothing is left dirty if the
 restore is skipped or the process dies, proofs can run in parallel, and a **migration** edit — where
 the in-place trick does not work at all — costs `rebuild` rather than a cold boot.
 
-Per-test isolation costs a clone each and buys parallelism back; the two roughly cancel, so the
-whole-suite figures are a wash, and that is not why this exists. In CI it is also a wash: the real
-runner reports `nproc` = 2, so there is little parallelism to repay the clone cost, and the job went
-from a median of 132s to 135s.
+Per-test isolation is **not** free on the whole suite: sequentially it costs about 3–5x the shared
+database, and the earlier table understated the shared baseline (it claimed 5.6–9.6s; a bare psql
+loop over the same 45 files takes 2.6–4.2s). At `-j 4` the parallelism buys most of it back. In CI
+it is a wash for a different reason: the real runner reports `nproc` = 2, so there is little
+parallelism to repay the clone cost, and the job went from a median of 132s to 135s. Isolation is
+the point; speed on the whole suite is not.
 
-Timings are from an 8-core M-series Mac with other agents' stacks running alongside. The ownership
-check adds one `docker ps` (~50ms) per invocation, and the checkout stamp adds one more catalogue
-read; both are inside the 1.3–1.9s above.
+The ownership check adds one `docker ps` — 54–100ms with fifty containers alive, not the "~50ms"
+this file used to claim — and the checkout stamp adds two catalogue reads. All of it is inside the
+per-command wall-clock figures above, because those now start counting on entry.
 
 ## Why it is built this way
 
@@ -250,8 +311,9 @@ own workflow does, with the glob form rather than a bare directory path.
 scripts/test-sql-test-rig.sh        # no stack, no Docker, no Postgres
 ```
 
-138 assertions in 32 groups. It costs about 40s of CPU; wall-clock was 24s on an idle machine and
-59s with six other agents' stacks running, which is the state this box is usually in.
+252 assertions in 60 groups. Measured 2m29s wall / 75s user CPU with a dozen other agents' stacks
+running, which is the state this box is usually in; it is faster on an idle machine and faster again
+on a CI runner. The `rig-tests` job allows 10 minutes.
 
 The rig can drop a database, so it has its own regression suite, run by the `rig-tests` job in
 `.github/workflows/supabase-sql-tests.yml` on every PR. Everything dangerous the rig does is a
@@ -265,6 +327,25 @@ fixture supplied** (with nothing resolvable the transcript must be empty — ref
 anything), and **no statement that destroys X may appear before one that BUILDS X's replacement**.
 Every refusal test is paired with an anti-vacuity control, because a script that refused everything
 would otherwise pass.
+
+One caveat on the first of those, because it was overstated here and the correction belongs in the
+same paragraph as the claim. On its own it does **not** bite on a reintroduced fallback port: with
+the fallback back, the ownership check refuses on the guessed port before any SQL is sent, so the
+transcript stays empty either way and only the wording of the refusal changes. What makes it bite
+is the combination in test 29 — nothing resolvable for this checkout, a foreign stack alive on the
+CLI default 54322, and `MYCLICK_RIG_ASSUME_OWNED=1` exported, which is exactly the arrangement that
+would destroy somebody's database. That test goes red on a fallback and stays red however the
+message is worded.
+
+Two more coverage holes were closed with the same discipline. The rig's scratch directory outside
+the checkout (`/tmp/myclick-rig.<key>`) was never exercised at its default, because every test set
+`MYCLICK_RIG_TMPDIR` — and deleting the key from that one line re-creates a defect that was hit
+live, where one checkout's `config.toml` was overwritten with a foreign `project_id` and 112
+git-tracked migrations were moved into another checkout's park directory. And the workflow's own
+runner, which is the gate CI actually runs, carries a second implementation of clone-per-test with
+its own collation; the suite's last group extracts that step from the YAML as shipped and proves
+that a worker killed before it records a verdict turns the job red rather than vanishing from the
+count.
 
 `down` issues no SQL at all, which is exactly why it was the one destructive command with no proof
 behind it and why the psql transcript could not see the problem. The fake `supabase` CLI therefore

@@ -71,13 +71,20 @@ name: SQL tests
 # leaning on another's leftovers.
 #
 # It costs this job nothing, and that is the honest claim — not that it is faster.
-# CREATE DATABASE ... TEMPLATE is a file copy of a 15 MB database, measured at 0.11s, and per-test
-# databases can be run in parallel, which one shared database cannot. The two effects roughly
-# cancel. Two paired runs back to back on the same machine, 2026-08-12: 61.8s old / 56.5s new,
-# then 53.2s old / 52.8s new. Treat that as "the same within noise", because it is.
+# CREATE DATABASE ... TEMPLATE is a file copy of a 15 MB database, measured at 0.22-0.50s on a
+# loaded developer machine, and per-test databases can be run in parallel, which one shared
+# database cannot. The two effects roughly cancel: on the real CI runner the job's median went
+# from 132s to 135s.
+#
+# A paired local A/B was quoted here (61.8s old / 56.5s new, 53.2s / 52.8s) and is deliberately
+# gone: three separate reviewers failed to reproduce it, and a number nobody else can get is worse
+# than no number. The claim that survives is the CI median above and the shape of the argument —
+# a clone costs about what the parallelism repays.
 #
 # The speedup this change actually buys is not here — it is in scripts/sql-test-rig.sh, where the
-# same template collapses a mutation proof from 128.9s to 1.2s. This job gets the isolation.
+# same template collapses a mutation proof from a full rebuild to a couple of seconds. This job
+# gets the isolation. See scripts/README-sql-test-rig.md for the measured figures and, more
+# importantly, for the cheaper baseline that the honest comparison has to include.
 #
 # WHAT POSTGRES IMPOSES HERE, AND WHY THE SNAPSHOT STEP LOOKS THE WAY IT DOES
 #
@@ -106,11 +113,15 @@ name: SQL tests
 # THE SAME RECIPE, FOR AGENTS, LOCALLY: scripts/sql-test-rig.sh
 #
 # That script builds this same template on a developer machine and then runs one named test, or
-# one mutation proof, against a fresh clone of it. Measured: a full break/run/restore/run proof
-# costs 1-2s there against 128.9s doing it by rebuilding from zero each time. (For a canonical-
-# function edit specifically, applying the broken file and then the pristine one onto an
-# already-built shared database is also correct and costs ~0.4s; what the rig adds over that is
-# that nothing is left dirty when a restore is skipped, and that a MIGRATION edit is cheap too.)
+# one mutation proof, against a fresh clone of it — seconds, against a couple of minutes doing it
+# by rebuilding from zero each time. It is NOT the cheapest correct thing for every case: for a
+# canonical-function edit, applying the broken file and then the pristine one straight onto an
+# already-built shared database is also a correct proof and is several times faster. What the rig
+# adds is that nothing is left dirty when a restore is skipped or the process is killed, that
+# proofs can run in parallel, and that a MIGRATION edit — where the in-place trick does not work
+# at all — is cheap too. The measured figures, and the ratio against that cheaper baseline, are in
+# scripts/README-sql-test-rig.md and are deliberately not duplicated here, because the two copies
+# drifted apart and contradicted each other.
 # If you are about to prove a test can fail, use it rather than re-running this workflow.
 #
 # The rig has its own tests — scripts/test-sql-test-rig.sh, run by the `rig-tests` job below.
@@ -136,9 +147,14 @@ jobs:
   # database belonging to a different project, and the reason both got through is that nothing
   # ever ran it: the gate below talks to psql directly and never invokes the script. This job is
   # the gate for the script itself. It needs no stack and no Docker — the rig's dangerous surface
-  # is entirely "strings handed to psql/supabase/docker", so the tests substitute all three — and
-  # it finishes in well under a minute. It is deliberately NOT gated on `sql_changed`: a change to
-  # the rig is not a change under supabase/.
+  # is entirely "strings handed to psql/supabase/docker", so the tests substitute all three. It is
+  # deliberately NOT gated on `sql_changed`: a change to the rig is not a change under supabase/.
+  #
+  # One of its groups reaches back into THIS file: the runner step below is a second implementation
+  # of clone-per-test with its own collation, and the rig's own tests do not otherwise touch it, so
+  # its last group extracts the "Run supabase/tests" step by name and proves that a worker which
+  # dies without recording a verdict turns the job red. Rename that step and the test fails loudly
+  # rather than silently covering nothing.
   rig-tests:
     name: sql-test-rig self-tests
     runs-on: ubuntu-latest
@@ -596,7 +612,7 @@ jobs:
             echo
             echo "The from-zero build still happens on every run; it is amortised across the suite,"
             echo "not skipped. Locally the same template is built by \`scripts/sql-test-rig.sh\`,"
-            echo "which runs a single test or a mutation proof against a fresh clone in about a second."
+            echo "which runs a single test, or a whole mutation proof, against fresh clones of it."
             echo
             echo "| Test | Result | Failing assertion |"
             echo "|------|--------|-------------------|"

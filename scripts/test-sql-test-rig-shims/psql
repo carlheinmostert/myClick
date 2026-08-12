@@ -8,6 +8,7 @@ entire destructive surface. No Postgres, no Docker, no stack.
 Records one line per statement to $RIG_TEST_TRANSCRIPT as:  <URL>\t<statement>
 Answers queries from the JSON fixture state at $RIG_TEST_STATE.
 """
+import fcntl
 import json
 import os
 import re
@@ -138,6 +139,12 @@ def answer(st, url, sql):
             return "1", 0
         sys.stderr.write("psql: error: connection refused\n")
         return None, 2
+    # `probe_fails` models the postmaster answering "the database system is not accepting
+    # connections" — the state the healer exists to repair is the same state that makes the
+    # connection flaky, and the healer used to swallow it as "nothing to do".
+    if "datallowconn" in low and st.get("probe_fails"):
+        sys.stderr.write("psql: error: the database system is not accepting connections\n")
+        return None, 2
     # A `postgres` that is not in dbs has no datallowconn to report. The rig distinguishes
     # "closed" from "gone" and repairs them differently, so the double MUST model both.
     def door():
@@ -197,10 +204,23 @@ def answer(st, url, sql):
         m = re.search(r"starts_with\(datname\s*,\s*'([^']*)'\)", low)
         if m:
             out = [d for d in out if d.startswith(m.group(1))]
-        elif "like 'rig" in low:
-            out = [d for d in out if d.startswith("rig_")]
+        elif "like '" in low:
+            # A real LIKE, translated to a regex rather than approximated. The healer asks for
+            # `rig\_%\_newpg\_%` — "somebody else's staged replacement" — and a shim that widened
+            # that to "any rig_ database" would answer a question nobody asked.
+            pat = re.search(r"like '([^']*)'", low).group(1)
+            rx, i = "", 0
+            while i < len(pat):
+                c = pat[i]
+                if c == "\\" and i + 1 < len(pat):
+                    rx += re.escape(pat[i + 1]); i += 2; continue
+                rx += ".*" if c == "%" else ("." if c == "_" else re.escape(c))
+                i += 1
+            out = [d for d in out if re.fullmatch(rx, d)]
         elif "not in ('template0','template1')" in low:
             out = [d for d in out if d not in ("template0", "template1")]
+        if "order by datname" in low:
+            out = sorted(out)
         if "limit 1" in low:
             out = out[:1]
         return "\n".join(out), 0
@@ -208,14 +228,29 @@ def answer(st, url, sql):
 
 
 def main():
+    # `run -j N` and the CI runner both put several workers on this shim at once, and the fixture
+    # state is a read-modify-write of one JSON file. Without a lock a worker's `create database`
+    # can be clobbered by another's, and the test that follows reads as a real failure of the rig
+    # rather than of its double. Postgres serialises these statements; so does this.
+    lock = open(STATE + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+
     url, stmts, files = parse_argv(sys.argv[1:])
     st = load()
     # `fail_files` makes a -f file fail, which is the only way to reach a FAIL verdict and
     # therefore the only way to test --expect-fail at all. Each entry is a substring of the path:
     # a test file to fail the test, a --with file to fail the mutation before it is applied.
     fail_files = st.get("fail_files", [])
+    # `kill_files` SIGKILLs the worker that invoked psql, without letting it record a verdict. It
+    # is the only way to reach "a worker died and produced no result", which is the branch that
+    # decides whether an absent answer reads as a pass.
+    kill_files = st.get("kill_files", [])
     for f in files:
         record(url, "FILE %s" % f)
+        for pat in kill_files:
+            if pat in f:
+                os.kill(os.getppid(), 9)
+                sys.exit(1)
         for pat in fail_files:
             if pat in f:
                 sys.stderr.write('psql:%s:1: ERROR:  assertion failed\n' % f)
