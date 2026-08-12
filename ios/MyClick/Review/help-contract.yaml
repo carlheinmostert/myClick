@@ -118,8 +118,10 @@ implemented:
       - ios/MyClickTests/LightTable/LightTableFrameTests.swift
   - id: filmstrip-live-long-press
     statement: On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns
-      to the key photo. The strip has no play button or scrubber. Changing which frame is the key photo happens
-      only in the loupe, via Make Key Photo after scrubbing there.
+      to the key photo. Lifting your finger does not stop it — it keeps playing to the end. Swiping the strip stops
+      the clip, and the swipe itself still works as it always does — playing a Live Photo never takes the strip's
+      swipes away. The strip has no play button or scrubber. Changing which frame is the key photo happens only in
+      the loupe, via Make Key Photo after scrubbing there.
     load_bearing: false
     roles:
     - photographer

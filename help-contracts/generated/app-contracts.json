@@ -475,7 +475,7 @@
           "statement": "If the sealed original behind a discarded photo cannot be erased, the photo comes back to the Light Table and a message says so, instead of reappearing later with no explanation. The original stays sealed on this phone under the Light Table and nothing goes to Apple Photos, so a failure to erase is never a leak. Discarding a whole selection raises one message covering however many came back, not one per photo, and the photos that did erase stay erased."
         },
         {
-          "hash": "51210792540c8169243ae809d1b5d4187208de48ef61d5cedfcb9faf28b4413d",
+          "hash": "5c29e97b67b34cd49ad9f73f2f85551d6400c8c01c06b0b57e062d57ee569672",
           "id": "filmstrip-live-long-press",
           "load_bearing": false,
           "roles": [
@@ -485,7 +485,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns to the key photo. The strip has no play button or scrubber. Changing which frame is the key photo happens only in the loupe, via Make Key Photo after scrubbing there."
+          "statement": "On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns to the key photo. Lifting your finger does not stop it — it keeps playing to the end. Swiping the strip stops the clip, and the swipe itself still works as it always does — playing a Live Photo never takes the strip's swipes away. The strip has no play button or scrubber. Changing which frame is the key photo happens only in the loupe, via Make Key Photo after scrubbing there."
         },
         {
           "hash": "32939d4926715accf9ae6a9429a9657caeddfba43c0822b6cad8f01a5274be67",

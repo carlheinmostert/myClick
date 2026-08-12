@@ -1176,12 +1176,9 @@ var body: some View {
                                 // X23/X29 — while Import / identity / host modals are up, disable the
                                 // strip pan AND plate taps (`.none`). `.subviews` would still let plate
                                 // `onTapGesture` fire under a confirmationDialog.
-                                // AN-T6 — while Live play-once is in flight, freeze strip pan so playback stays in-aperture.
-                                .highPriorityGesture(
-                                    dragGesture,
-                                    including: overlayBlocksUnderlyingHits || stripLiveAperture.isPlaying
-                                        ? .none
-                                        : (session.editToolArmed ? .subviews : .all))
+                                // A84 — the AN-T6 play-once freeze is GONE from this mask; a pan now cancels
+                                // playback instead. The whole law is `StripPanAvailability.mask`.
+                                .highPriorityGesture(dragGesture, including: stripPanGestureMask)
                                 // X37 / AN-T6 — UIKit pass-through long-press → play-through-once (not press-and-hold).
                                 // Window observer recognizes simultaneously with strip pan; drag past
                                 // allowableMovement cancels recognition so paging is never starved.
@@ -4485,13 +4482,25 @@ var body: some View {
 
     // MARK: 2-axis gesture (vertical: up = cut/shred, down = keep-toggle; horizontal: page)
 
+    /// A84 — WHO OWNS THE STRIP PAN, hoisted out of the `.highPriorityGesture` call site. This body is at the
+    /// SwiftUI type-checker's ceiling, so the mask is resolved by a bare identifier here rather than by a
+    /// compound ternary inline. The law itself (and why in-flight Live playback is NOT one of its inputs) is
+    /// `StripPanAvailability.mask`.
+    private var stripPanGestureMask: GestureMask {
+        StripPanAvailability.mask(overlayBlocksUnderlyingHits: overlayBlocksUnderlyingHits,
+                                  editToolArmed: session.editToolArmed)
+    }
+
     /// Axis-locked so the drag follows ONE straight line — never a diagonal. Once movement passes a small
     /// threshold the dominant direction wins and the off-axis component is zeroed for the rest of the drag,
     /// cleanly separating vertical (keep/shred) from horizontal (page).
     private var dragGesture: some Gesture {
         DragGesture()
             .onChanged { value in
-                guard !stripLiveAperture.isPlaying else { return }
+                // A84 — CANCEL ON SWIPE (Carl 2026-08-12). A pan stops an in-flight Live play-once rather than
+                // being blocked by it, which is what the AN-T6 freeze did. Idempotent and self-guarding: the
+                // controller no-ops unless a play-once is actually pending, so it never touches a loupe hold.
+                stripLiveAperture.cancelPlayThroughOnce()
                 dragActive = true            // the hand is on the table — the verdict hint may show
                 let t = value.translation
                 // Lock the axis the first time the finger has moved enough to disambiguate.
@@ -4525,12 +4534,8 @@ var body: some View {
                 if dragAxis == .vertical { updateCutBuzz(dy: drag.height) }
             }
             .onEnded { value in
-                if stripLiveAperture.isPlaying {
-                    dragActive = false
-                    drag = .zero
-                    dragAxis = .none
-                    return
-                }
+                // A84 — no play-once early-return here any more. `onChanged` has already cancelled any
+                // in-flight play-once, so the release commits its page / verdict exactly as a normal pan does.
                 dragActive = false           // the hand has let go — the hint vanishes immediately
                 // LASER-CUT BUZZ STOPS THE INSTANT THE HAND LEAVES (issue #153 item 29 — "the moment I leave it…
                 // stopped", never trailing). Stop here for EVERY release, before any commit branch: letting go is
