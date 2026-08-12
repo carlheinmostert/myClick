@@ -24,11 +24,22 @@
 -- accepted ambiguity. Since the 2026-08-09 founder decision (docs/data-model.md §7.8)
 -- an account can hold at most one ASSIGNED PAID photographer seat, enforced by 0119's
 -- partial unique index — and every row this query can select is such a seat, because
--- an organisation seat is minted kind = 'paid' and licence_exactly_one_owner means a
--- free_personal licence carries no organisation_id and so fails the predicate above.
--- So the ordering now decides nothing. It stays because a `limit 1` with no `order by` returns
+-- of a CONVENTION OF TWO WRITERS rather than a constraint. sync_organisation_subscription
+-- is the sole minter of organisation seats and mints them kind = 'paid';
+-- create_account is the sole minter of free_personal and gives it owner_id, never
+-- organisation_id. NOTHING IN THE SCHEMA ENFORCES THAT PAIRING: licence_exactly_one_owner
+-- constrains owner_id XOR organisation_id and says nothing whatever about kind, so a
+-- free_personal row carrying organisation_id is a legal row that this predicate would
+-- select. An earlier version of this paragraph named that constraint as the guarantee;
+-- it is not one, and the difference matters in a file whose whole job is telling the
+-- next editor how far the ordering can be trusted.
+-- So the ordering decides nothing while those two writers are the only ones. It stays
+-- because a `limit 1` with no `order by` returns
 -- whatever the plan happens to hand back, which would become a live defect the moment
--- the invariant were narrowed or dropped.
+-- the invariant were narrowed or dropped, or a third writer of licence appeared. Adding
+-- `and l.kind = 'paid'` to the predicate below would make the claim structural, and is
+-- deliberately left as a change with its own behaviour to argue rather than folded in
+-- with a comment correction.
 --
 -- WHAT THIS FUNCTION IS AND IS NOT USED FOR SINCE 2026-08-09. _flow_debit calls it to
 -- stamp a NEW period row and nothing else: on a period that already exists the

@@ -63,14 +63,21 @@ const OWNERSHIP_REFUSAL = /\bcaller does not own licence\b/i;
 //   set_organisation_invitation_licence:   the person at that address already holds a <product> licence
 //
 // IT IS REWRITTEN, WHICH THE REST OF THIS FILE DELIBERATELY DOES NOT DO, for a
-// reason that is specific to this refusal and does not generalise. The server is
-// under a hard constraint here: it must never name the other Organisation
-// (ADR-0055 section 2.1 -- an Organisation learns commercial facts about its OWN
-// relationship only, and somebody's other affiliation is not one). So the sentence
-// it can write is necessarily incomplete, and an administrator reading it has no way
-// to tell whether the blocking seat is one of their own or somebody else's, nor what
+// reason that is specific to this refusal and does not generalise. The server holds
+// a deliberate line here, and assign_licence states it in its own words: the message
+// says the person already holds that licence and STOPS THERE. It never names the
+// other Organisation. So the sentence it can write is necessarily incomplete, and an
+// administrator reading it has no way to tell whose the blocking seat is, nor what
 // to do next. Two of the three also interpolate a raw account id where the console
 // is holding the person's address on screen.
+//
+// WHAT THAT LINE IS, STATED ACCURATELY, because an earlier draft of this comment
+// claimed more privacy than the code delivers. The refusal DISCLOSES THAT A SEAT
+// EXISTS -- it has to, or the admin is left with an unexplained failure -- and
+// WITHHOLDS WHOSE IT IS. When the blocking seat belongs to another school, saying
+// "they already hold a photographer seat" has already told this admin that the
+// person is affiliated somewhere else. Withholding the identity is the promise;
+// withholding the existence is not, and the copy must not say otherwise.
 //
 // The console can close both gaps WITHOUT disclosing anything the server withheld:
 // it substitutes a label it already has for an id it already has, and it says out
@@ -81,20 +88,46 @@ const OWNERSHIP_REFUSAL = /\bcaller does not own licence\b/i;
 // because if the seat belongs to another Organisation this administrator cannot
 // reach it and the instruction would be an impossible one.
 //
+// AND IT MUST NOT TELL THE PERSON TO DO IT EITHER. An earlier version ended "that
+// other one has to be released first - ask them", which was the same impossible
+// instruction pointed at somebody else. An Organisation seat has owner_id NULL, so
+// its assignee owns nothing; there is no leave_organisation function; and every
+// seat-change route is gated. Three writers clear assignee_id -- revoke_licence
+// (is_licence_owner), remove_organisation_member and withdraw_stream_sponsorship
+// (is_organisation_admin of the seat's own Organisation) -- and transfer_licence
+// re-points it away (is_licence_owner). set_organisation_member_licence delegates to
+// those rather than adding a fourth. So the set of people who can free a seat is
+// exactly is_licence_owner: the owning account, or an active admin of the owning
+// Organisation. That is what the sentence now says, and it addresses an instruction
+// to nobody.
+//
 // IT ALSO MUST NOT HELP THEM WORK OUT WHERE THE SEAT IS. A first draft of this
 // sentence ended "if it is one of this Organisation's seats it is showing in their
 // row's licence column; if that column says None, the seat is somebody else's to
 // release." That was wrong twice over. It is FALSE whenever the column shows the
 // other product -- an admin moving somebody from streaming to photographer sees
 // "Streaming" there, which is neither of the two cases the sentence enumerates. And
-// the corrected version would be a DISCLOSURE: whenever this refusal reaches the
-// console the blocking seat is never one this Organisation can reach (the members
-// path cannot refuse a product the row already shows, because re-selecting it writes
-// nothing; and the invitation path names somebody who is not yet a member, so D8
-// means no seat here is theirs). Handing the administrator the rule to infer that
-// tells them the person is affiliated elsewhere -- exactly the fact ADR-0055 section
-// 2.1 keeps from them. So the sentence stops at the honest limit and offers the one
-// next step that is both true and discloses nothing.
+// it is a DISCLOSURE: an admin told "it would be on this page if it were ours"
+// converts "a seat exists" into "a seat exists somewhere else", which is strictly
+// more than the server gave them.
+//
+// ON THE MEMBERS PATH the blocking seat is never one this Organisation assigned to
+// this person: set_organisation_member_licence loops this Organisation's seats for
+// this account first and returns early when it finds the wanted product, so the
+// refusal can only come from a seat it cannot see.
+//
+// ON THE INVITATION PATH IT CAN BE THIS ORGANISATION'S OWN, and an earlier version
+// of this comment asserted the opposite. set_organisation_invitation_licence's guard
+// matches on assignee_id, kind and product with NO organisation filter, so it
+// matches this Organisation's own seats too. The reachable sequence, run end to end
+// against a live database: an addressed invitation is written; the person joins by a
+// cohort link instead, so they are an active member with that invitation still live
+// (which is exactly the pair strandedInvitationNote exists to explain); the admin
+// gives that member a photographer seat from this Organisation; the admin then sets
+// the invitation's licence to Photographer and is refused -- by a seat one row up
+// that they could release in one click. The generic sentence does not carry an
+// inference rule for that case because it does not need to: that pair has its own
+// surface, and this sentence has to be true of every case at once.
 //
 // "NOBODY CAN HOLD TWO OF THE SAME KIND AT ONCE, WHOEVER IS PAYING FOR THEM" is
 // worded that way on purpose. The rule constrains PAID licences only: free_personal,
@@ -123,10 +156,9 @@ function secondSeatBody({ product, subjectLabel }) {
   const who = subjectLabel || "This person";
   return (
     `${who} already holds a ${product} seat, and nobody can hold two of the same kind at once, ` +
-    "whoever is paying for them. We cannot tell you where the other one comes from - an " +
-    "Organisation only ever sees its own relationship with somebody, never their other " +
-    "affiliations. If they need a seat from this Organisation, that other one has to be " +
-    "released first - ask them."
+    "whoever is paying for them. We are not naming where the other one comes from. Only that " +
+    "seat's owner can release it - the account whose own subscription it came from, or an admin " +
+    "of the Organisation that issued it."
   );
 }
 

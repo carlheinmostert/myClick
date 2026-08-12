@@ -22,7 +22,8 @@
 -- For organisation O, period P, and each attributed account a:
 --
 --     consumed(a,P) = bytes_used / 2^30                     -- the generated column
---     bundle(a,P)   = 200 GB per photographer licence a holds
+--     bundle(a,P)   = greatest(the bundle the row already carries,
+--                              200 GB per photographer licence a holds NOW)
 --     overflow(a,P) = greatest(consumed - bundle, 0)
 --
 --     avail(O,P)    = the pack headroom P starts with, from
@@ -57,9 +58,14 @@
 --
 -- WHAT IT WRITES, in one statement, per row:
 --
---   1. bundled_gb is recomputed from the account's CURRENT seats, so a seat handed
---      out mid-period raises that person's allowance rather than the row carrying
---      whatever the count was when the period opened.
+--   1. bundled_gb is raised to the account's CURRENT seats when those are worth more
+--      than the row already carries, so a seat handed out mid-period raises that
+--      person's allowance rather than the row carrying whatever the count was when
+--      the period opened. It is NEVER lowered: a seat handed back does not reduce an
+--      allowance the period already recorded, because the row also carries a frozen
+--      payer and a moving allowance beside a frozen payer re-bills a month the
+--      organisation had already bought. That is the monotonic rule, and _flow_debit's
+--      header is where it is argued in full.
 --   2. overflow_started_at is stamped while the row is over its own bundle and
 --      CLEARED when it is not. Both directions matter: a stale stamp would grant
 --      pack priority on a crossing that a later seat assignment has undone, which
@@ -108,7 +114,16 @@ begin
     with rows_now as (
         select f.account_id,
                f.consumed_gb,
-               public._flow_bundled_gb(f.account_id) as bundle,
+               -- MONOTONIC. The allowance a period carries may rise and may never
+               -- fall (2026-08-12), and this statement is the SECOND of the column's
+               -- two writers -- the UPDATE below writes d.bundle outright, so without
+               -- the greatest() here credit_organisation_flow_pack would quietly lower
+               -- every attributed photographer's stored bundle back to the live figure
+               -- and undo the rule on the billing path while it held on the delivery
+               -- path. It would also undo it inside _flow_debit, whose own greatest()
+               -- runs one statement earlier. See _flow_debit's header for why the rule
+               -- exists and what it costs.
+               greatest(f.bundled_gb, public._flow_bundled_gb(f.account_id)) as bundle,
                f.overflow_started_at,
                f.exhausted_at
           from public.flow_usage_period f
@@ -157,6 +172,6 @@ end;
 $$;
 
 comment on function public._organisation_flow_reconcile_exhaustion(uuid, date) is
-    'ADR-0042 §2.5 / ADR-0055 §2.3 (amended 2026-08-09) — internal helper: for one organisation and one period, recomputes EVERY attributed photographer''s own 200 GB bundle and stamps or clears their own overflow_started_at and exhausted_at. The organisation''s prepaid pack is a single global balance, so it is decomposed into DISJOINT PREFIX SHARES ordered by first overflow — whoever overflows first draws first — which is what stops the same gigabyte being handed to two photographers. Fans out over the whole organisation because one photographer''s debit changes what is left for the others. Stamps only organisation-attributed rows: a personal publisher is never paused. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
+    'ADR-0042 §2.5 / ADR-0055 §2.3 (amended 2026-08-09, corrected 2026-08-12) — internal helper: for one organisation and one period, RAISES EVERY attributed photographer''s own bundle to what their current seats are worth when that is more than the row already carries — never lowers it, because an allowance a period recorded may not be taken back from it — and stamps or clears their own overflow_started_at and exhausted_at. The organisation''s prepaid pack is a single global balance, so it is decomposed into DISJOINT PREFIX SHARES ordered by first overflow — whoever overflows first draws first — which is what stops the same gigabyte being handed to two photographers. Fans out over the whole organisation because one photographer''s debit changes what is left for the others. Stamps only organisation-attributed rows: a personal publisher is never paused. The single definition of "over the allowance"; called by _flow_debit and credit_organisation_flow_pack so they cannot disagree.';
 
 revoke all on function public._organisation_flow_reconcile_exhaustion(uuid, date) from public, anon, authenticated;

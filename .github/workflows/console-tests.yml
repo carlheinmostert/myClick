@@ -74,17 +74,31 @@ on:
 
 # NOTE: the pull_request trigger deliberately carries NO `branches:` filter, so it
 # fires on PRs into an integration wave branch too — which ios-ci.yml does not. The
-# push list is deliberately short: FIVE workflows in this repo still name
+# push list is deliberately short: FIVE workflows in this repo still TRIGGER on
 # integ/light-table-wave-july, which is no longer the wave, so a push to the current
 # one triggers none of them. Naming a wave branch here would rot the same way.
 #
 # THE FIVE ARE NAMED so the number cannot rot the way it already did -- this comment
-# said "four" while `grep -rn integ/light-table-wave-july .github/workflows/` returned
-# these:
+# said "four" when there were five. They are the five that carry the branch in a
+# `branches:` trigger:
 #
 #   help-contracts.yml          help-projection-sync.yml
 #   migration-function-diff.yml migration-hygiene.yml
 #   supabase-sql-tests.yml
+#
+# `grep -rl integ/light-table-wave-july .github/workflows/` returns SIX files, not
+# five. THIS FILE IS THE SIXTH, because the two paragraphs above name the branch in
+# prose while triggering on nothing. Said out loud rather than left for the next
+# reader to trip over: a count its own command contradicts is worse than no count,
+# and that is the exact failure this paragraph was written to prevent and then
+# committed. The grep that checks the FIVE as worded has to exclude prose, including
+# its own line -- an unanchored `branches:.*` pattern matches the citation of itself
+# and comes back six, which is the same trap one layer down:
+#
+#   grep -rlE '^[[:space:]]+branches:.*integ/light-table-wave-july' .github/workflows/
+#
+# Verified 2026-08-12: that returns 5, and the unanchored `grep -rl
+# integ/light-table-wave-july` returns 6.
 #
 # A count with nothing to check it against is a fact that drifts silently; a list is
 # one grep away from being checked.

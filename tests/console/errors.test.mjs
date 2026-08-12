@@ -218,8 +218,15 @@ test("it NEVER names another Organisation, and says out loud that it is not nami
     action: "change that licence",
     subjectLabel: "parent@greenfield.test",
   });
-  assert.match(copy.body, /cannot tell you where the other one comes from/);
-  assert.match(copy.body, /never their other affiliations/);
+  // It says it is not naming the source. It does NOT claim the system never
+  // discloses another affiliation -- the refusal has just disclosed that a seat
+  // exists, and a sentence claiming a wider privacy posture than the code delivers
+  // is the thing this branch keeps shipping.
+  assert.match(copy.body, /We are not naming where the other one comes from/);
+  assert.ok(
+    !/only ever sees its own relationship|never their other affiliations/i.test(copy.body),
+    "the copy claims a privacy posture the refusal itself does not keep",
+  );
   for (const name of ["Alderley", "Bellevue", "Greenfield Preparatory"]) {
     assert.ok(!copy.body.includes(name), `the copy named an Organisation: ${name}`);
   }
@@ -276,32 +283,41 @@ test("with NO label the sentence still explains itself, rather than going blank"
     action: "change that licence",
   });
   assert.match(copy.body, /^This person already holds a photographer seat/);
-  assert.match(copy.body, /cannot tell you where the other one comes from/);
+  assert.match(copy.body, /We are not naming where the other one comes from/);
 });
 
-test("it does NOT tell an admin to take back a seat they may not be able to reach", () => {
+test("it instructs nobody, because it cannot know who is able to act", () => {
   // The tempting next sentence is "take the other seat back first". If the blocking
   // seat belongs to another Organisation this administrator cannot touch it, so that
-  // would be an impossible instruction.
+  // would be an impossible instruction. "ask them" is the SAME impossible
+  // instruction pointed at the assignee, who owns nothing: an Organisation seat has
+  // owner_id NULL, there is no leave_organisation function, and every route that
+  // clears assignee_id is gated on is_licence_owner or on being an admin of the
+  // seat's own Organisation. So the sentence describes the set of people who CAN
+  // release it and tells none of them to do anything.
   const copy = describeFailure({
     error: err(ASSIGN_REFUSAL, INSUFFICIENT_PRIVILEGE),
     action: "change that licence",
     subjectLabel: "parent@greenfield.test",
   });
   assert.ok(!/take (the|that) other seat back/i.test(copy.body));
-  assert.match(copy.body, /has to be released first - ask them/);
+  assert.ok(!/ask them/i.test(copy.body), "it tells the assignee to do something they cannot do");
+  assert.match(
+    copy.body,
+    /Only that seat's owner can release it - the account whose own subscription it came from, or an admin of the Organisation that issued it/,
+  );
 });
 
 test("it does NOT hand the admin a rule for working out WHERE the other seat is", () => {
   // A first draft ended "if it is one of this Organisation's seats it is showing in
   // their row's licence column; if that column says None, the seat is somebody
   // else's to release." Wrong twice: FALSE when the column shows the other product
-  // (streaming -> photographer sees "Streaming", neither enumerated case), and its
-  // corrected form is a DISCLOSURE -- whenever this refusal reaches the console the
-  // blocking seat is never one this Organisation can reach, so the inference rule
-  // tells the admin the person is affiliated elsewhere. That is precisely what
-  // ADR-0055 section 2.1 keeps from them, and what the server's own wording is
-  // careful never to reveal.
+  // (streaming -> photographer sees "Streaming", neither enumerated case), and a
+  // DISCLOSURE -- an admin handed that rule converts "a seat exists" into "a seat
+  // exists somewhere else", which is more than the server gave them. Note the rule
+  // would ALSO be wrong in the other direction: on the invitation path the blocking
+  // seat can be this Organisation's own (set_organisation_invitation_licence's guard
+  // carries no organisation filter), so no inference rule of this shape holds.
   const copy = describeFailure({
     error: err(ASSIGN_REFUSAL, INSUFFICIENT_PRIVILEGE),
     action: "change that licence",
