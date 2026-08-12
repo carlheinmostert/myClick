@@ -90,7 +90,8 @@ const OWNERSHIP_REFUSAL = /\bcaller does not own licence\b/i;
 //
 // AND IT MUST NOT TELL THE PERSON TO DO IT EITHER. An earlier version ended "that
 // other one has to be released first - ask them", which was the same impossible
-// instruction pointed at somebody else. An Organisation seat has owner_id NULL, so
+// instruction pointed at somebody else whenever the blocking seat is an
+// Organisation's. An Organisation seat has owner_id NULL, so
 // its assignee owns nothing; there is no leave_organisation function; and every
 // seat-change route is gated. Three writers clear assignee_id -- revoke_licence
 // (is_licence_owner), remove_organisation_member and withdraw_stream_sponsorship

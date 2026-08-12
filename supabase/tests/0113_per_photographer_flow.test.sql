@@ -776,15 +776,25 @@ begin
     assert v_avail = 801,
         '12: the member row reports ' || v_avail || ' GB against 801 GB actually delivered';
     assert v_state in ('grace', 'paused'),
-        '12: a photographer 601 GB past bundle-plus-pack reads ' || coalesce(v_state, '<null>');
+        '12: a photographer 501 GB past bundle-plus-pack reads ' || coalesce(v_state, '<null>');
 
     --     AND THE SCHOOL CAN ACTUALLY STOP THEM. exhausted_at is written by the
     --     reconcile and by nothing else, so this assertion is the whole difference
     --     between metering somebody and only watching them.
     assert v_exA is not null,
         '12: nothing stamped exhaustion, so the ladder never ran and no publish can ever be refused';
+
+    --     THE STAMP THE RECONCILE JUST WROTE, AGED PAST THE GRACE WINDOW, because the
+    --     test cannot wait a day for it. It subtracts from the stamp rather than
+    --     writing an absolute instant, and that is the whole difference between this
+    --     assertion meaning something and meaning nothing: an absolute write
+    --     MANUFACTURES the exhaustion the line below reads, so it passed even with the
+    --     coalesce removed and the ladder never run at all -- measured, with case 12's
+    --     earlier assertions neutralised, sailing past this line to die at the freeze
+    --     assertion below. Aged this way, a row the reconcile never reached carries
+    --     NULL, nothing is subtracted from it, and _flow_admits_publish admits.
     update public.flow_usage_period
-       set exhausted_at = now() - public._organisation_flow_grace_window() - interval '1 day'
+       set exhausted_at = exhausted_at - public._organisation_flow_grace_window() - interval '1 day'
      where account_id = v_j and period_start = c_period;
     assert not public._flow_admits_publish(v_j),
         '12: the grace window has run out and publishing is still admitted, so the pause is not real';

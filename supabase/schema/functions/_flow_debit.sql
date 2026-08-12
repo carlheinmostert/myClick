@@ -269,19 +269,21 @@ begin
   --
   -- READING v_bundle BACK IS NOT A MONEY FIX AND IS NOT CLAIMED AS ONE. It changes
   -- only WHICH NUMBER the first arm of the guard tests: the allowance this row
-  -- carries, or what the account's licences are worth at this instant. The two differ
-  -- in both directions -- the row is higher just after a seat is handed back, and
-  -- lower just after one is granted -- and in both directions the other two arms are
-  -- what carry the row, because a row that has crossed its recorded bundle is
-  -- already carrying overflow_started_at from the debit that took it there. NO TEST
-  -- IN THE SUITE GOES RED IF THIS REVERTS to _flow_bundled_gb's answer; that was
+  -- carries, or what the account's licences are worth at this instant. The greatest()
+  -- above means the row is never BELOW the live figure, so the two differ in ONE
+  -- direction only -- the row is higher, just after a seat has been handed back -- and
+  -- in that band the row has not crossed the allowance it recorded, so the reconcile
+  -- would compute an overflow of zero for it and move no colleague's prefix share. NO
+  -- TEST IN THE SUITE GOES RED IF THIS REVERTS to _flow_bundled_gb's answer; that was
   -- checked by reverting it, and is stated rather than papered over. It is here
   -- because v_bundle meaning the same thing as the reconcile's d.bundle is one fewer
   -- way for the guard and the statement it guards to drift apart.
   --
-  -- ON THE DELIVERY THAT BINDS A PREVIOUSLY UNATTRIBUTED PERIOD, v_org is non-null
-  -- for the first time and the fan-out runs immediately, for the organisation that
-  -- has just taken the row on. Nothing is deferred to a later delivery.
+  -- ON THE DELIVERY THAT BINDS A PREVIOUSLY UNATTRIBUTED PERIOD, v_org is non-null for
+  -- the first time, so the row is eligible for the fan-out of the organisation that has
+  -- just taken it on from THIS delivery rather than from some later one. Whether the
+  -- fan-out runs on this delivery is the guard below, on the same three arms as any
+  -- other row.
   --
   -- Only an account that has crossed its OWN bundle can move a colleague's share of
   -- the organisation's pack -- BUT a row still carrying a stamp must be reconciled

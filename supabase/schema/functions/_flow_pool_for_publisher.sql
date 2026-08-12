@@ -41,11 +41,13 @@
 -- deliberately left as a change with its own behaviour to argue rather than folded in
 -- with a comment correction.
 --
--- WHAT THIS FUNCTION IS AND IS NOT USED FOR SINCE 2026-08-09. _flow_debit calls it to
--- stamp a NEW period row and nothing else: on a period that already exists the
--- attribution is read back off the row, never recomputed from here (ADR-0055 §2.3 as
--- amended). So a revocation changes what this returns and deliberately does not
--- change what that period is attributed to.
+-- WHAT THIS FUNCTION IS AND IS NOT USED FOR SINCE 2026-08-09 (corrected 2026-08-12).
+-- _flow_debit calls it to stamp a period that has no organisation yet: on INSERT, and
+-- on a later delivery through the coalesce in its on-conflict branch, but only while
+-- the row is still carrying NULL. Once a period names an organisation that stamp is
+-- frozen and this answer is discarded (ADR-0055 §2.3 as amended). So a revocation
+-- changes what this returns and deliberately does not change what an
+-- already-attributed period is attributed to.
 -- Internal: no client EXECUTE.
 -- ---------------------------------------------------------------------------
 create or replace function public._flow_pool_for_publisher(p_account uuid)
