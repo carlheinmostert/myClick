@@ -267,10 +267,15 @@ begin
     assert v_raised, 'D: 201 addresses in one call did not raise; the batch cap is also the oracle cap';
 
     --    And 200 is genuinely allowed, so the cap is a boundary and not an
-    --    accidental refusal of every large paste.
+    --    accidental refusal of every large paste. A20 mints bare addresses, so
+    --    this paste actually creates 200 rows — delete them before case J's
+    --    pinned Members-table order, which is about the small standing set.
     select array_agg('bulk' || g || '@test.local') into v_big from generate_series(1, 200) g;
     select count(*) into v_n from public.invite_organisation_members_by_email(v_org, v_big);
     assert v_n = 200, 'D: a 200-address paste did not return 200 rows, got ' || v_n;
+    delete from public.organisation_invitation
+     where organisation_id = v_org
+       and addressee_email like 'bulk%@test.local';
 
     --    A non-admin cannot invite, and cannot read the members table either.
     perform pg_temp.become(v_eve);
@@ -409,10 +414,12 @@ begin
     --    THE PINNED ORDER: the people who need an action first, then the roster.
     --    Asserted as a contract rather than a default, because the console paints
     --    the list in the order it is handed.
-    -- A20 adds awaiting rows for bare/unconfirmed/ghost addresses minted above.
+    -- A20: live addressed invites stand as awaiting_email_verification
+    -- (nobody@, unconfirmed@, frank@ — alice/dave already redeemed as members;
+    -- ghost token was deleted after case H).
     assert v_stats = array[
                'awaiting_email_verification', 'awaiting_email_verification',
-               'awaiting_email_verification', 'awaiting_email_verification',
+               'awaiting_email_verification',
                'invitation_expired', 'invitation_cancelled',
                'active', 'active', 'active', 'active', 'removed'],
         'J: the members table is not in the pinned order, got ' || v_stats::text;
