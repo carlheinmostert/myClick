@@ -115,6 +115,12 @@ begin
         v_n := v_n + 1;
     end loop;
 
+    -- Clear the suppression so a later release in the same transaction (test
+    -- suites, or a caller that continues after assign) still owes a real notice.
+    -- set_config(..., true) is transaction-local; leaving it set would silence
+    -- every subsequent _release_sponsored_receive until COMMIT.
+    perform set_config('myclick.suppress_sponsorship_notice', '', true);
+
     return v_n;
 end;
 $$;

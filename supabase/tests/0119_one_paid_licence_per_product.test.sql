@@ -481,9 +481,11 @@ begin
     perform pg_temp.become(v_dupe); perform public.create_account('opl-dupe@test.local');
     perform pg_temp.become(v_tie);  perform public.create_account('opl-tie@test.local');
 
-    -- The index has to go before the violating rows can exist. It is recreated by
-    -- the migration itself, which is one of the things case I proves.
+    -- The indexes have to go before the violating rows can exist. 0119 recreates
+    -- the per-product index; A21's 0124 one-Organisation-seat index is recreated
+    -- after the 0119 passes below. Case I is about 0119's repair, not 0124's.
     drop index public.licence_one_paid_seat_per_assignee_product;
+    drop index if exists public.licence_one_paid_organisation_seat_per_assignee;
 
     select l.subscription_id into v_sub from public.licence l
      where l.organisation_id = v_org and l.product = 'photographer' limit 1;
@@ -574,6 +576,14 @@ select e.account_id, e.status, e.source, e.sponsoring_organisation_id from publi
 
 -- ---- PASS 2: the same file again, unmodified. A second run must release nothing. ----
 \i supabase/migrations/0119_one_paid_licence_per_account_per_product.sql
+
+-- Restore A21's Organisation-wide index (dropped above so the 0119 fixture could
+-- seed multi-seat violations). Idempotent; the repaired rows already satisfy it.
+create unique index if not exists licence_one_paid_organisation_seat_per_assignee
+    on public.licence (assignee_id)
+    where kind = 'paid'
+      and organisation_id is not null
+      and assignee_id is not null;
 
 do $$
 declare
