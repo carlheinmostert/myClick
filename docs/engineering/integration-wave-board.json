@@ -4200,6 +4200,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A24"
+            },
+            {
+              "branch": "chore/a18-sacrificial-rig-proof",
+              "role": "probe",
+              "mergeTarget": null,
+              "status": "open",
+              "stackId": "A18"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md",
@@ -4219,7 +4226,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b816be43",
+      "tip": "fc079baa",
       "deviceBuild": null
     }
   ],
