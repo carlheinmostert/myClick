@@ -164,24 +164,50 @@ nothing and exits 0.
   control, psql meta-commands, and statements that cannot run in a transaction block
   (`CREATE INDEX CONCURRENTLY`, `VACUUM`, `ALTER SYSTEM`). It runs on every PR and again inside
   the applier.
-- **The two halves of a deploy run on different machines.** The schema job is `ubuntu-latest`;
-  the TestFlight upload is the self-hosted Mac mini. A tag pushed while the mini is asleep
-  therefore migrates staging and ships nothing. Recovery is just re-tagging once it is awake —
-  the applier is idempotent and will exit 0 having applied nothing — but between the two the
-  database is ahead of the app.
+- **The pipeline is database-forward-only, and that is the general shape of the one above.**
+  The coupling runs in exactly one direction: a failed apply blocks the ship, but nothing that
+  fails *after* the apply can undo it. The schema job is `ubuntu-latest` and the TestFlight
+  upload is the self-hosted Mac mini, so a tag pushed while the mini is asleep migrates staging
+  and ships nothing; the same is true if the function apply fails after the migrations landed,
+  or if fastlane fails, or if the archive does not sign. In every case staging ends up ahead of
+  every installed build and nothing rolls it back. Given migrations that are additive and
+  idempotent that is the safe direction — an old app against a newer database is the case the
+  schema is written for, and the reverse is the one that cuts people off at the shutter — but
+  it is now a **routine** consequence of a sleeping desktop rather than a rare one, and nothing
+  preflights whether a macOS runner is online before the database is changed. Recovery is
+  re-tagging once it is awake: the applier is idempotent and exits 0 having applied nothing.
 
-**Six teeth keep it off production.** The first three gate what the pipeline *believes it is
-doing*; the last three gate what the connection string and the database *actually are*, which
-is the failure the first three cannot see.
+**Six teeth keep the MIGRATION half off production.** The first three gate what the pipeline
+*believes it is doing*; the last three gate what the connection string and the database
+*actually are*, which is the failure the first three cannot see. Teeth 1-3 belong to the
+workflow and therefore cover both halves of the job; teeth 4-6 live in
+`apply-migrations.sh` and cover only it. The function applier carries the production denylist
+(tooth 5) and nothing else, which is enough **in the deploy** — the migration plan step runs
+first, with `--require-staging`, against the same connection string, and a refusal there fails
+the job before a function is touched — but a hand-run of `apply-schema-functions.sh` has the
+denylist alone. That is stated in its own header rather than left to be inferred from here.
 
 | | tooth | gates on |
 |---|---|---|
 | 1 | the schema job is tags-only | a push to `main` — the production path — never instantiates it |
 | 2 | the apply step's `deploy-staging-` prefix, re-asserted inside the step body | the tag, twice |
 | 3 | `environment: staging` | the connection string exists nowhere else |
-| 4 | `--require-staging` | the URL's **host** must name the staging project ref — or be the shared Supavisor pooler, in which case the **username** (`postgres.<ref>`) must route to it |
+| 4 | `--require-staging` | the URL's **host** must be `<staging ref>.supabase.co` or a subdomain of it — or the shared Supavisor pooler, in which case the **username** (`postgres.<ref>`) must route to it |
 | 5 | the production-ref denylist | **always on, no flag permits it**; refuses before connecting |
 | 6 | `STAGING_WORLD_ID` repository variable | `public.world.id` on the target must match |
+
+These five string teeth are **identity tests, not text tests**, and the difference is the whole
+of round 3. Each of the three below read the right value and matched it too loosely, and each
+printed a verdict blessing a database it had not actually identified:
+
+| the loose match | what walked through it |
+|---|---|
+| host *contains* the staging ref | `gjwsgizrruxhviuffhqj.evil.example.com` — anyone can put the ref in a host they own, so the ref is now required as its own label **under `supabase.co`**, which only Supabase can issue |
+| `--from-zero` host matches `127.*` | `127.evil.example.com` is a **name**, not a loopback address, and it resolves wherever its owner points it — the run blessed it as local and created a ledger on it. After `127.` there may now be digits and dots and nothing else |
+| the denylist reads literal text | libpq percent-**decodes** the authority as well as the query, so `wmfunnzchykqkkeuqme%76` *is* production's ref written where a literal match cannot see it. An encoded host, port or username is refused outright — before the denylist runs, since the denylist is what it defeats |
+
+A percent-encoded **password** is still fine: a password decides nothing about where the
+connection lands, and refusing it would break a legitimate secret for no gain.
 
 Teeth 4 and 5 are matched differently on purpose. The **denylist** tests the whole
 connection string, because over-refusing costs nothing. The **allowlist** tests the parsed
@@ -209,6 +235,7 @@ staging project ref"* while transacting with a different database:
 | **`?host=`** / **`?port=`** | in a libpq URI a query parameter of that name *overrides* the authority — and it defeats `--from-zero`'s local-host gate in the direction that replays the entire chain |
 | **`host-a,host-b`** | libpq tries each in turn; the parse sees the first, the connection may land on the second |
 | a **percent-encoded** query | libpq decodes the keyword before matching it, so `%68ost=` is `host=` |
+| a **percent-encoded** host, port or username | the same decode applies to the authority — `l%6Fcalhost`, `:5584%32` and `postgre%73` were all demonstrated connecting as their decoded forms |
 
 A parameter that decides nothing — `sslmode`, `application_name` — is still accepted.
 `tests/test_target_identity.sh` runs the real script against every one of these shapes with a

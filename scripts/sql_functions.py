@@ -1298,14 +1298,68 @@ def pending_migrations(ledger_names, migration_files):
     return match_ledger(ledger_names, migration_files)[0]
 
 
+def ledger_rows(text):
+    """Split a `psql -t -A` ledger read into ROWS, keeping a blank name visible.
+
+    psql prints one row per line and terminates the last one, so the final element of the
+    split is the file's terminator and not a row. Everything before it IS a row -- INCLUDING
+    an empty one, which is a ledger row whose `name` is NULL or ''.
+
+    Those must not be quietly dropped, which is what reading the file with a
+    `if n.strip()` filter did. match_ledger cannot place a nameless row, so it can never be
+    reported as UNACCOUNTED -- and unaccounted is the only gate that catches a migration whose
+    file was renamed or deleted. If the nameless row were the NEWEST migration's, the file
+    would read as a clean contiguous tail and re-apply, replaying whatever one-shot backfill it
+    carries, with every gate passing. It is the one place in this matcher where a malformed
+    ledger fails SILENTLY rather than loudly, so the row is counted here and refused by the
+    callers below.
+
+    Nothing writes such a row today: this pipeline always writes the full file stem, and the
+    hand-relay era always wrote something. That is a reason to refuse on it rather than to
+    tolerate it -- it can only mean the ledger has been edited by hand or damaged.
+    """
+    rows = text.split("\n")
+    if rows and rows[-1] == "":
+        rows.pop()
+    return rows
+
+
+def blank_ledger_rows(rows):
+    """1-based positions of ledger rows whose name is empty or whitespace."""
+    return [i for i, r in enumerate(rows, 1) if not r.strip()]
+
+
+def _refuse_blank_ledger_rows(blanks, total, stream):
+    print("  REFUSING: {} of {} ledger row(s) have an EMPTY name (row {} in version order)."
+          .format(len(blanks), total, ", ".join(str(b) for b in blanks)), file=stream)
+    print("  Every migration is matched to its ledger row by NAME, so a row without one cannot"
+          " be matched", file=stream)
+    print("  to anything -- and cannot be reported as unaccounted either, which is the gate"
+          " that catches a", file=stream)
+    print("  renamed or deleted migration. If such a row belongs to the newest migration, that"
+          " file reads as", file=stream)
+    print("  a clean tail and re-applies, replaying whatever one-shot backfill it carries."
+          " Nothing this", file=stream)
+    print("  pipeline writes can produce a nameless row, so this means the ledger was edited by"
+          " hand or is", file=stream)
+    print("  damaged. Fix the row (give it the file stem it was applied from) and re-run.",
+          file=stream)
+
+
 def pending_migrations_cmd(ledger_path):
     with open(ledger_path, encoding="utf-8") as fh:
-        names = [ln for ln in fh.read().split("\n")]
-    if not [n for n in names if n.strip()]:
+        rows = ledger_rows(fh.read())
+    names = [n for n in rows if n.strip()]
+    if not names:
         # "No rows" is not "nothing missing". An empty ledger read means the query failed,
         # the credential pointed somewhere with no migration history, or the target is not
         # the database anyone thinks it is. Reporting a clean guard from it would be a lie.
         print("LEDGER IS EMPTY. Refusing to treat 'no rows' as 'nothing missing'.")
+        return 1
+    blanks = blank_ledger_rows(rows)
+    if blanks:
+        print("PENDING MIGRATIONS  {} ledger row(s)".format(len(rows)))
+        _refuse_blank_ledger_rows(blanks, len(rows), sys.stdout)
         return 1
     files = [f for f in os.listdir(MIGRATIONS) if f.endswith(".sql")]
     missing, unaccounted = match_ledger(names, files)
@@ -1420,12 +1474,21 @@ def migration_plan(ledger_names, migration_files):
 
 def migration_plan_cmd(ledger_path):
     with open(ledger_path, encoding="utf-8") as fh:
-        names = [ln for ln in fh.read().split("\n")]
-    live = [n for n in names if n.strip()]
+        rows = ledger_rows(fh.read())
+    live = [n for n in rows if n.strip()]
     if not live:
         print("LEDGER IS EMPTY. Refusing to treat 'no rows' as 'nothing missing'.",
               file=sys.stderr)
         return 1
+
+    # Exit 2, the same as the contiguity and unaccounted gates: this is a ledger a human has to
+    # look at, not a connection that failed. See ledger_rows() for why a nameless row is the
+    # one malformation that fails in the silent direction.
+    blanks = blank_ledger_rows(rows)
+    if blanks:
+        print("MIGRATION PLAN  {} ledger row(s)".format(len(rows)), file=sys.stderr)
+        _refuse_blank_ledger_rows(blanks, len(rows), sys.stderr)
+        return 2
 
     files = [f for f in os.listdir(MIGRATIONS) if f.endswith(".sql")]
     missing, ordered, gate = migration_plan(live, files)

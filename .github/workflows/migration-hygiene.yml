@@ -31,7 +31,13 @@ on:
       - "tests/test_target_identity.sh"
       - ".github/workflows/migration-hygiene.yml"
   push:
-    branches: [main, staging, integ/light-table-wave-july]
+    # `integ/**`, not the current wave by name. The list carried
+    # `integ/light-table-wave-july` long after the active wave had moved on, which is what a
+    # branch name in a config file always does: integration branches are created per wave and
+    # this file is not edited per wave, so the entry is stale by construction. A glob is right
+    # for the same reason the applier keys on file stems rather than on a number -- it stops
+    # depending on somebody remembering.
+    branches: [main, staging, 'integ/**']
     paths:
       - "supabase/**"
       - "scripts/check-migration-ordinals.py"

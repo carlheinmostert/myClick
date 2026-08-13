@@ -318,6 +318,57 @@ class EveryLedgerRowMustBeAccountedFor(unittest.TestCase):
         self.assertEqual(unaccounted, [])
 
 
+class ANamelessLedgerRowIsRefusedNotDropped(unittest.TestCase):
+    """The one malformation in the ledger that failed SILENTLY.
+
+    match_ledger builds its pool with `if n:`, so a row whose `name` is NULL or '' is dropped
+    before matching. Dropped means it can never be reported as UNACCOUNTED -- and unaccounted is
+    the only gate that catches a migration whose file was renamed or deleted, because the
+    contiguity gate structurally cannot see a rename of the newest file. So a nameless row
+    belonging to the newest migration leaves that file reading as a clean contiguous tail: it
+    re-applies, replaying whatever one-shot backfill it carries, with every gate passing and
+    every proof agreeing.
+
+    Nothing this pipeline writes can produce one, which is the reason to refuse rather than to
+    tolerate: it can only mean the ledger was edited by hand or damaged.
+    """
+
+    def test_the_terminating_newline_is_not_a_row(self):
+        # psql -t -A ends the last row with a newline. Counting that as a nameless row would
+        # refuse every healthy run there has ever been.
+        self.assertEqual(sql_functions.ledger_rows("0001_a\n0002_b\n"), ["0001_a", "0002_b"])
+        self.assertEqual(sql_functions.blank_ledger_rows(["0001_a", "0002_b"]), [])
+
+    def test_an_empty_result_set_is_no_rows_at_all(self):
+        self.assertEqual(sql_functions.ledger_rows(""), [])
+
+    def test_a_blank_line_between_rows_is_a_nameless_row(self):
+        rows = sql_functions.ledger_rows("0001_a\n\n0003_c\n")
+        self.assertEqual(rows, ["0001_a", "", "0003_c"])
+        self.assertEqual(sql_functions.blank_ledger_rows(rows), [2])
+
+    def test_a_nameless_last_row_is_a_row_too(self):
+        # The dangerous position: this is where the newest migration's row lives.
+        rows = sql_functions.ledger_rows("0001_a\n0002_b\n\n")
+        self.assertEqual(sql_functions.blank_ledger_rows(rows), [3])
+
+    def test_whitespace_is_not_a_name(self):
+        rows = sql_functions.ledger_rows("0001_a\n   \n")
+        self.assertEqual(sql_functions.blank_ledger_rows(rows), [2])
+
+    def test_the_plan_command_refuses_on_one(self):
+        # Exit 2, the same as the other two gates: a ledger a human has to look at, not a
+        # connection that failed. Written through the real command entry point, because the
+        # bug was in how the file was READ and a test of the matcher alone would miss it.
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+            fh.write("0001_a\n\n0003_c\n")
+            path = fh.name
+        self.assertEqual(sql_functions.migration_plan_cmd(path), 2)
+        self.assertEqual(sql_functions.pending_migrations_cmd(path), 1)
+
+
 class MigrationsAreSafeAsOneTransaction(unittest.TestCase):
     """apply-migrations.sh runs each file with `psql -1`. Its whole failure contract depends
     on that, and psql cannot enforce it: an inner `commit;` ends the transaction with no error

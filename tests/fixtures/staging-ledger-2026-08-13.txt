@@ -1,4 +1,4 @@
-# supabase_migrations.schema_migrations.name on STAGING (gjwsgizrruxhviuffhqj), read
+# supabase_migrations.schema_migrations.name on STAGING (gjwsgizrruxhviuffhqj), captured
 # read-only on 2026-08-13 and ordered by version -- i.e. in the order they were applied.
 #
 # WHAT THIS IS FOR

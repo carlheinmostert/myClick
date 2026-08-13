@@ -12,6 +12,17 @@
 # and tolerated; the exit code is deliberately not asserted. The one fact under test is the
 # tooth's verdict.
 #
+# WHAT "NO DATABASE" MEANS HERE, precisely, because the loose version of that claim is the same
+# mistake this file exists to catch. DRY_RUN=1 guarantees that NOTHING IS APPLIED to anything
+# this reaches -- that is a property of the script, checked by its own tests. It does not
+# guarantee that nothing is CONTACTED: an accepted URL goes on to attempt a connection. Those
+# attempts are harmless by three separate facts, and it is worth knowing which is which:
+# every password here is the literal `fake`; the pooler cases use a subdomain
+# (`aws-0-nowhere-1`) that deliberately does not exist; and the direct staging host has no A
+# record at all, because staging is a Supabase BRANCH and the pooler is the only way in. The
+# real `db.<ref>.supabase.co` shape is used anyway, rather than a synthetic one, because it is
+# the exact string the allowlist must accept and a test of a made-up shape proves less.
+#
 # The shapes covered are the ones that matter after the 2026-08-13 refusal
 # (schema-check-2026-08-13-a): the real staging database is a Supabase BRANCH, GitHub-hosted
 # runners are IPv4-only, and the IPv4 path to a branch is the shared Supavisor pooler -- where
@@ -37,7 +48,7 @@ STAGING_REF="$(sed -n 's/^STAGING_REF="\([a-z0-9]*\)"$/\1/p' "$SCRIPT")"
 # ONE line of the die() text, because die() wraps its message.
 ACCEPT_HOST="host names the staging project ref."
 ACCEPT_POOLER="Supabase pooler host; the username routes to the staging project ref."
-REFUSE_HOST="HOST does not name the"
+REFUSE_HOST="HOST is neither"
 REFUSE_POOLER="username does not route to the staging project ref"
 REFUSE_PROD="names the PRODUCTION project"
 # The redirect vectors: things libpq honours that the URL's AUTHORITY does not name, each of
@@ -47,6 +58,10 @@ REFUSE_MULTIHOST="names MORE THAN ONE host"
 REFUSE_HOSTADDR="carries hostaddr="
 REFUSE_PGHOSTADDR="PGHOSTADDR is set in the environment"
 REFUSE_ENCODED="query string is percent-encoded"
+REFUSE_ENCODED_AUTH="percent-encodes its host, port or username"
+REFUSE_NOT_LOOPBACK="it is a NAME, not"
+ACCEPT_LOCAL="--from-zero: local host"
+NOT_PROD="not production."
 
 # A NONEXISTENT pooler subdomain on purpose: accepted cases run on into the connection
 # attempt, and NXDOMAIN fails that attempt instantly without touching live infrastructure.
@@ -62,6 +77,14 @@ run_gate() {
   # Runs the applier against URL $1 exactly as the deploy does (--require-staging), plan-only.
   set +e
   OUT="$(TARGET_DB_URL="$1" DRY_RUN=1 PGCONNECT_TIMEOUT=3 bash "$SCRIPT" --require-staging 2>&1)"
+  set -e
+}
+
+run_from_zero() {
+  # The other flag with a host gate on it. --from-zero is the only mode that CREATES a ledger,
+  # so its gate is the one whose over-acceptance is worst: past it, the whole chain replays.
+  set +e
+  OUT="$(TARGET_DB_URL="$1" DRY_RUN=1 PGCONNECT_TIMEOUT=3 bash "$SCRIPT" --from-zero 2>&1)"
   set -e
 }
 
@@ -165,12 +188,69 @@ assert_contains "$ACCEPT_HOST" "sslmode + application_name: accepted"
 assert_absent "$REFUSE_QUERYKEY" "harmless parameters: no query-key refusal"
 
 echo "--from-zero cannot be pointed off-box by the same trick:"
-set +e
-OUT="$(TARGET_DB_URL="$STAGING_URL?host=127.0.0.1" DRY_RUN=1 PGCONNECT_TIMEOUT=3 \
-       bash "$SCRIPT" --from-zero 2>&1)"
-set -e
+run_from_zero "$STAGING_URL?host=127.0.0.1"
 assert_contains "$REFUSE_QUERYKEY" "--from-zero + ?host=127.0.0.1: refused before the local gate"
-assert_absent "local host" "--from-zero: the local-host verdict is absent"
+assert_absent "$ACCEPT_LOCAL" "--from-zero: the local-host verdict is absent"
+
+# ---------------------------------------------------------------------------------------
+# TEXT TESTS STANDING IN FOR IDENTITY TESTS
+#
+# Every case below defeated a check that READ correctly and MATCHED loosely. They are grouped
+# because they are one mistake in three places: a substring, a glob and an un-decoded escape
+# were each accepted as proof of which database was on the other end of the URL.
+# ---------------------------------------------------------------------------------------
+
+echo "A percent-encoded HOST does not get past the production denylist:"
+# libpq decodes the authority, not only the query string: `l%6Fcalhost`, `:5584%32` and
+# `postgre%73` were all demonstrated connecting as their decoded forms on 2026-08-13. So
+# `wmfunnzchykqkkeuqme%76` IS the production ref, written where a literal-text denylist cannot
+# read it -- and the denylist is the tooth with no flag to turn it off.
+#
+# Built from PROD_REF rather than typed, so it stays correct if the ref ever changes: take the
+# ref's last character and write it as %XX. (`printf '%02X' "'c"` is POSIX for "the numeric
+# value of character c".)
+PROD_HEAD="${PROD_REF%?}"                       # every character but the last
+PROD_LAST="${PROD_REF#"$PROD_HEAD"}"            # the last one
+ENC_PROD="$PROD_HEAD%$(printf '%02X' "'$PROD_LAST")"
+[ "$ENC_PROD" != "$PROD_REF" ] || { echo "could not build the encoded prod ref" >&2; exit 2; }
+run_gate "postgres://postgres:fake@db.$ENC_PROD.supabase.co:5432/postgres"
+assert_contains "$REFUSE_ENCODED_AUTH" "percent-encoded production ref in the host: refused"
+assert_absent "$NOT_PROD" "encoded prod host: the 'not production' verdict never printed"
+
+echo "A percent-encoded USERNAME is refused too -- on the pooler the username routes:"
+run_gate "postgres://postgres.$ENC_PROD:fake@$POOLER_HOST:6543/postgres"
+assert_contains "$REFUSE_ENCODED_AUTH" "percent-encoded ref in the pooler username: refused"
+assert_absent "$ACCEPT_POOLER" "encoded pooler username: the accept line is absent"
+
+echo "The staging ref as a substring of somebody else's host grants nothing:"
+# `*<ref>*` reads as "names the staging project" and is satisfied by any host containing it.
+# This one printed "host names the staging project ref" and connected to a decoy.
+run_gate "postgres://postgres:fake@$STAGING_REF.evil.example.com:5432/postgres"
+assert_contains "$REFUSE_HOST" "<staging ref>.evil.example.com: refused"
+assert_absent "$ACCEPT_HOST" "ref as a substring: the accept line is absent"
+
+echo "...including with the ref as a label under a domain that is not supabase.co:"
+run_gate "postgres://postgres:fake@db.$STAGING_REF.evil.example.com:5432/postgres"
+assert_contains "$REFUSE_HOST" "db.<staging ref>.evil.example.com: refused"
+assert_absent "$ACCEPT_HOST" "ref under another domain: the accept line is absent"
+
+echo "--from-zero's local gate is an ADDRESS test, not a '127.' prefix test:"
+# `127.*` is a glob over a hostname. `127.evil.localhost` matched it, was blessed as local, and
+# the run went on to CREATE THE LEDGER on that host -- the first step of replaying all 122
+# files into a database the gate was supposed to have refused.
+run_from_zero "postgres://postgres:fake@127.evil.example.com:5432/postgres"
+assert_contains "$REFUSE_NOT_LOOPBACK" "127.evil.example.com: refused as a name, not an address"
+assert_absent "$ACCEPT_LOCAL" "127.<name>: the local-host verdict is absent"
+
+echo "...and a real loopback address is still accepted:"
+run_from_zero "postgres://postgres:fake@127.0.0.1:59999/postgres"
+assert_contains "$ACCEPT_LOCAL" "127.0.0.1: accepted as local"
+
+echo "...as is localhost itself, but not a domain that merely starts with it:"
+run_from_zero "postgres://postgres:fake@localhost:59999/postgres"
+assert_contains "$ACCEPT_LOCAL" "localhost: accepted as local"
+run_from_zero "postgres://postgres:fake@localhost.evil.example.com:5432/postgres"
+assert_absent "$ACCEPT_LOCAL" "localhost.evil.example.com: the local-host verdict is absent"
 
 echo ""
 if [ "$FAILS" = "0" ]; then
