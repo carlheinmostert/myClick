@@ -4169,7 +4169,7 @@
               "branch": "chore/automated-migration-apply",
               "role": "spawn",
               "mergeTarget": "feat/org-portal",
-              "status": "open",
+              "status": "merged",
               "stackId": "A14"
             },
             {
@@ -4197,7 +4197,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e65503a2",
+      "tip": "acdeea65",
       "deviceBuild": null
     }
   ],
