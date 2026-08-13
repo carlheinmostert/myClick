@@ -466,10 +466,23 @@ fi
 # tooth on top of the tag gate, the `staging` environment and the ref checks, never a
 # replacement for them.
 if [ -n "${EXPECTED_WORLD_ID:-}" ]; then
-  WORLD="$(psql_q "select coalesce((select id::text from public.world limit 1), '')
-                   where to_regclass('public.world') is not null;")" \
+  # TWO QUERIES, because one cannot answer both questions. The single query this replaces was
+  # `select ... from public.world where to_regclass('public.world') is not null`, which reads
+  # as "return nothing if the table is absent" and does not behave that way: Postgres resolves
+  # every relation in a statement at PARSE time, so a missing public.world aborts the whole
+  # query rather than returning no rows. The `|| die` then reported "could not read
+  # public.world" -- which sounds like a connection fault -- and the "no world row" message
+  # below, written for exactly this case, could never fire. Ask whether the table is there,
+  # then ask what is in it.
+  WORLD_REL="$(psql_q "select coalesce(to_regclass('public.world')::text, '');")" \
+    || die "could not ask the target whether public.world exists."
+  [ -n "$WORLD_REL" ] || die "EXPECTED_WORLD_ID is set, but the target has no public.world
+  TABLE at all -- so it has not had 0091_world_singleton, and it is not a database this
+  deployment has ever migrated. An unidentifiable database is not the database anyone thinks
+  it is."
+  WORLD="$(psql_q "select coalesce((select id::text from public.world limit 1), '');")" \
     || die "could not read public.world from the target."
-  [ -n "$WORLD" ] || die "EXPECTED_WORLD_ID is set, but the target has no public.world row.
+  [ -n "$WORLD" ] || die "EXPECTED_WORLD_ID is set, but public.world exists and is EMPTY.
   An unidentifiable database is not the database anyone thinks it is."
   [ "$WORLD" = "$EXPECTED_WORLD_ID" ] || die "the target's world id is not the expected one.
   This connection string reaches a database holding somebody else's world."
