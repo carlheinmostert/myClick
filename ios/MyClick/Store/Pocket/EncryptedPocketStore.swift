@@ -689,6 +689,34 @@ final class EncryptedPocketStore: @unchecked Sendable {
         return try BlobCrypto.open(try blobs.read(name: name), with: key)
     }
 
+    /// Does this item still hold its SEALED ORIGINAL movie — the blob a re-render renders from? True only
+    /// when the record exists, names an original-movie blob, and that blob is actually on disk (never
+    /// decrypted here — presence is the question, not content).
+    ///
+    /// The Light Table's "Render again" action (A-T91) asks this before offering itself. For every
+    /// pre-publish video item the answer is yes by construction: `isIntact` requires the original at
+    /// reconcile, `saveOneToPhotos` leaves the item (original included) on the table, and the only deletion
+    /// path is `shred`, which removes the whole item. So a false here means the item is gone or the pocket
+    /// is torn — and the action must NOT appear, rather than surface later as a decrypt failure blaming the
+    /// clip. Fail-closed on a read error for the same reason: an unreadable sidecar is not a sealed original.
+    func hasSealedOriginalVideo(_ id: UUID) -> Bool {
+        guard let record = try? journal.loadOne(id), let name = record.originalVideoBlob else { return false }
+        return blobs.exists(name: name)
+    }
+
+    /// Does this item already hold a PRODUCED obscured render movie — journal-record truth, O(1), no decrypt.
+    ///
+    /// The render pump's re-render detection (`VideoRenderWorker.pass1Override`): a yes means this clip's
+    /// verdicts are SEALED facts and any Pass-1 skip decision is about a record that must not be re-derived.
+    /// The RECORD is the answer, deliberately not the blob: a re-render's source is always the sealed
+    /// ORIGINAL, so a render blob that has gone missing changes nothing about what the record promised — the
+    /// re-render simply writes a fresh one. THROWS on a torn journal rather than answering; a swallowed read
+    /// error here is exactly the silent downgrade-to-re-analysis the caller exists to refuse.
+    func hasProducedVideoRender(_ id: UUID) throws -> Bool {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        return record.renderVideoBlob != nil
+    }
+
     /// Decrypt a video item's OBSCURED RENDER MOVIE on demand (hydration / develop). Mirrors `decryptRender`;
     /// returns opaque movie bytes. Throws loud if the render is not yet produced (`.rendering`), the blob is
     /// missing, or the key is gone.

@@ -813,9 +813,11 @@ final class LightTableSession: ObservableObject {
     /// while this session has been alive. Absent means "the one it was loaded from the pocket with" (revision 0).
     ///
     /// WHY THIS EXISTS. A frame's obscured render movie is not written once. `applyVideoRender` also lands after
-    /// a Retry (A13) and after a STRIP Show-anyway re-render (`showAnywayTrack` → `requestReRender` →
-    /// `VideoRenderWorker` → `setVideoRender`), and each of those replaces the movie bytes under the SAME frame
-    /// id. Every playback surface guarded purely on the frame id (`loadedFrameID == frame.id`), so once a movie
+    /// a Retry (A13), after a STRIP Show-anyway re-render (`showAnywayTrack` → `requestReRender` →
+    /// `VideoRenderWorker` → `setVideoRender`), and after an A-T91 "Render again" (`renderAgain` →
+    /// `requestReRender`, the same worker path with the timeline untouched), and each of those replaces the
+    /// movie bytes under the SAME frame id. Every playback surface guarded purely on the frame id
+    /// (`loadedFrameID == frame.id`), so once a movie
     /// was loaded a NEWER render of that same frame could never replace it: the surface kept playing the
     /// superseded asset. That was invisible while it only meant a marginally older obscure. It stopped being
     /// invisible when clips gained SOUND — a mic-on clip played silently on the film strip and its sound control
@@ -835,9 +837,9 @@ final class LightTableSession: ObservableObject {
 
     // MARK: - A80: does this clip carry sound?
 
-    /// One clip's audio answer, stamped with the render it was read from. The stamp is the point: a Retry or a
-    /// Show-anyway re-render replaces the movie bytes under an unchanged frame id, and an answer read from the
-    /// superseded bytes must expire rather than be believed.
+    /// One clip's audio answer, stamped with the render it was read from. The stamp is the point: a Retry, a
+    /// Show-anyway re-render, or an A-T91 "Render again" replaces the movie bytes under an unchanged frame id,
+    /// and an answer read from the superseded bytes must expire rather than be believed.
     struct ClipAudioProbe: Equatable {
         let revision: Int
         let hasAudio: Bool
@@ -891,6 +893,13 @@ final class LightTableSession: ObservableObject {
     /// Stop a render the photographer no longer wants to wait for. Late-bound by the owner exactly as
     /// `requestReRender` is, because the session cannot reach the worker directly.
     var cancelRender: ((UUID) -> Void)?
+
+    /// A-T91 — the WORKER-QUEUE TRUTH "Render again" consults: is a render for this id already in flight or
+    /// waiting its turn? Wired by `ViewfinderModel` to `VideoRenderWorker.isOutstanding`, which answers under
+    /// the worker's own lock — `renderInFlightID` is that queue's mirror published a main-actor hop later,
+    /// so it alone can miss a render that has just started. Late-bound exactly as `requestReRender` is. Nil
+    /// in headless tests: with no worker bound, nothing can be outstanding.
+    var isRenderOutstanding: ((UUID) -> Bool)?
 
     /// Clips the photographer has PAUSED. Distinct from a clip that merely has not started: a paused clip has
     /// been deliberately set aside and must say so, rather than sitting in the queue looking identical to one
@@ -956,8 +965,17 @@ final class LightTableSession: ObservableObject {
     /// The live frame goes with it, exactly as it does for a deliberate Pause (`clearLatestRenderedFrame` is
     /// called from the worker's cancel binding for that one) — a frozen picture of work that has stopped is the
     /// same lie either way.
+    ///
+    /// A RE-DEVELOPMENT of a finished clip parks here too (A-T91 "Render again" / a #669 correction
+    /// re-render). Its frame is `.undecided`, but the ask is exactly as owed: the old `.rendering` guard
+    /// dropped it, so backgrounding the app mid-re-render silently discarded the photographer's ask — never
+    /// parked, never resumed, the tile simply re-enabled as if never tapped. Parked, it rides
+    /// `resumeRendersPausedForBackground()` on the next foreground like any first render. HONEST LIMIT: the
+    /// parked sets are in-memory, so an app KILLED while parked forgets a re-render ask — the clip simply
+    /// keeps the render it already has, consistent and untorn — whereas a first render stays owed across the
+    /// kill because its frame is still `.rendering` and the launch drain re-enqueues it.
     func markRenderPausedForBackground(id: UUID) {
-        guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
+        guard frames.contains(where: { $0.id == id && $0.isVideo }) else { return }
         pausedRenders.insert(id)
         backgroundPausedRenders.insert(id)
         clearLatestRenderedFrame(id: id)
@@ -1009,18 +1027,41 @@ final class LightTableSession: ObservableObject {
         backgroundPausedRenders.remove(id)
     }
 
-    /// Record that the background render FAILED for a still-rendering frame (A13). Clears the progress bar and
-    /// its frame caption — a frozen bar next to an error reads as "still working", which is the lie the tile was
-    /// telling. Ignores frames that are gone or already flipped, so a late worker callback cannot resurrect one.
-    /// `terminal` (A69/A13): this clip has now failed the SAME way twice, so it is not going to work. The tile
-    /// stops offering Retry and says so — see `terminalRenderFailures`.
+    /// Record that a background render FAILED (A13). TWO SHAPES OF FRAME can be here: a `.rendering`
+    /// placeholder whose FIRST render failed (the classic A13 tile), and a DEVELOPED clip whose
+    /// RE-DEVELOPMENT failed — an A-T91 "Render again", a #669 correction re-render, or an A72 resume of
+    /// either. The old guard demanded `.rendering` and silently dropped the second shape: the worker had
+    /// already persisted the failure, but nothing here recorded it, the busy gate read idle again, and
+    /// "Render again" became a button that visibly did nothing — the silent nothing this feature's brief
+    /// forbids. The developed clip keeps its existing render either way; nothing about a recorded failure
+    /// touches sealed bytes (see `renderFailedOverlay`'s second copy shape).
+    ///
+    /// Clears the progress bar and its frame caption — a frozen bar next to an error reads as "still
+    /// working", which is the lie the tile was telling. Ignores frames that are gone (shredded), so a late
+    /// worker callback cannot resurrect one. `terminal` (A69/A13): this clip has now failed the SAME way
+    /// twice, so another identical attempt is a loop. The tile stops offering Retry and says so — see
+    /// `terminalRenderFailures`.
     func markRenderFailed(id: UUID, reason: String, terminal: Bool = false) {
-        guard frames.contains(where: { $0.id == id && $0.state == .rendering }) else { return }
+        guard frames.contains(where: { $0.id == id && $0.isVideo }) else { return }
         renderProgress[id] = nil
         renderFrameCounts[id] = nil
         renderPhases[id] = nil   // A47 — and the phase it was in; a failed tile names the failure, not a sweep
         renderFailures[id] = reason
         if terminal { terminalRenderFailures.insert(id) }
+    }
+
+    /// A-T91 — the photographer KEEPS THE VERSION THEY HAVE: put down a failed re-development's notice.
+    ///
+    /// Only exists for the developed-clip shape — a `.rendering` frame's failure has no version to keep, and
+    /// its ways out stay Retry or the swipe-up cut. Without this, a TERMINAL re-development failure would
+    /// cover a perfectly healthy clip forever with nothing to press. Clears the persisted failure record too
+    /// (`clearRenderFailure`), so a notice the photographer has answered does not resurrect from the seed at
+    /// `applyLoadedFrames` on the next launch — the seed deliberately re-raises only asks nobody answered.
+    func dismissReRenderFailure(id: UUID) {
+        guard let frame = frames.first(where: { $0.id == id }), frame.isVideo, !frame.isRendering else { return }
+        renderFailures[id] = nil
+        terminalRenderFailures.remove(id)
+        store.clearRenderFailure(id: id)
     }
 
     /// Retry a failed render (A13). Carl's decision: the USER presses this — never an automatic re-run, which
@@ -1035,6 +1076,79 @@ final class LightTableSession: ObservableObject {
         guard renderFailures[id] != nil, !terminalRenderFailures.contains(id) else { return }
         renderFailures[id] = nil
         requestReRender?(id)
+    }
+
+    // MARK: - A-T91: "Render again" — re-develop a finished clip from its sealed original
+
+    /// Sealed-original presence by frame id, answered once per item per session. The store's answer costs a
+    /// sidecar decrypt plus a file stat, and the toolbar asks on every chrome rebuild — while the answer can
+    /// only change by the item leaving the table (`shred` deletes the whole item, and the frame lookup in
+    /// `canRenderAgain` fails first). So one honest read, remembered.
+    private var sealedOriginalVideoKnown: [UUID: Bool] = [:]
+
+    /// MAY "RENDER AGAIN" BE OFFERED FOR THIS FRAME AT ALL? The HIDDEN gate, not the busy gate — a frame this
+    /// refuses has no re-render path, and the toolbar does not vend the action for it (hidden by founder
+    /// decision, unlike the stills-only edit tools' disable-with-reason: those tools exist for the medium and
+    /// are refused; this path does not exist for a still, and a permanently disabled control would be a
+    /// mystery that never resolves).
+    ///
+    /// YES for a developed clip or Live Photo whose sealed original is still in the pocket. NO for:
+    ///   * a STILL — a still is corrected in place through `renderPipeline` (a CGImage re-obscure of the
+    ///     recorded face decisions); there is no worker pass over a still and no Pass-1/Pass-2 verdict
+    ///     machinery to re-apply, so "the same sealed-original re-render path" genuinely does not exist;
+    ///   * a clip still on its FIRST render (`.rendering`) — the render it would ask for is the one running;
+    ///   * a developed LEGACY clip with no sealed timeline (pre-#665, `videoTracks` nil) — the worker's
+    ///     re-render contract requires the sealed timeline and refuses its absence loudly
+    ///     (`sealedTimelineMissing`), so offering a button that can only fail would be worse than absence;
+    ///     the same founder call as the still's;
+    ///   * an item whose sealed original is gone (a torn pocket) — fail-closed, per `hasSealedOriginalVideo`.
+    func canRenderAgain(_ id: UUID) -> Bool {
+        guard let frame = frames.first(where: { $0.id == id }), frame.isVideo, !frame.isRendering,
+              frame.videoTracks != nil else {
+            return false
+        }
+        if let known = sealedOriginalVideoKnown[id] { return known }
+        let present = store.hasSealedOriginalVideo(id)
+        sealedOriginalVideoKnown[id] = present
+        return present
+    }
+
+    /// IS A RENDER OF THIS CLIP ALREADY OWED? The BUSY gate — the toolbar disables the action on a yes (with
+    /// the reason floated on a refused tap), and `renderAgain` refuses behind it, so a second tap during a
+    /// render is a no-op rather than a second identical pass queued behind the first (`VideoRenderWorker.
+    /// enqueue` de-duplicates against its waiting queue but deliberately not against the render in flight).
+    ///
+    /// Three sources, in trust order: the photographer's own PAUSE (their set-aside must not be restarted
+    /// behind them — the resume control owns that, exactly the A72 rule); the published in-flight id (the
+    /// mirror that drives the repaint); and the worker's own lock-guarded queue (`isRenderOutstanding`),
+    /// which closes the main-actor-hop window the mirror leaves open.
+    func isRenderAgainBusy(_ id: UUID) -> Bool {
+        if pausedRenders.contains(id) { return true }
+        if renderInFlightID == id { return true }
+        return isRenderOutstanding?(id) ?? false
+    }
+
+    /// "RENDER AGAIN" — put the clip through the developer once more, from the SEALED ORIGINAL, with the
+    /// verdicts it already has. MUTATES NOTHING: unlike `showAnywayTrack` / `obscureTrack` (which persist an
+    /// edited timeline and then re-enqueue), this only re-enqueues. The worker's pump finds the sealed render
+    /// movie plus the sealed timeline and hands the timeline back as a `timelineOverride`, so Pass 1 never
+    /// re-runs and Pass 2 re-renders from the sealed encrypted original — re-applying the CURRENT
+    /// verdict-application rules (the A87 corroboration floor and bridge) to the sealed record. That is the
+    /// whole point: a clip rendered before a rules fix landed carries the old rules in its pixels, and
+    /// nothing else re-enqueues an already-finished render.
+    ///
+    /// Completion arrives through the ordinary path — `applyVideoRender` refreshes the poster and bumps the
+    /// render revision so every playback surface reloads — and the A87/A82F diag line fires as it does for
+    /// any render. Returns false (and enqueues nothing) when the action is not offered for this frame or a
+    /// render of it is already owed.
+    @discardableResult
+    func renderAgain(id: UUID) -> Bool {
+        guard canRenderAgain(id), !isRenderAgainBusy(id) else { return false }
+        // A fresh ask puts down the previous attempt's failure notice, exactly as `retryRender` does — work
+        // is genuinely under way again, so the overlay must not keep reporting the attempt this replaces.
+        renderFailures[id] = nil
+        requestReRender?(id)
+        return true
     }
 
     /// Record a real render-progress tick for a still-rendering frame (X46). Ignores ticks for frames that are

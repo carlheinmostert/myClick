@@ -806,6 +806,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         lightTable?.requestReRender = { [weak self] id in
             self?.videoRenderWorker?.enqueue(id)
         }
+        // A-T91 — the worker-queue truth "Render again" consults before enqueueing: `enqueue` de-duplicates
+        // against the waiting queue but not against the render in flight, so without this a second tap
+        // during a render would queue a second, identical pass behind it. Read under the worker's own lock;
+        // no worker (the pocket failed to open) honestly means nothing can be outstanding.
+        lightTable?.isRenderOutstanding = { [weak self] id in
+            self?.videoRenderWorker?.isOutstanding(id) ?? false
+        }
         // The photographer asking a render to stop — Pause or Discard. Same late-bound shape as the re-render
         // above, because the session cannot reach the worker directly.
         lightTable?.cancelRender = { [weak self] id in

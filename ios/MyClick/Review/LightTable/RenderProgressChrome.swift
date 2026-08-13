@@ -196,6 +196,55 @@ enum RenderProgressChrome {
     }
 }
 
+/// THE FAILED-RENDER COPY, resolved in one place (A13 + A-T91) so the drawn tile and its spoken label cannot
+/// disagree — and because `LightTableView` is at the SwiftUI type-checker's ceiling, so the view reads ONE
+/// resolved value instead of growing four inline ternaries.
+///
+/// TWO SHAPES OF FAILURE, TWO HONEST SENTENCE SETS. A FIRST render's failure means no watchable clip exists
+/// yet: nothing reached Photos, and the ways out are Retry or the swipe-up cut (the A13 copy, unchanged
+/// here). A RE-DEVELOPMENT's failure (A-T91 "Render again", a #669 correction re-render) is the opposite
+/// situation: the clip already HAS a perfectly good render and kept it, so "Nothing was saved to Photos"
+/// would read as the clip being lost when nothing of the kind happened. That shape says the clip is
+/// unchanged, offers Retry unless the failure is terminal, and ALWAYS offers keeping the current version
+/// (`showsKeepCurrent` → `LightTableSession.dismissReRenderFailure`) — without that, a terminal
+/// re-development failure would cover a healthy clip forever with nothing to press.
+struct RenderFailureCopy: Equatable {
+    let title: String
+    let body: String
+    /// Retry re-enqueues the same work (`LightTableSession.retryRender`). Withheld once the failure is
+    /// terminal — the same A69/A13 rule as the first-render tile: a button that cannot work is the app
+    /// pretending it has an answer.
+    let showsRetry: Bool
+    /// The dismissal that keeps the current render. Never offered on a first render: there is no version to
+    /// keep, and putting the notice down would leave a `.rendering` frame with no state at all.
+    let showsKeepCurrent: Bool
+
+    static func resolve(isFirstRender: Bool, terminal: Bool) -> RenderFailureCopy {
+        if isFirstRender {
+            return RenderFailureCopy(
+                title: terminal ? "This video can't be finished" : "Couldn't finish this video",
+                body: terminal
+                    ? "It failed the same way twice. Nothing was saved to Photos. Swipe up to cut it."
+                    : "Nothing was saved to Photos. Your clip is still here.",
+                showsRetry: !terminal,
+                showsKeepCurrent: false)
+        }
+        return RenderFailureCopy(
+            title: terminal ? "This clip can't be developed again" : "Couldn't develop this clip again",
+            body: terminal
+                ? "It failed the same way twice. Your clip is unchanged — the version you have is still here."
+                : "Your clip is unchanged — the version you have is still here.",
+            showsRetry: !terminal,
+            showsKeepCurrent: true)
+    }
+
+    /// The spoken label: the drawn sentences plus the worker's raw reason, so a device tester can name the
+    /// failure they saw without the tile shouting AVFoundation at a parent.
+    func accessibilityLabel(reason: String) -> String {
+        "\(title). \(body) Reason: \(reason)"
+    }
+}
+
 /// THE CAPTION, DRAWN — one view for both surfaces (A47).
 ///
 /// It exists as a type rather than eight modifiers repeated in two view bodies because `LightTableView` and

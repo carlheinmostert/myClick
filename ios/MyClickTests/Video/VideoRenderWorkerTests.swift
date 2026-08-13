@@ -476,6 +476,107 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertFalse(worker.isRenderPaused, "the end of a recording must release it")
     }
 
+    /// A-T91 — `isOutstanding` is the worker-queue truth "Render again" refuses on: an id in the WAITING
+    /// queue (here held there deterministically by a recording, which stops `kick()` from starting it) reads
+    /// outstanding, and an id the worker has never been asked for does not. The in-flight half of the answer
+    /// is the same lock-guarded `renderingID` that `test_renderWorker_publishesTheIdItIsTurningOver…` proves
+    /// the pump maintains; what this pins is that the QUEUED state — invisible to the session's published
+    /// mirror — answers too, because that is exactly the state a double-tap would corrupt into a second pass.
+    func test_renderWorker_isOutstanding_seesTheQueuedClip_andNotAStranger() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let worker = VideoRenderWorker(store: store)
+        worker.setRecording(true)   // hold the pump so the enqueue stays queued, deterministically
+
+        XCTAssertFalse(worker.isOutstanding(id), "nothing has been asked for yet")
+        worker.enqueue(id)
+        XCTAssertTrue(worker.isOutstanding(id), "a queued clip is owed a render and must read outstanding")
+        XCTAssertFalse(worker.isOutstanding(UUID()), "a clip the worker was never asked for must not")
+    }
+
+    // MARK: - A-T91: the pump's Pass-1 skip decision (`pass1Override`) fails loud, never degrades
+
+    /// A minimal sealed timeline for the override laws — one kept track, content otherwise irrelevant:
+    /// presence and verbatim adoption are the facts under test.
+    private func tinyTimeline(personID: UUID = UUID()) -> VideoTrackTimeline {
+        let obs = VideoTrackObservation(frameIndex: 0, rect: CGRect(x: 1, y: 1, width: 4, height: 4),
+                                        isMatch: true, similarity: 0.5, personID: personID,
+                                        personName: "Carl", associationAmbiguous: false, corroboration: nil)
+        return VideoTrackTimeline(tracks: [VideoTrack(id: UUID(), observations: [obs],
+                                                      personID: personID, personName: "Carl",
+                                                      verdict: .keep)])
+    }
+
+    /// A developed clip (a #669 correction re-render, an A-T91 Render again) rides its SEALED timeline —
+    /// verbatim, so Pass 1 never re-runs and the sealed verdicts are never re-derived.
+    func test_pass1Override_forADevelopedClip_returnsTheSealedTimelineVerbatim() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let timeline = tinyTimeline()
+        try store.setVideoRender(id: id, renderMovie: Data(repeating: 2, count: 32),
+                                 posterRender: solid(16, 200), faces: [], videoTracks: timeline)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertEqual(try worker.pass1Override(for: id, isResume: false), timeline)
+    }
+
+    /// THE WIPE, REFUSED. A developed clip whose sealed timeline cannot be produced (a legacy pre-#665
+    /// record) used to fall back silently to a full Pass-1 re-analysis, whose completion then OVERWROTE the
+    /// sealed timeline — editorial Show-anyway reveals wiped, verdicts re-derived behind "Render again"'s
+    /// mutates-nothing contract. Now it throws into the pump's ordinary failure path instead.
+    func test_pass1Override_forADevelopedClipWithNoSealedTimeline_refusesLoudly() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        try store.setVideoRender(id: id, renderMovie: Data(repeating: 2, count: 32),
+                                 posterRender: solid(16, 200), faces: [], videoTracks: nil)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertThrowsError(try worker.pass1Override(for: id, isResume: false)) { error in
+            guard let ours = error as? VideoRenderWorker.VideoRenderError,
+                  case .sealedTimelineMissing(let bad) = ours else {
+                return XCTFail("expected sealedTimelineMissing, got \(error)")
+            }
+            XCTAssertEqual(bad, id)
+        }
+    }
+
+    /// A first-time `.rendering` item has nothing to skip with: nil override, Pass 1 as usual. This is the
+    /// normal first-render path, not a fallback.
+    func test_pass1Override_forAFirstRender_runsPass1() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertNil(try worker.pass1Override(for: id, isResume: false))
+    }
+
+    /// A RESUME (A72) rides its checkpointed Pass-1 analysis — the head start that makes pausing beat
+    /// discarding — and a resume paused DURING Pass 1 simply has no checkpoint yet: nil, re-analyse, losing
+    /// only the head start.
+    func test_pass1Override_forAResume_adoptsTheCheckpointedAnalysis_orReanalysesWithoutOne() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertNil(try worker.pass1Override(for: id, isResume: true),
+                     "paused during Pass 1: no checkpoint yet, so Pass 1 re-runs — nothing sealed to wipe")
+
+        let timeline = tinyTimeline()
+        try store.setVideoTracks(id: id, timeline: timeline)
+        XCTAssertEqual(try worker.pass1Override(for: id, isResume: true), timeline,
+                       "paused after Pass 1: the checkpointed analysis is adopted verbatim")
+    }
+
     /// A worker whose gate is CLOSED must still render correctly once released — the pause is a delay, never a
     /// truncation. The render is enqueued while "recording", so it cannot start; the recording then ends, and the
     /// clip must come out whole and sealed exactly as an unpaused one does.

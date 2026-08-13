@@ -2034,6 +2034,18 @@ var body: some View {
                 guard let id = styleTargetFrameID else { return false }
                 return session.isRemoved(id)
             },
+            // A-T91 — "Render again" for the toolbar's current clip. Both gates are hoisted computed
+            // properties (the type-checker-ceiling rule for this file); the availability read is what hides
+            // the action on a still, and the busy read is what disables it while a render is outstanding.
+            renderAgainAvailable: { renderAgainAvailableForTarget },
+            renderAgainBusy: { renderAgainBusyForTarget },
+            onRenderAgain: {
+                // Belt-and-braces behind the pill's own gates, exactly as Blur / Focus / Remove do it: the
+                // seam into the session refuses too (`renderAgain` re-checks both gates), so a surface that
+                // ever forgets to consult them still cannot double-enqueue or act on a still.
+                guard let id = styleTargetFrameID else { return }
+                _ = session.renderAgain(id: id)
+            },
             undoAvailable: { undoAvailable },
             undoDepth: { centredEditUndoDepth },
             onUndo: { performUndo() },
@@ -3065,9 +3077,15 @@ var body: some View {
     /// render left the tile here forever with its bar frozen partway, which reads as "still working" and is the
     /// one thing it definitely is not. Carl's decision: show the error and let the USER decide to try again —
     /// never an automatic re-run against whatever broke it the first time.
+    ///
+    /// A-T91 — the failure arm is keyed on the FAILURE, not on `.rendering`: a DEVELOPED clip whose
+    /// re-development failed (Render again, a #669 correction re-render) raises the same overlay in its second
+    /// copy shape (`RenderFailureCopy` — the clip kept its current version, and there is a button that keeps
+    /// it). It used to be gated on `frame.isRendering` too, which made a failed re-render invisible: old
+    /// pixels, a re-enabled tile, and nothing that said why.
     @ViewBuilder
     private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
-        if frame.isRendering, let reason = session.renderFailures[frame.id] {
+        if let reason = session.renderFailures[frame.id] {
             renderFailedOverlay(for: frame, reason: reason)
         } else if frame.isRendering {
             let progress = session.renderProgress[frame.id] ?? 0
@@ -3217,53 +3235,70 @@ var body: some View {
     /// does work: the swipe-up cut, which still destroys it exactly as it destroys any other capture.
     ///
     /// This is the one place in the render overlay that takes taps; the progress state stays `allowsHitTesting(false)`.
+    ///
+    /// A-T91 — TWO COPY SHAPES, ONE OVERLAY. A `.rendering` frame's failure is the classic A13 tile above.
+    /// A DEVELOPED frame's failure is a failed RE-development: the clip kept its current version, so the copy
+    /// says so, and beside Retry there is always "Keep this version" (`dismissReRenderFailure`) — without it a
+    /// terminal re-development failure would cover a healthy clip forever with nothing to press. All four
+    /// sentences and both button verdicts are resolved by `RenderFailureCopy` (pure, tested), so this body
+    /// reads one value per slot and stays under the type-checker's ceiling.
     @ViewBuilder
     private func renderFailedOverlay(for frame: LightTableFrame, reason: String) -> some View {
-        let terminal = session.terminalRenderFailures.contains(frame.id)
+        let copy = RenderFailureCopy.resolve(isFirstRender: frame.isRendering,
+                                             terminal: session.terminalRenderFailures.contains(frame.id))
         ZStack {
             Color.black.opacity(0.55)
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
-                Text(terminal ? "This video can't be finished" : "Couldn't finish this video")
+                Text(copy.title)
                     .font(.caption)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
-                Text(terminal
-                     ? "It failed the same way twice. Nothing was saved to Photos. Swipe up to cut it."
-                     : "Nothing was saved to Photos. Your clip is still here.")
+                Text(copy.body)
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
                     .minimumScaleFactor(0.7)
-                if !terminal {
-                    Button {
-                        Haptics.tap()
+                if copy.showsRetry {
+                    renderFailureButton("Retry", identifier: "lighttable.tile.renderRetry") {
                         session.retryRender(id: frame.id)
-                    } label: {
-                        Text("Retry")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("lighttable.tile.renderRetry")
+                }
+                if copy.showsKeepCurrent {
+                    renderFailureButton("Keep this version", identifier: "lighttable.tile.renderKeepCurrent") {
+                        session.dismissReRenderFailure(id: frame.id)
+                    }
                 }
             }
             .frame(maxWidth: plateSize.width * 0.86)
             .padding(.horizontal, 6)
         }
         .accessibilityIdentifier("lighttable.tile.renderFailed")
-        .accessibilityLabel(terminal
-                            ? "This video can't be finished. It failed the same way twice. Nothing was saved to "
-                              + "Photos. Swipe up to cut it. Reason: \(reason)"
-                            : "Couldn't finish this video. Nothing was saved to Photos. Reason: \(reason)")
+        .accessibilityLabel(copy.accessibilityLabel(reason: reason))
+    }
+
+    /// One failed-tile button (A13 Retry / A-T91 Keep this version). Hoisted so `renderFailedOverlay` carries
+    /// two of them without growing its own body — this file is at the SwiftUI type-checker's ceiling.
+    private func renderFailureButton(_ label: String, identifier: String,
+                                     action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder
@@ -4113,6 +4148,21 @@ var body: some View {
     /// it; for manual blur the missed person has no track on that movie at all, so they are fully visible).
     private var stillOnlyEditVerdict: StillOnlyEditAvailability.Verdict {
         StillOnlyEditAvailability.verdict(for: styleTargetFrame)
+    }
+
+    /// A-T91 — may "Render again" be OFFERED for the toolbar's current target? Hidden-gate truth from the
+    /// session (`canRenderAgain`: a developed clip / Live Photo whose sealed original AND sealed timeline
+    /// are still in the pocket); false vends no tile at all. Hoisted per this file's type-checker-ceiling
+    /// rule — the pill input references it as a bare identifier.
+    private var renderAgainAvailableForTarget: Bool {
+        styleTargetFrameID.map { session.canRenderAgain($0) } ?? false
+    }
+
+    /// A-T91 — is a render of the current target already owed? Busy-gate truth from the session
+    /// (`isRenderAgainBusy`: photographer pause, published in-flight id, or the worker's own lock-guarded
+    /// queue); true disables the vended tile. No target reads busy, which fails the action closed.
+    private var renderAgainBusyForTarget: Bool {
+        styleTargetFrameID.map { session.isRenderAgainBusy($0) } ?? true
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
