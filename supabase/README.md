@@ -170,14 +170,21 @@ is the failure the first three cannot see.
 | 1 | the schema job is tags-only | a push to `main` — the production path — never instantiates it |
 | 2 | the apply step's `deploy-staging-` prefix, re-asserted inside the step body | the tag, twice |
 | 3 | `environment: staging` | the connection string exists nowhere else |
-| 4 | `--require-staging` | the URL's **host** must name the staging project ref |
+| 4 | `--require-staging` | the URL's **host** must name the staging project ref — or be the shared Supavisor pooler, in which case the **username** (`postgres.<ref>`) must route to it |
 | 5 | the production-ref denylist | **always on, no flag permits it**; refuses before connecting |
 | 6 | `STAGING_WORLD_ID` repository variable | `public.world.id` on the target must match |
 
 Teeth 4 and 5 are matched differently on purpose. The **denylist** tests the whole
 connection string, because over-refusing costs nothing. The **allowlist** tests the parsed
 host only, because over-accepting is the entire risk: `…/postgres?application_name=gjwsgi…`
-names the staging ref in a parameter that decides nothing while connecting elsewhere. For the
+names the staging ref in a parameter that decides nothing while connecting elsewhere. The one
+deliberate exception is the shared **Supavisor pooler** (`*.pooler.supabase.com`) — the only
+IPv4 path to a Supabase branch, and GitHub-hosted runners are IPv4-only, so it is the path the
+deploy actually takes to staging. There the host names no project at all; the **username**
+carries the project ref (`postgres.<ref>`), and Supavisor routes the connection by that
+suffix. Unlike a query parameter, the username decides where the connection lands, so for
+that one host shape tooth 4 accepts iff the username ends with the staging ref — a pooler URL
+with a wrong username, or no userinfo at all, is still refused. For the
 same reason the script refuses a URL with **no host** (libpq would fill it in from `PGHOST`,
 so every text check would be reading a string while psql connected somewhere else) and a URL
 carrying **`hostaddr=`** (which redirects the connection away from the host it names).

@@ -188,6 +188,16 @@ step "c. target identity"
 #                          decides nothing: `postgres://db.example.com/postgres
 #                          ?application_name=gjwsgizrruxhviuffhqj` names the staging ref in a
 #                          parameter while connecting somewhere else entirely.
+#
+# ONE deliberate exception to host-only allowlist matching: the shared Supavisor pooler
+# (*.pooler.supabase.com), which is the only IPv4 path to a Supabase branch and therefore the
+# path a GitHub-hosted runner (IPv4-only) must take to reach staging. On the pooler the host
+# names no project at all -- the USERNAME carries the project ref (postgres.<ref>), and
+# Supavisor ROUTES BY that suffix. Unlike a query parameter, the username decides where the
+# connection lands, so for that one host shape it is identity, not decoration, and the staging
+# allowlist below reads it. The production denylist is untouched by this: it still runs first,
+# over the WHOLE string, so a pooler URL naming production anywhere is refused before any
+# allowlist logic sees it.
 url_host() {
   local u="$1"
   case "$u" in
@@ -201,6 +211,24 @@ url_host() {
     *:*)    u="${u%%:*}" ;;
   esac
   printf '%s' "$u"
+}
+
+# The USERNAME the URL carries, parsed with the same authority rules as url_host: the
+# authority is what sits before the first /, ? or #; the LAST @ delimits userinfo from host
+# (per libpq); the username is the userinfo before the first ':'. Empty when the URL carries
+# no userinfo at all -- and empty ends with nothing, so absence fails closed below.
+url_user() {
+  local u="$1"
+  case "$u" in
+    *://*) u="${u#*://}" ;;
+    *) printf ''; return ;;
+  esac
+  u="${u%%/*}"; u="${u%%\?*}"; u="${u%%#*}"   # authority only
+  case "$u" in
+    *@*) u="${u%@*}" ;;                       # userinfo (everything before the last @)
+    *) printf ''; return ;;
+  esac
+  printf '%s' "${u%%:*}"                      # username: userinfo before the first ':'
 }
 DB_HOST="$(url_host "$TARGET_DB_URL")"
 
@@ -248,6 +276,20 @@ fi
 if [ "$REQUIRE_STAGING" = "1" ]; then
   case "$DB_HOST" in
     *"$STAGING_REF"*) say "host names the staging project ref." ;;
+    *.pooler.supabase.com)
+      # The Supavisor pooler: the host is shared infrastructure and names no project, so the
+      # ref is read from the URL's username, which is what actually routes the connection
+      # (see the comment above url_host). Accepted iff the username ends with ".<staging
+      # ref>"; anything else -- including no userinfo at all -- is refused.
+      case "$(url_user "$TARGET_DB_URL")" in
+        *".$STAGING_REF") say "Supabase pooler host; the username routes to the staging project ref." ;;
+        *) die "--require-staging was passed and the host is the shared Supabase pooler, where
+  the USERNAME's project suffix decides which database the connection lands on -- and this
+  URL's username does not route to the staging project ref. Refusing rather than guessing
+  which database this is. If staging's pooler username legitimately looks different, that is
+  a fact worth establishing deliberately -- fix the secret or the check, do not remove the
+  flag." ;;
+      esac ;;
     *) die "--require-staging was passed but the connection string's HOST does not name the
   staging project ref. Refusing rather than guessing which database this is. If staging's
   connection string legitimately does not carry the ref in its host, that is a fact worth
