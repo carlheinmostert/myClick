@@ -238,6 +238,22 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// failure reads as one.
     var renderFailureRepeats: Int? = nil
 
+    /// A91 — TRUE while a RE-development of this DEVELOPED video item is OWED: a "Render again" ask has been
+    /// accepted and its render has neither landed nor failed yet.
+    ///
+    /// WHY IT HAS TO BE DURABLE. The ask used to live only in the session's memory, so a process death while
+    /// the re-render was queued, in flight, or parked for background silently forgot it — the clip simply kept
+    /// the render it had, and nothing said the photographer had ever asked. A FIRST render survives a kill
+    /// because its `.rendering` state is on disk and the launch drain re-enqueues it; this flag gives the
+    /// re-development ask the same durability. Written by `setReRenderOwed` when the ask is accepted; cleared
+    /// by `setVideoRender` (the ask landed) and by `recordRenderFailure` (the ask ended in a recorded failure —
+    /// the way back is the photographer's Retry, never an automatic re-run, per A69/A13). The launch drain
+    /// re-enqueues journaled asks through `LightTableSession.reRendersOwedOnLaunch`.
+    ///
+    /// Privacy-inert: one bit about work owed. OPTIONAL so legacy sidecars decode cleanly (the same
+    /// `decodeIfPresent` shape as every field above it); nil means no ask is owed.
+    var reRenderOwed: Bool? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.

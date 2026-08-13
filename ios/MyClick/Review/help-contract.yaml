@@ -344,12 +344,14 @@ implemented:
       Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's
       current obscuring rules to the people it already found — useful when an update has improved those rules,
       because a clip developed earlier keeps its old treatment until you ask. Asking changes none of your
-      decisions; anyone you chose to show or blur stays exactly as you chose, and the photographer's clip stays
-      on the table while the new version develops behind it. While the clip is already developing the action
-      waits and says so; if developing again fails, the clip says so and keeps the version you have, with a
-      choice to try again or keep that version. It is not offered on a photo — a photo is corrected in place,
-      there is nothing to develop again — nor on a clip so old it predates the development record it would
-      need.
+      decisions; anyone you chose to show or blur stays exactly as you chose. While it develops again the clip
+      wears the same developing treatment as a fresh clip — the grey working picture, the progress ring, what
+      stage it is at, and a pause control — from the moment you ask until the new version lands, and the ask
+      itself is written down, so even force-quitting the app mid-development only pauses it until the next
+      launch picks it up. While the clip is already developing the action waits and says so; if developing
+      again fails, the clip says so and keeps the version you have, with a choice to try again or keep that
+      version. It is not offered on a photo — a photo is corrected in place, there is nothing to develop
+      again — nor on a clip so old it predates the development record it would need.
     load_bearing: true
     roles:
     - photographer
@@ -358,11 +360,14 @@ implemented:
     evidence:
       code:
       - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
       - ios/MyClick/Review/LightTable/Pill/PillChromeBuilders.swift
       - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
       - ios/MyClick/Camera/VideoRenderWorker.swift
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
       tests:
       - ios/MyClickTests/LightTable/RenderAgainSessionTests.swift
+      - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
       - ios/MyClickTests/Pill/RenderAgainPillTests.swift
       - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
   honest_limits:

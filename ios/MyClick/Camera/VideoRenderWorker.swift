@@ -1294,6 +1294,13 @@ final class VideoRenderWorker: @unchecked Sendable {
         // line describing the failure instead of leaving nothing — the file exists to explain the bad renders,
         // and until this it only ever recorded the good ones.
         let diag = RenderDiag()
+        // A91 — AND A LINE AT ENTRY, so a render that never reaches its `defer` leaves evidence too. The
+        // outcome line covers a return and a throw; it does NOT cover a render the process died inside (a
+        // kill, a Jetsam, a crash) — which is exactly the render somebody goes to this file to explain, and
+        // until this it left NOTHING. The start line is the same fixed field shape with every counter still
+        // zero (`OUTCOME=started`); a started line with no outcome line after it IS the finding: a render
+        // was in flight when the process ended.
+        appendVideoRenderDiag(diag, asStart: true)
         defer { appendVideoRenderDiag(diag) }
         do {
             return try renderMovieMeasured(at: inURL, to: outURL,
@@ -2431,7 +2438,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
     }
 
-    // TEMP diagnostic (X63) — REMOVE after measuring. Appends one line per video render ATTEMPT to
+    // TEMP diagnostic (X63) — REMOVE after measuring. Appends TWO lines per video render ATTEMPT to
     // <ApplicationSupport>/videorender-diag.txt so per-pass timings can be pulled off-device (no root):
     //   xcrun devicectl device copy from --device <id> --domain-type appDataContainer \
     //     --domain-identifier camera.myclick.ios.dev \
@@ -2441,6 +2448,13 @@ final class VideoRenderWorker: @unchecked Sendable {
     // no line — and `os_log` is effectively invisible on a device, so a failure left no evidence of any kind. It
     // now runs from a `defer` in `renderMovie` and carries `diag.error`, so the next device run documents its own
     // failure into a file that can be copied off the phone. Ungated (no `#if DEBUG`) for exactly that reason.
+    //
+    // TWO LINES SINCE A91: a START line at `renderMovie` entry (`OUTCOME=started`, same fixed field shape,
+    // every counter still zero) and the OUTCOME line from the `defer` (`OUTCOME=ok` / `OUTCOME=FAILED`). The
+    // `defer` covers a return and a throw, but not a render the PROCESS DIED INSIDE — a kill, a Jetsam, a
+    // crash — which used to leave no evidence at all. A started line with no outcome line after it is the
+    // finding: a render was in flight when the process ended. Readers that want outcomes must therefore
+    // select on `OUTCOME=ok` / `OUTCOME=FAILED`, never take "the last line" as a finished render.
     //
     // The line also carries the A12 audio-interleave sections — `VTR` / `ATR` (both source tracks' time ranges,
     // the timestamp-origin comparison), `AUD` (how the audio input was configured, what actually went through it,
@@ -2466,9 +2480,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     //       notReady=<n> ceilingReturns=<n> unplaceable=<n> forcedFinish=<n> readerStatus=<n|none> readerError=<s|none>]
     //   STALL[none] | STALL[frame=<n> vpts=<s> audioReady=<bool|none> audioFinished=<bool|none> status=<n>
     //                      appended=<n> releasedByFinish=<bool|none>]
-    //   OUTCOME=ok | OUTCOME=FAILED error=<description>
-    private static func appendVideoRenderDiag(_ diag: RenderDiag) {
-        let line = diagLine(diag)
+    //   OUTCOME=started | OUTCOME=ok | OUTCOME=FAILED error=<description>
+    private static func appendVideoRenderDiag(_ diag: RenderDiag, asStart: Bool = false) {
+        let line = diagLine(diag, asStart: asStart)
         log.error("videorender-diag: \(line, privacy: .public)")
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2528,7 +2542,11 @@ final class VideoRenderWorker: @unchecked Sendable {
     ///
     /// The A70 wall-clock stamp KEEPS that purity: it is read from `diag.startedAt`, captured when the diag was
     /// made, not from the clock at write time — so the same diag still formats to the same string.
-    static func diagLine(_ diag: RenderDiag) -> String {
+    ///
+    /// `asStart` (A91) formats the START line written at `renderMovie` entry: the SAME fixed field shape —
+    /// every section present, every counter still zero — closed by `OUTCOME=started` instead of ok/FAILED.
+    /// One formatter for both lines on purpose: the shapes cannot drift apart if only one function builds them.
+    static func diagLine(_ diag: RenderDiag, asStart: Bool = false) -> String {
         func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
         func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
         // A track's range, or the single word `none` when there was no such track (or its properties would not
@@ -2540,7 +2558,11 @@ final class VideoRenderWorker: @unchecked Sendable {
         func px(_ v: CGFloat) -> String { String(format: "%.0f", v) }
         func mean(_ total: Int, _ n: Int) -> String { n > 0 ? String(format: "%.2f", Double(total) / Double(n)) : "-" }
         let totalWall = CFAbsoluteTimeGetCurrent() - diag.t0
-        let outcome = diag.error.map { " OUTCOME=FAILED error=\($0)" } ?? " OUTCOME=ok"
+        // A91 — `started` names the entry line; the outcome pair keeps its exact former shape. A start line
+        // never carries an error: it is written before anything can fail.
+        let outcome = asStart
+            ? " OUTCOME=started"
+            : (diag.error.map { " OUTCOME=FAILED error=\($0)" } ?? " OUTCOME=ok")
         // A70 — THE LINE IS DATED. Everything else here is relative, so a diag file pulled off a phone could
         // not be placed in time at all: the last investigation dated its lines from the file's mtime plus
         // which fields happened to be present, and lost an hour to it. ISO-8601 in UTC with a fixed POSIX

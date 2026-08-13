@@ -179,7 +179,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                                   keyPhotoTimeSeconds: record.keyPhotoTimeSeconds,
                                   keyPhotoIsFullResShutter: record.keyPhotoIsFullResShutter ?? true,
                                   renderFailure: record.renderFailure,
-                                  renderFailureRepeats: record.renderFailureRepeats ?? 0)
+                                  renderFailureRepeats: record.renderFailureRepeats ?? 0,
+                                  reRenderOwed: record.reRenderOwed == true)
             }
     }
 
@@ -602,8 +603,24 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.renderFailure = reason
         record.renderFailureSignature = signature
         record.renderFailureRepeats = repeats
+        // A91 — a recorded failure ENDS any journaled re-development ask: the launch drain must not re-run
+        // what just failed (the A69/A13 rule — the way back is the photographer's Retry), and "Keep this
+        // version" must not leave a stale ask behind to re-render a clip the photographer chose to keep.
+        record.reRenderOwed = nil
         try journal.upsert(record)
         return repeats
+    }
+
+    /// A91 — JOURNAL AN OWED RE-DEVELOPMENT ASK for a developed video item (`PocketRecord.reRenderOwed`), so a
+    /// process death between the ask and its render landing cannot silently forget it. Written by the session's
+    /// `renderAgain` the moment the ask is accepted; cleared by `setVideoRender` (landed) and
+    /// `recordRenderFailure` (ended in a recorded failure). Fail-loud on an unknown id or a non-video item —
+    /// an ask journaled against something the re-render path cannot serve would resurrect as a broken drain.
+    func setReRenderOwed(id: UUID) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard record.originalVideoBlob != nil else { throw StoreError.itemNotFound(id) }
+        record.reRenderOwed = true
+        try journal.upsert(record)
     }
 
     /// A69/A13 — forget a recorded render failure. Called when a render SUCCEEDS, so a clip that failed once and
@@ -675,6 +692,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
         if let videoTracks { record.videoTracks = videoTracks }
         if let styleToken { record.styleToken = styleToken }  // nil = leave the recorded style unchanged
         record.state = .undecided                             // render produced -> now reviewable
+        // A91 — this render answers any journaled re-development ask, so the ask is no longer owed. Cleared in
+        // the SAME upsert as the render it answers: the two facts cannot tear across a crash.
+        record.reRenderOwed = nil
         try journal.upsert(record)
     }
 
@@ -1078,4 +1098,7 @@ struct PocketItem: Identifiable {
     /// How many times in a row this clip failed with THAT reason. Two or more is terminal. Zero when it has
     /// never failed.
     var renderFailureRepeats: Int = 0
+    /// A91 — whether a RE-development of this developed video item is still owed (`PocketRecord.reRenderOwed`),
+    /// surfaced so the Light Table can re-seed the ask — chrome and launch drain both — across a relaunch.
+    var reRenderOwed: Bool = false
 }

@@ -2039,13 +2039,9 @@ var body: some View {
             // the action on a still, and the busy read is what disables it while a render is outstanding.
             renderAgainAvailable: { renderAgainAvailableForTarget },
             renderAgainBusy: { renderAgainBusyForTarget },
-            onRenderAgain: {
-                // Belt-and-braces behind the pill's own gates, exactly as Blur / Focus / Remove do it: the
-                // seam into the session refuses too (`renderAgain` re-checks both gates), so a surface that
-                // ever forgets to consult them still cannot double-enqueue or act on a still.
-                guard let id = styleTargetFrameID else { return }
-                _ = session.renderAgain(id: id)
-            },
+            // A91 — the tap's outcome is no longer discarded: `performRenderAgain` floats a refusal notice
+            // on false. Hoisted per this file's type-checker-ceiling rule.
+            onRenderAgain: { performRenderAgain() },
             undoAvailable: { undoAvailable },
             undoDepth: { centredEditUndoDepth },
             onUndo: { performUndo() },
@@ -3066,6 +3062,14 @@ var body: some View {
                                      counts: counts)
     }
 
+    /// A91 — does this tile wear the DEVELOPING treatment? First render (`.rendering`) or a developed clip
+    /// whose re-development is owed (`session.reDevelopingIDs`). Hoisted per this file's type-checker-ceiling
+    /// rule and delegating to the session's single predicate (`showsDevelopingChrome`), so this surface and
+    /// the loupe cannot drift on when the treatment shows.
+    private func showsDevelopingTreatment(for frame: LightTableFrame) -> Bool {
+        session.showsDevelopingChrome(frame)
+    }
+
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
     /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the affordance while a
     /// video / Live Photo finishes obscuring: no spinner, no refresh, no separate badge. It is driven by REAL
@@ -3084,11 +3088,17 @@ var body: some View {
     /// copy shape (`RenderFailureCopy` — the clip kept its current version, and there is a button that keeps
     /// it). It used to be gated on `frame.isRendering` too, which made a failed re-render invisible: old
     /// pixels, a re-enabled tile, and nothing that said why.
+    ///
+    /// A91 — and the PROGRESS arm is keyed the same way: `showsDevelopingTreatment` (the session predicate),
+    /// not `.rendering` alone. A DEVELOPED clip re-rendering is `.undecided`, so the old keying drew nothing
+    /// for the whole of a ~3-minute working re-render — Carl read it as a dead button (build 2410, A-T93
+    /// Fail). The re-developing tile wears the identical treatment a first render does: the grey live
+    /// picture, the dim, the ring, the phase caption, and pause.
     @ViewBuilder
     private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
         if let reason = session.renderFailures[frame.id] {
             renderFailedOverlay(for: frame, reason: reason)
-        } else if frame.isRendering {
+        } else if showsDevelopingTreatment(for: frame) {
             let progress = session.renderProgress[frame.id] ?? 0
             let clamped = min(max(progress, 0), 1)
             let counts = session.renderFrameCounts[frame.id]
@@ -4164,6 +4174,20 @@ var body: some View {
     /// queue); true disables the vended tile. No target reads busy, which fails the action closed.
     private var renderAgainBusyForTarget: Bool {
         styleTargetFrameID.map { session.isRenderAgainBusy($0) } ?? true
+    }
+
+    /// A91 (repair 4b) — the "Render again" tap, with its outcome no longer discarded. Belt-and-braces behind
+    /// the pill's own gates, exactly as Blur / Focus / Remove do it: the seam into the session refuses too
+    /// (`renderAgain` re-checks both gates plus the worker binding), so a surface that ever forgets to consult
+    /// them still cannot double-enqueue or act on a still. A false AFTER both pill gates passed means the ask
+    /// did NOT enqueue — a race with the busy gate, or the seam's own refusal — and silence there is exactly
+    /// the dead button Carl read on build 2410. Floats the cascade's refusal idiom (the session notice
+    /// banner) instead. Hoisted per this file's type-checker-ceiling rule.
+    private func performRenderAgain() {
+        guard let id = styleTargetFrameID else { return }
+        if !session.renderAgain(id: id) {
+            session.lastError = "Couldn't start developing this clip again. Nothing was changed."
+        }
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the

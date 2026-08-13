@@ -545,7 +545,13 @@ struct LightTableInspectEditor: View {
             // is false) — none of those edits can happen on it. The moment the render lands the frame stops
             // being `.rendering`, the key returns to the real source, and that transition remounts once, which
             // is exactly the "developed" flip.
-            source: ObjectIdentifier(frame.isRendering ? frame.thumbnail : displayedImage),
+            //
+            // A91 — a RE-DEVELOPING developed clip is exempt for the SAME 4Hz reason: `displayedImage` returns
+            // the worker's live frame for it too now, so the exemption keys on the shared predicate
+            // (`wearsDevelopingTreatment`), never on `.rendering` alone. Its still anchor is the thumbnail as
+            // well — stable for the life of the re-render, and the `applyVideoRender` poster patch mints a new
+            // thumbnail image, so the finished flip still remounts exactly once.
+            source: ObjectIdentifier(wearsDevelopingTreatment ? frame.thumbnail : displayedImage),
             dofApplied: session.isDepthOfField(frame.id),
             styleToken: session.effectiveStyle(for: frame.id).token,
             dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id),
@@ -554,6 +560,13 @@ struct LightTableInspectEditor: View {
 
     /// The blur rects (hidden faces) — the obscurer input, and the change key for the display cache.
     private var blurRects: [CGRect] { editFaces.filter { $0.isHidden }.map { $0.rect } }
+
+    /// A91 — does the inspected frame wear the DEVELOPING treatment? First render (`.rendering`) or a
+    /// developed clip whose re-development is owed. Hoisted per this file's type-checker-ceiling rule and
+    /// delegating to the session's single predicate (`showsDevelopingChrome`), so this surface and the strip
+    /// cannot drift. Read by the live-picture gate (`displayedImage`), the render-key 4Hz exemption
+    /// (`loupeRenderKey`), and the A66 diag rects.
+    private var wearsDevelopingTreatment: Bool { session.showsDevelopingChrome(frame) }
 
     /// THE ONE IMAGE THE LOUPE DRAWS, and the ONE honest size every piece of loupe math reads (issue #153
     /// item 22 — the horizontal-fit / face-fix-projection root cause). Until the original decrypts this is the
@@ -585,8 +598,14 @@ struct LightTableInspectEditor: View {
     /// gives `fit`, `loupePictureRect`, the band scrim and the chrome ONE true picture to measure, with no second
     /// geometry anywhere. It is never the scene frame — that is the whole reason the placeholder exists — and the
     /// loupe is view-only here (`editable` is false), so no coordinate edit rests on it.
+    ///
+    /// A91 — a RE-DEVELOPING developed clip shows the live frame too (`wearsDevelopingTreatment`, never
+    /// `.rendering` alone). The session stores the worker's live picture for ANY frame; gating the draw on
+    /// `.rendering` was one of the traced reasons a re-render was invisible — the newest obscured frame
+    /// existed and nothing showed it. While no live frame has arrived yet the ladder below still answers
+    /// with the developed render, which is the honest picture for a re-render that has not produced one.
     private var displayedImage: CGImage {
-        if frame.isRendering, let live = session.latestRenderedFrame[frame.id] { return live }
+        if wearsDevelopingTreatment, let live = session.latestRenderedFrame[frame.id] { return live }
         // Committed movie-res key: resting pixels ARE `frame.render`. Never prefer a re-obscured shutter
         // `display`, and never fall back to `session.render(of:)` (pocket shutter poster) while a key is set.
         if LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds) {
@@ -4419,11 +4438,13 @@ struct LightTableInspectEditor: View {
         let trigger = diagKeyPhotoBranch ?? LoupeDiagnostic.Trigger.loupeOpen.rawValue
 
         // A66 — the two rects the developing clip's chrome is built from, hoisted rather than written inline at
-        // the call below. They are only meaningful while a clip renders; on anything else there is no chrome to
-        // describe and a rect here would be a number inviting a wrong conclusion.
-        let renderPicture: CGRect? = frame.isRendering ? loupePictureRect(region: region) : nil
-        let renderChrome: CGRect? = frame.isRendering ? loupeRenderChromeRect(region: region) : nil
-        let renderHasLive: Bool? = frame.isRendering ? (session.latestRenderedFrame[frame.id] != nil) : nil
+        // the call below. They are only meaningful while a clip wears the developing treatment (a first render
+        // or an A91 re-development); on anything else there is no chrome to describe and a rect here would be a
+        // number inviting a wrong conclusion.
+        let renderPicture: CGRect? = wearsDevelopingTreatment ? loupePictureRect(region: region) : nil
+        let renderChrome: CGRect? = wearsDevelopingTreatment ? loupeRenderChromeRect(region: region) : nil
+        let renderHasLive: Bool? = wearsDevelopingTreatment
+            ? (session.latestRenderedFrame[frame.id] != nil) : nil
 
         let snapshot = LoupeDiagnostic.Snapshot(
             capturedAt: isoFmt.string(from: Date()),

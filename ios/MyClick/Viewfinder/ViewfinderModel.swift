@@ -988,6 +988,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
             if let pending = self.lightTable?.rendersOwedOnLaunch, !pending.isEmpty {
                 self.videoRenderWorker?.enqueue(pending)
             }
+            // A91 — and the journaled RE-development asks ("Render again" a process death interrupted): the
+            // sealed original + sealed timeline are intact, so the worker's pump takes the timelineOverride
+            // re-render path exactly as it does for a live ask. Recorded failures are already excluded, the
+            // same A69/A13 subtraction the first-render drain makes — never an automatic re-run of a failure.
+            if let owedReRenders = self.lightTable?.reRendersOwedOnLaunch, !owedReRenders.isEmpty {
+                self.videoRenderWorker?.enqueue(owedReRenders)
+            }
         }
         // THE RELAY, and the reason `ViewfinderModel` is NOT silent while the Light Table is up (AF99c
         // follow-on finding). `pausePreviewPublishing()` + `stop()` on Light Table open silence the CAMERA

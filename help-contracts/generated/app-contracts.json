@@ -579,7 +579,7 @@
           "statement": "A refused edit says so on the surface you are actually on. On the film strip the message appears over the table; with a photo open in the loupe it appears over that photo, for every kind of item and whatever tool is armed, rather than only while the erase brush happens to be up. It stays long enough to read, fades in and out rather than snapping, and clears on a tap or on its own. A Publish notice arriving alongside it no longer covers it or takes it away early, and the same message raised twice in a row gets its own full turn instead of inheriting the first one's remaining time."
         },
         {
-          "hash": "86753891dfceb68772eacfb8039494df802363f51a39f1a200b5ee190f20b7a1",
+          "hash": "61e4ff7a8a36a89c28c5ee0da1c9e8efadf00f4c600fd41f8aa874d30fc6099a",
           "id": "render-again-redevelops-a-clip",
           "load_bearing": true,
           "roles": [
@@ -588,7 +588,7 @@
           "screens": [
             "capture-review"
           ],
-          "statement": "A finished clip or Live Photo on the Light Table has a Render again action in the toolbar, under Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's current obscuring rules to the people it already found — useful when an update has improved those rules, because a clip developed earlier keeps its old treatment until you ask. Asking changes none of your decisions; anyone you chose to show or blur stays exactly as you chose, and the photographer's clip stays on the table while the new version develops behind it. While the clip is already developing the action waits and says so; if developing again fails, the clip says so and keeps the version you have, with a choice to try again or keep that version. It is not offered on a photo — a photo is corrected in place, there is nothing to develop again — nor on a clip so old it predates the development record it would need."
+          "statement": "A finished clip or Live Photo on the Light Table has a Render again action in the toolbar, under Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's current obscuring rules to the people it already found — useful when an update has improved those rules, because a clip developed earlier keeps its old treatment until you ask. Asking changes none of your decisions; anyone you chose to show or blur stays exactly as you chose. While it develops again the clip wears the same developing treatment as a fresh clip — the grey working picture, the progress ring, what stage it is at, and a pause control — from the moment you ask until the new version lands, and the ask itself is written down, so even force-quitting the app mid-development only pauses it until the next launch picks it up. While the clip is already developing the action waits and says so; if developing again fails, the clip says so and keeps the version you have, with a choice to try again or keep that version. It is not offered on a photo — a photo is corrected in place, there is nothing to develop again — nor on a clip so old it predates the development record it would need."
         },
         {
           "hash": "de2f01aea0b8432f0c449b9c480fd0e845a8acfc8f02e99d79597b71ae49e5ed",

@@ -64,6 +64,10 @@ struct LightTableFrame: Identifiable {
     /// How many times in a row this clip failed the SAME way. Two or more is terminal: the app stops retrying it
     /// and says so, and the swipe-up cut is the way out.
     var renderFailureRepeats: Int
+    /// A91 — whether a RE-development of this developed clip is still owed, seeded from the pocket journal
+    /// (`PocketRecord.reRenderOwed`) so a "Render again" the process died on re-seeds the session's
+    /// `reDevelopingIDs` — its developing chrome remounts and the launch drain re-enqueues it.
+    var reRenderOwed: Bool
 
     /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
     /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
@@ -85,6 +89,7 @@ struct LightTableFrame: Identifiable {
         videoTracks = item.videoTracks
         renderFailure = item.renderFailure
         renderFailureRepeats = item.renderFailureRepeats
+        reRenderOwed = item.reRenderOwed
     }
 
     #if DEBUG
@@ -111,6 +116,7 @@ struct LightTableFrame: Identifiable {
         self.videoTracks = nil
         self.renderFailure = nil
         self.renderFailureRepeats = 0
+        self.reRenderOwed = false
     }
     #endif
 
