@@ -3380,7 +3380,8 @@
             {
               "id": "A-T92",
               "text": "REGRESSION for the corroboration floor - play a clip of yourself alone, clearly visible, moving normally. PASS: you stay clear throughout, with at most brief blur dips when your face is genuinely turned away. FAIL: sustained blur on your clearly-visible face. [A87]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2410 - Carl 2026-08-13. The corroboration floor's recall cost is within what he accepted: no sustained blur on a clearly-visible enrolled face."
             },
             {
               "id": "A-T93",
@@ -4205,7 +4206,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "52e8a65f",
+      "tip": "7bfc0d2c",
       "deviceBuild": null
     }
   ],
