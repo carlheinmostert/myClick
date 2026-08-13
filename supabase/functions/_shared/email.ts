@@ -26,7 +26,9 @@ export {
   NOTICE_FROM_ADDRESS,
   ORGANISATION_INVITE_PATH,
   organisationInviteUrl,
+  DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
+  resolveResendEndpoint,
 } from "./email-core.mjs";
 
 export type AccountNoticeKind = "sponsorship-withdrawn";
@@ -61,11 +63,16 @@ export interface EmailSendResult {
   reason?: string;
 }
 
+function denoGetEnv(name: string): string | undefined {
+  return Deno.env.get(name);
+}
+
 export async function sendAccountNoticeEmail(
   delivery: AccountNoticeDelivery,
 ): Promise<EmailSendResult> {
   const apiKey = requiredEnv("RESEND_API_KEY");
-  const request = buildResendRequest(delivery, apiKey);
+  // RESEND_ENDPOINT is optional: unset -> real Resend; set (e.g. portal E2E) -> fake.
+  const request = buildResendRequest(delivery, apiKey, { getEnv: denoGetEnv });
   return sendResend(request);
 }
 
@@ -76,7 +83,9 @@ export async function sendOrganisationInvitationEmail(
   // Optional override for preview / staging origins; production leaves it unset
   // so the email carries https://myclick.camera/org-invite?...
   const baseOrigin = Deno.env.get("ORGANISATION_INVITE_ORIGIN") ?? undefined;
-  const request = buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin);
+  const request = buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, {
+    getEnv: denoGetEnv,
+  });
   return sendResend(request);
 }
 

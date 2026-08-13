@@ -899,6 +899,51 @@ el("join-back").addEventListener("click", async () => {
   await afterSignIn();
 });
 
+// A19 portal E2E — attach the test door ONLY when env.js installed the marker.
+// Real admins never hit this branch. The door mints a session the same way
+// passkey-login-finish does (verifyOtp on a magic-link token_hash); it does not
+// invent a second auth system. Virtual-authenticator passkey automation is a
+// separate path the harness may attempt; this is the fail-loud fallback when
+// the RP ID (myclick.camera) cannot be satisfied from a local origin.
+if (globalThis.__MYCLICK_PORTAL_TEST__) {
+  Object.assign(globalThis.__MYCLICK_PORTAL_TEST__, {
+    async injectSession(tokenHash) {
+      if (!tokenHash) throw new Error("portal test: injectSession requires a token_hash");
+      const { data, error } = await client.auth.verifyOtp({
+        type: "email",
+        token_hash: tokenHash,
+      });
+      if (error) {
+        throw new Error(`portal test: verifyOtp refused the ticket: ${error.message}`);
+      }
+      if (!data?.session) {
+        throw new Error("portal test: verifyOtp accepted but returned no session");
+      }
+      setViewer(data.session);
+      await afterSignIn();
+      return {
+        userId: data.session.user?.id ?? null,
+        email: data.session.user?.email ?? null,
+        accessToken: data.session.access_token ?? null,
+      };
+    },
+    getViewer() {
+      return { ...viewer };
+    },
+    getCurrent() {
+      return {
+        organisationId: current.row?.organisation_id ?? null,
+        organisationName: current.row?.name ?? null,
+        adminRoom,
+        memberRowCount: Array.isArray(current.rows) ? current.rows.length : null,
+      };
+    },
+    async refreshRoute() {
+      await afterSignIn();
+    },
+  });
+}
+
 // A refresh must not demand Face ID again.
 (async () => {
   try {

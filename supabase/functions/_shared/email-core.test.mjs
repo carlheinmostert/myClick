@@ -19,7 +19,9 @@ import {
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
   organisationInviteUrl,
+  DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
+  resolveResendEndpoint,
 } from "./email-core.mjs";
 
 const delivery = {
@@ -129,6 +131,21 @@ test("organisation invite email carries no one-tap sign-in credential", () => {
   );
   assert.doesNotMatch(email.text, /magic.?link|one-tap|sign-in link|password/i);
   assert.doesNotMatch(email.text, /\p{Extended_Pictographic}/u);
+});
+
+test("RESEND_ENDPOINT resolves to the production default when unset", () => {
+  assert.equal(resolveResendEndpoint(() => undefined), DEFAULT_RESEND_ENDPOINT);
+  assert.equal(resolveResendEndpoint(() => "   "), DEFAULT_RESEND_ENDPOINT);
+  assert.equal(RESEND_ENDPOINT, DEFAULT_RESEND_ENDPOINT);
+});
+
+test("RESEND_ENDPOINT env override wins for a local fake", () => {
+  const fake = "http://127.0.0.1:9/resend-fake";
+  assert.equal(resolveResendEndpoint((name) => (name === "RESEND_ENDPOINT" ? fake : undefined)), fake);
+  const request = buildOrganisationInvitationResendRequest(inviteDelivery, "re_test", undefined, {
+    getEnv: (name) => (name === "RESEND_ENDPOINT" ? fake : undefined),
+  });
+  assert.equal(request.url, fake);
 });
 
 test("organisation invite Resend request uses the invitation id for idempotency", () => {
