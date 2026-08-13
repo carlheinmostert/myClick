@@ -4139,7 +4139,8 @@
             {
               "id": "A-T21",
               "text": "Streaming→Photographer drops org streaming immediately with Apple-cancel + family WARN; photographer row greys Streaming; streaming assign to photographer holder refuses without naming other org [A21]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build PR1157"
             },
             {
               "id": "A-T20",
@@ -4270,7 +4271,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "874f3b0d",
+      "tip": "24e3846e",
       "deviceBuild": null
     }
   ],
