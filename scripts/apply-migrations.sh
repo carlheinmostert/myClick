@@ -79,6 +79,18 @@ say()  { printf '%s\n' "$*"; }
 step() { printf '\n=== %s ===\n' "$*"; }
 die()  { printf '\nREFUSING: %s\n' "$*" >&2; exit 1; }
 
+# Counting lines is load-bearing here -- "how many migrations are pending" decides whether
+# anything is applied at all -- so it gets a function rather than an idiom.
+#
+# NOT `grep -c '' f || echo 0`: on an EMPTY file grep prints 0 AND exits 1, so the fallback
+# fires as well and the count comes back as the two-line string "0\n0". That then fails
+# `[ "$N" = "0" ]`, and the idempotent case -- the single most common run this script will
+# ever have -- walks straight past its own early exit. Found by running it.
+#
+# NOT `wc -l` either: it counts newlines, so a final line with no trailing newline is not
+# counted. awk END{print NR} counts records, is exact for both shapes, and exits 0 on empty.
+count_lines() { awk 'END { print NR }' "$1"; }
+
 if [ -z "${TARGET_DB_URL:-}" ]; then
   die "TARGET_DB_URL is empty. This script has no default connection and will not guess one."
 fi
@@ -246,7 +258,7 @@ if [ ! -s "$LEDGER" ] && [ "$FROM_ZERO" != "1" ]; then
   refusing to apply the entire chain to a database whose migration history cannot be read.
   If this really is an empty database, that is a --from-zero run and a deliberate one."
 fi
-say "$(grep -c '' "$LEDGER" 2>/dev/null || echo 0) ledger row(s) read."
+say "$(count_lines "$LEDGER") ledger row(s) read."
 
 # ---------------------------------------------------------------------------------------
 # (e) PLAN -- which files, in what order, and is the set safe to apply unattended
@@ -272,7 +284,7 @@ else
   esac
 fi
 
-N="$(grep -c '' "$PLAN" 2>/dev/null || echo 0)"
+N="$(count_lines "$PLAN")"
 
 # PLAN_OUT lets a caller keep the machine-readable plan after this exits -- the deploy uses it
 # to decide whether the FUNCTION plan can run yet on a plan-only tag. Written on every path
@@ -332,8 +344,8 @@ cross join generate_series(0, (:'n')::int - 1) as g
 order by g;
 SQL
 
-[ "$(grep -c '' "$VERSIONS")" = "$N" ] \
-  || die "version allocation returned $(grep -c '' "$VERSIONS") value(s) for $N file(s)."
+[ "$(count_lines "$VERSIONS")" = "$N" ] \
+  || die "version allocation returned $(count_lines "$VERSIONS") value(s) for $N file(s)."
 
 # Strictly increasing, and none of them already taken. The INSERT carries no ON CONFLICT, so a
 # collision would abort the run anyway -- this just names the problem before any write, rather
@@ -469,10 +481,22 @@ say "   $((i - BAD))/$i present"
 if [ "$BAD" = "0" ]; then say "   PASS"; else say "   FAIL"; FAILED=1; fi
 
 # h3. The ledger grew by exactly what was applied -- no extra rows, no swallowed conflict.
+#
+# The numbers are checked for being numbers BEFORE they are added. That looks like belt and
+# braces and is not: a bash arithmetic error inside an `if` condition does NOT trip errexit --
+# the `if` context suspends it -- so the expansion fails, the test is skipped, FAILED stays 0,
+# and the script announces that all three proofs passed. That is exactly what happened while
+# this was being built, from a count that came back as the two-line string "0\n0". A proof
+# that can be stepped over by a malformed value is not a proof.
 say "-- h3: the ledger grew by exactly the number applied"
-BEFORE_N="$(grep -c '' "$LEDGER" 2>/dev/null || echo 0)"
-AFTER_N="$(grep -c '' "$LEDGER2" 2>/dev/null || echo 0)"
+BEFORE_N="$(count_lines "$LEDGER")"
+AFTER_N="$(count_lines "$LEDGER2")"
 say "   before=$BEFORE_N after=$AFTER_N applied=$APPLIED"
+case "$BEFORE_N$AFTER_N$APPLIED" in
+  ''|*[!0-9]*) die "h3 could not run: one of before/after/applied is not a number
+  (before='$BEFORE_N' after='$AFTER_N' applied='$APPLIED'). Refusing to report a passing proof
+  from a check that did not execute." ;;
+esac
 if [ "$((BEFORE_N + APPLIED))" = "$AFTER_N" ]; then say "   PASS"; else say "   FAIL"; FAILED=1; fi
 
 step "result"
