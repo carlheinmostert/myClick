@@ -10,6 +10,15 @@ WHY THIS EXISTS
   still colliding (#757 / #826) -- it masked the 0082 optin-default defect for three
   weeks because the replay died before reaching it.
 
+  Since scripts/apply-migrations.sh landed, this gate carries a SECOND load that does not
+  depend on the CLI at all. That script applies migrations in FILENAME BYTE ORDER, so the
+  filenames are literally the deploy's apply order. A name that does not match the house
+  scheme sorts somewhere nobody predicted, and a migration applied in the wrong position
+  against a live database is a worse outcome than a `db reset` that will not start. The
+  applier deliberately keys every decision on the FULL STEM rather than on the four digits,
+  which is what lets the sanctioned 0065 pair stay as it is -- but "unique or explicitly
+  allowlisted" is still the property that makes reading an ordinal meaningful at all.
+
   It recurs because parallel branches each take "the next free ordinal" and each is
   correct in isolation; the collision only exists in the merge. Nothing structural
   prevented a third, so this check is that structure.

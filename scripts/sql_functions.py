@@ -38,11 +38,16 @@ THE APPLY PATH
     lint                refuse DROP / transaction control / psql meta-commands in a
                         canonical file. Statement-aware, so a DROP discussed in a header
                         comment is not a hit.
+    migration-plan      name the migrations the target is missing, in apply order, on stdout,
+                        and refuse a set that is not a contiguous tail of the sorted files.
     pending-migrations  refuse to move while any migration in git is missing from the target.
     plan                classify every canonical file against the target, with a canary that
                         must be caught so a blind comparison cannot pass as a clean one.
 
-Driven end to end by scripts/apply-schema-functions.sh.
+`migration-plan` drives scripts/apply-migrations.sh; the other three drive
+scripts/apply-schema-functions.sh. The pair runs in that order inside one deploy, so
+`pending-migrations` is no longer only a refusal -- it is the POST-CONDITION that proves the
+migration applier did its job before a single function is allowed to land.
 
 USAGE
     python3 scripts/sql_functions.py extract
@@ -50,6 +55,7 @@ USAGE
     python3 scripts/sql_functions.py manifest-sql
     python3 scripts/sql_functions.py apply-order
     python3 scripts/sql_functions.py lint
+    python3 scripts/sql_functions.py migration-plan --ledger <ledger.txt>
     python3 scripts/sql_functions.py pending-migrations --ledger <ledger.txt>
     python3 scripts/sql_functions.py plan --live <manifest.txt> [--require-clean] [--canary]
 """
@@ -950,6 +956,125 @@ def pending_migrations_cmd(ledger_path):
     return 1
 
 
+# --------------------------------------------------------------------------------------
+# migration-plan -- the machine-readable half of the same question
+# --------------------------------------------------------------------------------------
+#
+# pending-migrations answers "is anything missing?" for a HUMAN and for the function apply's
+# refusal. migration-plan answers "exactly which files, in exactly what order, and is that
+# set safe to apply unattended?" for scripts/apply-migrations.sh. Same matcher, same ledger
+# input; what differs is the contract:
+#
+#   stdout  bare filenames, one per line, in filename byte order -- and NOTHING else, so a
+#           shell can read it without parsing prose.
+#   stderr  the narrative a human reads in the deploy log.
+#   exit 0  the plan is valid (it may legitimately be empty -- that is the idempotent case).
+#        1  the ledger is empty or unreadable. "No rows" is never "nothing missing".
+#        2  the CONTIGUITY GATE refused (see below).
+#
+# THE CONTIGUITY GATE, and why an automated applier needs one
+#
+# The matcher tells us WHICH files have no ledger row. It cannot tell us WHY. Two causes
+# produce a missing entry and only one of them is safe to act on:
+#
+#   safe    the file is new and has never been applied -- it sits at the END of the sorted
+#           list, after everything already on the target.
+#   unsafe  the file WAS applied, but under a name the matcher can no longer recognise --
+#           somebody renamed its descriptive part (0113_foo -> 0113_bar), so neither the
+#           full-stem pass nor the ordinal-stripped pass finds its row. Re-applying it
+#           replays a data backfill that ADR-0050 says must never be re-run blindly.
+#
+# The two are told apart by POSITION. New work only ever appends, so a healthy missing set is
+# a contiguous SUFFIX of the sorted file list: everything from the first gap onward, and
+# nothing before it. A renamed old file puts a gap in the middle with applied files after it.
+# A migration a human applied out of band ahead of its predecessors leaves a hole at the end.
+# Both are refused, by name, with the position printed.
+#
+# There is deliberately no override flag. A flag that turns this off is a flag somebody sets
+# at 23:00 during a ship, which is precisely when the check is worth the most. The two
+# resolutions are human ones and the refusal prints them: apply the gap by hand and re-run,
+# or stop applying out of band.
+
+
+def migration_plan(ledger_names, migration_files):
+    """Return (missing, ordered_files, gate_error_or_None).
+
+    `ordered_files` is every migration in filename byte order -- the same order
+    `ls -1 supabase/migrations/*.sql | sort` produces, which is the order
+    supabase-sql-tests.yml replays the chain in. Byte order, not parsed ordinal: it is what
+    already sorts the sanctioned duplicate 0065 pair into deployed order
+    (0065_revoke_capture.sql before 0065_stream_notification_delivery.sql) without anyone
+    having to special-case the collision.
+    """
+    ordered = sorted(migration_files)
+    missing = pending_migrations(ledger_names, migration_files)
+    if not missing:
+        return missing, ordered, None
+
+    first = ordered.index(missing[0])
+    suffix = ordered[first:]
+    if missing == suffix:
+        return missing, ordered, None
+
+    applied_after = [f for f in suffix if f not in set(missing)]
+    return missing, ordered, {
+        "first_missing": missing[0],
+        "first_index": first,
+        "total": len(ordered),
+        "applied_after_the_gap": applied_after,
+    }
+
+
+def migration_plan_cmd(ledger_path):
+    with open(ledger_path, encoding="utf-8") as fh:
+        names = [ln for ln in fh.read().split("\n")]
+    live = [n for n in names if n.strip()]
+    if not live:
+        print("LEDGER IS EMPTY. Refusing to treat 'no rows' as 'nothing missing'.",
+              file=sys.stderr)
+        return 1
+
+    files = [f for f in os.listdir(MIGRATIONS) if f.endswith(".sql")]
+    missing, ordered, gate = migration_plan(live, files)
+
+    print("MIGRATION PLAN  {} ledger row(s) vs {} file(s) in supabase/migrations/".format(
+        len(live), len(ordered)), file=sys.stderr)
+
+    if gate is not None:
+        print("  REFUSING: the missing set is not a contiguous tail of the sorted files.",
+              file=sys.stderr)
+        print("  first missing: {} (file {} of {})".format(
+            gate["first_missing"], gate["first_index"] + 1, gate["total"]), file=sys.stderr)
+        print("  but {} file(s) AFTER it are already on the target:".format(
+            len(gate["applied_after_the_gap"])), file=sys.stderr)
+        for f in gate["applied_after_the_gap"]:
+            print("    APPLIED-AFTER-THE-GAP {}".format(f), file=sys.stderr)
+        print("  A missing file with applied files after it means one of two things, and"
+              " neither is safe", file=sys.stderr)
+        print("  to fix by applying: either an already-applied migration was RENAMED so its"
+              " ledger row", file=sys.stderr)
+        print("  no longer matches it (re-applying would replay its data backfill), or a"
+              " later migration", file=sys.stderr)
+        print("  was applied out of band ahead of this one (applying now would land them out"
+              " of order).", file=sys.stderr)
+        print("  Resolve by hand -- apply the gap, or restore the name -- then re-run.",
+              file=sys.stderr)
+        return 2
+
+    if not missing:
+        print("  none -- every migration in git is recorded on the target.", file=sys.stderr)
+        return 0
+
+    print("  {} migration(s) to apply, in filename order (files {}-{} of {}):".format(
+        len(missing), ordered.index(missing[0]) + 1, len(ordered), len(ordered)),
+        file=sys.stderr)
+    for f in missing:
+        print("    APPLY {}".format(f), file=sys.stderr)
+    for f in missing:
+        print(f)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -975,6 +1100,11 @@ def main():
     pm.add_argument("--ledger", required=True,
                     help="file of schema_migrations.name values, one per line")
 
+    mp = sub.add_parser("migration-plan",
+                        help="print the migrations to apply, in order, on stdout")
+    mp.add_argument("--ledger", required=True,
+                    help="file of schema_migrations.name values, one per line")
+
     sub.add_parser("lint", help="refuse DROP / transaction control / psql meta-commands")
 
     a = ap.parse_args()
@@ -994,6 +1124,8 @@ def main():
         return plan(a.live, a.require_clean, a.canary, a.quiet)
     if a.cmd == "pending-migrations":
         return pending_migrations_cmd(a.ledger)
+    if a.cmd == "migration-plan":
+        return migration_plan_cmd(a.ledger)
     if a.cmd == "lint":
         problems = lint_canonical()
         n = len([f for f in os.listdir(FUNCTIONS) if f.endswith(".sql")])

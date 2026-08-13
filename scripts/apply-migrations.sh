@@ -1,0 +1,482 @@
+#!/usr/bin/env bash
+# Apply the migrations in supabase/migrations/ that a live database is missing.
+#
+# This is the sibling of scripts/apply-schema-functions.sh and is meant to be read the same
+# way: same connection posture, same refusal grammar, same DRY_RUN, same prove-it-afterwards
+# ending. If you know that script you already know this one.
+#
+# WHY THIS EXISTS
+#
+# Until this landed, applying a migration to staging was a human act -- somebody remembering,
+# at the right moment, to relay a file by hand before a deploy tag went out. The reason given
+# for keeping it human was real: migration 0111_signup_trial_reset_for_existing_accounts grants
+# the trial that publish_stream_blob and authorize_stream_upload then ENFORCE, so functions
+# arriving first cut real accounts off at the shutter.
+#
+# But that reason is an ORDERING requirement, and ordering is the one thing a pipeline does
+# better than a person. So the property is kept and the manual step is not: migrations apply
+# FIRST, in one place, in filename order, and the function apply's existing "refuse while
+# anything is missing" guard becomes the proof that this script did its job.
+#
+# WHY NOT `supabase db push`
+#
+# The CLI compares supabase_migrations.schema_migrations.VERSION against filename ordinals.
+# On these projects version holds a hand-relay timestamp (20260808123123) for 112 rows and a
+# bare ordinal for 8 more, so the CLI sees ~120 remote versions with no local match and either
+# refuses or offers to replay almost the entire history into a live database. --include-all
+# does not override it (verified on CLI 2.90.0). This script keys on the ledger NAME column
+# via the same two-pass matcher the function apply uses, which is the only column that
+# survives the mixed history.
+#
+# USAGE
+#   TARGET_DB_URL=postgres://... scripts/apply-migrations.sh
+#   TARGET_DB_URL=postgres://... DRY_RUN=1 scripts/apply-migrations.sh
+#   TARGET_DB_URL=postgres://... scripts/apply-migrations.sh --require-staging
+#   TARGET_DB_URL=postgres://... scripts/apply-migrations.sh --from-zero      # LOCAL ONLY
+#
+# DRY_RUN=1 runs every gate, prints the plan and the versions it would stamp, applies NOTHING.
+#
+# ENVIRONMENT
+#   TARGET_DB_URL       required. No default, and this script will not guess one.
+#   DRY_RUN             1 = plan only. Default 0.
+#   APPLIED_BY          value written to schema_migrations.created_by. Default the script name.
+#                       The workflow passes "ci:ios-deploy:<tag>" so a CI relay is
+#                       distinguishable forever from Carl's 103 hand-relayed rows.
+#   EXPECTED_WORLD_ID   optional. When set, public.world.id must equal it or this refuses.
+#                       See "TARGET IDENTITY" below.
+#   PLAN_OUT            optional path. The machine-readable plan (one filename per line) is
+#                       copied there before anything is applied.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+DRY_RUN="${DRY_RUN:-0}"
+APPLIED_BY="${APPLIED_BY:-apply-migrations.sh}"
+MIG_DIR="supabase/migrations"
+
+# The two project refs are already in plain text throughout this repo (supabase/README.md,
+# supabase/schema/README.md, supabase-sql-tests.yml). They are identifiers, not credentials.
+PROD_REF="wmfunnzchykqkkeuqmev"
+STAGING_REF="gjwsgizrruxhviuffhqj"
+
+REQUIRE_STAGING=0
+FROM_ZERO=0
+for arg in "$@"; do
+  case "$arg" in
+    --require-staging) REQUIRE_STAGING=1 ;;
+    --from-zero)       FROM_ZERO=1 ;;
+    *) printf 'unknown argument: %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+# Declared once, up front, so every early exit cleans up. Empty values are harmless to rm -f.
+LEDGER=""; LEDGER2=""; PLAN=""; VERSIONS=""; BUNDLE=""
+cleanup() { rm -f "$LEDGER" "$LEDGER2" "$PLAN" "$VERSIONS" "$BUNDLE" 2>/dev/null || true; }
+trap cleanup EXIT
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n=== %s ===\n' "$*"; }
+die()  { printf '\nREFUSING: %s\n' "$*" >&2; exit 1; }
+
+if [ -z "${TARGET_DB_URL:-}" ]; then
+  die "TARGET_DB_URL is empty. This script has no default connection and will not guess one."
+fi
+
+# -X ignores ~/.psqlrc so a developer's local settings cannot change what a deploy does.
+psql_q() { psql -X -q -t -A -v ON_ERROR_STOP=1 -c "$1" "$TARGET_DB_URL"; }
+
+# ---------------------------------------------------------------------------------------
+# (a) The tree must describe what ships
+# ---------------------------------------------------------------------------------------
+step "a. working tree"
+if [ -n "$(git status --porcelain -- supabase/ 2>/dev/null)" ]; then
+  git status --short -- supabase/
+  die "supabase/ has uncommitted changes. Commit them first, so what is applied is what is
+  reviewable in git. A migration is a historical event -- it must be describable by a commit."
+fi
+say "clean -- supabase/ matches HEAD ($(git rev-parse --short HEAD))."
+
+[ -d "$MIG_DIR" ] || die "$MIG_DIR does not exist. A missing directory is not an empty one."
+
+# ---------------------------------------------------------------------------------------
+# (b) FILENAME HYGIENE -- the apply order is the filename order, so the names must be sound
+# ---------------------------------------------------------------------------------------
+# Delegated to the gate that already owns this question and already runs on every PR. It
+# matters more here than it did for `supabase db reset`: filename byte order is literally
+# this script's apply order, and a name that does not match the house scheme sorts somewhere
+# nobody predicted. The one sanctioned duplicate (0065, register decision 7) is allowlisted
+# there and needs nothing special here -- this script keys every decision on the FULL STEM,
+# never on the four-digit number, so two files sharing an ordinal are simply two files.
+step "b. filename hygiene"
+python3 scripts/check-migration-ordinals.py \
+  || die "migration filenames failed the ordinal gate (see above). Apply order is filename
+  order, so a malformed name is an unpredictable apply position."
+
+# ---------------------------------------------------------------------------------------
+# (c) TARGET IDENTITY -- production must be unreachable, not merely discouraged
+# ---------------------------------------------------------------------------------------
+# The workflow gates on the tag prefix and holds the connection string only on the `staging`
+# environment. Those gate what the PIPELINE BELIEVES IT IS DOING. This gates what the
+# CONNECTION STRING ACTUALLY IS, which is the failure the other two cannot see: a secret
+# rotated to the wrong value, a hand-run with the wrong variable exported.
+#
+#   - naming production is refused ALWAYS, with no flag that turns it off;
+#   - --require-staging (which the deploy passes) additionally requires the staging ref, so
+#     CI cannot reach any database except that one;
+#   - --from-zero refuses BOTH, because creating a ledger from nothing is a local-stack act.
+#
+# Nothing about the connection string is ever printed, including on refusal.
+step "c. target identity"
+case "$TARGET_DB_URL" in
+  *"$PROD_REF"*)
+    die "the connection string names the PRODUCTION project. Migrations go to staging only;
+  production is HOLD. There is no flag that permits this." ;;
+esac
+say "not production."
+
+if [ "$FROM_ZERO" = "1" ]; then
+  case "$TARGET_DB_URL" in
+    *"$STAGING_REF"*)
+      die "--from-zero names the STAGING project. From-zero creates a migration ledger out of
+  nothing and applies the entire chain; it is for a throwaway local stack, never a hosted
+  project that already has history." ;;
+  esac
+  say "--from-zero: not a hosted project."
+fi
+
+if [ "$REQUIRE_STAGING" = "1" ]; then
+  case "$TARGET_DB_URL" in
+    *"$STAGING_REF"*) say "names the staging project ref." ;;
+    *) die "--require-staging was passed but the connection string does not name the staging
+  project ref. Refusing rather than guessing which database this is. If staging's connection
+  string legitimately does not carry the ref, that is a fact worth establishing deliberately
+  -- fix the secret or the check, do not remove the flag." ;;
+  esac
+fi
+
+# The identity checks above read the connection STRING. This one reads the DATABASE. ADR-0051
+# says one deployment is exactly one world, and 0091_world_singleton's own header explains why
+# it exists: in the restored-dump case the world id is the only thing separating a staging
+# ciphertext from a production slot. A URL can be right and the data behind it wrong; only
+# this catches that.
+#
+# Armed by EXPECTED_WORLD_ID being set, and it says out loud when it is not -- it is an extra
+# tooth on top of the tag gate, the `staging` environment and the ref checks, never a
+# replacement for them.
+if [ -n "${EXPECTED_WORLD_ID:-}" ]; then
+  WORLD="$(psql_q "select coalesce((select id::text from public.world limit 1), '')
+                   where to_regclass('public.world') is not null;")" \
+    || die "could not read public.world from the target."
+  [ -n "$WORLD" ] || die "EXPECTED_WORLD_ID is set, but the target has no public.world row.
+  An unidentifiable database is not the database anyone thinks it is."
+  [ "$WORLD" = "$EXPECTED_WORLD_ID" ] || die "the target's world id is not the expected one.
+  This connection string reaches a database holding somebody else's world."
+  say "world id matches EXPECTED_WORLD_ID."
+elif [ "$FROM_ZERO" = "1" ]; then
+  say "world pin: not applicable to --from-zero (public.world does not exist until 0091)."
+else
+  say "world pin: NOT ARMED -- EXPECTED_WORLD_ID is unset."
+  say "  The tag gate, the staging environment and the ref checks above all still stand. This"
+  say "  extra tooth is the one that catches what they cannot see: a correctly-named staging"
+  say "  URL in front of restored production data. Set vars.STAGING_WORLD_ID on the repo and"
+  say "  the deploy passes it through automatically."
+fi
+
+# ---------------------------------------------------------------------------------------
+# (d) THE LEDGER -- three distinguishable states, three different answers
+# ---------------------------------------------------------------------------------------
+# "table absent", "table present but empty" and "partially applied" are three different facts
+# and the log has to say which. Only the third is a normal automated run.
+step "d. ledger"
+LEDGER_EXISTS="$(psql_q "select coalesce(to_regclass('supabase_migrations.schema_migrations')::text, '');")" \
+  || die "could not query the target at all. The connection failed before any check ran."
+
+if [ "$FROM_ZERO" = "1" ]; then
+  if [ -z "$LEDGER_EXISTS" ]; then
+    say "no ledger table -- creating it (--from-zero)."
+    psql -X -q -v ON_ERROR_STOP=1 "$TARGET_DB_URL" <<'SQL' \
+      || die "could not create the migration ledger."
+create schema if not exists supabase_migrations;
+create table if not exists supabase_migrations.schema_migrations (
+  version         text not null primary key,
+  statements      text[],
+  name            text,
+  created_by      text,
+  idempotency_key text unique,
+  rollback        text[]
+);
+SQL
+  else
+    say "ledger table already present."
+  fi
+else
+  [ -n "$LEDGER_EXISTS" ] || die "supabase_migrations.schema_migrations does not exist on the
+  target. 'No ledger table' is a different fact from 'no rows', and neither is 'nothing
+  missing'. This is not a database with a migration history, so it is not the database anyone
+  thinks it is."
+fi
+
+# The ledger's shape is not the same everywhere. The hosted projects carry six columns
+# (version, statements, name, created_by, idempotency_key, rollback) because the Supabase MCP
+# `apply_migration` tool wrote them; a ledger the CLI created locally carries three. Read the
+# real shape and write what is actually there, rather than assuming and failing on an INSERT.
+# `name` is the one column that is NOT optional -- the whole matcher keys on it, so a ledger
+# without it cannot be reasoned about at all.
+LEDGER_COLS="version, name"
+has_col() {
+  [ "$(psql_q "select count(*) from information_schema.columns
+               where table_schema = 'supabase_migrations'
+                 and table_name   = 'schema_migrations'
+                 and column_name  = '$1';")" != "0" ]
+}
+has_col name || die "supabase_migrations.schema_migrations has no 'name' column. That column is
+  how every migration in git is matched to its ledger row; without it there is nothing to
+  compare and no safe way to decide what to apply."
+if has_col statements; then LEDGER_COLS="$LEDGER_COLS, statements"; fi
+if has_col created_by; then LEDGER_COLS="$LEDGER_COLS, created_by"; fi
+say "ledger columns written: $LEDGER_COLS"
+
+LEDGER="$(mktemp)"
+psql_q "select name from supabase_migrations.schema_migrations order by version;" > "$LEDGER" \
+  || die "could not read supabase_migrations.schema_migrations from the target."
+
+if [ ! -s "$LEDGER" ] && [ "$FROM_ZERO" != "1" ]; then
+  die "the migration ledger read returned NO ROWS. 'No rows' is not 'nothing to do' --
+  refusing to apply the entire chain to a database whose migration history cannot be read.
+  If this really is an empty database, that is a --from-zero run and a deliberate one."
+fi
+say "$(grep -c '' "$LEDGER" 2>/dev/null || echo 0) ledger row(s) read."
+
+# ---------------------------------------------------------------------------------------
+# (e) PLAN -- which files, in what order, and is the set safe to apply unattended
+# ---------------------------------------------------------------------------------------
+# stdout of migration-plan is bare filenames; the narrative goes to stderr and straight into
+# the deploy log. Exit 2 is the contiguity gate, which is the check that makes this safe to
+# run with nobody watching -- see the long comment above migration_plan() in sql_functions.py.
+step "e. plan"
+PLAN="$(mktemp)"
+if [ "$FROM_ZERO" = "1" ] && [ ! -s "$LEDGER" ]; then
+  say "--from-zero against an empty ledger: every migration is pending."
+  ( cd "$MIG_DIR" && LC_ALL=C ls -1 ./*.sql ) | sed 's#^\./##' | LC_ALL=C sort > "$PLAN"
+else
+  set +e
+  python3 scripts/sql_functions.py migration-plan --ledger "$LEDGER" > "$PLAN"
+  PLAN_RC=$?
+  set -e
+  case "$PLAN_RC" in
+    0) ;;
+    2) die "the plan is not safe to apply unattended (contiguity gate, above). Nothing was
+  applied. This needs a human to look, which is the whole point of the gate." ;;
+    *) die "could not build the migration plan (exit $PLAN_RC)." ;;
+  esac
+fi
+
+N="$(grep -c '' "$PLAN" 2>/dev/null || echo 0)"
+
+# PLAN_OUT lets a caller keep the machine-readable plan after this exits -- the deploy uses it
+# to decide whether the FUNCTION plan can run yet on a plan-only tag. Written on every path
+# that reaches here, including the nothing-to-do one, so an empty file means "nothing pending"
+# and a missing file means "the plan never got built", which are different facts.
+if [ -n "${PLAN_OUT:-}" ]; then
+  cp "$PLAN" "$PLAN_OUT" || die "could not write PLAN_OUT ($PLAN_OUT)."
+  say "plan written to $PLAN_OUT"
+fi
+
+if [ "$N" = "0" ]; then
+  step "result"
+  say "nothing to apply -- the target already has every migration in git."
+  say "This is the idempotent case and it is a SUCCESS, not a no-op to be suspicious of."
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------------------
+# (f) VERSION ALLOCATION -- what goes in schema_migrations.version
+# ---------------------------------------------------------------------------------------
+# A 14-digit UTC stamp, one distinct second per file, ascending in filename order.
+#
+# The obvious alternative -- reuse the filename's ordinal, '0113' -- is wrong, and not
+# subtly. `version` is TEXT and the primary key, so ordering is lexicographic: '0' (0x30)
+# sorts before '2' (0x32), and '0113' would therefore file the NEWEST migration ahead of every
+# timestamped row back to 2026-06-18. `order by version` -- the exact query the function apply
+# runs -- would then report an order that is not merely imprecise but inverted. It also
+# collides outright: '0065' is ALREADY a version on staging, and both 0065_revoke_capture.sql
+# and 0065_stream_notification_delivery.sql would derive it. The timestamp form is indifferent
+# to that duplicate; the two files get two distinct seconds and are told apart by stem.
+#
+# The base is greatest(the target's clock, the newest 14-digit version + 1s). Reading the
+# clock off the DATABASE rather than the runner removes runner skew entirely, and the
+# greatest() against the ledger's own maximum means even a backdated database cannot mint a
+# version that sorts into the middle of its own history.
+#
+# `name` is the FULL FILE STEM. That matters beyond tidiness: it is what pass 1 of the
+# matcher -- the exact, unambiguous pass -- consumes. Every row this script writes is
+# therefore matched on the strong pass forever, and the fuzzy ordinal-stripped fallback slowly
+# stops being load-bearing for anything except the hand-relayed history it was built for.
+step "f. versions"
+VERSIONS="$(mktemp)"
+psql -X -q -t -A -v ON_ERROR_STOP=1 -v n="$N" -f - "$TARGET_DB_URL" > "$VERSIONS" <<'SQL' \
+  || die "could not allocate migration versions from the target."
+select to_char(b + make_interval(secs => g), 'YYYYMMDDHH24MISS')
+from (
+  select greatest(
+           date_trunc('second', (now() at time zone 'utc')),
+           coalesce((select max(to_timestamp(version, 'YYYYMMDDHH24MISS')::timestamp)
+                       from (select version
+                               from supabase_migrations.schema_migrations
+                              where version ~ '^[0-9]{14}$') t),
+                    '-infinity'::timestamp) + interval '1 second'
+         ) as b
+) s
+cross join generate_series(0, (:'n')::int - 1) as g
+order by g;
+SQL
+
+[ "$(grep -c '' "$VERSIONS")" = "$N" ] \
+  || die "version allocation returned $(grep -c '' "$VERSIONS") value(s) for $N file(s)."
+
+# Strictly increasing, and none of them already taken. The INSERT carries no ON CONFLICT, so a
+# collision would abort the run anyway -- this just names the problem before any write, rather
+# than after a partial one. ON CONFLICT DO NOTHING here would be the worst bug available: a
+# migration applied and not recorded.
+PREV=""
+while IFS= read -r v; do
+  if [ -n "$PREV" ] && [ ! "$v" \> "$PREV" ]; then
+    die "allocated versions are not strictly increasing ($PREV then $v)."
+  fi
+  PREV="$v"
+done < "$VERSIONS"
+
+TAKEN="$(psql_q "select count(*) from supabase_migrations.schema_migrations
+                 where version = any(string_to_array('$(paste -sd, - < "$VERSIONS")', ','));")"
+[ "$TAKEN" = "0" ] || die "$TAKEN allocated version(s) already exist in the ledger."
+
+say "$N version(s) allocated: $(head -1 "$VERSIONS") .. $(tail -1 "$VERSIONS")"
+say "created_by: $APPLIED_BY"
+
+if [ "$DRY_RUN" = "1" ]; then
+  step "result"
+  say "DRY_RUN=1 -- stopping here. Nothing was applied."
+  paste -d' ' "$VERSIONS" "$PLAN" | while IFS= read -r l; do say "  would stamp $l"; done
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------------------
+# (g) APPLY -- ONE TRANSACTION PER MIGRATION, ledger row inside that same transaction
+# ---------------------------------------------------------------------------------------
+# The function apply bundles all 176 canonical files into ONE transaction, and that is right
+# there: every one is a CREATE OR REPLACE, so rolling the whole set back and re-running it
+# costs nothing. Migrations are the opposite. Three of the ten currently pending carry one-shot
+# data backfills, and ADR-0050 is explicit that a backfill "must never be re-run blindly". A
+# batch-wide transaction would discard six committed migrations to undo a failure in the
+# seventh and force exactly that re-run on the next attempt. It would also hold DDL locks on
+# account / membership / licence for the length of the whole batch against a database serving
+# the dev app.
+#
+# So: per file, `-1` AND ON_ERROR_STOP=1 together. `-1` alone does NOT roll back -- psql
+# carries on past the error and commits what survived, which is the half-applied state this is
+# supposed to make impossible.
+#
+# The ledger INSERT is inside the migration's own transaction. That is what makes the failure
+# semantics honest: files 1..k-1 are committed AND recorded, file k is rolled back AND not
+# recorded, and the next run resumes at k because the ledger describes exactly what happened.
+#
+# The `\echo >>> <file>` marker is the same trick the function apply uses: psql reports errors
+# with a line number into the stream it was handed, which corresponds to no file anyone can
+# open. The last marker printed names the culprit.
+step "g. apply"
+say "applying $N migration(s), one transaction each"
+
+APPLIED=0
+i=0
+while IFS= read -r f; do
+  i=$((i + 1))
+  v="$(sed -n "${i}p" "$VERSIONS")"
+  stem="${f%.sql}"
+  path="$MIG_DIR/$f"
+  [ -f "$path" ] || die "the plan listed a file that does not exist: $path"
+
+  # A dollar-quote tag for the file body we store in `statements`. Random, and verified absent
+  # from the body, so no migration can terminate its own literal early.
+  tag="mclmig$(openssl rand -hex 8)"
+  if grep -qF "\$$tag\$" "$path"; then
+    die "generated dollar-quote tag collides with the contents of $f. Re-run."
+  fi
+
+  BUNDLE="$(mktemp)"
+  {
+    printf '\\echo >>> %s\n' "$path"
+    cat "$path"
+    printf '\n'
+    printf '\\echo >>> ledger row for %s\n' "$f"
+    printf 'insert into supabase_migrations.schema_migrations (%s)\n' "$LEDGER_COLS"
+    printf 'values ($%s$%s$%s$, $%s$%s$%s$' "$tag" "$v" "$tag" "$tag" "$stem" "$tag"
+    case "$LEDGER_COLS" in *statements*) printf ', array[$%s$' "$tag"; cat "$path"; printf '$%s$]' "$tag" ;; esac
+    case "$LEDGER_COLS" in *created_by*) printf ', $%s$%s$%s$' "$tag" "$APPLIED_BY" "$tag" ;; esac
+    printf ');\n'
+  } > "$BUNDLE"
+
+  # </dev/null so psql cannot consume the loop's own input (the plan file).
+  if ! psql -X -v ON_ERROR_STOP=1 -1 -f "$BUNDLE" "$TARGET_DB_URL" </dev/null; then
+    say ""
+    say "MIGRATION FAILED: $f"
+    say "  It was rolled back in full and NOT recorded in the ledger."
+    say "  $APPLIED migration(s) before it are committed and recorded; nothing after it ran."
+    say "  Re-running after the fix resumes at this file."
+    die "migration $f failed. The ship stops here: the canonical functions are not applied
+  and no build is uploaded."
+  fi
+  APPLIED=$((APPLIED + 1))
+  say "  applied $f as version $v"
+  rm -f "$BUNDLE"; BUNDLE=""
+done < "$PLAN"
+
+say "applied and committed $APPLIED migration(s)."
+
+# ---------------------------------------------------------------------------------------
+# (h) PROVE IT -- three checks, all must pass
+# ---------------------------------------------------------------------------------------
+step "h. proof"
+FAILED=0
+
+# h1. The assertion this whole design turns on. The function apply refuses while ANY migration
+# in git is missing from the target; running that same check here, against a freshly re-read
+# ledger, is what proves the applier did its job rather than merely reporting that it did.
+# If h1 passes, the function apply's own gate (c) is guaranteed to pass moments later.
+say "-- h1: no migration in git is missing from the target"
+LEDGER2="$(mktemp)"
+psql_q "select name from supabase_migrations.schema_migrations order by version;" > "$LEDGER2"
+if python3 scripts/sql_functions.py pending-migrations --ledger "$LEDGER2"; then
+  say "   PASS"
+else
+  say "   FAIL -- migrations are still missing after an apply that reported success."
+  FAILED=1
+fi
+
+# h2. Every version this run minted is present, exactly once, under the name it was given. A
+# row count alone would pass if the ledger had grown for some other reason.
+say "-- h2: every version this run minted is recorded under its file stem"
+i=0
+BAD=0
+while IFS= read -r f; do
+  i=$((i + 1))
+  v="$(sed -n "${i}p" "$VERSIONS")"
+  got="$(psql_q "select count(*) from supabase_migrations.schema_migrations
+                 where version = '$v' and name = '${f%.sql}';")"
+  [ "$got" = "1" ] || { say "   MISSING version=$v name=${f%.sql} (found $got)"; BAD=$((BAD + 1)); }
+done < "$PLAN"
+say "   $((i - BAD))/$i present"
+if [ "$BAD" = "0" ]; then say "   PASS"; else say "   FAIL"; FAILED=1; fi
+
+# h3. The ledger grew by exactly what was applied -- no extra rows, no swallowed conflict.
+say "-- h3: the ledger grew by exactly the number applied"
+BEFORE_N="$(grep -c '' "$LEDGER" 2>/dev/null || echo 0)"
+AFTER_N="$(grep -c '' "$LEDGER2" 2>/dev/null || echo 0)"
+say "   before=$BEFORE_N after=$AFTER_N applied=$APPLIED"
+if [ "$((BEFORE_N + APPLIED))" = "$AFTER_N" ]; then say "   PASS"; else say "   FAIL"; FAILED=1; fi
+
+step "result"
+if [ "$FAILED" -ne 0 ]; then
+  die "the apply completed but the proof did NOT pass. Treat the target as suspect."
+fi
+say "all three proofs passed. $APPLIED migration(s) applied and recorded."

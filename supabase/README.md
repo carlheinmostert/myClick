@@ -62,11 +62,17 @@ inert from a client's perspective** — which is exactly the intended end state 
 - **Region:** `eu-west-1`
 
 Migrations live in [`migrations/`](migrations/) as numbered, idempotent-where-
-sensible SQL files. They were applied to the remote project as **named
-migrations** via the Supabase MCP `apply_migration` tool (recorded in the
-project's migration history), each named after its file (e.g.
+sensible SQL files. The early history was applied to the remote project as
+**named migrations** via the Supabase MCP `apply_migration` tool (recorded in
+the project's migration history), each named after its file (e.g.
 `enums_and_core_entities`). The remote `public` schema was confirmed **empty**
-before the first apply.
+before the first apply. That hand-relay is what left the ledger with three
+different name forms and two different version forms, which is why the tooling
+below matches on `name` and never on `version`.
+
+**Migrations are no longer relayed by hand.** The deploy applies them — see
+[Applying SQL functions](#applying-sql-functions) for the pair of scripts and the
+order they run in. Nothing in this section describes a step anybody still performs.
 
 To re-apply from scratch against a fresh project (e.g. local stack via
 `supabase db reset`, or a new remote), run the files in numeric order:
@@ -85,12 +91,53 @@ git diffs them like source and a deleted line shows up red in review instead of 
 inside the database at apply time.
 
 Migrations own tables, columns, types, indexes, policies and data backfills. Functions live in
-`schema/functions/`. Getting each of them onto a database is a **different act**, deliberately:
+`schema/functions/`. Both are applied by CI, in that order, inside one job:
 
 | | Who applies it | How |
 |---|---|---|
-| **Migrations** | A human, on purpose | Relayed by hand via the Supabase MCP |
-| **Functions** | CI, automatically | [`scripts/apply-schema-functions.sh`](../scripts/apply-schema-functions.sh) |
+| **Migrations** | CI, automatically, **first** | [`scripts/apply-migrations.sh`](../scripts/apply-migrations.sh) |
+| **Functions** | CI, automatically, **second** | [`scripts/apply-schema-functions.sh`](../scripts/apply-schema-functions.sh) |
+
+Migrations used to be a hand-relay via the Supabase MCP, on the reasoning that the ordering
+below is too important to automate. That had it backwards — ordering is the one thing a
+pipeline holds better than a person, because a person has to *remember* and a pipeline cannot
+forget. So the ordering requirement is kept as a **property of the pipeline** and the manual
+step is gone.
+
+### How the migration half applies
+
+[`scripts/apply-migrations.sh`](../scripts/apply-migrations.sh) applies exactly the migrations
+the target is missing, in filename order, **one transaction per file**, and records each in
+`supabase_migrations.schema_migrations` inside that same transaction. Re-running applies
+nothing and exits 0.
+
+- **Which are missing** is decided on the ledger's `name` column via the same two-pass matcher
+  the function apply uses (see [below](#never-run-supabase-db-push-or-supabase-link) for why
+  `version` cannot be used). It never compares in the other direction: a ledger row with no git
+  file is legitimate — there are eight, the companions [ADR-0043](../docs/adr/) merged into
+  their parents.
+- **A missing set must be a contiguous tail** of the sorted files. A gap in the middle means
+  either an applied migration was renamed so its ledger row no longer matches it, or a later
+  migration was applied out of band — and applying is the wrong answer to both. There is no
+  override flag.
+- **New ledger rows get a 14-digit UTC `version`** (one second per file, ascending) and the
+  **full file stem** as `name`. Not the filename ordinal: `version` is `text` and the primary
+  key, so `0113` would sort *before* every timestamped row back to June 2026, and `0065`
+  already exists as a version. `created_by` records `ci:ios-deploy:<tag>`, so a CI relay is
+  distinguishable from a hand-relayed row forever.
+- **A failure stops the ship.** The failing migration rolls back whole and is not recorded,
+  the migrations before it stay committed and recorded, the functions are never applied, and
+  no build is uploaded. The next run resumes at the file that failed.
+
+Three teeth keep it off production, and the third is the only one that looks at the connection
+string rather than at what the pipeline believes it is doing: the job runs on **tags only**
+(a push to `main` is the production path and never instantiates it), the apply step is gated on
+the `deploy-staging-` **tag prefix** and re-asserts that inside the step body, and the script is
+passed `--require-staging`, which refuses any connection string that does not name the staging
+project ref. Naming the production ref is refused unconditionally, with no flag that permits it.
+Setting the repository variable `STAGING_WORLD_ID` arms a fourth: `public.world.id` on the
+target must match, which is what catches a correctly-named staging URL in front of restored
+production data.
 
 ### Why the function half refuses to get ahead
 
@@ -100,8 +147,12 @@ every existing account a fresh 30-day trial from 2026-09-01, and the functions
 functions reach a database before that migration does, every account already outside the
 window is cut off from sending a photo — silently, at the shutter.
 
-So the automated half **refuses to run** while any migration in git is missing from the target,
-and proves afterwards that nobody is locked out rather than assuming it. In order, the script:
+So the function half **refuses to run** while any migration in git is missing from the target,
+and proves afterwards that nobody is locked out rather than assuming it. That refusal is
+unchanged now that migrations apply automatically ahead of it — what changed is its job. It is
+no longer the mechanism holding the ordering; it is the **proof** that the migration applier
+did its work, re-read from the ledger independently rather than taken on the applier's word.
+In order, the script:
 
 1. refuses if `supabase/` has uncommitted changes;
 2. **lints** — no `DROP`, no transaction control, no psql meta-command in a canonical file. A
@@ -126,20 +177,29 @@ Both are pushed on request; nobody opens the Actions UI.
 
 | Tag | What happens |
 |---|---|
-| `schema-check-*` | **Plan only.** Shows what would change. Applies nothing, ships nothing. |
-| `deploy-staging-*` | **Applies** the functions, then ships the dev build to TestFlight. |
+| `schema-check-*` | **Plan only.** Lists the migrations that would be applied and, once none are pending, plans the functions. Applies nothing, ships nothing. |
+| `deploy-staging-*` | **Applies** the pending migrations, then the functions, then ships the dev build to TestFlight. |
+
+On a `schema-check-*` tag with migrations still pending, the *function* plan is skipped rather
+than run: the canonical functions must never be planned against a database that is behind them,
+and failing a "look" action for correctly reporting a state that a "ship" action would have
+fixed tells nobody anything. The migration plan above it has already named every pending file.
 
 They are separate prefixes because the deploy is coupled to the schema job: a failed apply
 blocks the ship. Without a plan-only prefix, "just checking what this would do" would archive,
 sign and upload a build as a side effect — and would ship an app enforcing a licence against a
 database that may not have had the migration applied yet.
 
-To run the script by hand against a database you hold a connection string for:
+To run either script by hand against a database you hold a connection string for:
 
 ```sh
+TARGET_DB_URL='postgres://…' DRY_RUN=1 scripts/apply-migrations.sh         # plan only
+TARGET_DB_URL='postgres://…'           scripts/apply-migrations.sh         # apply
 TARGET_DB_URL='postgres://…' DRY_RUN=1 scripts/apply-schema-functions.sh   # plan only
 TARGET_DB_URL='postgres://…'           scripts/apply-schema-functions.sh   # apply
 ```
+
+Neither has a default connection and neither will guess one.
 
 ## Never run `supabase db push` or `supabase link`
 
@@ -153,6 +213,15 @@ like `20260730070529`, and `name` sometimes carries an ordinal that disagrees wi
 (fourteen do, because [ADR-0043](../docs/adr/) renumbered the out-of-band streaming block into
 a reserved gap when homing it). The CLI would therefore see almost the entire history as
 unapplied and **replay ~99 migrations into a live database**.
+
+**[`scripts/apply-migrations.sh`](../scripts/apply-migrations.sh) is not a re-implementation of
+`db push`, and the difference is the whole reason it exists.** `db push` keys on `version`,
+which on these projects means comparing a filename ordinal against a hand-relay timestamp —
+that is the mismatch that would replay ~99 migrations. The applier keys on `name`, through the
+same two-pass matcher the function apply uses, which is the only column that survives the mixed
+history. It never rewrites, deletes or reconciles an existing ledger row, and it only ever
+compares in one direction (git → ledger), so the eight ledger rows with no git file are left
+exactly alone.
 
 `supabase link` is the step that points the CLI at a remote project in the first place, which is
 what makes the above a single keystroke away.

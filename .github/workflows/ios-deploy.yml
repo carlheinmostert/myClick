@@ -46,16 +46,24 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------------------
-  # SCHEMA: apply supabase/schema/functions/ before anything ships
+  # SCHEMA: apply supabase/migrations/, then supabase/schema/functions/, before anything ships
   #
   # ADR-0050 made SQL functions canonical files edited in place, but left getting them onto a
-  # database a hand-relay. This is the automated half. The MIGRATION half stays a deliberate
-  # human act, and this job REFUSES TO RUN while any migration in git is missing from the
-  # target -- because publish_stream_blob and authorize_stream_upload enforce a trial that
-  # migration 0111 grants, and functions arriving first cut real accounts off at the shutter.
+  # database a hand-relay. This job automates BOTH halves, in the only order that is safe.
   #
-  # Coupled to the ship on purpose: a failed apply blocks the TestFlight upload rather than
-  # letting a build go out against a database that does not match it.
+  # ORDER IS THE WHOLE POINT. publish_stream_blob and authorize_stream_upload enforce a trial
+  # that migration 0111 grants, so functions arriving before migrations cut real accounts off
+  # at the shutter. That used to be handled by keeping the migration half a human act and
+  # having the function half REFUSE TO RUN while anything was missing. Refusing is a weak way
+  # to hold an ordering requirement -- it depends on somebody having remembered first. So the
+  # migrations now apply here, ahead of the functions, and the function apply's refusal stays
+  # exactly where it was: it is no longer the mechanism, it is the PROOF that the mechanism
+  # worked. If the applier ever misses a file, the functions still refuse to land.
+  #
+  # Coupled to the ship on purpose: a failed apply -- migration or function -- blocks the
+  # TestFlight upload rather than letting a build go out against a database that does not
+  # match it. A migration that fails leaves nothing half-applied (one transaction per file)
+  # and stops the run before a single function is touched.
   #
   # ubuntu-latest, NOT chm-mac-mini: that machine is Carl's working desktop that also hosts
   # the runner, Linux minutes bill at 1x against macOS's 10x, and psql is already proven
@@ -65,7 +73,7 @@ jobs:
   # production environment with required reviewers -- not a bespoke flag in this file.
   # ---------------------------------------------------------------------------------------
   schema:
-    name: Apply schema functions
+    name: Apply migrations and schema functions
     # Tags only. A push to main is the PRODUCTION path and does not touch staging's database.
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
@@ -75,6 +83,17 @@ jobs:
       contents: read
     env:
       TARGET_DB_URL: ${{ secrets.STAGING_DB_URL }}
+      # Written to schema_migrations.created_by, so a row this pipeline applied is
+      # distinguishable forever from one a human relayed by hand, and names the tag it came in
+      # on. A YAML env value, not shell code -- the tag name is never interpolated into a
+      # command here.
+      APPLIED_BY: "ci:ios-deploy:${{ github.ref_name }}"
+      # The in-database identity pin. Repository VARIABLE, not a secret: the client pins this
+      # value already, so it is not confidential, and a non-secret means a mismatch is
+      # diagnosable in the log. Unset is not a failure -- the applier says out loud that the
+      # pin is not armed, and the tag gate / staging environment / project-ref checks all
+      # still stand. Setting vars.STAGING_WORLD_ID arms it with no further change here.
+      EXPECTED_WORLD_ID: ${{ vars.STAGING_WORLD_ID }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,11 +125,62 @@ jobs:
           fi
           echo "Connection string is present (value never printed)."
 
+      # ---------------------------------------------------------------------------------
+      # MIGRATIONS FIRST. Everything below this point depends on them being in.
+      # ---------------------------------------------------------------------------------
+      - name: Plan migrations (DRY_RUN, applies nothing)
+        id: migplan
+        run: |
+          set -euo pipefail
+          DRY_RUN=1 PLAN_OUT="$RUNNER_TEMP/migration-plan.txt" \
+            scripts/apply-migrations.sh --require-staging
+          n="$(grep -c '' "$RUNNER_TEMP/migration-plan.txt" 2>/dev/null || echo 0)"
+          echo "pending=$n" >> "$GITHUB_OUTPUT"
+          echo "$n migration(s) pending on the target."
+
+      # THE MIGRATION APPLY. Gated on the TAG PREFIX, not on an input or a variable, so there
+      # is no value anyone can pass that turns a `schema-check-*` run into an apply. Checked
+      # twice on purpose -- in the `if:` and again inside the step -- mirroring the function
+      # apply below. `--require-staging` is the third tooth and the only one that looks at the
+      # connection string itself rather than at what this workflow believes it is doing.
+      - name: Apply migrations
+        if: startsWith(github.ref_name, 'deploy-staging-')
+        run: |
+          set -euo pipefail
+          # Re-assert the invariant where the action happens, not only in the `if:` above.
+          case "${{ github.ref_name }}" in
+            deploy-staging-*) ;;
+            *) echo "::error::refusing to apply from tag '${{ github.ref_name }}'" >&2; exit 1 ;;
+          esac
+          scripts/apply-migrations.sh --require-staging
+
+      # ---------------------------------------------------------------------------------
+      # FUNCTIONS SECOND.
+      #
+      # On a `deploy-staging-*` tag the step above has already landed the migrations, so this
+      # plan runs against a target that is up to date and the apply script's own ordering
+      # guard passes -- which is precisely the proof that the applier did its job.
+      #
+      # On a `schema-check-*` tag nothing was applied, so migrations may still be pending. The
+      # function plan cannot run in that state: its gate (c) refuses, by design, before it
+      # reaches the planning stage. Rather than fail a LOOK action for correctly reporting a
+      # state a SHIP action would have fixed, the plan is skipped and the next step says so in
+      # as many words. The migration plan above has already listed exactly what is pending.
+      # ---------------------------------------------------------------------------------
       - name: Plan (DRY_RUN, applies nothing)
+        if: ${{ startsWith(github.ref_name, 'deploy-staging-') || steps.migplan.outputs.pending == '0' }}
         run: DRY_RUN=1 scripts/apply-schema-functions.sh
 
-      # THE APPLY. Gated on the TAG PREFIX, not on an input or a variable, so there is no
-      # value anyone can pass that turns a `schema-check-*` run into an apply.
+      - name: Why the function plan did not run
+        if: ${{ !startsWith(github.ref_name, 'deploy-staging-') && steps.migplan.outputs.pending != '0' }}
+        run: |
+          echo "The function plan was skipped: ${{ steps.migplan.outputs.pending }} migration(s) are pending"
+          echo "on the target, and the canonical functions must never be planned -- let alone applied --"
+          echo "against a database that is behind them. This tag is PLAN ONLY, so nothing was applied."
+          echo "A deploy-staging-* tag applies those migrations first, then plans and applies the functions."
+
+      # THE FUNCTION APPLY. Gated on the TAG PREFIX, not on an input or a variable, so there is
+      # no value anyone can pass that turns a `schema-check-*` run into an apply.
       - name: Apply
         if: startsWith(github.ref_name, 'deploy-staging-')
         run: |
@@ -126,9 +196,18 @@ jobs:
         if: always()
         run: |
           if [ "${{ startsWith(github.ref_name, 'deploy-staging-') }}" = "true" ]; then
-            echo "### Schema: APPLIED (tag \`${{ github.ref_name }}\`)" >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Schema: APPLIED (tag \`${{ github.ref_name }}\`)"
+              echo ""
+              echo "- migrations pending before the run: \`${{ steps.migplan.outputs.pending }}\`"
+              echo "- canonical functions: applied"
+            } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "### Schema: PLAN ONLY (tag \`${{ github.ref_name }}\`) — nothing was applied, nothing ships." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Schema: PLAN ONLY (tag \`${{ github.ref_name }}\`) — nothing was applied, nothing ships."
+              echo ""
+              echo "- migrations that a \`deploy-staging-*\` tag would apply: \`${{ steps.migplan.outputs.pending }}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
   deploy:
@@ -141,7 +220,9 @@ jobs:
     #   2. deploy-staging-* tag,   schema SUCCESS  -> ships. The normal dev TestFlight path.
     #   3. deploy-staging-* tag,   schema FAILURE  -> blocked. `result` is 'failure', which is
     #                              neither 'success' nor 'skipped'. This is the coupling: a
-    #                              broken apply stops the ship.
+    #                              broken apply stops the ship -- and since the migration apply
+    #                              lives inside that job, a failed MIGRATION blocks the upload
+    #                              through this same clause, with nothing extra wired up.
     #   4. push to main            schema SKIPPED (its `if` is tags-only) -> ships the PROD
     #                              lane. `always()` is what lets a skipped dependency through;
     #                              without it GitHub would skip this job too.

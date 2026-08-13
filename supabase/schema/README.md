@@ -70,9 +70,12 @@ That removes the "did I forget one?" question, and it makes the database converg
 rather than on the sequence of edits that happened to reach it. If the database has drifted, the
 next deploy corrects it.
 
-- **Staging deploy** — migrations are applied by hand via the MCP `apply_migration` tool
-  (see [ADR-0043](../../docs/adr/0043-home-out-of-band-migrations-into-git-replay-folder.md)),
-  then these files are applied in the order from `apply-order`.
+- **Staging deploy** — [`scripts/apply-migrations.sh`](../../scripts/apply-migrations.sh)
+  applies the pending migrations first, then these files are applied in the order from
+  `apply-order`. Both run in the same CI job, in that order, and a failure in the first stops
+  the second. (Migrations used to be relayed by hand via the MCP `apply_migration` tool — see
+  [ADR-0043](../../docs/adr/0043-home-out-of-band-migrations-into-git-replay-folder.md) for the
+  ledger that hand-relay left behind, which is why the applier matches on `name`.)
 - **Fresh database** (`supabase db reset`) — migrations run first, then these, via
   `[db.seed] sql_paths` in [`../config.toml`](../config.toml). Seeding runs after migrations,
   which is exactly the ordering needed, and it is the framework's own hook rather than a bespoke

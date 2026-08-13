@@ -24,12 +24,18 @@ on:
     paths:
       - "supabase/**"
       - "scripts/check-migration-ordinals.py"
+      - "scripts/sql_functions.py"
+      - "scripts/apply-migrations.sh"
+      - "tests/test_migration_plan.py"
       - ".github/workflows/migration-hygiene.yml"
   push:
     branches: [main, staging, integ/light-table-wave-july]
     paths:
       - "supabase/**"
       - "scripts/check-migration-ordinals.py"
+      - "scripts/sql_functions.py"
+      - "scripts/apply-migrations.sh"
+      - "tests/test_migration_plan.py"
       - ".github/workflows/migration-hygiene.yml"
 
 concurrency:
@@ -54,3 +60,36 @@ jobs:
 
       - name: Check migration ordinal prefixes
         run: python scripts/check-migration-ordinals.py
+
+  # The deploy applies migrations unattended (scripts/apply-migrations.sh). Two decisions make
+  # that safe and both are pure functions of two lists of strings: which migrations the ledger
+  # is missing, and whether that set is a contiguous tail of the sorted files. They belong here
+  # rather than in the SQL gate -- no Docker, no database, seconds not minutes, and the
+  # contiguity refusal is precisely the case nobody should have to reproduce against a live
+  # target just to watch it fire.
+  plan:
+    name: Migration plan logic
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Pinned for determinism. Stdlib-only, like the ordinal check.
+          python-version: "3.12"
+
+      - name: Refuse a suite that ran nothing
+        # `unittest` exits 0 on "Ran 0 tests". A green tick from an empty suite is the failure
+        # this gate would be least able to notice, so the count is asserted rather than assumed.
+        run: |
+          set -euo pipefail
+          out="$(python -m unittest tests.test_migration_plan -v 2>&1)"
+          echo "$out"
+          n="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) test.*/\1/p')"
+          if [ -z "$n" ] || [ "$n" -lt 10 ]; then
+            echo "::error::expected at least 10 tests, the run reported '${n:-none}'." >&2
+            exit 1
+          fi
