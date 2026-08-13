@@ -70,14 +70,23 @@ before the first apply. That hand-relay is what left the ledger with three
 different name forms and two different version forms, which is why the tooling
 below matches on `name` and never on `version`.
 
-**Migrations are no longer relayed by hand.** The deploy applies them — see
-[Applying SQL functions](#applying-sql-functions) for the pair of scripts and the
-order they run in. Nothing in this section describes a step anybody still performs.
+**Migrations are no longer relayed to STAGING by hand** (`gjwsgizrruxhviuffhqj`) — the
+deploy applies them, and [Applying SQL functions](#applying-sql-functions) below
+describes the pair of scripts and the order they run in. **Production
+(`wmfunnzchykqkkeuqmev`, the ref named at the top of this section) is not part of
+that.** `scripts/apply-migrations.sh` refuses a connection string naming production
+before it connects, always, with no flag that permits it; getting production caught
+up is a deliberate act that this tooling does not perform and that nobody has
+scheduled. The hand-relay described above is history for staging only.
 
-To re-apply from scratch against a fresh project (e.g. local stack via
-`supabase db reset`, or a new remote), run the files in numeric order:
-`0001` → `0002` → `0003` → `0004`. Order matters — later files reference tables
-and types created by earlier ones.
+Still performed by a person, against a local stack or a brand-new project: to build
+the schema from scratch, run the files in numeric order, `0001` → `0002` → `0003` →
+`0004`. Order matters — later files reference tables and types created by earlier
+ones. `scripts/apply-migrations.sh --from-zero` does exactly this and refuses any
+host that is not local. Note that a from-zero replay also needs the three
+environment deviations `supabase-sql-tests.yml` applies (see its summary step): a
+stock `supabase start` stack dies at `0072_get_account_id_by_email.sql` with
+`must be owner of table users` without them.
 
 After applying, two advisor checks are run (`get_advisors` for `security` and
 `performance`); the security advisors must confirm RLS is enabled on every table
@@ -113,13 +122,26 @@ nothing and exits 0.
 
 - **Which are missing** is decided on the ledger's `name` column via the same two-pass matcher
   the function apply uses (see [below](#never-run-supabase-db-push-or-supabase-link) for why
-  `version` cannot be used). It never compares in the other direction: a ledger row with no git
-  file is legitimate — there are eight, the companions [ADR-0043](../docs/adr/) merged into
-  their parents.
+  `version` cannot be used). Pass 1 matches the full file stem; pass 2 strips the ordinal off
+  both sides so a migration [ADR-0043](../docs/adr/) renumbered still finds its row.
+- **Every ledger row must be accounted for too**, and the match runs in both directions for one
+  specific reason: pass 2's leftovers are *donors*. Any row pass 1 could not place can vouch
+  for a future file whose descriptive part happens to match it — and `my_actionable_counts_rpc`
+  is a live RPC name, so `0123_my_actionable_counts_rpc.sql` would have been handed that row,
+  reported as applied, and skipped in silence. The eight rows with no git file (companions
+  ADR-0043 merged into their parents) are therefore **declared by name** in
+  `DECLARED_ORPHAN_LEDGER_ROWS`: accounted for, never donors. An *undeclared* leftover is
+  refused, which is also what catches a migration file renamed or deleted after it was applied.
 - **A missing set must be a contiguous tail** of the sorted files. A gap in the middle means
   either an applied migration was renamed so its ledger row no longer matches it, or a later
-  migration was applied out of band — and applying is the wrong answer to both. There is no
-  override flag.
+  migration was applied out of band — and applying is the wrong answer to both. Position alone
+  cannot catch a rename of the *newest* migration (the missing set is still a tail); the
+  unaccounted-row check above is what does. There is no override flag on either.
+- **Two appliers cannot double-apply.** Each migration takes a transaction-scoped advisory lock
+  and then re-checks the ledger *under that lock* before running, so a second run that was
+  waiting refuses by name instead of replaying a one-shot backfill. The schema job also has a
+  fixed concurrency group, so two deploy tags queue rather than race; the lock is the tooth
+  that does not depend on that staying configured.
 - **New ledger rows get a 14-digit UTC `version`** (one second per file, ascending) and the
   **full file stem** as `name`. Not the filename ordinal: `version` is `text` and the primary
   key, so `0113` would sort *before* every timestamped row back to June 2026, and `0065`
@@ -127,7 +149,17 @@ nothing and exits 0.
   distinguishable from a hand-relayed row forever.
 - **A failure stops the ship.** The failing migration rolls back whole and is not recorded,
   the migrations before it stay committed and recorded, the functions are never applied, and
-  no build is uploaded. The next run resumes at the file that failed.
+  no build is uploaded. The next run resumes at the file that failed. This holds only while
+  one file is one transaction, which psql cannot enforce — a `commit;` inside a migration would
+  end it early with no error at all — so `sql_functions.py lint-migrations` refuses transaction
+  control, psql meta-commands, and statements that cannot run in a transaction block
+  (`CREATE INDEX CONCURRENTLY`, `VACUUM`, `ALTER SYSTEM`). It runs on every PR and again inside
+  the applier.
+- **The two halves of a deploy run on different machines.** The schema job is `ubuntu-latest`;
+  the TestFlight upload is the self-hosted Mac mini. A tag pushed while the mini is asleep
+  therefore migrates staging and ships nothing. Recovery is just re-tagging once it is awake —
+  the applier is idempotent and will exit 0 having applied nothing — but between the two the
+  database is ahead of the app.
 
 **Six teeth keep it off production.** The first three gate what the pipeline *believes it is
 doing*; the last three gate what the connection string and the database *actually are*, which
@@ -138,14 +170,23 @@ is the failure the first three cannot see.
 | 1 | the schema job is tags-only | a push to `main` — the production path — never instantiates it |
 | 2 | the apply step's `deploy-staging-` prefix, re-asserted inside the step body | the tag, twice |
 | 3 | `environment: staging` | the connection string exists nowhere else |
-| 4 | `--require-staging` | the connection string must name the staging project ref |
+| 4 | `--require-staging` | the URL's **host** must name the staging project ref |
 | 5 | the production-ref denylist | **always on, no flag permits it**; refuses before connecting |
 | 6 | `STAGING_WORLD_ID` repository variable | `public.world.id` on the target must match |
 
+Teeth 4 and 5 are matched differently on purpose. The **denylist** tests the whole
+connection string, because over-refusing costs nothing. The **allowlist** tests the parsed
+host only, because over-accepting is the entire risk: `…/postgres?application_name=gjwsgi…`
+names the staging ref in a parameter that decides nothing while connecting elsewhere. For the
+same reason the script refuses a URL with **no host** (libpq would fill it in from `PGHOST`,
+so every text check would be reading a string while psql connected somewhere else) and a URL
+carrying **`hostaddr=`** (which redirects the connection away from the host it names).
+
 Tooth 6 is the one that catches a correctly-named staging URL sitting in front of restored
 production data — [`0091_world_singleton`](migrations/0091_world_singleton.sql) exists for
-exactly that case. It is off until the variable is set, and the applier says so in the log
-rather than passing quietly.
+exactly that case. **It is off until `vars.STAGING_WORLD_ID` is set**, which it is not yet, so
+five of the six are live today; the applier prints `world pin: NOT ARMED` rather than passing
+quietly.
 
 ### Why the function half refuses to get ahead
 
