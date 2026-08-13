@@ -846,6 +846,135 @@ def lint_canonical():
     return problems
 
 
+def strip_sql_comments(sql):
+    """Return `sql` with comments removed, literals and dollar-quoted bodies left intact.
+
+    lint_migrations below looks for tokens that these files DISCUSS at length in their
+    headers -- 0060's header is a whole paragraph about CREATE INDEX CONCURRENTLY. A lint
+    that reports a header comment as a statement is a lint somebody turns off, so the
+    comments come out before anything is matched.
+    """
+    out = []
+    i, n = 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c == "-" and sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j == -1 else j           # keep the newline; drop the comment
+            continue
+        if c == "/" and sql.startswith("/*", i):
+            depth, i = 1, i + 2               # Postgres nests block comments
+            while i < n and depth:
+                if sql.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif sql.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append(" ")
+            continue
+        if c == "'":                          # single-quoted literal ('' escapes a quote)
+            j = i + 1
+            while j < n:
+                if sql[j] == "'":
+                    if j + 1 < n and sql[j + 1] == "'":
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            out.append(sql[i:j])
+            i = j
+            continue
+        if c == '"':                          # double-quoted identifier
+            j = i + 1
+            while j < n and sql[j] != '"':
+                j += 1
+            out.append(sql[i:j + 1])
+            i = j + 1
+            continue
+        if c == "$":                          # dollar-quoted body
+            m = _DOLLAR_TAG.match(sql, i)
+            if m:
+                tag = m.group(0)
+                j = sql.find(tag, m.end())
+                j = n if j == -1 else j + len(tag)
+                out.append(sql[i:j])
+                i = j
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+# Statements that CANNOT run inside a transaction block. Anchored at the start of the
+# comment-stripped statement, so a header that talks about them is not a finding.
+RE_MIG_OUTSIDE_TXN = re.compile(
+    r"^(?:"
+    r"(?:create|drop)\s+(?:unique\s+)?index\s+concurrently\b"
+    r"|reindex\s+(?:\w+\s+)?concurrently\b"
+    r"|vacuum\b"
+    r"|alter\s+system\b"
+    r"|(?:create|drop)\s+(?:database|tablespace)\b"
+    r")", re.I)
+
+
+def lint_migrations():
+    """Refuse what would break the applier's one-transaction-per-file promise.
+
+    scripts/apply-migrations.sh runs each migration with `psql -1` and ON_ERROR_STOP=1 and
+    writes the ledger row inside that same transaction. Everything the deploy promises about
+    failure -- "rolled back in full and NOT recorded", "the next run resumes at this file" --
+    rests on that holding, and psql cannot enforce it.
+
+    1. Transaction control. `-1` wraps the file in BEGIN/COMMIT; a `commit;` INSIDE the file
+       ends that transaction early. psql says nothing. The statements before it are already
+       committed, the rest of the file runs in autocommit, and a later failure leaves the file
+       HALF APPLIED and unrecorded. Unrecorded means the next run replays it from the top and
+       fails forever on the objects the first half created -- the pipeline wedges, while the
+       log says "rolled back in full", which is by then a lie. This is the only one of the
+       three that fails SILENTLY, which is what makes it worth a gate.
+
+    2. Statements that cannot run in a transaction block at all (CREATE INDEX CONCURRENTLY,
+       VACUUM, ALTER SYSTEM...). These abort loudly under `-1` and leave nothing behind, so
+       they are safe -- but they abort mid-deploy against a live database when they could have
+       been caught on the PR. 0060's header still advises CREATE INDEX CONCURRENTLY for the
+       staging apply; that advice was written when the staging apply was a person at a psql
+       prompt, and following it now would stop a ship.
+
+    3. psql backslash meta-commands. The applier wraps each file in a bundle carrying its own
+       `\\echo` markers and the ledger INSERT; a file-level meta-command can change psql's
+       state (ON_ERROR_STOP, output) for what follows it.
+
+    No DROP check, unlike lint_canonical: dropping things is what migrations are FOR.
+    """
+    problems = []
+    for name in sorted(os.listdir(MIGRATIONS)):
+        if not name.endswith(".sql"):
+            continue
+        with open(os.path.join(MIGRATIONS, name), encoding="utf-8") as fh:
+            text = fh.read()
+        for stmt, _ in split_statements(text):
+            head = strip_leading_comments(stmt)
+            if RE_TXN.match(head):
+                problems.append("{}: transaction control ({}) -- the applier gives each file "
+                                "ONE transaction; a file that opens or closes its own breaks "
+                                "the rollback guarantee silently."
+                                .format(name, head.split()[0].lower()))
+            norm = " ".join(strip_sql_comments(stmt).split())
+            m = RE_MIG_OUTSIDE_TXN.match(norm)
+            if m:
+                problems.append("{}: `{}` cannot run inside a transaction block, and the "
+                                "applier runs every migration in one (psql -1). It would "
+                                "abort the deploy.".format(name, m.group(0).strip()))
+        for i, line in enumerate(text.split("\n"), 1):
+            if line.lstrip().startswith("\\"):
+                problems.append("{}:{}: psql meta-command ({}) -- the applier wraps this file "
+                                "in a bundle with its own markers and the ledger INSERT."
+                                .format(name, i, line.strip()[:40]))
+    return problems
+
+
 # --------------------------------------------------------------------------------------
 # pending-migrations -- the ordering guard
 # --------------------------------------------------------------------------------------
@@ -883,8 +1012,55 @@ def lint_canonical():
 RE_ORDINAL = re.compile(r"^\d+[a-z]?_")
 
 
-def pending_migrations(ledger_names, migration_files):
-    """Return the migration filenames present in git but absent from the target's ledger.
+# --------------------------------------------------------------------------------------
+# The ledger rows that no file in supabase/migrations/ will ever match
+# --------------------------------------------------------------------------------------
+#
+# Eight rows on staging have no git file. They are real applied migrations from the
+# hand-relay era: small companions -- a follow-up REVOKE, a conflict fix, a single RPC --
+# whose SQL was later folded into a parent migration or promoted to a canonical function
+# file under ADR-0050. The migration ran; the file it ran from no longer exists by that name.
+#
+# WHY THEY HAVE TO BE NAMED HERE RATHER THAN LEFT TO SIT
+#
+# A leftover row does not merely sit there. Pass 2 strips the ordinal off BOTH sides, so any
+# row pass 1 could not place becomes a DONOR that can vouch for a future file whose
+# descriptive part happens to match it. `my_actionable_counts_rpc` is a live RPC name: the
+# day somebody commits 0123_my_actionable_counts_rpc.sql, pass 2 hands it this row, the plan
+# comes back empty, the applier prints "nothing to apply ... this is a SUCCESS" and exits 0,
+# and the canonical functions then land on a database that never got the migration. Silent,
+# green, and the exact failure this pipeline exists to prevent. The contiguity gate does not
+# catch it -- an empty missing set is contiguous -- and neither does proof h1, because h1
+# calls this same matcher and therefore agrees with the bug.
+#
+# Declaring them fixes it in the direction that fails safe. A declared row is ACCOUNTED FOR
+# but is never a donor, so it can vouch for nothing. Everything else must be explained by a
+# file: see `unaccounted` in match_ledger below, which is what turns "a ledger row lost its
+# file" from an invisible state into a refusal.
+#
+# This list is not an allowlist that grows. It is a closed record of history that predates
+# the applier -- every row this pipeline writes carries the FULL FILE STEM and is therefore
+# matched on pass 1 forever. A NEW undeclared row appearing is a fact worth stopping for.
+DECLARED_ORPHAN_LEDGER_ROWS = frozenset({
+    "0038_withdrawal_and_reblur_rpcs_revoke_anon",   # folded into 0038's parent
+    "0039a_shred_blob_object_storage_delete_bypass",  # folded into the 0039 retract/shred work
+    "0042a_drop_old_rotate_group_key_overload",       # one-shot cleanup, no file kept
+    "fetch_stream_blob_ciphertext_allows_own",        # now a canonical function file
+    "key_distribution_conflict_fix",                  # folded into key_distribution
+    "list_my_published_stream",                       # now a canonical function file
+    "my_actionable_counts_rpc",                       # now a canonical function file
+    "my_actionable_counts_rpc_revoke_anon",           # its companion REVOKE
+})
+
+
+def match_ledger(ledger_names, migration_files):
+    """Match every git migration to a ledger row, BOTH ways.
+
+    Returns (missing_files, unaccounted_ledger_rows):
+
+      missing_files            in git, no ledger row -- the applier's work list.
+      unaccounted_ledger_rows  in the ledger, no git file, and not declared above -- a
+                               historical event git can no longer explain.
 
     Consumption is a two-pass MULTISET match, not a set-membership test, and the distinction
     is load-bearing. Two migrations reduce to the same bare name (0003_premises and
@@ -896,6 +1072,13 @@ def pending_migrations(ledger_names, migration_files):
     ordinal-stripped remainder, so a renumbered migration still finds its ledger row but only
     among what pass 1 genuinely left over. Residual limitation, stated rather than hidden: two
     migrations sharing a descriptive name are told apart only by count, not by identity.
+
+    The SECOND return value is what makes the match honest in both directions. Reporting only
+    `missing` cannot tell a new file from an applied file somebody renamed -- and when the
+    rename is the NEWEST migration, the contiguity gate cannot tell either, because the
+    missing set is still a contiguous tail. The renamed file then re-applies, replaying a
+    one-shot backfill ADR-0050 says must never be re-run. The row it orphaned is the evidence,
+    and it is only visible if leftovers are counted.
     """
     pool = {}
     for n in ledger_names:
@@ -915,22 +1098,37 @@ def pending_migrations(ledger_names, migration_files):
         else:
             unmatched.append((f, bare))
 
+    # Declared orphans are struck AFTER pass 1 and BEFORE pass 2. That order matters both
+    # ways: an exact full-stem match still wins, so a declaration can never make a real file
+    # look missing; and what remains can no longer donate to the fuzzy pass.
+    for n in list(pool):
+        if n in DECLARED_ORPHAN_LEDGER_ROWS:
+            del pool[n]
+
     # Pass 2 works against a pool re-keyed with the ordinal stripped off the LEDGER side too,
     # so 0040_distribution_revocation_and_epoch.sql matches its ledger row
-    # 0033_distribution_revocation_and_epoch.
+    # 0033_distribution_revocation_and_epoch. The rows are kept by name, not merely counted,
+    # so whatever is left over can be reported as itself.
     bare_pool = {}
     for n, c in pool.items():
         if c > 0:
-            k = RE_ORDINAL.sub("", n)
-            bare_pool[k] = bare_pool.get(k, 0) + c
+            bare_pool.setdefault(RE_ORDINAL.sub("", n), []).extend([n] * c)
 
     missing = []
     for f, bare in unmatched:
-        if bare_pool.get(bare, 0) > 0:
-            bare_pool[bare] -= 1
+        rows = bare_pool.get(bare)
+        if rows:
+            rows.pop()
         else:
             missing.append(f)
-    return missing
+
+    unaccounted = sorted(n for rows in bare_pool.values() for n in rows)
+    return missing, unaccounted
+
+
+def pending_migrations(ledger_names, migration_files):
+    """The migration filenames present in git but absent from the target's ledger."""
+    return match_ledger(ledger_names, migration_files)[0]
 
 
 def pending_migrations_cmd(ledger_path):
@@ -943,17 +1141,28 @@ def pending_migrations_cmd(ledger_path):
         print("LEDGER IS EMPTY. Refusing to treat 'no rows' as 'nothing missing'.")
         return 1
     files = [f for f in os.listdir(MIGRATIONS) if f.endswith(".sql")]
-    missing = pending_migrations(names, files)
+    missing, unaccounted = match_ledger(names, files)
     print("PENDING MIGRATIONS  {} ledger row(s) vs {} file(s) in supabase/migrations/".format(
         len([n for n in names if n.strip()]), len(files)))
-    if not missing:
-        print("  none -- every migration in git is recorded on the target.")
-        return 0
-    print("  {} migration(s) in git are NOT on the target:".format(len(missing)))
-    for f in missing:
-        print("    MISSING {}".format(f))
-    print("  Apply these to the target BEFORE the canonical functions.")
-    return 1
+    if missing:
+        print("  {} migration(s) in git are NOT on the target:".format(len(missing)))
+        for f in missing:
+            print("    MISSING {}".format(f))
+        print("  Apply these to the target BEFORE the canonical functions.")
+    # Reported here too, not only in the plan. This is the gate the FUNCTION apply runs, and
+    # it is also proof h1 -- an unexplained ledger row means the two sides have stopped
+    # describing the same history, which is not a state to apply functions through.
+    if unaccounted:
+        print("  {} ledger row(s) have no migration file and are not declared:".format(
+            len(unaccounted)))
+        for n in unaccounted:
+            print("    UNACCOUNTED {}".format(n))
+        print("  A renamed or deleted migration file is the usual cause. Restore the name, or")
+        print("  record the row in DECLARED_ORPHAN_LEDGER_ROWS in scripts/sql_functions.py.")
+    if missing or unaccounted:
+        return 1
+    print("  none -- every migration in git is recorded on the target.")
+    return 0
 
 
 # --------------------------------------------------------------------------------------
@@ -990,10 +1199,18 @@ def pending_migrations_cmd(ledger_path):
 # A migration a human applied out of band ahead of its predecessors leaves a hole at the end.
 # Both are refused, by name, with the position printed.
 #
-# There is deliberately no override flag. A flag that turns this off is a flag somebody sets
-# at 23:00 during a ship, which is precisely when the check is worth the most. The two
-# resolutions are human ones and the refusal prints them: apply the gap by hand and re-run,
-# or stop applying out of band.
+# POSITION IS NOT ENOUGH ON ITS OWN, and the case it misses is the likeliest one. Rename the
+# NEWEST migration -- the file somebody just wrote and is still fiddling with -- and the
+# missing set is STILL a contiguous tail, because there is nothing after it to leave stranded.
+# The gate above passes and the file re-applies. So there is a second gate, on the other side
+# of the match: every LEDGER ROW must be explained too, either by a file or by an explicit
+# declaration (DECLARED_ORPHAN_LEDGER_ROWS). A renamed tail migration leaves its old row
+# behind with nothing pointing at it, and that is what catches it.
+#
+# There is deliberately no override flag on either. A flag that turns this off is a flag
+# somebody sets at 23:00 during a ship, which is precisely when the check is worth the most.
+# The resolutions are human ones and the refusals print them: apply the gap by hand, restore
+# the filename, stop applying out of band, or declare the row.
 
 
 def migration_plan(ledger_names, migration_files):
@@ -1007,22 +1224,31 @@ def migration_plan(ledger_names, migration_files):
     having to special-case the collision.
     """
     ordered = sorted(migration_files)
-    missing = pending_migrations(ledger_names, migration_files)
-    if not missing:
-        return missing, ordered, None
+    missing, unaccounted = match_ledger(ledger_names, migration_files)
 
-    first = ordered.index(missing[0])
-    suffix = ordered[first:]
-    if missing == suffix:
-        return missing, ordered, None
+    gate = {}
 
-    applied_after = [f for f in suffix if f not in set(missing)]
-    return missing, ordered, {
-        "first_missing": missing[0],
-        "first_index": first,
-        "total": len(ordered),
-        "applied_after_the_gap": applied_after,
-    }
+    # (i) CONTIGUITY. Told apart by POSITION -- new work only ever appends.
+    if missing:
+        first = ordered.index(missing[0])
+        suffix = ordered[first:]
+        if missing != suffix:
+            gate = {
+                "first_missing": missing[0],
+                "first_index": first,
+                "total": len(ordered),
+                "applied_after_the_gap": [f for f in suffix if f not in set(missing)],
+            }
+
+    # (ii) UNACCOUNTED ROWS. Position cannot catch a rename of the NEWEST migration: the
+    # missing set is still a contiguous tail, so (i) passes and the file re-applies. The
+    # orphaned ledger row is the only evidence that it is not new, so it is a refusal in its
+    # own right -- and it also catches a migration deleted from git, which is the same class
+    # of event and equally not something to apply through.
+    if unaccounted:
+        gate["unaccounted"] = unaccounted
+
+    return missing, ordered, (gate or None)
 
 
 def migration_plan_cmd(ledger_path):
@@ -1041,24 +1267,43 @@ def migration_plan_cmd(ledger_path):
         len(live), len(ordered)), file=sys.stderr)
 
     if gate is not None:
-        print("  REFUSING: the missing set is not a contiguous tail of the sorted files.",
-              file=sys.stderr)
-        print("  first missing: {} (file {} of {})".format(
-            gate["first_missing"], gate["first_index"] + 1, gate["total"]), file=sys.stderr)
-        print("  but {} file(s) AFTER it are already on the target:".format(
-            len(gate["applied_after_the_gap"])), file=sys.stderr)
-        for f in gate["applied_after_the_gap"]:
-            print("    APPLIED-AFTER-THE-GAP {}".format(f), file=sys.stderr)
-        print("  A missing file with applied files after it means one of two things, and"
-              " neither is safe", file=sys.stderr)
-        print("  to fix by applying: either an already-applied migration was RENAMED so its"
-              " ledger row", file=sys.stderr)
-        print("  no longer matches it (re-applying would replay its data backfill), or a"
-              " later migration", file=sys.stderr)
-        print("  was applied out of band ahead of this one (applying now would land them out"
-              " of order).", file=sys.stderr)
-        print("  Resolve by hand -- apply the gap, or restore the name -- then re-run.",
-              file=sys.stderr)
+        if "first_missing" in gate:
+            print("  REFUSING: the missing set is not a contiguous tail of the sorted files.",
+                  file=sys.stderr)
+            print("  first missing: {} (file {} of {})".format(
+                gate["first_missing"], gate["first_index"] + 1, gate["total"]),
+                file=sys.stderr)
+            print("  but {} file(s) AFTER it are already on the target:".format(
+                len(gate["applied_after_the_gap"])), file=sys.stderr)
+            for f in gate["applied_after_the_gap"]:
+                print("    APPLIED-AFTER-THE-GAP {}".format(f), file=sys.stderr)
+            print("  A missing file with applied files after it means one of two things, and"
+                  " neither is safe", file=sys.stderr)
+            print("  to fix by applying: either an already-applied migration was RENAMED so"
+                  " its ledger row", file=sys.stderr)
+            print("  no longer matches it (re-applying would replay its data backfill), or a"
+                  " later migration", file=sys.stderr)
+            print("  was applied out of band ahead of this one (applying now would land them"
+                  " out of order).", file=sys.stderr)
+            print("  Resolve by hand -- apply the gap, or restore the name -- then re-run.",
+                  file=sys.stderr)
+        if "unaccounted" in gate:
+            print("  REFUSING: {} ledger row(s) have no migration file and are not declared:"
+                  .format(len(gate["unaccounted"])), file=sys.stderr)
+            for n in gate["unaccounted"]:
+                print("    UNACCOUNTED {}".format(n), file=sys.stderr)
+            print("  The target recorded these migrations; git cannot say what they were."
+                  " The usual", file=sys.stderr)
+            print("  cause is an applied migration whose FILE WAS RENAMED OR DELETED -- and if"
+                  " it was the", file=sys.stderr)
+            print("  newest one, nothing else catches it: the missing set is still a"
+                  " contiguous tail, so the", file=sys.stderr)
+            print("  renamed file would re-apply and replay whatever one-shot backfill it"
+                  " carries.", file=sys.stderr)
+            print("  Resolve by hand -- restore the filename, or record the row in"
+                  " DECLARED_ORPHAN_LEDGER_ROWS", file=sys.stderr)
+            print("  in scripts/sql_functions.py with a note saying what it was -- then"
+                  " re-run.", file=sys.stderr)
         return 2
 
     if not missing:
@@ -1106,6 +1351,8 @@ def main():
                     help="file of schema_migrations.name values, one per line")
 
     sub.add_parser("lint", help="refuse DROP / transaction control / psql meta-commands")
+    sub.add_parser("lint-migrations",
+                   help="refuse what breaks one-transaction-per-file in supabase/migrations")
 
     a = ap.parse_args()
     if a.cmd == "extract":
@@ -1132,6 +1379,16 @@ def main():
         print("LINT  supabase/schema/functions/  ({} file(s))".format(n))
         if not problems:
             print("  clean -- no DROP, no transaction control, no psql meta-commands.")
+            return 0
+        for why in problems:
+            print("    REFUSED {}".format(why))
+        return 1
+    if a.cmd == "lint-migrations":
+        problems = lint_migrations()
+        n = len([f for f in os.listdir(MIGRATIONS) if f.endswith(".sql")])
+        print("LINT  supabase/migrations/  ({} file(s))".format(n))
+        if not problems:
+            print("  clean -- every file is safe to apply as ONE transaction.")
             return 0
         for why in problems:
             print("    REFUSED {}".format(why))

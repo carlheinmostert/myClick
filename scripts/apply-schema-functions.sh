@@ -94,8 +94,11 @@ if [ ! -s "$LEDGER" ]; then
 fi
 
 python3 scripts/sql_functions.py pending-migrations --ledger "$LEDGER" \
-  || die "migrations in git are missing from the target (listed above). Apply them FIRST --
-  a function that enforces a rule must never arrive before the migration that satisfies it."
+  || die "git and the target's ledger do not describe the same history (listed above). Either
+  migrations in git are missing from the target -- apply them FIRST, because a function that
+  enforces a rule must never arrive before the migration that satisfies it -- or the ledger
+  holds a row no migration file explains, which means a file was renamed or deleted after it
+  was applied. Neither is a state to apply functions through."
 
 # ---------------------------------------------------------------------------------------
 # (d) PLAN

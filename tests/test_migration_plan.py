@@ -65,8 +65,11 @@ class OrderIsFilenameByteOrder(unittest.TestCase):
 
 
 class MatchesTheRealLedgerShape(unittest.TestCase):
-    # 43 of staging's 120 rows carry the full stem; 77 are bare; fourteen carry an ordinal that
-    # DISAGREES with git because ADR-0043 renumbered them. All three must match.
+    # 45 of staging's 120 rows carry an ordinal; 75 are bare; fourteen of the 45 carry an
+    # ordinal that DISAGREES with git because ADR-0043 renumbered them. All three forms must
+    # match. (Counted with the matcher's own RE_ORDINAL, which accepts the 0039a/0042a
+    # letter-suffixed forms -- an earlier 43/77 here missed exactly those two, and the fixture
+    # below deliberately includes one of them.)
     LEDGER = [
         "enums_and_core_entities",                      # bare
         "premises",                                     # bare, and duplicated below
@@ -89,12 +92,15 @@ class MatchesTheRealLedgerShape(unittest.TestCase):
         self.assertEqual(missing, [])
         self.assertIsNone(gate)
 
-    def test_extra_ledger_rows_are_not_an_error(self):
-        # The comparison is one-directional (git -> ledger). Eight rows on staging have no git
-        # file at all -- companions ADR-0043 folded into their parents. Reversing the
-        # comparison would fail the deploy on healthy history.
+    def test_declared_orphan_rows_are_not_an_error(self):
+        # Eight rows on staging have no git file -- companions ADR-0043 folded into their
+        # parents. They are DECLARED, so they are accounted for and the deploy proceeds.
+        # Failing on them would fail every deploy on healthy history.
         missing, _, gate = migration_plan(self.LEDGER, self.FILES)
         self.assertEqual((missing, gate), ([], None))
+        for row in ("key_distribution_conflict_fix",
+                    "0042a_drop_old_rotate_group_key_overload"):
+            self.assertIn(row, sql_functions.DECLARED_ORPHAN_LEDGER_ROWS)
 
     def test_duplicate_bare_name_is_a_multiset_not_a_set(self):
         # ONE `premises` row must not vouch for BOTH 0003_premises and 0008_premises. This is
@@ -157,6 +163,131 @@ class TheContiguityGate(unittest.TestCase):
         self.assertEqual(gate["first_missing"], "0001_a.sql")
         self.assertEqual(gate["first_index"], 0)
         self.assertEqual(gate["total"], 4)
+
+
+class ADeclaredOrphanNeverVouchesForAFile(unittest.TestCase):
+    """The one failure mode that ships a GREEN deploy against a database missing a migration.
+
+    Pass 2 strips the ordinal off both sides, so any ledger row pass 1 could not place becomes
+    a donor. The eight orphan rows on staging are live RPC names -- `my_actionable_counts_rpc`
+    is one -- so an ordinary next commit called 0123_my_actionable_counts_rpc.sql was handed
+    that row, reported as already applied, and skipped in silence while the applier printed
+    "nothing to apply ... this is a SUCCESS" and exited 0.
+
+    Nothing else catches it. The contiguity gate does not fire (an empty missing set IS a
+    contiguous tail), and proof h1 calls this same matcher, so the proof agrees with the bug.
+    """
+
+    def test_an_orphan_row_does_not_absorb_a_new_file_with_the_same_bare_name(self):
+        for row in sorted(sql_functions.DECLARED_ORPHAN_LEDGER_ROWS):
+            bare = sql_functions.RE_ORDINAL.sub("", row)
+            new_file = "0123_{}.sql".format(bare)
+            files = ["0001_a.sql", new_file]
+            missing, _, gate = migration_plan(["0001_a", row], files)
+            self.assertEqual(missing, [new_file],
+                             "orphan {!r} silently absorbed {!r}".format(row, new_file))
+            self.assertIsNone(gate)
+
+    def test_an_exact_stem_match_still_wins_over_the_declaration(self):
+        # Declaring a row must never make a real file look missing, so the declaration is
+        # applied AFTER the exact pass, not before it.
+        row = "0042a_drop_old_rotate_group_key_overload"
+        missing, _, gate = migration_plan([row], [row + ".sql"])
+        self.assertEqual(missing, [])
+        self.assertIsNone(gate)
+
+    def test_an_undeclared_row_still_donates_to_a_renumbered_file(self):
+        # The fuzzy pass must keep doing its real job: git renumbered 0033 -> 0040.
+        missing, _, gate = migration_plan(
+            ["0033_distribution_revocation_and_epoch"],
+            ["0040_distribution_revocation_and_epoch.sql"])
+        self.assertEqual(missing, [])
+        self.assertIsNone(gate)
+
+
+class EveryLedgerRowMustBeAccountedFor(unittest.TestCase):
+    """Position alone cannot catch a rename of the NEWEST migration.
+
+    A healthy missing set is a contiguous tail. Rename the last file and the missing set is
+    STILL a contiguous tail -- there is nothing after it to strand -- so the contiguity gate
+    structurally cannot fire, and the renamed file re-applies, replaying whatever one-shot
+    backfill it carries. The orphaned ledger row is the only evidence, so leftovers are
+    counted and an undeclared one is a refusal.
+    """
+
+    FILES = ["0001_a.sql", "0002_b.sql", "0003_c.sql", "0004_d.sql"]
+
+    def test_renaming_the_newest_migration_is_refused(self):
+        ledger = ["0001_a", "0002_b", "0003_c", "0004_d"]
+        files = ["0001_a.sql", "0002_b.sql", "0003_c.sql", "0004_d_v2.sql"]
+        missing, _, gate = migration_plan(ledger, files)
+        self.assertEqual(missing, ["0004_d_v2.sql"])
+        self.assertIsNotNone(gate)
+        self.assertEqual(gate["unaccounted"], ["0004_d"])
+        # And specifically NOT via contiguity -- that gate cannot see this.
+        self.assertNotIn("first_missing", gate)
+
+    def test_renaming_a_middle_migration_trips_both_gates(self):
+        missing, _, gate = migration_plan(["0001_a", "0002_OLDNAME", "0003_c", "0004_d"],
+                                          self.FILES)
+        self.assertEqual(missing, ["0002_b.sql"])
+        self.assertEqual(gate["first_missing"], "0002_b.sql")
+        self.assertEqual(gate["unaccounted"], ["0002_OLDNAME"])
+
+    def test_deleting_an_applied_migration_is_refused(self):
+        missing, _, gate = migration_plan(["0001_a", "0002_b", "0003_c", "0004_d"],
+                                          ["0001_a.sql", "0002_b.sql", "0003_c.sql"])
+        self.assertEqual(missing, [])
+        self.assertEqual(gate["unaccounted"], ["0004_d"])
+
+    def test_a_clean_steady_state_has_nothing_unaccounted(self):
+        _, unaccounted = sql_functions.match_ledger(
+            ["0001_a", "0002_b", "0003_c", "0004_d"], self.FILES)
+        self.assertEqual(unaccounted, [])
+
+
+class MigrationsAreSafeAsOneTransaction(unittest.TestCase):
+    """apply-migrations.sh runs each file with `psql -1`. Its whole failure contract depends
+    on that, and psql cannot enforce it: an inner `commit;` ends the transaction with no error
+    at all, so the file half-applies, is not recorded, and the next run wedges replaying it."""
+
+    def _lint(self, files):
+        import tempfile
+        d = tempfile.mkdtemp()
+        for name, body in files.items():
+            with open(Path(d) / name, "w", encoding="utf-8") as fh:
+                fh.write(body)
+        saved, sql_functions.MIGRATIONS = sql_functions.MIGRATIONS, d
+        try:
+            return sql_functions.lint_migrations()
+        finally:
+            sql_functions.MIGRATIONS = saved
+
+    def test_the_repo_is_clean(self):
+        self.assertEqual(sql_functions.lint_migrations(), [])
+
+    def test_it_catches_what_would_break_the_guarantee(self):
+        for name, body in {
+            "0901_commit.sql": "create table t(id int);\ncommit;\ninsert into t values (1);\n",
+            "0902_begin.sql": "begin;\ncreate table t(id int);\n",
+            "0903_index.sql": "create index concurrently i on public.t (id);\n",
+            "0904_vacuum.sql": "vacuum analyze public.t;\n",
+            "0905_meta.sql": "\\set ON_ERROR_STOP off\n",
+        }.items():
+            self.assertEqual(len(self._lint({name: body})), 1, name)
+
+    def test_it_does_not_fire_on_prose_or_on_plpgsql(self):
+        # 0060's header is a paragraph recommending CREATE INDEX CONCURRENTLY, and every
+        # function-creating migration has begin/end inside a dollar-quoted body. A lint that
+        # reported those would be switched off within a week.
+        self.assertEqual(self._lint({
+            "0906_prose.sql":
+                "-- consider CREATE INDEX CONCURRENTLY (outside a txn); do not begin; here\n"
+                "create index if not exists i on public.t (id);\n",
+            "0907_body.sql":
+                "create or replace function f() returns void language plpgsql as $$\n"
+                "begin\n  perform 1;\nend $$;\n",
+        }), [])
 
 
 class TheGateOnTheRealPendingSet(unittest.TestCase):
