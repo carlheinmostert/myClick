@@ -3374,7 +3374,8 @@
             {
               "id": "A-T90",
               "text": "Reshoot the crossing clip - two faces roughly a quarter of the frame height, both facing camera, slow walk, overlapping for a beat. Let it render, then Settings > triple-tap Build > Association-metric probe (dev). PASS: the status line names 8 clips and says control PASSED. [A83]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "closed 2026-08-13 per review with Carl - purpose (two-person probe data) was fulfilled by the occlusion clip; the probe control passed on 10 clips and A-T91 passed. No reshoot needed. Recorded as Pass-equivalent closure, not a device verdict."
             },
             {
               "id": "A-T91",
@@ -4211,7 +4212,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2f7684a7",
+      "tip": "a1a460bf",
       "deviceBuild": null
     }
   ],
