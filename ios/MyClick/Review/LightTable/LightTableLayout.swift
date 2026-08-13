@@ -1379,22 +1379,30 @@ enum LoupeTapSafety {
 enum StripTrackMarkers {
 
     /// The movie-clock + geometry state the resolver reads, lifted off `EmbeddedRenderMovieController` so the
-    /// decision is provable without an AVPlayer. The controller assigns duration, native size and transform in
-    /// ONE main-actor hop, which is why the zero-extent guard below also covers the clock: a valid
-    /// `nativeVideoSize` proves `durationSeconds` is the movie's real duration and not the 1-second placeholder
-    /// the time -> frame mapping would otherwise divide by.
+    /// decision is provable without an AVPlayer. The controller assigns duration, native size, transform and
+    /// the measured movie truth in ONE main-actor hop, which is why the zero-extent guard below also covers
+    /// the clock: a valid `nativeVideoSize` proves `durationSeconds` is the movie's real duration and not the
+    /// 1-second placeholder the time -> frame mapping would otherwise divide by.
+    ///
+    /// `movieTiming` is the controller's A39 measured movie truth (video-track duration + estimated frame
+    /// count) — what keeps a LEGACY clip's markers on its faces instead of trailing by the observed/movie
+    /// frame-count compression. Required, not defaulted: every construction site must say what it measured
+    /// (nil is the honest "not resolved / not measurable", which maps by the documented fallback).
     struct Surface: Equatable {
         var nativeVideoSize: CGSize
         var preferredTransform: CGAffineTransform
         var currentSeconds: Double
         var durationSeconds: Double
+        var movieTiming: VideoTrackTimeline.MovieTiming?
 
         init(nativeVideoSize: CGSize, preferredTransform: CGAffineTransform,
-             currentSeconds: Double, durationSeconds: Double) {
+             currentSeconds: Double, durationSeconds: Double,
+             movieTiming: VideoTrackTimeline.MovieTiming?) {
             self.nativeVideoSize = nativeVideoSize
             self.preferredTransform = preferredTransform
             self.currentSeconds = currentSeconds
             self.durationSeconds = durationSeconds
+            self.movieTiming = movieTiming
         }
     }
 
@@ -1419,11 +1427,14 @@ enum StripTrackMarkers {
                                                         transform: surface.preferredTransform)
         guard movieExtent.width > 0, movieExtent.height > 0,
               posterPixelSize.width > 0, posterPixelSize.height > 0 else { return posterFaces }
-        // Proportional time -> frame mapping (no persisted fps, no migration): the timeline derives its own
-        // frame count from its highest observation index. nil means the timeline holds no observations at all,
-        // in which case `tracked` would be empty and `extras` would be the whole poster set anyway.
+        // Time -> frame against the movie truth (A39): the timeline's own sealed frame count when it carries
+        // one, else the surface's measured video-track truth, else the documented proportional fallback —
+        // the one law `VideoTrackTimeline.nearestFrameIndex` states and the loupe's `displayFaces` shares.
+        // nil means the timeline holds no observations at all, in which case `tracked` would be empty and
+        // `extras` would be the whole poster set anyway.
         guard let frameIndex = timeline.nearestFrameIndex(timeSeconds: surface.currentSeconds,
-                                                          durationSeconds: surface.durationSeconds)
+                                                          durationSeconds: surface.durationSeconds,
+                                                          movie: surface.movieTiming)
         else { return posterFaces }
         let sx = posterPixelSize.width / movieExtent.width
         let sy = posterPixelSize.height / movieExtent.height

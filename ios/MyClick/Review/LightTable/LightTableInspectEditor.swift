@@ -690,10 +690,13 @@ struct LightTableInspectEditor: View {
         let poster = displayedImageSize
         guard movieExtent.width > 0, movieExtent.height > 0,
               poster.width > 0, poster.height > 0 else { return editFaces }
-        // Proportional time -> frame mapping (no persisted fps, no migration): the timeline derives its own
-        // frame count from its highest observation index.
+        // Time -> frame against the movie truth (A39): the timeline's own sealed frame count when it carries
+        // one, else the controller's measured video-track truth (`movieTiming`), else the documented
+        // proportional fallback — the one law `VideoTrackTimeline.nearestFrameIndex` states and the strip's
+        // `StripTrackMarkers.faces` shares.
         let frameIndex = timeline.nearestFrameIndex(timeSeconds: surface.currentSeconds,
-                                                    durationSeconds: surface.durationSeconds) ?? 0
+                                                    durationSeconds: surface.durationSeconds,
+                                                    movie: surface.movieTiming) ?? 0
         let sx = poster.width / movieExtent.width
         let sy = poster.height / movieExtent.height
         return timeline.faces(onFrame: frameIndex, nativeSize: native, transform: surface.preferredTransform)
@@ -3321,7 +3324,8 @@ struct LightTableInspectEditor: View {
                         nativeVideoSize: liveScrubSurface.nativeVideoSize,
                         preferredTransform: liveScrubSurface.preferredTransform,
                         currentSeconds: seconds,
-                        durationSeconds: max(liveScrubSurface.durationSeconds, playheadSeconds, 0.01)),
+                        durationSeconds: max(liveScrubSurface.durationSeconds, playheadSeconds, 0.01),
+                        movieTiming: liveScrubSurface.movieTiming),
                     posterPixelSize: posterSize
                 ).map(FaceBridge.face)
             } else {

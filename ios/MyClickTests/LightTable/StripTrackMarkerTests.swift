@@ -52,13 +52,16 @@ final class StripTrackMarkerTests: XCTestCase {
         return (VideoTrackTimeline(tracks: [track]), id)
     }
 
-    /// A 200x200 movie, upright, 2 seconds long.
+    /// A 200x200 movie, upright, 2 seconds long. No measured movie truth: these fixtures predate the A39
+    /// mapping and exercise the documented proportional fallback, where observed frames ARE the movie's
+    /// frames — `VideoMarkerMovieTruthTests` covers the truth-carrying arms.
     private func surface(at seconds: Double,
                          native: CGSize = CGSize(width: 200, height: 200),
                          transform: CGAffineTransform = .identity,
                          duration: Double = 2) -> StripTrackMarkers.Surface {
         StripTrackMarkers.Surface(nativeVideoSize: native, preferredTransform: transform,
-                                  currentSeconds: seconds, durationSeconds: duration)
+                                  currentSeconds: seconds, durationSeconds: duration,
+                                  movieTiming: nil)
     }
 
     private func posterFace(id: UUID?, rect: CGRect, source: String = "detected") -> FaceRecord {
