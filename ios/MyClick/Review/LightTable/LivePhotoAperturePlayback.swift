@@ -42,17 +42,23 @@ enum LivePhotoApertureChrome {
         "\(surface.rawValue).\(isPlaying ? "playing" : "ready")"
     }
 
-    /// Strip long-press overlay mounts only for a centred, rendered Live item (not plain video).
+    /// Strip long-press overlay mounts only for a centred, settled Live item (not plain video).
+    ///
+    /// A91 — `isDeveloping` is the DEVELOPING-TREATMENT predicate (`LightTableSession.showsDevelopingChrome`),
+    /// not `.rendering` alone: a developed Live re-developing has a paired movie on disk, but it is the
+    /// superseded one, and playing it in colour under chrome that says work is happening is the exact
+    /// invisible-re-render confusion A91 repaired. Callers hand in the widened answer.
     static func stripPressEnabled(roomLit: Bool,
                                   inspecting: Bool,
                                   isLivePhoto: Bool,
-                                  isRendering: Bool) -> Bool {
-        roomLit && !inspecting && isLivePhoto && !isRendering
+                                  isDeveloping: Bool) -> Bool {
+        roomLit && !inspecting && isLivePhoto && !isDeveloping
     }
 
-    /// Loupe long-press mounts only for a Live item that is not mid-render.
-    static func loupePressEnabled(isLivePhoto: Bool, isRendering: Bool) -> Bool {
-        isLivePhoto && !isRendering
+    /// Loupe long-press mounts only for a Live item that is not developing (first render or an A91
+    /// re-development — same widened predicate as the strip gate above).
+    static func loupePressEnabled(isLivePhoto: Bool, isDeveloping: Bool) -> Bool {
+        isLivePhoto && !isDeveloping
     }
 }
 

@@ -2028,6 +2028,99 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertEqual(String(VideoRenderWorker.diagLine(d).prefix(20)), stamp)
     }
 
+    // MARK: - A91: the START line — evidence for a render the process died inside
+
+    /// THE START LINE IS THE SAME FIXED SHAPE AS THE OUTCOME LINE, CLOSED BY `OUTCOME=started`. The outcome
+    /// `defer` covers a return and a throw but not a process death — a kill, a Jetsam, a crash mid-render
+    /// used to leave NOTHING, and an in-flight render was invisible to the file entirely. The skeleton
+    /// comparison is the load-bearing half: a reader diffs runs field-by-field, so the entry line must carry
+    /// every section the outcome line carries, zeroed, never a shorter shape of its own.
+    func test_a91_diagStartLine_isTheFixedFieldShape_closedByStarted() {
+        let d = VideoRenderWorker.RenderDiag()
+        let start = VideoRenderWorker.diagLine(d, asStart: true)
+        let outcome = VideoRenderWorker.diagLine(d)
+
+        XCTAssertTrue(start.hasSuffix("OUTCOME=started\n"), "got: \(start)")
+        XCTAssertFalse(start.contains("error="), "a start line is written before anything can fail")
+        XCTAssertTrue(outcome.hasSuffix("OUTCOME=ok\n"),
+                      "the outcome pair keeps its exact former shape — `started` displaces nothing")
+        XCTAssertEqual(Self.fieldSkeleton(of: start), Self.fieldSkeleton(of: outcome),
+                       "the two lines must diff field-by-field;\nstart:   \(start)outcome: \(outcome)")
+
+        // And a start line still LEADS with the dated stamp — it is the line that places an interrupted
+        // render in time, which is the whole reason it exists.
+        XCTAssertNotNil(Self.isoStampFormatter.date(from: String(start.prefix(20))),
+                        "the start line must lead with the ISO-8601 UTC stamp; got: \(start)")
+    }
+
+    /// PRESENT AT ENTRY, OUTCOME STILL PRESENT AT EXIT — against the real file. An unreadable input throws
+    /// at the first load, the earliest a render can die; even that render leaves its started line followed
+    /// by its FAILED line. A started line with NO outcome line after it is the reading this exists to give:
+    /// a render was in flight when the process ended.
+    ///
+    /// COUNTED BY OUTCOME MARKER, NOT BY PHYSICAL LINE. A bridged AVFoundation error prints its userInfo
+    /// across several physical lines, so a FAILED entry is one logical line spanning many — splitting on
+    /// newlines and expecting "+2" was this test's own first failure. The markers are what a reader greps
+    /// for anyway, so they are also the honest thing to assert on.
+    func test_a91_renderMovie_appendsAStartedLineAtEntry_andTheOutcomeLineAtExit() {
+        let tmp = FileManager.default.temporaryDirectory
+        let missing = tmp.appendingPathComponent("a91-missing-\(UUID().uuidString).mov")
+        let out = tmp.appendingPathComponent("a91-out-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let beforeStarted = Self.diagFileLines().filter { $0.hasSuffix("OUTCOME=started") }.count
+        let beforeFailed = Self.diagFileLines().filter { $0.contains("OUTCOME=FAILED") }.count
+
+        XCTAssertThrowsError(try VideoRenderWorker.renderMovie(
+            at: missing, to: out,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: RecordingObscurer(),
+            roster: []))
+
+        let after = Self.diagFileLines()
+        XCTAssertEqual(after.filter { $0.hasSuffix("OUTCOME=started") }.count, beforeStarted + 1,
+                       "one attempt writes exactly one entry line")
+        XCTAssertEqual(after.filter { $0.contains("OUTCOME=FAILED") }.count, beforeFailed + 1,
+                       "and exactly one outcome line — even for a render that died at its first load")
+        let lastStarted = after.lastIndex { $0.hasSuffix("OUTCOME=started") }
+        let lastFailed = after.lastIndex { $0.contains("OUTCOME=FAILED") }
+        XCTAssertNotNil(lastStarted); XCTAssertNotNil(lastFailed)
+        if let lastStarted, let lastFailed {
+            XCTAssertLessThan(lastStarted, lastFailed,
+                              "the entry line lands FIRST, its outcome after — a started line with nothing "
+                              + "after it must mean a render the process died inside, never a write-order quirk")
+        }
+    }
+
+    /// The `key=` skeleton of a diag line, in order — the diffable shape. Values vary run to run; the keys
+    /// and their order must not, which is the fixed-field-shape rule every section on the line follows.
+    private static func fieldSkeleton(of line: String) -> [String] {
+        var keys: [String] = []
+        var current = ""
+        for ch in line {
+            if ch.isLetter || ch.isNumber { current.append(ch) }
+            else if ch == "=" { keys.append(current); current = "" }
+            else { current = "" }
+        }
+        return keys
+    }
+
+    /// The diag file's current lines (newline-split, no empties) — empty when it does not exist yet.
+    private static func diagFileLines() -> [String] {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let text = try? String(contentsOf: dir.appendingPathComponent("videorender-diag.txt"),
+                                     encoding: .utf8) else { return [] }
+        return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    /// The line-leading stamp's exact format, shared by the A70 and A91 stamp assertions.
+    private static let isoStampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        return f
+    }()
+
     /// How many bytes two decoded buffers disagree on. Exists so a failure above reads as a number instead of two
     /// megabyte-scale array literals; a length mismatch reports the whole longer buffer as differing.
     private func differingBytes(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {

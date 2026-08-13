@@ -1188,7 +1188,7 @@ var body: some View {
                                             roomLit: roomLit,
                                             inspecting: inspecting != nil,
                                             isLivePhoto: centredLivePhotoFrame != nil,
-                                            isRendering: centredLivePhotoFrame?.isRendering ?? false)
+                                            isDeveloping: centredLivePhotoIsDeveloping)
                                             && !overlayBlocksUnderlyingHits
                                             && !session.editToolArmed,
                                         onPlayOnce: {
@@ -1196,7 +1196,7 @@ var body: some View {
                                                 roomLit: roomLit,
                                                 inspecting: inspecting != nil,
                                                 isLivePhoto: centredLivePhotoFrame != nil,
-                                                isRendering: centredLivePhotoFrame?.isRendering ?? false),
+                                                isDeveloping: centredLivePhotoIsDeveloping),
                                                   !overlayBlocksUnderlyingHits,
                                                   !session.editToolArmed else { return }
                                             stripLiveAperture.playThroughOnce()
@@ -2039,13 +2039,9 @@ var body: some View {
             // the action on a still, and the busy read is what disables it while a render is outstanding.
             renderAgainAvailable: { renderAgainAvailableForTarget },
             renderAgainBusy: { renderAgainBusyForTarget },
-            onRenderAgain: {
-                // Belt-and-braces behind the pill's own gates, exactly as Blur / Focus / Remove do it: the
-                // seam into the session refuses too (`renderAgain` re-checks both gates), so a surface that
-                // ever forgets to consult them still cannot double-enqueue or act on a still.
-                guard let id = styleTargetFrameID else { return }
-                _ = session.renderAgain(id: id)
-            },
+            // A91 — the tap's outcome is no longer discarded: `performRenderAgain` floats a refusal notice
+            // on false. Hoisted per this file's type-checker-ceiling rule.
+            onRenderAgain: { performRenderAgain() },
             undoAvailable: { undoAvailable },
             undoDepth: { centredEditUndoDepth },
             onUndo: { performUndo() },
@@ -2725,24 +2721,38 @@ var body: some View {
 
     /// The centred negative when it is a PLAYABLE video (a rendered video, not a `.rendering` placeholder). Drives
     /// the centred play affordance. nil when the centred negative is a still or nothing is centred.
+    ///
+    /// A91 — "playable" excludes the whole DEVELOPING TREATMENT, not `.rendering` alone: a developed clip
+    /// re-developing is `.undecided`, so keying on the state kept its OLD render movie autoplaying — with
+    /// sound — UNDER the developing chrome. The strip surface tears down on the same
+    /// `stripPlaybackSyncKey` change that mounts the chrome, and comes back when the treatment ends.
     private var centredPlayableVideoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        // A53 — the PAGED set: `currentIndex` addresses it. The `!isRendering` test below is what keeps a
-        // still-developing clip out, and it is the honest place for that decision.
+        // A53 — the PAGED set: `currentIndex` addresses it. The developing-treatment test below is what
+        // keeps a still-developing clip out, and it is the honest place for that decision.
         let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
-        return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
+        return (frame.isVideo && !frame.isLivePhoto && !showsDevelopingTreatment(for: frame)) ? frame : nil
     }
 
-    /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not mid-render).
+    /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not developing —
+    /// the same A91 widening as the plain-video reader above; a re-developing Live's paired movie is the
+    /// superseded one).
     private var centredLivePhotoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
         // A53 — the PAGED set, same reasoning as the plain-video reader above.
         let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
-        return (frame.isLivePhoto && !frame.isRendering) ? frame : nil
+        return (frame.isLivePhoto && !showsDevelopingTreatment(for: frame)) ? frame : nil
+    }
+
+    /// A91 — the strip Live press gate's developing input, hoisted so the two `stripPressEnabled` callsites
+    /// read one answer. `centredLivePhotoFrame` already excludes a developing Live (returns nil), so this is
+    /// belt-and-braces defence in depth on the same predicate rather than a second opinion.
+    private var centredLivePhotoIsDeveloping: Bool {
+        centredLivePhotoFrame.map { showsDevelopingTreatment(for: $0) } ?? false
     }
 
     /// Local render movies are honest for your copy / My Photos only. A Click lens can apply stricter
@@ -2861,6 +2871,12 @@ var body: some View {
         var h = Hasher()
         h.combine(session.negativeFrames.map(\.id))
         h.combine(session.renderRevisions)
+        // A91 — a clip entering / leaving the re-developing set changes what the strip may play: accepting a
+        // re-render must tear the old movie's autoplay down (it is the superseded render, playing under the
+        // developing chrome), and a FAILED re-development must bring playback back (nothing else fires — the
+        // clip keeps its version, so there is no revision bump). Folded into this key for the same
+        // ceiling reason the revision was.
+        h.combine(session.reDevelopingIDs)
         return h.finalize()
     }
 
@@ -3066,6 +3082,14 @@ var body: some View {
                                      counts: counts)
     }
 
+    /// A91 — does this tile wear the DEVELOPING treatment? First render (`.rendering`) or a developed clip
+    /// whose re-development is owed (`session.reDevelopingIDs`). Hoisted per this file's type-checker-ceiling
+    /// rule and delegating to the session's single predicate (`showsDevelopingChrome`), so this surface and
+    /// the loupe cannot drift on when the treatment shows.
+    private func showsDevelopingTreatment(for frame: LightTableFrame) -> Bool {
+        session.showsDevelopingChrome(frame)
+    }
+
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
     /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the affordance while a
     /// video / Live Photo finishes obscuring: no spinner, no refresh, no separate badge. It is driven by REAL
@@ -3084,11 +3108,17 @@ var body: some View {
     /// copy shape (`RenderFailureCopy` — the clip kept its current version, and there is a button that keeps
     /// it). It used to be gated on `frame.isRendering` too, which made a failed re-render invisible: old
     /// pixels, a re-enabled tile, and nothing that said why.
+    ///
+    /// A91 — and the PROGRESS arm is keyed the same way: `showsDevelopingTreatment` (the session predicate),
+    /// not `.rendering` alone. A DEVELOPED clip re-rendering is `.undecided`, so the old keying drew nothing
+    /// for the whole of a ~3-minute working re-render — Carl read it as a dead button (build 2410, A-T93
+    /// Fail). The re-developing tile wears the identical treatment a first render does: the grey live
+    /// picture, the dim, the ring, the phase caption, and pause.
     @ViewBuilder
     private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
         if let reason = session.renderFailures[frame.id] {
             renderFailedOverlay(for: frame, reason: reason)
-        } else if frame.isRendering {
+        } else if showsDevelopingTreatment(for: frame) {
             let progress = session.renderProgress[frame.id] ?? 0
             let clamped = min(max(progress, 0), 1)
             let counts = session.renderFrameCounts[frame.id]
@@ -4056,6 +4086,16 @@ var body: some View {
         let ids = session.negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
         guard !ids.isEmpty else { return }
         for id in ids { session.requestShred(id) }
+        // A91 / A56 — a RE-DEVELOPING clip in the batch frees the worker NOW, same rule as the per-photo cut
+        // (`finishCut`). `.rendering` clips never appear here — `negativeFrames` is undecided-only — so the
+        // developing-treatment test reaches exactly the re-developing set. An undo leaves the ask parked; the
+        // journaled ones re-enqueue on the next launch, and the cut's shred deletes the journal with the sidecar.
+        for id in ids {
+            if let armed = session.frames.first(where: { $0.id == id }),
+               showsDevelopingTreatment(for: armed) {
+                session.stopRenderForCut(id: id)
+            }
+        }
         // The same sharp "film tear" cue the per-photo laser cut fires on commit (Haptics.cutTear) — this bulk
         // arm is itself a shred commit (behind the two-tap confirm gate) and had gone silent (regression: K20).
         Haptics.cutTear()
@@ -4164,6 +4204,20 @@ var body: some View {
     /// queue); true disables the vended tile. No target reads busy, which fails the action closed.
     private var renderAgainBusyForTarget: Bool {
         styleTargetFrameID.map { session.isRenderAgainBusy($0) } ?? true
+    }
+
+    /// A91 (repair 4b) — the "Render again" tap, with its outcome no longer discarded. Belt-and-braces behind
+    /// the pill's own gates, exactly as Blur / Focus / Remove do it: the seam into the session refuses too
+    /// (`renderAgain` re-checks both gates plus the worker binding), so a surface that ever forgets to consult
+    /// them still cannot double-enqueue or act on a still. A false AFTER both pill gates passed means the ask
+    /// did NOT enqueue — a race with the busy gate, or the seam's own refusal — and silence there is exactly
+    /// the dead button Carl read on build 2410. Floats the cascade's refusal idiom (the session notice
+    /// banner) instead. Hoisted per this file's type-checker-ceiling rule.
+    private func performRenderAgain() {
+        guard let id = styleTargetFrameID else { return }
+        if !session.renderAgain(id: id) {
+            session.lastError = "Couldn't start developing this clip again. Nothing was changed."
+        }
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
@@ -5243,7 +5297,14 @@ var body: some View {
         // than re-implemented. The one thing a rendering clip needs on top is that the work stops NOW, not when
         // the undo window closes — somebody destroying a clip wants the worker back for the next one. An undo
         // re-enqueues it, the same way `retryRender` does.
-        if session.frames.first(where: { $0.id == id })?.isRendering == true {
+        //
+        // A91 — keyed on the DEVELOPING TREATMENT (`showsDevelopingTreatment`), never `.isRendering` alone: a
+        // developed clip mid-RE-development is `.undecided`, so the old keying let the worker render a clip
+        // being destroyed to completion — the A56 rule broken for exactly the set `stopRenderForCut` clears
+        // (its `reDevelopingIDs` removal was unreachable from production for that shape). A re-developing
+        // clip's journaled ask needs no separate clear here: the cut's shred deletes the whole sidecar.
+        if let cutFrame = session.frames.first(where: { $0.id == id }),
+           showsDevelopingTreatment(for: cutFrame) {
             session.stopRenderForCut(id: id)
         }
         // ANIMATION-FREE MODEL SWAP (issue #153 item 1, the flying-plate fix). By now `tearHealBoost == 1`, so
