@@ -55,18 +55,46 @@
 -- returns the same organisation id, does not re-count the redemption, and does
 -- not touch the membership row.
 --
--- THE ADDRESS IS RECORDED HERE, AND THIS IS WHERE INVITE-BY-EMAIL LANDS
--- (ADR-0057, register §6.1). Today every join is by BEARER CODE: the invitation
--- names nobody, the address never enters the transaction, so what is recorded is a
--- SNAPSHOT — what the account held at the instant the Organisation recorded it.
--- An honest, weaker fact, and the enum says so.
+-- THE ADDRESS IS RECORDED HERE, AND INVITE-BY-EMAIL HAS NOW LANDED (ADR-0057,
+-- register decision 3, ADR-0058). A join by unaddressed COHORT LINK still records a
+-- SNAPSHOT — the invitation names nobody, so what is written is what the account
+-- held at the instant the Organisation recorded it, an honest but weaker fact, and
+-- the enum says so. A join on an ADDRESSED invitation records 'confirmed', because
+-- the caller proved control of that exact address to GoTrue and the guard below
+-- checked it.
 --
--- When the addressed invitation ships, the only change is the two `case`
--- expressions at the BIND: when the invitation carries an addressee and the caller
--- proved control of it, write that address with provenance 'confirmed'; otherwise
--- fall through to exactly what is written today, because the unaddressed COHORT
--- LINK REMAINS for the forwarding case. No migration, no second column, no
--- backfill. Do not add a parallel write path.
+-- THAT IS THE WHOLE CHANGE: one guard block, and the two `case` expressions at the
+-- BIND that this header predicted. No migration in this function, no second column,
+-- no parallel write path.
+--
+-- THE ADDRESSEE GUARD SITS BETWEEN THE LIVENESS BLOCK AND THE BIND, and its
+-- position is contract. It must come AFTER the locked re-read, so it tests the row
+-- nobody else can change, and BEFORE the used_count increment, so a REFUSED accept
+-- consumes no use — otherwise one forwarded link, presented once by the wrong
+-- person, would burn the invitation the right person is still waiting for.
+--
+-- THE REFUSAL NEVER ECHOES addressee_email. Echoing the CALLER'S OWN address
+-- discloses nothing to them; echoing the ADDRESSEE would tell any link-holder which
+-- address was invited, which is precisely the forwarding resistance the addressed
+-- invitation is bought for.
+--
+-- AND THE ACCOUNT PRE-CHECK IS LEGIBILITY, NOT DEFENCE IN DEPTH. Without it a
+-- caller holding a GoTrue session but no public.account row hits the membership
+-- foreign key and gets a raw 23503 naming a constraint. Accept must NOT create the
+-- account to fix that: create_account mints the free_personal signup trial, and its
+-- own header calls that a billing-critical write. One provisioning entry point, and
+-- a sentence when it has not been used.
+--
+-- AND SINCE 0117 THIS IS ALSO WHERE A RESERVED SEAT BINDS. An admin may allocate a
+-- seat to somebody who has only been invited; it is held against the INVITATION,
+-- because an invited person has no membership row to point a seat at. The bind at
+-- the foot of this function is where it stops being held and becomes an ordinary
+-- seat assigned to the account that just proved the address — the same account this
+-- function binds the membership to, and no other, which is exactly what the
+-- addressee guard above is for. It sits inside the genuine-insert branch so a no-op
+-- re-accept, a refused rejoin and a lost concurrent race all bind nothing. Finding
+-- no seat is NOT an error: most invitations carry no reservation, and an admin may
+-- have taken one back between the invite and the accept.
 --
 -- AND THE ACTIVE-MEMBER SHORT-CIRCUIT ABOVE IS WHY EXISTING MEMBERS NEEDED A
 -- BACKFILL. An already-active member re-presenting a token returns before every
@@ -89,6 +117,7 @@ declare
     v_prior_state public.organisation_member_state;
     v_inserted    boolean;
     v_contact     text;
+    v_seat        record;
 begin
     if v_account is null then
         raise exception 'accept_organisation_invitation: no authenticated principal';
@@ -155,8 +184,35 @@ begin
 
     -- ADR-0057 — resolved once, AFTER every liveness guard, so a refused accept
     -- reads no address at all. NULL for an unconfirmed address; the member joins
-    -- with no address and still lists (exclude the value, not the member).
+    -- with no address and still lists (exclude the value, not the member). Resolved
+    -- ONCE and reused by both the addressee guard and the bind, so the value that is
+    -- checked is provably the value that is stored.
     v_contact := public._organisation_contact_email(v_account);
+
+    -- THE ADDRESSED-INVITATION GUARD (register decision 3). An invitation that names
+    -- an address is not a bearer token: possession is no longer the authorisation,
+    -- and proving control of that address is. Placed here so a refusal consumes no
+    -- use. The refusal deliberately names the CALLER'S address and never the
+    -- addressee.
+    if v_invitation.addressee_email is not null then
+        if v_contact is null then
+            raise exception 'accept_organisation_invitation: this invitation was sent to a specific address, and your account has no confirmed address to match against it'
+                using errcode = 'insufficient_privilege';
+        end if;
+        if v_contact <> v_invitation.addressee_email then
+            raise exception 'accept_organisation_invitation: this invitation was sent to a different address; ask the Organisation to invite you at %', v_contact
+                using errcode = 'insufficient_privilege';
+        end if;
+    end if;
+
+    -- LEGIBILITY, not defence in depth. See the header: without this the membership
+    -- insert below fails on a raw foreign key. Accept must not provision the
+    -- account itself — create_account owns the signup trial and is the one entry
+    -- point.
+    if not exists (select 1 from public.account a where a.id = v_account) then
+        raise exception 'accept_organisation_invitation: this account has not been provisioned yet; create_account must run first'
+            using errcode = 'insufficient_privilege';
+    end if;
 
     -- THE BIND. Reached only when there is no membership row at all: 'active'
     -- returned above and 'removed' raised above, and those are the only two enum
@@ -173,7 +229,12 @@ begin
     values
         (v_invitation.organisation_id, v_account, v_invitation.role, 'active', now(),
          v_contact,
+         -- 'confirmed' only when the invitation named this address AND the guard
+         -- above proved the caller holds it. Everything else is the honest weaker
+         -- fact: a snapshot read off the account at this instant.
          case when v_contact is null then null
+              when v_invitation.addressee_email is not null
+                   then 'confirmed'::public.organisation_contact_provenance
               else 'snapshot'::public.organisation_contact_provenance end,
          case when v_contact is null then null else now() end)
     on conflict (organisation_id, account_id) do nothing
@@ -194,6 +255,108 @@ begin
             null, 'organisation.member_joined', 'organisation', v_invitation.organisation_id,
             jsonb_build_object('account_id', v_account, 'role', v_invitation.role)
         );
+
+        -- THE RESERVED SEAT BINDS HERE (0117). An admin may have allocated a seat to
+        -- this person while they were still only invited; this is the moment it
+        -- stops being held for an INVITATION and becomes an ordinary seat assigned
+        -- to the ACCOUNT that just proved the address. Inside the genuine-insert
+        -- branch on purpose: a no-op re-accept, a refused rejoin and a lost
+        -- concurrent race must all bind nothing, and the winner of that race does
+        -- the bind exactly once.
+        --
+        -- LOCK ORDER STEP 2 — LICENCE. This function takes exactly TWO locks: the
+        -- invitation above, then the seat here. It never locks the organisation row
+        -- at all, so it simply STARTS BELOW that level in the global order
+        -- ORGANISATION -> INVITATION -> LICENCE -> STREAM_ENTITLEMENT rather than
+        -- holding every rung of it.
+        --
+        -- This used to be numbered STEP 3, which asserted a level this function does
+        -- not hold and collided with _light_sponsored_receive -- whose own STREAM_
+        -- ENTITLEMENT lock is also called STEP 3, and which this function calls
+        -- immediately after taking the seat. Two different step 3s, sequential, in
+        -- one chain. Renumbering here keeps that helper's number correct as the level
+        -- beneath this one.
+        --
+        -- What actually has to hold is the direction, not the count: nothing after
+        -- this point may reach back for the organisation row. It does not, and must
+        -- not be made to.
+        --
+        -- Looked up by the raw pointer rather than through the liveness predicate,
+        -- and that is deliberate: used_count was incremented immediately above, so
+        -- the invitation is no longer "live" by the time this runs. Liveness is what
+        -- keeps a seat OUT of the pool; the pointer is what says whose it is.
+        select l.id, l.product, l.kind into v_seat
+          from public.licence l
+         where l.held_for_invitation_id = v_invitation.id
+           for update;
+
+        -- NO SEAT IS NOT AN ERROR, and this silence is a decision. Most invitations
+        -- carry no reservation at all. An admin may also have taken one back between
+        -- the invite and the accept, which is their right. Raising here would refuse
+        -- a legitimate join over a seat somebody deliberately withdrew, so the member
+        -- joins seatless and the admin sets their licence from the members table.
+        if v_seat.id is not null then
+          -- AND A SEAT THIS PERSON CANNOT HOLD IS HANDED BACK RATHER THAN RAISED ON
+          -- (founder decision 2026-08-09; docs/data-model.md §7.8). At most one PAID
+          -- licence per (account, product), enforced by 0119's partial unique index --
+          -- so if the arriving account already holds a paid seat of the reserved
+          -- seat's product, the bind below is a raw 23505 that ABORTS THE WHOLE JOIN.
+          -- That is the wrong outcome twice over: it refuses a legitimate join over a
+          -- seat, which is what the paragraph above already decided against, and it
+          -- does it with a constraint name nothing can act on.
+          --
+          -- set_organisation_invitation_licence refuses to CREATE such a reservation,
+          -- so reaching here means the state changed in between: the person was
+          -- seated elsewhere while this invitation sat unredeemed. Real, and not
+          -- their fault. The reservation is handed back and they join SEATLESS,
+          -- exactly as if an admin had withdrawn the seat. Nulling the pointer
+          -- returns the seat to the pool now rather than leaving _seat_is_spare to
+          -- infer it from the invitation's liveness.
+          --
+          -- Not audited, and that is consistent rather than an omission: the audit
+          -- row for a reservation records the ADMIN who allocated it
+          -- (set_organisation_invitation_licence's header says why), and the actor
+          -- here is the invitee, who decided nothing.
+          if v_seat.kind = 'paid'
+             and exists (select 1 from public.licence l
+                          where l.assignee_id = v_account
+                            and l.kind        = 'paid'
+                            and l.product     = v_seat.product
+                            and l.id         <> v_seat.id) then
+            update public.licence
+               set held_for_invitation_id = null
+             where id = v_seat.id;
+          else
+            -- assignee_id and held_for_invitation_id move in ONE statement:
+            -- licence_assignee_or_reservation forbids both being set at once, so a
+            -- two-step bind would fail on the constraint halfway through.
+            update public.licence
+               set assignee_id            = v_account,
+                   held_for_invitation_id = null
+             where id = v_seat.id;
+
+            -- A reserved STREAMING seat has lit no entitlement until now: the
+            -- reservation deliberately writes none, because there was no account to
+            -- write one for. This is where it is lit, through the ONE copy of the
+            -- self-funded precedence rule. It cannot go through sponsor_stream_seat
+            -- — the caller here is the INVITEE, who is not an admin — and writing
+            -- that rule a second time is the duplication this codebase refuses,
+            -- because it is the single place a self-funding subscriber can be
+            -- silently displaced. A parent who already pays keeps their own
+            -- entitlement and the school keeps the seat: same outcome as sponsoring
+            -- an active member, audited the same way.
+            --
+            -- A reserved PHOTOGRAPHER seat needs nothing here. Its 200 GB bundle
+            -- follows _flow_bundled_gb, which reads assignee_id — so the bundle
+            -- appears the instant the line above commits, and contributed nothing
+            -- while the seat was merely held (ADR-0055 §2.3 as amended: the bundle
+            -- follows the photographer, and a held seat has no photographer yet).
+            if v_seat.product = 'streaming' then
+                perform public._light_sponsored_receive(
+                    v_seat.id, v_account, v_invitation.organisation_id);
+            end if;
+          end if;
+        end if;
     end if;
 
     return v_invitation.organisation_id;
@@ -201,7 +364,7 @@ end;
 $$;
 
 comment on function public.accept_organisation_invitation(text) is
-    'ADR-0055 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. REMOVAL IS TERMINAL: a removed account is refused on any token, however fresh, and only reinstate_organisation_member can bring it back. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency.';
+    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. REMOVAL IS TERMINAL: a removed account is refused on any token, however fresh, and only reinstate_organisation_member can bring it back. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency. IT IS ALSO WHERE A RESERVED SEAT BINDS (0117): a seat an admin allocated while this person was only invited is held against the INVITATION, and on a genuine join it becomes an ordinary seat assigned to the account that just proved the address — and to no other. A reserved streaming seat lights its receive entitlement here through _light_sponsored_receive, the one copy of the self-funded precedence rule, because the caller is the invitee and cannot pass sponsor_stream_seat''s admin gate; a reserved photographer seat needs nothing, its bundle following assignee_id. Finding no reserved seat is deliberately not an error — and neither is finding one the arriving account cannot hold: if they already hold a PAID seat of that product (docs/data-model.md §7.8, enforced by 0119''s index), the reservation is handed back and they join SEATLESS rather than the join aborting on a raw constraint violation.';
 
 revoke execute on function public.accept_organisation_invitation(text) from public, anon;
 grant execute on function public.accept_organisation_invitation(text)  to authenticated;

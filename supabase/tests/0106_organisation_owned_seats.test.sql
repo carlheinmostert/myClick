@@ -323,19 +323,45 @@ begin
       where l.id = v_lic3 and l.assignee_id = v_other;
     assert v_n = 1, 'I.3: the guard broke assigning an UNASSIGNED seat, which is what it must allow';
 
-    --    I.4 THE NAMED ESCAPE HATCH STILL WORKS. The refusal is only defensible
-    --        because moving an occupied seat deliberately remains possible, so this
-    --        is asserted rather than assumed: give transfer_licence the same guard
-    --        by accident and there would be no way to move a seat at all. Moved
-    --        back afterwards so the fixture is left as case J expects it.
+    --    I.4 THE DESTINATION GUARD, WHICH IS NOT THE OCCUPIED-SLOT GUARD. Since the
+    --        2026-08-09 founder decision (docs/data-model.md §7.8) an account holds
+    --        at most one PAID seat per product, and I.3 has just given v_other the
+    --        second photographer seat. So transfer_licence refuses this move on the
+    --        DESTINATION rather than on the source: v_lic is not held by somebody
+    --        transfer_licence declines to displace — displacing is its whole job —
+    --        it is being moved into an account that already holds that licence.
+    v_raised := false;
+    begin
+        perform public.transfer_licence(v_lic, v_other);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised,
+        'I.4: transfer_licence gave one account a second paid photographer seat';
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic and l.assignee_id = v_staff;
+    assert v_n = 1, 'I.4: the refused transfer still moved the seat away from its holder';
+
+    --    I.5 THE NAMED ESCAPE HATCH STILL WORKS, once the destination is free. The
+    --        refusal in I.2 is only defensible because moving an occupied seat
+    --        deliberately remains possible, so this is asserted rather than assumed:
+    --        give transfer_licence assign_licence's occupied-slot guard by accident
+    --        and there would be no way to move a seat at all. The seat v_other holds
+    --        is handed back first — which is exactly the revoke-then-assign shape
+    --        §7.8 says a cross-Organisation handover now takes — and everything is
+    --        put back afterwards so the fixture is left as case J expects it.
+    perform public.revoke_licence(v_lic3);
     perform public.transfer_licence(v_lic, v_other);
     select count(*) into v_n from public.licence l
       where l.id = v_lic and l.assignee_id = v_other;
-    assert v_n = 1, 'I.4: transfer_licence could not move the seat that assign_licence refused to move';
+    assert v_n = 1, 'I.5: transfer_licence could not move the seat that assign_licence refused to move';
     perform public.transfer_licence(v_lic, v_staff);
     select count(*) into v_n from public.licence l
       where l.id = v_lic and l.assignee_id = v_staff;
-    assert v_n = 1, 'I.4: the seat was not restored to the staffer';
+    assert v_n = 1, 'I.5: the seat was not restored to the staffer';
+    perform public.assign_licence(v_lic3, v_other);
+    select count(*) into v_n from public.licence l
+      where l.id = v_lic3 and l.assignee_id = v_other;
+    assert v_n = 1, 'I.5: the fixture was not restored — v_other should hold the second seat again';
 
     -- J. propose_capture's BUNDLED OFFER carries the same refusal, and it has to.
     --    Its offer is the same write on the same column under the same lock, so

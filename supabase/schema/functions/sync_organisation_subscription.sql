@@ -112,14 +112,18 @@ begin
             v_want := case when v_product = 'photographer'
                            then p_photographer_seats else p_streaming_seats end;
 
+            -- OUT OF THE POOL, NOT MERELY ASSIGNED (0117). A seat HELD for somebody
+            -- who has been invited cannot be reclaimed by a downgrade either, so it
+            -- counts here. Without this the D4 pre-flight passes on a downgrade it
+            -- exists to refuse, and the DELETE below then eats the reservation.
             select count(*) into v_assigned
               from public.licence l
              where l.subscription_id = v_sub_id
                and l.product = v_product
-               and l.assignee_id is not null;
+               and not public._seat_is_spare(l.assignee_id, l.held_for_invitation_id);
 
             if v_want < v_assigned then
-                raise exception 'sync_organisation_subscription: cannot reduce % seats to % — % are still assigned; withdraw or revoke % of them first',
+                raise exception 'sync_organisation_subscription: cannot reduce % seats to % — % are still assigned or held for somebody invited; withdraw, revoke or release % of them first',
                     v_product, v_want, v_assigned, v_assigned - v_want
                     using errcode = 'check_violation';
             end if;
@@ -159,23 +163,32 @@ begin
             select 'paid', null, p_organisation_id, null, v_sub_id, v_product
               from generate_series(1, v_want - v_have);
         elsif v_have > v_want then
-            -- Only unassigned seats are ever deleted. The pre-flight above counted
-            -- the assigned seats under the licence lock this function still holds,
-            -- so the unassigned surplus is large enough and this delete does not
-            -- under-run. The row-count check below is not redundant: it is what
-            -- makes an under-run LOUD if that lock is ever removed, reordered or
-            -- defeated by a path nobody anticipated. Silently deleting fewer rows
-            -- than the surplus is the exact failure D4 exists to prevent — the
-            -- subscription would record a seat count it does not hold while the
-            -- leftover assigned seats kept funding live receive entitlements, and
-            -- _stream_entitlement_admits reads entitlement status alone, so nothing
-            -- anywhere would reconcile it later.
+            -- Only SPARE seats are ever deleted, and since 0117 spare means
+            -- _seat_is_spare rather than `assignee_id is null` — a seat HELD for a
+            -- live invitation is out of the pool and must survive a downgrade
+            -- exactly as an assigned one does. This is the single most dangerous
+            -- line in the reservable-seat change: `assignee_id is null` here would
+            -- happily DELETE a reserved seat, and the row-count check below would
+            -- NOT fire, because the delete succeeds — it just eats the wrong rows.
+            -- The invitee would arrive to a seat that no longer exists, with no
+            -- error anywhere and nothing to reconcile against.
+            --
+            -- The pre-flight above counted the out-of-pool seats under the licence
+            -- lock this function still holds, so the spare surplus is large enough
+            -- and this delete does not under-run. The row-count check below is not
+            -- redundant: it is what makes an under-run LOUD if that lock is ever
+            -- removed, reordered or defeated by a path nobody anticipated. Silently
+            -- deleting fewer rows than the surplus is the exact failure D4 exists to
+            -- prevent — the subscription would record a seat count it does not hold
+            -- while the leftover assigned seats kept funding live receive
+            -- entitlements, and _stream_entitlement_admits reads entitlement status
+            -- alone, so nothing anywhere would reconcile it later.
             delete from public.licence
              where id in (
                  select l.id from public.licence l
                   where l.subscription_id = v_sub_id
                     and l.product = v_product
-                    and l.assignee_id is null
+                    and public._seat_is_spare(l.assignee_id, l.held_for_invitation_id)
                   limit v_have - v_want
              );
             get diagnostics v_deleted = row_count;
@@ -198,7 +211,7 @@ end;
 $$;
 
 comment on function public.sync_organisation_subscription(uuid, text, integer, integer, text, timestamptz) is
-    'ADR-0055 — organisation seat reconcile. Admin-gated, idempotent on (provider, external_ref); reclaims only unassigned surplus seats, and RAISES rather than under-deleting when the requested count for a product is below the number still assigned. Locks the organisation row and then the subscription''s seat rows, in that order, so a concurrent assignment cannot make the surplus DELETE under-run; the DELETE checks its own row count and raises if it ever does. A seat that funds a receive entitlement must be withdrawn deliberately, not cancelled out from under a parent.';
+    'ADR-0055 — organisation seat reconcile. Admin-gated, idempotent on (provider, external_ref); reclaims only SPARE surplus seats — unassigned AND not held for a live invitation (0117''s _seat_is_spare) — and RAISES rather than under-deleting when the requested count for a product is below the number still assigned OR held. Both clauses used to say merely "unassigned" and "still assigned", which described the pre-0117 predicate and would have told a reader that a held seat is reclaimable: it is not, and the DELETE that would have eaten one is the single most dangerous line in the reservable-seat change. Locks the organisation row and then the subscription''s seat rows, in that order, so a concurrent assignment cannot make the surplus DELETE under-run; the DELETE checks its own row count and raises if it ever does. A seat that funds a receive entitlement must be withdrawn deliberately, not cancelled out from under a parent.';
 
 -- EXECUTE posture. GRANTED TO NOBODY, AND THAT IS THE POINT.
 -- ===========================================================================

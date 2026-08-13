@@ -1,0 +1,132 @@
+name: Console tests
+
+# WHY THIS WORKFLOW EXISTS
+#
+# tests/console/ had never run in CI, not once, until this file. Verified on this
+# branch: `grep -rniE 'node|npm|setup-node|\.mjs|tests/console' .github/workflows/`
+# matches NOTHING across every other workflow file — still true, this file is the
+# only match. The companion claim used to read "`git log -S "tests/console" --all --
+# .github/` is empty — the string has never appeared in a CI file in any reachable
+# commit", and that stopped being true the moment this file was committed: the search
+# now returns 3ee30364, the commit that added it. Stated in the past tense, because a
+# claim its own command disproves is worse than no claim.
+#
+# The suite was hand-run only, which is the same "a test nobody runs is worse than no
+# test" that supabase-sql-tests.yml was written to end for supabase/tests.
+#
+# It is not a theoretical gap. Two of the defects this branch fixes were sitting under
+# green local runs, and two more tests in that suite were shown to guard nothing at
+# all — a reviewer could delete the zero-floors out of the Flow bar, or delete a
+# required element id out of the page, and the whole suite stayed green.
+#
+# WHY A NEW WORKFLOW AND NOT A STEP IN AN EXISTING ONE
+#
+# Every existing workflow is the wrong host, and each for its own reason:
+#   ios-ci.yml               self-hosted Mac with no guaranteed Node, and every step
+#                            is gated on its ios_changed detector — so a console-only
+#                            PR reports false and the tests would SKIP, which is the
+#                            reported bug restated. Its pull_request trigger is also
+#                            limited to [staging, main].
+#   supabase-sql-tests.yml   right runner, but every step is gated on sql_changed, and
+#                            a console failure would report under the check name
+#                            "SQL tests (supabase/tests)". Its Docker boot would also
+#                            sit in front of a 0.2 s run.
+#   help-contracts.yml,      cheap and unconditional, but the checks are named
+#   migration-function-diff  "Help contract" and "Function redefinition diff".
+#                            Misreporting.
+#   migration-hygiene.yml    paths-filtered to supabase/**. Never fires here.
+#   help-projection-sync.yml push-only cross-repo projection, not a gate.
+#
+# TWO THINGS BELOW ARE LOAD-BEARING AND BOTH WERE REPRODUCED BEFORE PINNING THEM.
+#
+#   1. THE NODE VERSION. web/console/*.js are ES modules with a .js extension and
+#      there is no package.json anywhere in this repo, so Node classifies them by
+#      SYNTAX DETECTION, which is only on by default from 22.7.0. Proved by running
+#      the suite with it off:
+#        node --no-experimental-detect-module --test tests/console/views.test.mjs
+#        -> "Named export 'accountLabel' not found. The requested module ... is a
+#            CommonJS module" -> fail 1
+#      No workflow in this repo has ever set Node up, so nothing establishes what the
+#      runner would have. The pin is not tidiness.
+#
+#   2. THE GLOB. `node --test tests/console/` (bare directory) fails with
+#      "Cannot find module .../tests/console", MODULE_NOT_FOUND, and reports fail 1 —
+#      which reads like a broken suite rather than a mistyped command. The suite also
+#      RELIES on the *.test.mjs shape: tests/console/fixtures.mjs and
+#      tests/console/page-stub.mjs are shared modules with no tests in them, named so
+#      the glob will not execute them.
+#
+# ONE HONEST CAVEAT, because the check is broader than its name.
+# tests/console/no-external-requests.test.mjs walks ALL of web/ (skipping help, api,
+# .help-review-server and .vercel), not just web/console/. So a future PR that adds a
+# CDN font or script under web/join/ or web/index.html will turn a check called
+# "Console tests" red. That is the gate working, but it will occasionally fire on a PR
+# that never touched the console.
+#
+# ADVISORY UNTIL SOMEBODY PROMOTES IT. Because it always runs and always reports under
+# one name, it can be made a required check later without re-introducing the
+# "Expected forever" trap documented at the top of ios-ci.yml.
+
+on:
+  pull_request:
+  push:
+    branches: [main, staging]
+
+# NOTE: the pull_request trigger deliberately carries NO `branches:` filter, so it
+# fires on PRs into an integration wave branch too — which ios-ci.yml does not. The
+# push list is deliberately short: FIVE workflows in this repo still TRIGGER on
+# integ/light-table-wave-july, which is no longer the wave, so a push to the current
+# one triggers none of them. Naming a wave branch here would rot the same way.
+#
+# THE FIVE ARE NAMED so the number cannot rot the way it already did -- this comment
+# said "four" when there were five. They are the five that carry the branch in a
+# `branches:` trigger:
+#
+#   help-contracts.yml          help-projection-sync.yml
+#   migration-function-diff.yml migration-hygiene.yml
+#   supabase-sql-tests.yml
+#
+# `grep -rl integ/light-table-wave-july .github/workflows/` returns SIX files, not
+# five. THIS FILE IS THE SIXTH, because the two paragraphs above name the branch in
+# prose while triggering on nothing. Said out loud rather than left for the next
+# reader to trip over: a count its own command contradicts is worse than no count,
+# and that is the exact failure this paragraph was written to prevent and then
+# committed. The grep that checks the FIVE as worded has to exclude prose, including
+# its own line -- an unanchored `branches:.*` pattern matches the citation of itself
+# and comes back six, which is the same trap one layer down:
+#
+#   grep -rlE '^[[:space:]]+branches:.*integ/light-table-wave-july' .github/workflows/
+#
+# Verified 2026-08-12: that returns 5, and the unanchored `grep -rl
+# integ/light-table-wave-july` returns 6.
+#
+# A count with nothing to check it against is a fact that drifts silently; a list is
+# one grep away from being checked.
+
+concurrency:
+  group: console-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  console-tests:
+    name: Console tests (tests/console)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # LOAD-BEARING. See the note above: without module syntax detection every
+          # import of web/console/views.js fails and the suite is red for a reason
+          # that has nothing to do with the console.
+          node-version: "24"
+
+      # No dependency install step and nothing to cache: the suite imports node:test,
+      # node:assert/strict, node:fs, node:vm, node:url and node:path and nothing else.
+      # No network, no Docker, no database, no wall-clock dependence — the fixtures pin
+      # their own clock as a constant.
+      - name: Run the console suite
+        run: node --test tests/console/*.test.mjs

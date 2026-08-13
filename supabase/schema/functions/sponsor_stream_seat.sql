@@ -59,61 +59,40 @@
 -- 'on delete restrict' so the organisation cannot vanish underneath it. If that
 -- column is ever made mutable, this is the function that breaks.
 --
--- PRECEDENCE: a SELF-FUNDED entitlement wins, and that means own_subscription OR
--- family_shared. A parent who already pays, or who is covered by a household
--- through Apple Family Sharing, is not downgraded, and the school is not billed
--- for an existing customer — the seat is still assigned so the admin's inventory
--- is honest, but the entitlement row is left alone. An earlier draft checked
--- own_subscription only, which would have overwritten a family-shared parent and
--- then, on withdrawal, dropped them below where the household had them.
+-- AND IT REFUSES A SECOND STREAMING SEAT FOR ONE ACCOUNT (founder decision
+-- 2026-08-09; docs/data-model.md §7.8). See the guard's own comment in the body: this
+-- is the line that repeals founder decision D3, so two Organisations can no longer
+-- both hold a seat against one parent, and a hand-off is withdraw-then-sponsor.
 --
--- PRECEDENCE IS ENFORCED TWICE, AND BOTH ARE NEEDED. The pre-check below reads the
--- entitlement under its row lock and returns early, which is what produces the
--- honest "skipped, they pay for themselves" audit event. The same rule is ALSO
--- written into the ON CONFLICT ... WHERE clause, so the decision and the write are
--- one statement even in the one interleaving the lock cannot order: an account
--- with NO entitlement row has no row to lock, so a self-scoped
--- sync_stream_subscription inserting one concurrently would otherwise slip between
--- the read and the write and be overwritten. With the WHERE clause the update
--- simply matches zero rows, and the row_count check turns that into the same early
--- return and the same audit event. Where a row DOES already exist the lock is what
--- serialises us against every other writer of that row, sync_stream_subscription
--- included: any statement that writes an existing row must take its row lock, so a
--- concurrent self-funding write either lands before our read or waits behind us,
--- and both orders reach the right answer.
+-- IT ALSO REFUSES A SEAT HELD FOR A LIVE INVITATION (0117). The assignee guard
+-- above stops a seat being taken from somebody who already holds it; the
+-- reservation guard stops it being taken from an INVITED person it was allocated
+-- to, which is the same theft one step earlier. A LAPSED reservation is not
+-- defended — the seat is spare again by _seat_is_spare — and the assigning UPDATE
+-- clears the dead pointer, which it must, because licence_assignee_or_reservation
+-- forbids assignee_id and held_for_invitation_id being set at once.
 --
--- IT TAKES A SNAPSHOT ON THE WAY IN (founder decision D2), so withdrawal can put
--- the parent back. pre_sponsorship_status / pre_sponsorship_source record what
--- the row held immediately before sponsorship overwrote it — for an account with
--- no row at all that is ('none', null), the UNTOUCHED state.
+-- THE ENTITLEMENT HALF NOW LIVES IN _light_sponsored_receive, AND THIS FUNCTION IS
+-- STILL WHERE ITS GATE IS. Everything that decides what happens to the
+-- stream_entitlement ROW — the self-funded precedence rule enforced both before the
+-- write and inside it, the displaced-state snapshot and its preservation across
+-- repeat and simultaneous sponsors, the row_count re-check, and all three audit
+-- branches — moved to that file UNCHANGED. Read it there; it is not summarised here,
+-- because a summary of logic that lives somewhere else is the second copy this
+-- codebase refuses in the small.
 --
--- ('none', null) ADMITS NOTHING BY ITSELF since ADR-0042 removed the latent arms
--- from _stream_entitlement_admits. Whether such a parent actually receives is
--- answered somewhere else entirely: by their SIGNUP LICENCE, the free_personal
--- photographer seat create_account mints once per account, for as long as
--- _signup_trial_window() from its created_at is still open. Inside that window
--- they receive; outside it they do not, and nothing on this row changes either
--- answer.
+-- WHY IT MOVED, IN ONE LINE: 0117's reservable seat gave it a SECOND caller. A
+-- reserved streaming seat binds at redemption inside accept_organisation_invitation,
+-- whose caller is the INVITEE, who cannot pass the is_organisation_admin gate below.
+-- The alternative was writing the precedence rule a second time in the redemption
+-- path, and set_organisation_member_licence's header names that specific duplication
+-- as the one this codebase refuses, because it is the single place a self-funding
+-- subscriber can be silently displaced.
 --
--- The snapshot is still load-bearing for exactly one reason: restoring a parent
--- ABOVE where they stood would be the school silently buying them something.
--- Overwrite ('none', null) with an invented 'trial' or 'active' on the way out
--- and withdrawal starts handing out access nobody funded.
---
--- IT PRESERVES AN EXISTING SNAPSHOT (founder decisions D2 and D3). If the row is
--- ALREADY school_sponsored with a snapshot held, re-sponsoring it — or a SECOND
--- organisation sponsoring the same parent — must not overwrite that snapshot with
--- ('active','school_sponsored'), which is self-referential and would restore the
--- parent into the very state being unwound. The case expression in the conflict
--- clause is what makes the pair survive any number of sponsor/withdraw cycles and
--- any number of simultaneous sponsors.
---
--- IT DOES NOT SILENTLY CLOBBER ANOTHER ORGANISATION'S SPONSORSHIP (D3). Two
--- schools funding one parent is ordinary and is allowed — each holds its own
--- assigned seat, and _release_sponsored_receive keeps the entitlement alive for
--- as long as either does. What the single-row model cannot express is two
--- sponsors at once, so sponsoring_organisation_id names the most recent one and
--- the displacement is AUDITED rather than passing unremarked.
+-- WHAT DID NOT CHANGE: this function is still the ONLY path that may assign an
+-- organisation streaming seat, still holds all three lock levels (the third inside
+-- the helper), and still needs no release helper, because the two guards above mean
+-- it never has a previous assignee to release.
 -- ---------------------------------------------------------------------------
 create or replace function public.sponsor_stream_seat(
     p_licence_id uuid,
@@ -127,11 +106,9 @@ as $$
 declare
     v_org       uuid;
     v_product   public.licence_product;
+    v_kind      public.licence_kind;
     v_assignee  uuid;
-    v_source    public.stream_entitlement_source;
-    v_status    public.stream_entitlement_status;
-    v_prior_org uuid;
-    v_written   integer;
+    v_held      uuid;
 begin
     -- PHASE 1 — resolve which organisation to lock, with a PLAIN read. See the
     -- header: licence.organisation_id is immutable once the row is minted, so this
@@ -163,8 +140,8 @@ begin
     -- LOCK ORDER STEP 2 — LICENCE. The lock is taken by the SAME statement that
     -- reads assignee_id, because the guard below is only sound if no other
     -- transaction can assign this seat between the read and the write.
-    select l.organisation_id, l.product, l.assignee_id
-      into v_org, v_product, v_assignee
+    select l.organisation_id, l.product, l.kind, l.assignee_id, l.held_for_invitation_id
+      into v_org, v_product, v_kind, v_assignee, v_held
       from public.licence l
      where l.id = p_licence_id
        for update;
@@ -184,6 +161,17 @@ begin
     if v_assignee is not null and v_assignee <> p_account_id then
         raise exception 'sponsor_stream_seat: seat % is already assigned to another account', p_licence_id;
     end if;
+    -- THE HELD SEAT WINS TOO (0117). The guard above stops this seat being taken
+    -- from an account that already holds it; this one stops it being taken from an
+    -- INVITED person it was allocated to, which is the same theft one step earlier.
+    -- Without it, an admin naming a reserved seat by id hands it to somebody else
+    -- and the invitee arrives to nothing, with the reservation silently discarded by
+    -- the UPDATE below. A LAPSED reservation is not defended: the seat is spare
+    -- again by _seat_is_spare, and the UPDATE clears the dead pointer.
+    if v_held is not null and public._organisation_invitation_is_live(v_held) then
+        raise exception 'sponsor_stream_seat: seat % is being held for somebody who has been invited but has not joined yet; release that reservation first', p_licence_id
+            using errcode = 'insufficient_privilege';
+    end if;
     if not exists (select 1 from public.account a
                     where a.id = p_account_id and a.closed_at is null) then
         raise exception 'sponsor_stream_seat: account % does not exist', p_account_id;
@@ -199,109 +187,62 @@ begin
             using errcode = 'insufficient_privilege';
     end if;
 
-    update public.licence set assignee_id = p_account_id where id = p_licence_id;
-
-    -- LOCK ORDER STEP 3 — STREAM_ENTITLEMENT. Held from before the precedence read
-    -- until the transaction ends, so the read and the write below see the same row.
-    perform 1 from public.stream_entitlement e
-      where e.account_id = p_account_id
-        for update;
-
-    select e.status, e.source, e.sponsoring_organisation_id
-      into v_status, v_source, v_prior_org
-      from public.stream_entitlement e where e.account_id = p_account_id;
-
-    -- Precedence: never downgrade somebody who is already funded for themselves,
-    -- whether they pay directly or a household covers them.
-    if v_status = 'active' and v_source in ('own_subscription', 'family_shared') then
-        perform public._audit_append(
-            null, 'organisation.sponsorship_skipped_self_paying', 'organisation', v_org,
-            jsonb_build_object('account_id', p_account_id, 'licence_id', p_licence_id,
-                               'existing_source', v_source)
-        );
-        return;
+    -- AT MOST ONE PAID LICENCE PER (ACCOUNT, PRODUCT) (founder decision 2026-08-09;
+    -- docs/data-model.md §7.8, which names streaming explicitly: "nor two streaming
+    -- seats, from any combination of Organisations"). 0119's partial unique index is
+    -- the enforcement; this is the sentence in front of it, and it never names the
+    -- other Organisation.
+    --
+    -- THIS IS THE LINE THAT REPEALS FOUNDER DECISION D3 (2026-07-28), and it should be
+    -- read as a decision rather than a side effect. D3 said any surviving streaming
+    -- seat from ANY organisation keeps a parent alive, for the sibling case: children
+    -- at two schools, both schools sponsoring the same parent. Under §7.8 the second
+    -- school's call lands here and is refused, so two schools are never billed for one
+    -- parent at the same time and the hand-off becomes withdraw-then-sponsor -- the
+    -- same consequence §7.8 states for photographers moving between schools. The D3
+    -- survivor arm in _release_sponsored_receive is therefore no longer reachable for
+    -- a second organisation's seat; that file's header records what it is still for.
+    -- Narrowing this back to photographers is one predicate on the index and this
+    -- guard's removal, if that reading is ever reversed.
+    --
+    -- Re-sponsoring the SAME account onto the SAME seat stays idempotent: `l.id <>
+    -- p_licence_id` means the only streaming row that seat's holder can already hold
+    -- is the seat itself.
+    if v_kind = 'paid'
+       and exists (select 1 from public.licence l
+                    where l.assignee_id = p_account_id
+                      and l.kind        = 'paid'
+                      and l.product     = 'streaming'
+                      and l.id         <> p_licence_id) then
+        raise exception 'sponsor_stream_seat: account % already holds a streaming licence, so a second one cannot be assigned',
+            p_account_id
+            using errcode = 'insufficient_privilege';
     end if;
 
-    insert into public.stream_entitlement
-        (account_id, status, source, sponsoring_organisation_id,
-         pre_sponsorship_status, pre_sponsorship_source, updated_at)
-    values
-        (p_account_id, 'active', 'school_sponsored', v_org,
-         -- No row existed: the state being displaced is the untouched one,
-         -- ('none', null). It grants nothing on its own — the parent's signup
-         -- licence is what says whether they receive — but withdrawal must put
-         -- exactly this back, never something better.
-         'none', null, now())
-    on conflict (account_id) do update
-        set status                     = 'active',
-            source                     = 'school_sponsored',
-            sponsoring_organisation_id = v_org,
-            -- D2/D3: snapshot the state being displaced, ONCE. If a snapshot is
-            -- already held (this row is already school_sponsored) keep it, so a
-            -- second sponsor or a re-sponsor cannot overwrite it with
-            -- ('active','school_sponsored') and make the restore circular.
-            pre_sponsorship_status     = case
-                when public.stream_entitlement.source = 'school_sponsored'
-                     and public.stream_entitlement.pre_sponsorship_status is not null
-                  then public.stream_entitlement.pre_sponsorship_status
-                else public.stream_entitlement.status
-              end,
-            pre_sponsorship_source     = case
-                when public.stream_entitlement.source = 'school_sponsored'
-                     and public.stream_entitlement.pre_sponsorship_status is not null
-                  then public.stream_entitlement.pre_sponsorship_source
-                else public.stream_entitlement.source
-              end,
-            updated_at                 = now()
-      -- The precedence rule again, this time inside the write. See the header: the
-      -- pre-check above cannot see a row that did not exist when it ran, so this is
-      -- what makes "a self-funded entitlement always wins" true rather than merely
-      -- usually true.
-      where public.stream_entitlement.status is distinct from 'active'
-         or public.stream_entitlement.source is null
-         or public.stream_entitlement.source not in ('own_subscription', 'family_shared');
+    -- Binding the seat to an account ENDS any reservation on it. The dead pointer
+    -- must go in this same statement: licence_assignee_or_reservation (0117) forbids
+    -- assignee_id and held_for_invitation_id being set together, so re-using a seat
+    -- whose reservation has lapsed would otherwise throw a constraint violation
+    -- instead of working. The live case cannot reach here -- the guard above refused
+    -- it.
+    update public.licence
+       set assignee_id            = p_account_id,
+           held_for_invitation_id = null
+     where id = p_licence_id;
 
-    get diagnostics v_written = row_count;
-
-    if v_written = 0 then
-        -- A self-funded row appeared between the pre-check and the write. Same
-        -- outcome as the pre-checked branch: the seat stays assigned so the admin's
-        -- inventory is honest, the entitlement is left alone, and the skip is
-        -- recorded rather than passing as a successful sponsorship. The source is
-        -- re-read rather than assumed, because it may be own_subscription or
-        -- family_shared and an audit entry that guesses is worse than none.
-        select e.source into v_source
-          from public.stream_entitlement e where e.account_id = p_account_id;
-        perform public._audit_append(
-            null, 'organisation.sponsorship_skipped_self_paying', 'organisation', v_org,
-            jsonb_build_object('account_id', p_account_id, 'licence_id', p_licence_id,
-                               'existing_source', v_source)
-        );
-        return;
-    end if;
-
-    if v_prior_org is not null and v_prior_org <> v_org then
-        -- D3: a second organisation is now funding this parent, and the single
-        -- per-account row can only name one. Both seats stay assigned and both
-        -- schools stay billed; the entitlement survives either one withdrawing.
-        -- Recorded rather than silent, because "who is paying for this parent" is
-        -- a commercial question somebody will eventually ask.
-        perform public._audit_append(
-            null, 'organisation.sponsorship_displaced_prior', 'organisation', v_org,
-            jsonb_build_object('account_id', p_account_id, 'licence_id', p_licence_id,
-                               'previous_sponsoring_organisation_id', v_prior_org)
-        );
-    end if;
-
-    perform public._audit_append(
-        null, 'organisation.receive_sponsored', 'organisation', v_org,
-        jsonb_build_object('account_id', p_account_id, 'licence_id', p_licence_id)
-    );
+    -- LOCK ORDER STEP 3 — STREAM_ENTITLEMENT, inside the helper. The precedence
+    -- rule, the snapshot, the row_count re-check and all three audit branches moved
+    -- there UNCHANGED when 0117 gave them a second caller: a reserved streaming seat
+    -- binds inside accept_organisation_invitation, whose caller is the invitee and
+    -- cannot pass this function's admin gate. See that file's header — a second copy
+    -- of the precedence rule is the one duplication this codebase refuses, because
+    -- it is the single place a self-funding subscriber can be silently displaced.
+    perform public._light_sponsored_receive(p_licence_id, p_account_id, v_org);
 end;
 $$;
 
 comment on function public.sponsor_stream_seat(uuid, uuid) is
-    'ADR-0055 — an organisation admin funds a parent''s receive entitlement from an unassigned organisation streaming seat. The only cross-account entitlement write in the system. Takes all three levels of the slice''s lock hierarchy — the organisation row, then the seat, then the target''s entitlement. Locking the seat before reading assignee_id is what makes the "already assigned to another account" refusal true under concurrency and is why this function needs no release helper; locking the organisation first is what stops the membership guard below being an unlocked read-then-write against a concurrent member removal. Requires the target to hold an ACTIVE organisation membership (founder decision D8), so a removed member cannot be re-seated until an admin reinstates them. A self-funded entitlement (own_subscription or family_shared) always wins, enforced both before the write and inside it. Records a snapshot of the displaced state so withdrawal can restore it, preserving an existing snapshot so repeated or simultaneous sponsorships cannot make the restore circular, and audits the displacement when a second organisation takes over the pointer.';
+    'ADR-0055 — an organisation admin funds a parent''s receive entitlement from an unassigned organisation streaming seat. The only cross-account entitlement write in the system, and still the ONLY path that may assign an organisation streaming seat. Takes all three levels of the slice''s lock hierarchy — the organisation row, then the seat, then the target''s entitlement (that third level inside _light_sponsored_receive). Locking the seat before reading assignee_id is what makes the "already assigned to another account" refusal true under concurrency and is why this function needs no release helper; locking the organisation first is what stops the membership guard being an unlocked read-then-write against a concurrent member removal. Requires the target to hold an ACTIVE organisation membership (founder decision D8). REFUSES a SECOND streaming seat for one account (founder decision 2026-08-09, docs/data-model.md §7.8) — the readable half of 0119''s index, never naming the other Organisation, and the line that repeals founder decision D3: two Organisations can no longer both hold a seat against one parent, so a hand-off is withdraw-then-sponsor. REFUSES a seat held for a LIVE invitation (0117) — the same theft as an occupied seat, one step earlier — and clears a LAPSED reservation as it assigns, which licence_assignee_or_reservation requires. The entitlement half — the self-funded precedence rule, the displaced-state snapshot and its preservation, and the audit branches — moved UNCHANGED to _light_sponsored_receive when 0117 gave it a second caller: a reserved streaming seat binds inside accept_organisation_invitation, whose caller is the invitee and cannot pass this function''s admin gate.';
 
 revoke execute on function public.sponsor_stream_seat(uuid, uuid) from public, anon;
 grant execute on function public.sponsor_stream_seat(uuid, uuid)  to authenticated;

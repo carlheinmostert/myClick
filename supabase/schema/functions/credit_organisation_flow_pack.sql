@@ -20,11 +20,16 @@
 -- zero balance and a null expiry and nothing carried anything forward. Founder
 -- decision D9, 2026-07-28: the pack gets its own row, not a copy seeded forward.
 --
--- It ALSO ensures the current period row exists, because a pack can be bought
--- before a single photo has been delivered and the reconcile below needs a row to
--- stamp. That upsert does nothing on conflict — the period row carries no pack
--- column to update any more, and the reconcile refreshes bundled_gb immediately
--- afterwards.
+-- IT NO LONGER MINTS A PERIOD ROW FOR THE RECONCILE TO STAMP, AND MUST NOT. Until
+-- 2026-08-09 it upserted a public.organisation_flow_period row here, purely so the
+-- organisation-scoped reconcile had something to update. Under the amended ADR-0055
+-- §2.3 exhaustion is stamped per PHOTOGRAPHER, on their own
+-- public.flow_usage_period row, and there is no organisation row to open. Minting an
+-- empty per-account row for every seat holder would be a write with no meaning —
+-- an account that has delivered nothing has consumed nothing and cannot be
+-- exhausted — so the reconcile is simply a no-op when the organisation has no
+-- attributed rows this period, and the next debit stamps. That is correct: a pack
+-- credited before anybody has published changes nobody's state.
 --
 -- EVERY CREDIT SETTLES THE OLD PACK AND RE-ANCHORS. This is the one piece of
 -- arithmetic in the slice that decides how much a school got for its money, so it
@@ -101,8 +106,11 @@
 -- forgotten.
 --
 -- It reconciles exhaustion afterwards through the shared helper, so crediting a
--- pack lifts a paused organisation back out of pause in the same call. That is
--- the whole point of being able to buy one.
+-- pack lifts every paused photographer the new headroom reaches back out of pause
+-- in the same call. That is the whole point of being able to buy one. Since
+-- 2026-08-09 the pack is a SINGLE GLOBAL BALANCE decomposed into prefix shares by
+-- first overflow, so a credit can readmit one photographer and not another — the
+-- reconcile decides, and it is the only thing that does.
 -- ---------------------------------------------------------------------------
 create or replace function public.credit_organisation_flow_pack(
     p_organisation_id uuid,
@@ -149,20 +157,10 @@ begin
                   credited_at  = now(),
                   updated_at   = now();
 
-    -- And the current period row, so the reconcile below has something to stamp.
-    -- Nothing to update on conflict: the period row carries no pack column, and
-    -- the reconcile refreshes bundled_gb on the next line either way.
-    insert into public.organisation_flow_period
-        (organisation_id, period_start, period_end, bytes_used, bundled_gb, updated_at)
-    values
-        (p_organisation_id,
-         v_period,
-         (date_trunc('month', now()) + interval '1 month')::date,
-         0,
-         public._organisation_flow_bundled_gb(p_organisation_id),
-         now())
-    on conflict (organisation_id, period_start) do nothing;
-
+    -- Lift every attributed photographer back out of pause that the new headroom
+    -- covers. No row is minted first: see the header — exhaustion now lives on each
+    -- photographer's own period row, and an account that has delivered nothing this
+    -- month has no row, no consumption and nothing to clear.
     perform public._organisation_flow_reconcile_exhaustion(p_organisation_id, v_period);
 
     perform public._audit_append(
