@@ -391,7 +391,7 @@ fi
 # ---------------------------------------------------------------------------------------
 # (g) APPLY -- ONE TRANSACTION PER MIGRATION, ledger row inside that same transaction
 # ---------------------------------------------------------------------------------------
-# The function apply bundles all 176 canonical files into ONE transaction, and that is right
+# The function apply bundles the whole canonical set into ONE transaction, and that is right
 # there: every one is a CREATE OR REPLACE, so rolling the whole set back and re-running it
 # costs nothing. Migrations are the opposite. Three of the ten currently pending carry one-shot
 # data backfills, and ADR-0050 is explicit that a backfill "must never be re-run blindly". A
