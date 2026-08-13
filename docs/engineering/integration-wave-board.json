@@ -4135,6 +4135,11 @@
               "text": "Seat Admin Audit log lists monetary-impact rows (allocate/unallocate, basket order, invite, role, remove/reinstate) with when/who/what/changed; forward-only; invoice empty until billing [A24]",
               "status": "Pending",
               "notes": "build PR1155"
+            },
+            {
+              "id": "A-T21",
+              "text": "Streaming→Photographer drops org streaming immediately with Apple-cancel + family WARN; photographer row greys Streaming; streaming assign to photographer holder refuses without naming other org [A21]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4245,7 +4250,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "11fc5ada",
+      "tip": "8ea63237",
       "deviceBuild": null
     }
   ],
