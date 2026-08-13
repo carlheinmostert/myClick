@@ -45,8 +45,7 @@ test("the commit control asks, it does not buy", () => {
 
 test("the basket says in words that nothing is charged", () => {
   const html = render(DASH, { photographer: 11, streaming: 40, topupGb: 0 });
-  assert.match(html, /Nothing is charged/);
-  assert.match(html, /no payment rail/i);
+  assert.match(html, /Nothing is charged until we settle with you/);
 });
 
 test("with nothing pending the button is there but cannot be pressed", () => {
@@ -147,28 +146,28 @@ test("THE PACK HAS NO DOWN STEPPER AT ALL", () => {
 
 test("the pack card says in words that it only goes up", () => {
   const html = render(DASH, null);
-  assert.match(html, /can only be topped up/);
+  assert.match(html, /Top-up only/);
 });
 
 // ---------------------------------------------------------------------------
 // THE PACK CARD, WHICH TOLD A PAYING SCHOOL IT HAD BOUGHT NOTHING
 // ---------------------------------------------------------------------------
 
-test("the pack card names the money AND the headroom, and says which is which", () => {
-  // It printed ONE number -- the period's opening headroom -- under the words
-  // "GB bought". The two are different facts and the card now carries both.
+test("the pack hero names headroom against the settled pack, never as bought", () => {
+  // Quiet tool: the hero carries left / of pack; the card meta is top-up only.
   const html = render(DASH, null);
-  assert.match(html, /500 GB on the pack, 380 GB of it still to draw/);
+  assert.match(html, /380 GB left in the shared pack/);
+  assert.match(html, /Of 500 GB/);
   assert.ok(!/GB bought/.test(html), "the card still calls a headroom figure a purchase");
 });
 
 test("the card no longer claims the pack never goes down, because it does", () => {
   // Both figures fall: the headroom as photographers draw on it, and the balance
-  // itself when a credit settles it down to what was still live. What is true is
-  // that nothing on this screen can ask for less.
+  // itself when a credit settles it down to what was still live. Quiet tool: the
+  // missing down stepper + "Top-up only" say you cannot ask for less.
   const html = render(DASH, null);
   assert.ok(!/never goes down/.test(html));
-  assert.match(html, /no way to ask for less/);
+  assert.match(html, /Top-up only/);
 });
 
 // ---------------------------------------------------------------------------
@@ -198,21 +197,21 @@ const WITH_HELD = {
 
 test("THE CARD NAMES HELD SEATS SEPARATELY, and does not call them handed out", () => {
   const html = render(WITH_HELD, null);
-  assert.match(html, /3 of 8 handed out, and 2 more held for people who have not arrived yet\./);
-  assert.match(html, /12 of 40 handed out, and 1 more held for somebody who has not arrived yet\./);
+  assert.match(html, /3 of 8 handed out · 2 held · 200 GB each/);
+  assert.match(html, /12 of 40 handed out · 1 held · receive only/);
   // The distinction is the point: a held seat is gone from the pool but belongs to
   // nobody who is here, so it must not be folded into the handed-out figure.
   assert.ok(!/5 of 8 handed out/.test(html), "held seats were counted as handed out");
 });
 
-test("with nothing held the card reads WORD FOR WORD as it always did", () => {
-  // The clause is omitted rather than rendered as "and 0 more held", so the ordinary
+test("with nothing held the card omits the held clause", () => {
+  // The clause is omitted rather than rendered as "· 0 held", so the ordinary
   // Organisation with nobody mid-invitation is not made to read about a case it is
-  // not in, nor a reworded version of a sentence that was already right.
+  // not in.
   const html = render(DASH, null);
-  assert.match(html, /3 of 8 handed out\. Each one carries its own 200 GB\./);
-  assert.match(html, /12 of 40 handed out\. A streaming seat receives photos/);
-  assert.ok(!/held for/.test(html));
+  assert.match(html, /3 of 8 handed out · 200 GB each/);
+  assert.match(html, /12 of 40 handed out · receive only/);
+  assert.ok(!/held/.test(html));
 });
 
 test("THE STEPPER FLOOR IS ASSIGNED PLUS HELD, so a reservation cannot be destroyed", () => {
@@ -262,24 +261,20 @@ const LAPSED = {
 
 test("A LAPSED PACK IS NOT TOLD ITS LEFTOVERS ROLL ON -- nothing rolls on, this is the defect", () => {
   const html = render(LAPSED, null);
-  // The hero directly above the card says the pack ran out. The card said 500 GB was
-  // on it and that what is left rolls on into next month.
+  // The hero directly above the card says the pack ran out. Quiet meta must not
+  // promise rollover beside that.
   assert.match(html, /ran out on 2026-05-03/, "the fixture is not actually a lapsed pack");
   assert.ok(
-    !/rolls on/.test(html),
+    !/rolls over/.test(html),
     "the card promises a rollover beside a hero saying the pack has lapsed",
   );
-  // The true half of the sentence must survive: it is what the missing down stepper
-  // is explained by.
-  assert.match(html, /can only be topped up/);
+  assert.match(html, /Top-up only/);
 });
 
-test("a LIVE pack with headroom DOES say the leftovers roll on, because they do", () => {
-  // Deleting the clause outright would have been smaller and would have lost a true,
-  // non-obvious fact -- a school's first question about a prepaid pack is whether it
-  // resets monthly, and it does not.
+test("a LIVE pack with headroom DOES say unused rolls over, because it does", () => {
+  // A school's first question about a prepaid pack is whether it resets monthly.
   const html = render(DASH, null);
-  assert.match(html, /rolls on into next month/);
+  assert.match(html, /unused rolls over/);
 });
 
 test("a spent but still LIVE pack is not promised a rollover either", () => {
@@ -289,7 +284,7 @@ test("a spent but still LIVE pack is not promised a rollover either", () => {
     { ...DASH, pack_settled_balance_gb: 500, pack_period_opening_gb: 0, pack_available_gb: 0 },
     null,
   );
-  assert.ok(!/rolls on/.test(html));
+  assert.ok(!/rolls over/.test(html));
 });
 
 // ---------------------------------------------------------------------------
@@ -307,7 +302,7 @@ test("a spent but still LIVE pack is not promised a rollover either", () => {
 
 test("THE BIG PERIOD FIGURE IS DELIVERED BYTES AND THE SCREEN SAYS DELIVERED", () => {
   const html = render(DASH, null);
-  assert.match(html, /delivered between 2026-08-01 and 2026-09-01/);
+  assert.match(html, /620 GB delivered/);
   assert.ok(
     !/published between/.test(html),
     "the delivered-bytes figure is still labelled as what was published",
@@ -318,7 +313,7 @@ test("and it names the multiplication, because one photo to many people counts m
   // Without this a reader still divides by nothing: 620 GB reads as 620 GB of photos
   // rather than as 620 GB of deliveries.
   const html = render(DASH, null);
-  assert.match(html, /One photo to ten people is ten deliveries/);
+  assert.match(html, /one photo to ten people is ten deliveries/i);
 });
 
 test("A LAPSED PACK STILL NAMES THE MONEY ON IT -- this is the defect, exactly", () => {
@@ -337,7 +332,7 @@ test("A LAPSED PACK STILL NAMES THE MONEY ON IT -- this is the defect, exactly",
     NOW,
   );
   assert.match(s.headline, /ran out on 2026-05-03/);
-  assert.match(s.body, /The 500 GB on it is no longer funding/);
+  assert.match(s.body, /500 GB on the pack · no longer funding overflow/);
   assert.ok(!/\b0 GB\b/.test(s.body), "a lapsed pack reported the money on it as zero");
 });
 
@@ -348,15 +343,13 @@ test("a fully drawn LIVE pack says how much was drawn, not zero", () => {
     NOW,
   );
   assert.match(s.headline, /spent/);
-  assert.match(s.body, /All 500 GB of it has been drawn/);
+  assert.match(s.body, /All 500 GB drawn/);
 });
 
-test("a live pack describes its balance as being ON the pack, not as bought", () => {
-  // credit_organisation_flow_pack settles the balance down to what was still live
-  // before adding a purchase, so a 500 on the row is not necessarily 500 anybody
-  // paid for in one go. "On the pack" is what the column can support.
+test("a live pack describes its balance against the pack, not as bought", () => {
+  // Quiet hero body: Of N GB · good until DATE · first past their own Flow draws first.
   const s = packStatement(DASH, NOW);
-  assert.match(s.body, /Of 500 GB on the pack, good until 2027-01-01/);
+  assert.match(s.body, /Of 500 GB · good until 2027-01-01/);
   assert.ok(!/bought/.test(s.body));
 });
 
@@ -374,13 +367,8 @@ test("Start again is offered once there is something to undo, and not before", (
 test("a live pack leads with what is left and says how it is shared", () => {
   const s = packStatement(DASH, NOW);
   assert.match(s.headline, /380 GB left in the shared pack/);
-  // "their own allowance", not "their own 200 GB": a photographer licence funds
-  // 200 GB per calendar month in TOTAL however many accounts hold it, so a second
-  // holder of a spent seat with a lapsed trial has an allowance of nothing and is
-  // exactly the person this sentence is about (ADR-0055 section 2.3, corrected
-  // 2026-08-12).
-  assert.match(s.body, /Whoever runs past their own Flow first draws on it first/);
-  assert.match(s.body, /no per-person cap/);
+  // Quiet tool: one short control-line. Still says Flow, never "allowance".
+  assert.match(s.body, /first past their own Flow draws first/);
 });
 
 test("NO PACK says so, rather than showing a confident zero", () => {
@@ -399,7 +387,7 @@ test("NO PACK says so, rather than showing a confident zero", () => {
     NOW,
   );
   assert.match(s.headline, /No prepaid Flow pack/);
-  assert.match(s.body, /nothing to fall back on/);
+  assert.match(s.body, /Top one up below/);
 });
 
 test("a REAL pack with no runway set is not described as no pack at all", () => {
@@ -429,11 +417,7 @@ test("A LAPSED PACK NAMES ITS DATE rather than going blank", () => {
     NOW,
   );
   assert.match(s.headline, /ran out on 2026-05-03/);
-  // The 200 GB is said of the SEAT and the pause of the PERSON. This body used to
-  // read "Photographers still have their own 200 GB each", which is false of a
-  // second holder of a seat already spent this month.
-  assert.match(s.body, /Every photographer seat still carries 200 GB a month/);
-  assert.match(s.body, /a photographer past their own Flow now pauses/);
+  assert.match(s.body, /no longer funding overflow/);
   assert.ok(
     !/their own 200 GB each/.test(s.body),
     "a lapsed pack still tells the school every photographer has 200 GB of their own",
@@ -444,15 +428,7 @@ test("a SPENT but live pack is a different sentence from a lapsed one", () => {
   const s = packStatement({ ...DASH, pack_available_gb: 0 }, NOW);
   assert.match(s.headline, /spent/);
   assert.ok(!/ran out on/.test(s.headline), "a spent pack was described as an expired one");
-  // THE BODY WAS ASSERTED BY NOTHING UNTIL 2026-08-12. Only the headline was pinned,
-  // so this sentence could be reworded or made false in silence -- found by reverting
-  // it to its pre-correction wording and watching all 387 tests stay green. It is the
-  // sentence a school reads at the worst moment it reads anything on this screen, and
-  // it must say the 200 GB of the SEAT, not of the person: a second holder of a seat
-  // already spent this month has none of their own (ADR-0055 section 2.3, corrected
-  // 2026-08-12).
-  assert.match(s.body, /Every photographer seat still carries 200 GB a month/);
-  assert.match(s.body, /a photographer past their own Flow now pauses after the grace window/);
+  assert.match(s.body, /seats still carry 200 GB each/);
   assert.ok(
     !/their own 200 GB each/.test(s.body),
     "a spent pack still tells the school every photographer has 200 GB of their own",

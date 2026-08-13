@@ -170,7 +170,8 @@ export function contactNote(row) {
 // leaving the cell blank: a status nobody can read is a fault worth seeing.
 const MEMBER_STATUS_LABELS = {
   active: "Active",
-  invited: "Invited",
+  // A20: live addressed invitations await the email journey (was "Invited").
+  awaiting_email_verification: "Awaiting email verification",
   invitation_expired: "Invitation expired",
   invitation_cancelled: "Cancelled",
 };
@@ -292,7 +293,7 @@ export function licenceControl(row, dash) {
     // set_organisation_invitation_licence refuses a cancelled, expired or already
     // redeemed invitation, because holding a seat for somebody who can no longer
     // arrive is the pool leak the whole design exists to avoid. Those rows are
-    // exactly the ones whose member_status is not 'invited': the server's status CASE
+    // exactly the ones whose member_status is not 'awaiting_email_verification': the server's status CASE
     // and _organisation_invitation_is_live ask the same three questions of the same
     // row in the same transaction, and the list already filters used_count = 0.
     //
@@ -300,7 +301,7 @@ export function licenceControl(row, dash) {
     // CTE is gated on the same liveness predicate, so a cancelled invitation's seat
     // has already gone back to the pool and naming a product beside "Cancelled" would
     // promise a seat nobody holds.
-    if (row.member_status !== "invited") {
+    if (row.member_status !== "awaiting_email_verification") {
       return `<span class="muted">None - this invitation is no longer live</span>`;
     }
   } else if (row.member_status !== "active") {
@@ -330,10 +331,19 @@ export function licenceControl(row, dash) {
     )}</option></select><span class="sub">We could not read your seat totals, so this cannot be changed until that read works.</span>${heldWhenUnknown}`;
   }
 
+  // A21: photographer includes streaming (ADR-0042). Grey Streaming when this
+  // row already holds Photographer — choosing it would only be refused after the
+  // press. The reason names the inclusion, not another Organisation.
+  const photographerBlocksStreaming = current === "photographer";
+
   const option = (value, spareCount) => {
     const selected = current === value ? " selected" : "";
-    const available = current === value || value === null || spareCount > 0;
-    const suffix = available ? "" : " - none spare";
+    let available = current === value || value === null || spareCount > 0;
+    let suffix = available ? "" : " - none spare";
+    if (value === "streaming" && photographerBlocksStreaming) {
+      available = false;
+      suffix = " - already included in Photographer";
+    }
     return `<option value="${escapeHtml(value ?? "")}"${selected}${
       available ? "" : " disabled"
     }>${escapeHtml(productLabel(value))}${suffix}</option>`;
@@ -511,10 +521,14 @@ export function flowStateNote(row) {
   }
 }
 
-// A link an administrator copies and sends themselves. There is no email rail yet
-// and this console does not pretend there is one -- so the link has to be visible
-// and copyable, the way a minted code is.
+// A20: the journey link is the org-invite landing page (email + app download).
+// Console ?invite= remains a working accept path for an existing console session
+// (see main.js) but is no longer what the Members row advertises.
 export function invitationLink(invitationId) {
+  return `https://myclick.camera/org-invite?invite=${encodeURIComponent(invitationId ?? "")}`;
+}
+
+export function consoleInvitationLink(invitationId) {
   return `https://myclick.camera/console?invite=${encodeURIComponent(invitationId ?? "")}`;
 }
 
@@ -587,7 +601,7 @@ function strandedInvitationNote(row, rows) {
   // Only a LIVE invitation strands anything. A cancelled or expired one is already
   // out of _organisation_invitation_is_live, so its seat is back in the pool and
   // there is nothing to tell anybody.
-  if (row.member_status !== "invited") return null;
+  if (row.member_status !== "awaiting_email_verification") return null;
   const address = normaliseAddress(row.address);
   if (!address) return null;
 
@@ -681,7 +695,7 @@ function memberActions(row, isYou) {
   if (row.row_kind === "invitation") {
     // A cancelled or expired invitation has nothing left to do to it. Re-inviting
     // is done from the panel above, which is also where the address is typed.
-    if (row.member_status !== "invited") return `<span class="muted">Nothing to do</span>`;
+    if (row.member_status !== "awaiting_email_verification") return `<span class="muted">Nothing to do</span>`;
     const token = escapeHtml(row.invitation_id);
     return `<button type="button" class="btn small quiet" data-act="cancel-invitation" data-token="${token}">Cancel</button>`;
   }
@@ -720,6 +734,8 @@ const OUTCOME_LABELS = {
   already_invited: "Already invited",
   duplicate_in_request: "Repeated in your list",
   not_an_address: "Not an address",
+  // A20 retired no_account_yet as a refusal; keep the label so a stale client
+  // word still renders rather than blanking.
   no_account_yet: "No myClick account yet",
 };
 
@@ -832,29 +848,27 @@ export function packStatement(dash, nowMs) {
   if (!expires && balance <= 0) {
     return {
       headline: "No prepaid Flow pack",
-      body: "Each photographer seat carries its own 200 GB. Without a pack, a photographer who runs past theirs has nothing to fall back on and pauses after the grace window. Top one up below and we will come back to you.",
+      body: "Top one up below · each seat still carries its own 200 GB",
     };
   }
   if (expired) {
     return {
       headline: `Your prepaid pack ran out on ${asDate(expires)}`,
-      // The money is NAMED here rather than left implicit. It is still on the pack --
-      // an expiry stops it funding anything, it does not spend it -- and a school
-      // reading this sentence is entitled to see the figure it paid for.
-      body: `The ${gb(balance)} GB on it is no longer funding anybody's overflow. Every photographer seat still carries 200 GB a month; a photographer past their own Flow now pauses. Topping it up starts it again.`,
+      body: `${gb(balance)} GB on the pack · no longer funding overflow · top up to restart`,
     };
   }
   if (available <= 0) {
     return {
       headline: "The shared pack is spent",
-      body: `All ${gb(balance)} GB of it has been drawn. Every photographer seat still carries 200 GB a month; a photographer past their own Flow now pauses after the grace window.`,
+      body: `All ${gb(balance)} GB drawn · seats still carry 200 GB each`,
     };
   }
   return {
     headline: `${gb(available)} GB left in the shared pack`,
-    body: `Of ${gb(balance)} GB on the pack${
-      expires ? `, good until ${asDate(expires)}` : ""
-    }. Whoever runs past their own Flow first draws on it first, and there is no per-person cap - one photographer can use the lot.`,
+    // Quiet tool: one short control-line, not a pack essay.
+    body: `Of ${gb(balance)} GB${
+      expires ? ` · good until ${asDate(expires)}` : ""
+    } · first past their own Flow draws first`,
   };
 }
 
@@ -932,6 +946,74 @@ function seatDelta(noun, from, to) {
 // "allowance" from a pooled one, so this copy stays inside the console's existing
 // vocabulary -- Flow, seats, pack -- rather than narrowing the guard to admit a
 // fourth noun.
+// A23 OVERVIEW (quiet lock): three cards. Metrics only — no fourth stats band.
+// Licenses: used / available (assigned+held / owned). Never spare, never "remaining".
+// Flow: GB used / pack GB (settled − available) / settled.
+// Members card: Members (in + invited), Admins, Awaiting — not "People".
+export function renderOverviewCards(dash, memberRows = null) {
+  const photoOwned = num(dash?.photographer_seats_owned);
+  const photoUsed =
+    num(dash?.photographer_seats_assigned) + num(dash?.photographer_seats_held);
+  const streamOwned = num(dash?.streaming_seats_owned);
+  const streamUsed =
+    num(dash?.streaming_seats_assigned) + num(dash?.streaming_seats_held);
+  const packGb = num(dash?.pack_settled_balance_gb);
+  const packAvailable = num(dash?.pack_available_gb);
+  const flowUsed = Math.max(0, packGb - packAvailable);
+  const members = num(dash?.member_count) + num(dash?.invited_count);
+  const awaiting = num(dash?.invited_count);
+  const rows = memberRows ?? [];
+  const admins = rows.filter(
+    (r) => r.role === "admin" && (r.member_status === "active" || r.member_status == null),
+  ).length;
+
+  return `<div class="nav-cards">
+      <button class="nav-card" type="button" data-act="open-room" data-room="licenses">
+        <strong>Licenses</strong>
+        <ul class="metrics">
+          <li><span class="label">Photographer</span><span class="value">${escapeHtml(photoUsed)} / ${escapeHtml(photoOwned)}</span></li>
+          <li><span class="label">Streaming</span><span class="value">${escapeHtml(streamUsed)} / ${escapeHtml(streamOwned)}</span></li>
+          <li><span class="label">Flow</span><span class="value">${escapeHtml(gb(flowUsed))} / ${escapeHtml(gb(packGb))} GB</span></li>
+        </ul>
+      </button>
+      <button class="nav-card" type="button" data-act="open-room" data-room="members">
+        <strong>Members</strong>
+        <ul class="metrics">
+          <li><span class="label">Members</span><span class="value">${escapeHtml(members)}</span></li>
+          <li><span class="label">Admins</span><span class="value">${escapeHtml(admins)}</span></li>
+          <li><span class="label">Awaiting</span><span class="value">${escapeHtml(awaiting)}</span></li>
+        </ul>
+      </button>
+      <button class="nav-card" type="button" data-act="open-room" data-room="audit">
+        <strong>Audit log</strong>
+        <ul class="metrics">
+          <li><span class="label">Last change</span><span class="value">Open</span></li>
+        </ul>
+      </button>
+    </div>`;
+}
+
+// Quiet breadcrumb. Overview: "Org · N members · M seats". Room: "Org / Room"
+// with Org linking back. No "Back to dashboard".
+export function renderOrgCrumb({ orgName, room, memberCount, seatCount }) {
+  const name = escapeHtml(orgName ?? "");
+  if (!room || room === "overview") {
+    const meta = [];
+    if (memberCount != null && memberCount !== "") meta.push(`${escapeHtml(memberCount)} members`);
+    if (seatCount != null && seatCount !== "") meta.push(`${escapeHtml(seatCount)} seats`);
+    const metaHtml = meta.length
+      ? `<span class="meta">· ${meta.join(" · ")}</span>`
+      : "";
+    return `<span class="here">${name}</span>${metaHtml}`;
+  }
+  const roomLabel =
+    room === "licenses" ? "Licenses" : room === "members" ? "Members" : room === "audit" ? "Audit log" : String(room);
+  return `<button type="button" class="crumb-link" data-act="back-overview">${name}</button><span class="sep">/</span><span class="here">${escapeHtml(roomLabel)}</span>`;
+}
+
+// A23 LICENSES ROOM. Was the page-opening dashboard: seat steppers, pack, basket,
+// outstanding request, and the org-delivered meter. Member count lives on the
+// Members card, not here.
 export function renderDashboard(dash, pending, options = {}) {
   const { nowMs = null } = options;
   const targets = pendingTargets(pending, dash);
@@ -957,42 +1039,24 @@ export function renderDashboard(dash, pending, options = {}) {
   const streamingAssigned = num(dash?.streaming_seats_assigned);
   const streamingHeld = num(dash?.streaming_seats_held);
 
-  // TWO FIGURES, SAID SEPARATELY, because they are two facts -- and printing one of
-  // them under the other's word is exactly what this card used to do. The first is
-  // the money on the pack; the second is how much of it is still there to draw.
-  //
-  // "it never goes down" is GONE from this sentence. It was false of both numbers:
-  // the headroom falls as photographers draw on it, and the balance itself is
-  // settled down to what is still live every time a credit lands. What IS true is
-  // that nothing here can ask for less, and that is what the missing down stepper
-  // already says -- so the sentence says that instead.
-  //
-  // THE ROLLOVER CLAUSE IS CONDITIONAL, and it was not. It is TRUE of a live pack --
-  // _organisation_flow_pack_available spends the balance down across months rather
-  // than resetting it, so unused headroom really does carry, and whether a prepaid
-  // pack resets monthly is the first thing a school asks. It is FALSE the moment the
-  // runway lapses, where that helper returns zero and nothing carries anywhere: the
-  // card sat directly under a hero reading "Your prepaid pack ran out on 2026-05-03"
-  // and promised a rollover. Same class as the two sentences already cut from here.
-  //
-  // The condition is pack_available_gb rather than a date comparison because the
-  // SERVER already returns zero for an expired pack. Keying off the figure means the
-  // card and the hero cannot disagree even when the browser clock does -- and it
-  // covers the spent-but-live pack too, where there is simply nothing left to carry.
-  const rollover =
+  // Quiet card metas — one short line on the control, not room essays.
+  const photoMeta =
+    photographerHeld > 0
+      ? `${photographerAssigned} of ${photographerOwned} handed out · ${photographerHeld} held · 200 GB each`
+      : `${photographerAssigned} of ${photographerOwned} handed out · 200 GB each`;
+  const streamMeta =
+    streamingHeld > 0
+      ? `${streamingAssigned} of ${streamingOwned} handed out · ${streamingHeld} held · receive only`
+      : `${streamingAssigned} of ${streamingOwned} handed out · receive only`;
+  const packMeta =
     num(dash?.pack_available_gb) > 0
-      ? " What is left rolls on into next month; a pack is spent down across months, not reset by one."
-      : "";
-  const packCardLine = `${gb(dash?.pack_settled_balance_gb)} GB on the pack, ${gb(
-    dash?.pack_available_gb,
-  )} GB of it still to draw. A pack can only be topped up - there is no way to ask for less.${rollover}`;
+      ? "Top-up only · unused rolls over"
+      : "Top-up only";
 
   const cards = `<div class="cards">
       <div class="card">
-        <strong>Photographer seats</strong>
-        <p>${escapeHtml(
-          seatsOutLine(photographerAssigned, photographerHeld, photographerOwned),
-        )} Each one carries its own 200 GB.</p>
+        <strong>Photographer</strong>
+        <p class="meta">${escapeHtml(photoMeta)}</p>
         ${stepper("photographer", targets.photographer, {
           canDecrease: targets.photographer > photographerAssigned + photographerHeld,
           decreaseLabel: "One fewer photographer seat",
@@ -1000,10 +1064,8 @@ export function renderDashboard(dash, pending, options = {}) {
         })}
       </div>
       <div class="card">
-        <strong>Streaming seats</strong>
-        <p>${escapeHtml(
-          seatsOutLine(streamingAssigned, streamingHeld, streamingOwned),
-        )} A streaming seat receives photos; it does not publish them.</p>
+        <strong>Streaming</strong>
+        <p class="meta">${escapeHtml(streamMeta)}</p>
         ${stepper("streaming", targets.streaming, {
           canDecrease: targets.streaming > streamingAssigned + streamingHeld,
           decreaseLabel: "One fewer streaming seat",
@@ -1011,8 +1073,8 @@ export function renderDashboard(dash, pending, options = {}) {
         })}
       </div>
       <div class="card">
-        <strong>Prepaid Flow pack</strong>
-        <p>${escapeHtml(packCardLine)}</p>
+        <strong>Flow pack</strong>
+        <p class="meta">${escapeHtml(packMeta)}</p>
         ${stepper("topupGb", `+${gb(targets.topupGb)} GB`, {
           canDecrease: false,
           showDecrease: false,
@@ -1040,15 +1102,19 @@ export function renderDashboard(dash, pending, options = {}) {
     lines.length === 0
       ? `<div class="basket">
           <strong>Nothing to request yet</strong>
-          <p>Use the steppers above to say what you want, then press the button. Nothing is charged either way.</p>
-          <button type="button" class="btn" data-act="request-seats" disabled>Request these changes</button>
+          <p class="note">Adjust the steppers, then send. Nothing is charged until we settle with you.</p>
+          <div class="actions">
+            <button type="button" class="btn" data-act="request-seats" disabled>Request these changes</button>
+          </div>
         </div>`
       : `<div class="basket">
           <strong>You are asking for</strong>
           <ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
-          <p>Nothing is charged and nothing changes yet. There is no payment rail for an Organisation, so this records what you want and we come back to you.</p>
-          <button type="button" class="btn" data-act="request-seats">Request these changes</button>
-          <button type="button" class="btn quiet small" data-act="clear-basket">Start again</button>
+          <p class="note">Nothing is charged until we settle with you.</p>
+          <div class="actions">
+            <button type="button" class="btn" data-act="request-seats">Request these changes</button>
+            <button type="button" class="btn quiet small" data-act="clear-basket">Start again</button>
+          </div>
         </div>`;
 
   const outstanding = dash?.request_id
@@ -1071,114 +1137,64 @@ export function renderDashboard(dash, pending, options = {}) {
       </div>`
     : "";
 
-  return `<div class="dash">
+  return `<div class="dash pack-strip">
       <div class="stat hero">
         <div class="big">${escapeHtml(pack.headline)}</div>
         <p>${escapeHtml(pack.body)}</p>
       </div>
       <div class="stat">
-        <div class="big">${escapeHtml(num(dash?.member_count))}</div>
-        <p>${escapeHtml(
-          `members${
-            num(dash?.invited_count) > 0
-              ? `, and ${num(dash.invited_count)} invited but not yet joined`
-              : ""
-          }`,
-        )}</p>
-      </div>
-      <div class="stat">
-        <div class="big">${escapeHtml(gb(dash?.org_consumed_gb))} GB</div>
-        <!-- DELIVERED, NOT PUBLISHED, and the difference is a multiple rather than a
-             nuance. org_consumed_gb is sum(consumed_gb) over flow_usage_period, and
-             consumed_gb is fed only by _flow_debit -- "roll DELIVERED bytes into the
-             publisher's current-period usage" -- whose single call site debits once
-             per recipient per photo (the stream_delivery primary key). A school
-             publishing 5 GB to 400 parents therefore reads up to 2000 GB here, and
-             under the word "published" that was simply a wrong number to a reader.
-             ADR-0042 section 2.3 rejects the reading the old word implied in as many
-             words: charging by reach at publish was "Rejected as dishonest... Meter
-             actual deliveries instead." The multiplication is named because without
-             it a reader divides by nothing. -->
-        <p>${escapeHtml(
-          `delivered between ${asDate(dash?.period_start)} and ${asDate(
-            dash?.period_end,
-          )}. One photo to ten people is ten deliveries.`,
-        )}</p>
+        <div class="big">${escapeHtml(gb(dash?.org_consumed_gb))} GB delivered</div>
+        <!-- DELIVERED, NOT PUBLISHED (ADR-0042 §2.3). A23: Licenses room only. -->
+        <p>This period · one photo to ten people is ten deliveries</p>
       </div>
     </div>
-    <p class="hint">${escapeHtml(photographerLine)}</p>
+    <p class="status-line">${escapeHtml(photographerLine)}</p>
     ${cards}
     ${outstanding}
     ${basket}`;
 }
 
-// ---------------------------------------------------------------------------
-// Cohort links -- the one surface that still renders a live bearer credential
-// ---------------------------------------------------------------------------
+// A24 AUDIT LOG ROOM. Monetary-impact rows only; invoice empty until billing.
+const AUDIT_ACTION_LABELS = {
+  "organisation.members_invited": "Invited members",
+  "organisation.licence_set": "Changed a licence",
+  "organisation.seat_reserved": "Held a seat for an invitation",
+  "organisation.seat_reservation_released": "Released a held seat",
+  "organisation.seat_change_requested": "Basket request",
+  "organisation.seat_change_withdrawn": "Withdrew a basket request",
+  "organisation.seat_change_fulfilled": "Basket request settled",
+  "organisation.role_set": "Changed a role",
+  "organisation.member_removed": "Removed a member",
+  "organisation.member_reinstated": "Reinstated a member",
+  "organisation.invitation_revoked": "Cancelled an invitation",
+};
 
-// THE TOKEN IS THE INVITATION ID. There is no separate secret, so this table
-// renders live bearer credentials -- which is correct, because an administrator
-// cannot forward a code they cannot see.
-//
-// Since the addressed-invitation slice landed, list_organisation_invitations
-// returns ONLY unaddressed cohort links: the surface that renders a credential
-// anybody can use is the surface still labelled as one. Addressed invitations are
-// rows in the Members table instead.
-//
-// nowMs is injected rather than read from the clock so "expired" is a decision this
-// function makes from its arguments, and a test can make an invitation expire
-// without waiting for one.
-export function renderInvitationRows(invitations, nowMs) {
-  return invitations
-    .map((inv) => {
-      const token = escapeHtml(inv.invitation_id);
-      const uses =
-        inv.max_uses === null || inv.max_uses === undefined
-          ? `${escapeHtml(inv.used_count)} of unlimited`
-          : `${escapeHtml(inv.used_count)} of ${escapeHtml(inv.max_uses)}`;
-      const state = invitationState(inv, nowMs);
-      const action =
-        state === "Revoked"
-          ? ""
-          : `<button type="button" class="btn small quiet" data-act="revoke-invitation" data-token="${token}">Revoke</button>`;
-      // THROUGH roleLabel, like every other role on every other screen.
-      // list_organisation_invitations returns the raw enum, so interpolating it
-      // printed "admin" in a row minted by a control four lines above that offers
-      // "Seat Admin" -- one screen disagreeing with itself about what the thing is
-      // called.
-      return `<tr><td class="id">${token}</td><td>${escapeHtml(
-        roleLabel(inv.offered_role),
-      )}</td><td class="when">${uses}</td><td class="when">${escapeHtml(
-        asDate(inv.expiry),
-      )}</td><td>${escapeHtml(state)}</td><td class="actions">${action}</td></tr>`;
+export function auditActionLabel(action) {
+  if (action === null || action === undefined || action === "") return "No action recorded";
+  return AUDIT_ACTION_LABELS[action] ?? String(action);
+}
+
+export function renderAuditDetail(detail) {
+  if (!detail || typeof detail !== "object") return "";
+  const parts = [];
+  for (const [key, value] of Object.entries(detail)) {
+    if (value === null || value === undefined || value === "") continue;
+    parts.push(`${key}: ${value}`);
+  }
+  return parts.join("; ");
+}
+
+export function renderAuditRows(rows, viewerAccountId, memberRows) {
+  return (rows ?? [])
+    .map((row) => {
+      const when = escapeHtml(String(row.created_at ?? "").replace("T", " ").slice(0, 19));
+      const who = escapeHtml(accountLabel(row.actor_id, viewerAccountId, memberRows) ?? "Unknown");
+      const what = escapeHtml(auditActionLabel(row.action));
+      const detail = escapeHtml(renderAuditDetail(row.detail));
+      const invoice = escapeHtml(row.invoice_number || "—");
+      return `<tr><td class="when">${when}</td><td>${who}</td><td>${what}</td><td class="muted">${detail}</td><td class="when">${invoice}</td></tr>`;
     })
     .join("");
-}
-
-// Revoked first: a revoked invitation that has also expired is dead for the
-// reason somebody chose, and that is the more useful of the two facts.
-export function invitationState(inv, nowMs) {
-  if (inv.revoked_at) return "Revoked";
-  if (nowMs !== undefined && nowMs !== null && Date.parse(inv.expiry) < nowMs) return "Expired";
-  if (
-    inv.max_uses !== null &&
-    inv.max_uses !== undefined &&
-    Number(inv.used_count) >= Number(inv.max_uses)
-  ) {
-    return "Used up";
-  }
-  return "Live";
-}
-
-// A freshly minted token, shown from the write's own return value. It sits above
-// the table rather than inside it because it is the one thing on the screen that
-// a failed re-read would otherwise lose for good.
-export function renderMintedToken(token) {
-  return `<div class="minted">
-    <strong>Your new code</strong>
-    <code>${escapeHtml(token)}</code>
-    <p>Copy it now and send it to the group it is for. It is also in the list below.</p>
-  </div>`;
 }
 
 // The confirmation body. The dialog itself is a native <dialog> element wired in

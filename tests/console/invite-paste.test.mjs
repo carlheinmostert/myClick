@@ -238,12 +238,14 @@ const OUTCOMES = [
   { address: "waiting@x.test", outcome: "already_invited", invitation_id: "inv-2", detail: "They already have a live invitation." },
   { address: "new@x.test", outcome: "duplicate_in_request", invitation_id: null, detail: "This address appears more than once." },
   { address: "nope", outcome: "not_an_address", invitation_id: null, detail: "That does not look like an email address." },
-  { address: "stranger@x.test", outcome: "no_account_yet", invitation_id: null, detail: "Nobody with a myClick account holds this address yet." },
+  // A20: bare addresses mint as invited; no_account_yet is retired as a refusal.
+  { address: "stranger@x.test", outcome: "invited", invitation_id: "inv-3", detail: "Invitation created. An email will go to this address with a link to accept." },
 ];
 
-test("every one of the seven outcomes has its own word -- none collapses into another", () => {
+test("every live outcome has its own word -- none collapses into another", () => {
   const words = OUTCOMES.map((r) => outcomeLabel(r.outcome));
-  assert.equal(new Set(words).size, 7, `two outcomes render the same word: ${words}`);
+  // Two invited rows share a word; the distinct closed vocabulary is six words.
+  assert.equal(new Set(words).size, 6, `unexpected vocabulary collapse: ${words}`);
   for (const word of words) assert.ok(word.length > 0);
 });
 
@@ -266,7 +268,7 @@ test("EVERY pasted address appears in the report, in the order it was pasted", (
 
 test("the headline counts what went out and what did not, rather than claiming success", () => {
   const html = renderInviteOutcomes(OUTCOMES);
-  assert.match(html, /1 invited, 6 skipped/);
+  assert.match(html, /2 invited, 5 skipped/);
 });
 
 test("a clean paste says so without inventing a skipped count", () => {
@@ -284,12 +286,13 @@ test("each line carries the server's own explanation, not a second copy of the r
 
 test("a link appears only where there is an invitation to send", () => {
   const html = renderInviteOutcomes(OUTCOMES);
-  assert.ok(html.includes("https://myclick.camera/console?invite=inv-1"), "the new invitation has no link");
+  assert.ok(html.includes("https://myclick.camera/org-invite?invite=inv-1"), "the new invitation has no link");
   assert.ok(
-    html.includes("https://myclick.camera/console?invite=inv-2"),
+    html.includes("https://myclick.camera/org-invite?invite=inv-2"),
     "an already-live invitation must still hand back its link, or the address is unreachable",
   );
-  assert.equal((html.match(/console\?invite=/g) ?? []).length, 2, "a link appeared where there is no invitation");
+  assert.ok(html.includes("https://myclick.camera/org-invite?invite=inv-3"), "the bare-address invite has no link");
+  assert.equal((html.match(/org-invite\?invite=/g) ?? []).length, 3, "a link appeared where there is no invitation");
 });
 
 test("nothing in the report is red or green -- a refusal is words on the ordinary notice", () => {

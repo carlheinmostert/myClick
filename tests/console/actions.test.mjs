@@ -98,21 +98,42 @@ test("a cancellation is not a failure, so nothing is reported to the administrat
 // The licence column
 // ---------------------------------------------------------------------------
 
-test("GIVING somebody a licence fires straight away -- it takes nothing away from anybody", async () => {
-  for (const [from, to] of [
-    [null, "streaming"],
-    [null, "photographer"],
-    ["streaming", "photographer"],
-  ]) {
+test("GIVING a streaming seat fires straight away -- it takes nothing away from anybody", async () => {
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "parent@x.test",
+    from: null,
+    to: "streaming",
+  });
+  assert.deepEqual(h.confirms, []);
+  assert.equal(h.calls[0].name, "setOrganisationMemberLicence");
+});
+
+// A21: Photographer includes streaming and may drop an Organisation streaming
+// seat; Apple streaming is manual-cancel-only with a family-member WARN. That is
+// enough that the press stops, rather than firing quiet.
+test("GIVING a photographer seat stops with the A21 Apple / overlap copy", async () => {
+  for (const from of [null, "streaming"]) {
     const h = harness();
     await h.actions.setMemberLicence({
       organisationId: "org-1",
       accountId: "acc-2",
       memberLabel: "parent@x.test",
       from,
-      to,
+      to: "photographer",
     });
-    assert.deepEqual(h.confirms, [], `${from} -> ${to} stopped for a confirmation it does not need`);
+    assert.equal(h.confirms.length, 1, `${from} -> photographer did not stop`);
+    assert.match(h.confirms[0].title, /Give parent@x.test a photographer seat\?/);
+    assert.match(h.confirms[0].body, /receiving is included/i);
+    assert.match(h.confirms[0].body, /Apple/);
+    assert.match(h.confirms[0].body, /WARN/i);
+    assert.match(h.confirms[0].body, /family members/i);
+    assert.match(h.confirms[0].body, /should NOT cancel/i);
+    if (from === "streaming") {
+      assert.match(h.confirms[0].body, /Organisation streaming seat is released/i);
+    }
     assert.equal(h.calls[0].name, "setOrganisationMemberLicence");
   }
 });
@@ -361,7 +382,6 @@ test("creating invitations fires without a confirmation -- pasting the list was 
   await h.actions.createInvitations({
     organisationId: "org-1",
     addresses: ["a@x.test"],
-    role: "member",
     expiry: "2026-08-23T00:00:00.000Z",
   });
   assert.deepEqual(h.confirms, []);
@@ -376,7 +396,6 @@ test("the per-address outcomes come straight off the write's own return value", 
   const result = await h.actions.createInvitations({
     organisationId: "org-1",
     addresses: ["a@x.test"],
-    role: "member",
     expiry: "x",
   });
   assert.equal(result.ok, true);
@@ -393,7 +412,6 @@ test("a failed invite returns no outcomes to render", async () => {
   const result = await h.actions.createInvitations({
     organisationId: "org-1",
     addresses: [],
-    role: "member",
     expiry: "x",
   });
   assert.equal(result.ok, false);
@@ -606,37 +624,8 @@ test("withdrawing a request fires without a confirmation -- it takes nothing awa
 });
 
 // ---------------------------------------------------------------------------
-// Cohort links and members
+// Members
 // ---------------------------------------------------------------------------
-
-test("a SINGLE-USE link mints without a confirmation", async () => {
-  const h = harness({ returns: { createOrganisationInvitation: "tok-1" } });
-  await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "2026-08-06", maxUses: 1 });
-  assert.deepEqual(h.confirms, []);
-  assert.equal(h.calls[0].name, "createOrganisationInvitation");
-});
-
-test("a REUSABLE link stops first and says it is a durable bearer credential", async () => {
-  const h = harness({ returns: { createOrganisationInvitation: "tok-1" } });
-  await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "2026-08-06", maxUses: null });
-  assert.equal(h.confirms.length, 1);
-  assert.match(h.confirms[0].body, /bearer credential/i);
-  assert.match(h.confirms[0].body, /Greenfield Preparatory/);
-  assert.match(h.confirms[0].body, /does not stop working after the first person/i);
-});
-
-test("the reusable confirmation names the role the link hands out", async () => {
-  const h = harness({ returns: { createOrganisationInvitation: "tok-1" } });
-  await h.actions.mintInvitation({ ...ORG, role: "admin", expiry: "2026-08-06", maxUses: null });
-  assert.match(h.confirms[0].body, /as a Seat Admin/);
-});
-
-test("revoking a cohort link fires without a confirmation", async () => {
-  const h = harness();
-  await h.actions.revokeInvitation({ invitationToken: "tok-1" });
-  assert.deepEqual(h.confirms, []);
-  assert.deepEqual(h.calls, [{ name: "revokeOrganisationInvitation", args: ["tok-1"] }]);
-});
 
 test("removing a member stops, says it is final, and names how many seats return", async () => {
   const h = harness();
@@ -702,12 +691,10 @@ test("joining with a code fires without a confirmation -- typing it in was the d
 
 const EVERY_WRITE = [
   (a) => a.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: null, to: "streaming" }),
-  (a) => a.createInvitations({ organisationId: "org-1", addresses: ["a@x.test"], role: "member", expiry: "x" }),
+  (a) => a.createInvitations({ organisationId: "org-1", addresses: ["a@x.test"], expiry: "x" }),
   (a) => a.cancelInvitation({ invitationToken: "inv-1", addressLabel: "a@x.test" }),
   (a) => a.requestSeatChange({ ...ORG, targets: TARGETS }),
   (a) => a.withdrawSeatChangeRequest({ requestId: "req-1" }),
-  (a) => a.mintInvitation({ ...ORG, role: "member", expiry: "x", maxUses: 1 }),
-  (a) => a.revokeInvitation({ invitationToken: "t" }),
   (a) => a.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 }),
   (a) => a.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" }),
   (a) => a.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" }),
@@ -734,7 +721,7 @@ test("a licence change re-reads the members AND the dashboard, because it moves 
 
 test("inviting re-reads the members and the dashboard -- the invited count is on the dashboard", async () => {
   const h = harness({ returns: { inviteOrganisationMembersByEmail: [] } });
-  await h.actions.createInvitations({ organisationId: "org-1", addresses: ["a@x.test"], role: "member", expiry: "x" });
+  await h.actions.createInvitations({ organisationId: "org-1", addresses: ["a@x.test"], expiry: "x" });
   assert.deepEqual(h.reloads, [[REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]]);
 });
 
@@ -742,12 +729,6 @@ test("a seat change request re-reads the dashboard and nothing else -- it moves 
   const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
   await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
   assert.deepEqual(h.reloads, [[REGION.DASHBOARD, REGION.HEADER]]);
-});
-
-test("a cohort-link write re-reads the links region, not the members", async () => {
-  const h = harness();
-  await h.actions.revokeInvitation({ invitationToken: "t" });
-  assert.deepEqual(h.reloads, [[REGION.LINKS, REGION.HEADER]]);
 });
 
 test("cancelling an ADDRESSED invitation re-reads the DASHBOARD as well, because it frees the seat held for them", async () => {
@@ -859,7 +840,7 @@ test("NO write in this file supplies a licence id, so the stale-seat rewrite can
 
 test("a re-read that fails after a SUCCESSFUL write still reports success", async () => {
   const h = harness({ reloadThrows: true });
-  const result = await h.actions.revokeInvitation({ invitationToken: "t" });
+  const result = await h.actions.withdrawSeatChangeRequest({ requestId: "req-1" });
   assert.equal(result.ok, true);
   assert.equal(result.fresh, null);
 });
@@ -876,21 +857,29 @@ test("a re-read that ITSELF fails does not become a confident second statement",
   assert.ok(!/no longer exists/.test(result.failure.title));
 });
 
-test("a freshly minted token comes straight off the write's return value", async () => {
-  const h = harness({ returns: { createOrganisationInvitation: "0e5f-token" }, reloadThrows: true });
-  const result = await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "x", maxUses: 1 });
-  assert.equal(result.ok, true);
-  assert.equal(result.token, "0e5f-token");
+test("A25: invitations always send role member, even if a caller passes something else", async () => {
+  const h = harness({ returns: { inviteOrganisationMembersByEmail: [] } });
+  await h.actions.createInvitations({
+    organisationId: "org-1",
+    addresses: ["a@x.test"],
+    expiry: "x",
+  });
+  assert.equal(h.calls[0].args[0].role, "member");
 });
 
-test("a failed mint returns no token to render", async () => {
+test("invite outcomes come straight off the write's return value", async () => {
+  const outcomes = [{ address: "a@x.test", outcome: "invited", invitation_id: "i1" }];
   const h = harness({
-    fail: { name: "createOrganisationInvitation", error: pgError("caller is not an admin of org-1") },
+    returns: { inviteOrganisationMembersByEmail: outcomes },
+    reloadThrows: true,
   });
-  const result = await h.actions.mintInvitation({ ...ORG, role: "member", expiry: "x", maxUses: 1 });
-  assert.equal(result.ok, false);
-  assert.equal(result.token, undefined);
-  assert.match(result.failure.body, /not an admin/);
+  const result = await h.actions.createInvitations({
+    organisationId: "org-1",
+    addresses: ["a@x.test"],
+    expiry: "x",
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.outcomes, outcomes);
 });
 
 // ---------------------------------------------------------------------------

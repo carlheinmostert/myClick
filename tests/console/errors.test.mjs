@@ -184,6 +184,22 @@ const RESERVE_REFUSAL =
   "set_organisation_invitation_licence failed: set_organisation_invitation_licence: " +
   "the person at that address already holds a photographer licence, so a second seat " +
   "cannot be held for them";
+const A21_STREAMING_REFUSAL =
+  "set_organisation_member_licence failed: sponsor_stream_seat: account " +
+  "2c52dc83-2297-47e2-97e5-018580480213 already holds sending and receiving rights, so a " +
+  "streaming seat cannot be assigned";
+
+test("A21 refusal says they already hold sending and receiving rights, by name", () => {
+  const copy = describeFailure({
+    error: err(A21_STREAMING_REFUSAL, INSUFFICIENT_PRIVILEGE),
+    action: "change that licence",
+    subjectLabel: "parent@greenfield.test",
+  });
+  assert.match(copy.body, /parent@greenfield\.test already holds sending and receiving rights/);
+  assert.match(copy.body, /photographer seat includes streaming/i);
+  assert.match(copy.body, /not naming where those rights come from/i);
+  assert.ok(!/organisation/i.test(copy.body), "A21 refusal named an Organisation");
+});
 
 test("the second-seat refusal says the PERSON already holds that licence, by name", () => {
   const copy = describeFailure({

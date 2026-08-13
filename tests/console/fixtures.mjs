@@ -58,7 +58,7 @@ export const INVITATION = {
   address_recorded_at: null,
   address_status: "addressed",
   role: "member",
-  member_status: "invited",
+  member_status: "awaiting_email_verification",
   joined_at: null,
   removed_at: null,
   invited_at: "2026-08-09T10:00:00Z",

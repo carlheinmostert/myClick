@@ -1,0 +1,14 @@
+{
+  "name": "myclick-portal-e2e",
+  "private": true,
+  "type": "module",
+  "description": "A19 — Organisation console Playwright E2E. Fenced here so playwright-core never rides the iOS app or the root tree.",
+  "scripts": {
+    "test": "node ./run.mjs",
+    "test:smoke": "node --test ./harness/*.test.mjs",
+    "postinstall": "node ./install-browser.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.54.2"
+  }
+}

@@ -180,6 +180,16 @@ test("a row's OWN product is never disabled, however exhausted that type is", ()
   assert.equal(optionDisabled(html, "streaming"), true, "the type they do NOT hold is still gone");
 });
 
+// A21: photographer includes streaming. Even when streaming seats are spare, the
+// Streaming option stays impossible to choose on a photographer row — with a
+// reason that names the inclusion, not another Organisation.
+test("a photographer row greys Streaming as already included, even when streaming is spare", () => {
+  const html = licenceControl(PHOTOGRAPHER, BOTH_SPARE);
+  assert.equal(optionDisabled(html, "streaming"), true);
+  assert.match(html, /Streaming - already included in Photographer/);
+  assert.equal(optionDisabled(html, "photographer"), false);
+});
+
 test("a member holding a streaming seat keeps streaming selectable when streaming is exhausted", () => {
   const holder = { ...MEMBER, licence_id: "lic-9", licence_product: "streaming" };
   const html = licenceControl(holder, NO_STREAMING);
