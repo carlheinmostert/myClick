@@ -96,146 +96,67 @@
       <!-- Everything below is admin-only, and it is admin-only in the DATABASE
            first: every read in here returns an empty result to a non-admin and
            every write raises. Hiding it is honesty about that, not a second
-           permission system. -->
+           permission system.
+
+           A23: three cards on the overview; each room replaces this body. No left
+           nav, not accordions. Back sits inside this region so a plain member never
+           sees a navigation chrome they cannot use. -->
       <div id="admin-region" hidden>
-        <!-- THE PAGE OPENS WITH THE DASHBOARD, not a table. It answers the three
-             questions an administrator arrives with -- what do I own, how much
-             have I handed out, what is my Flow situation -- before it asks them
-             to read anybody's row. No <h2>: this is the top of the page, not a
-             section of it.
-
-             A write that fails reports where the write happened. A read that
-             fails replaces its whole region, because a table or a total that
-             cannot be read must not be shown at all. -->
+        <div class="backrow" id="room-back" hidden>
+          <button class="btn quiet small" type="button" data-act="back-overview">Back to dashboard</button>
+        </div>
         <div id="dashboard-notice"></div>
-        <div id="dashboard-region"></div>
 
-        <h2>Members</h2>
-        <p class="hint">
-          One table. A member shows as the email address this Organisation has on record
-          for them, and the seat they hold is a column on their row rather than a row of
-          its own. Where we hold no address the row shows the account id and says why.
-          Every row keeps its account id: hover over the name to see it. Somebody you
-          remove keeps their address on their row, so you can still tell who they were.
-          A photographer's Flow bar is their own 200 GB up to the divider, then their
-          share of the shared pack past it - nobody can spend anybody else's 200 GB.
-        </p>
-        <!-- The invited row's licence control. Founder decision, 2026-08-09: a seat is
-             assignable in any joining state, so an admin inviting forty staff
-             allocates every seat in one sitting instead of coming back once each
-             person joins. -->
-        <p class="hint">
-          You can give somebody a seat before they arrive. Set it on their row the
-          moment you invite them - the seat is held for them, comes out of your
-          available seats straight away, and switches on when they join. Cancelling
-          the invitation, or letting it run out, hands the seat back.
-        </p>
+        <!-- Overview: three nav cards. -->
+        <div id="overview-region"></div>
 
-        <!-- ADDING A MEMBER IS TYPING AN ADDRESS. There is no code to mint here:
-             an addressed invitation is locked to the address it names, so
-             forwarding it does nothing. The row in the table below IS the
-             invitation. -->
-        <div class="invitepanel">
-          <label for="invite-addresses">Email addresses</label>
-          <textarea id="invite-addresses" rows="3" spellcheck="false"
-                    placeholder="parent@example.org, teacher@example.org"></textarea>
-          <div class="invitebar">
-            <label for="invite-role">They join as</label>
-            <select id="invite-role">
-              <option value="member" selected>Member</option>
-              <option value="admin">Seat Admin</option>
-            </select>
-            <!-- CREATE, not send. There is no email rail: this mints one invitation
-                 row per address and hands back a link the administrator sends
-                 themselves. The hint below says so in full, and a button promising
-                 otherwise would be contradicted by the paragraph under it. -->
-            <button class="btn" id="invite-button" type="button">Create invitations</button>
+        <!-- Licenses room: seat steppers, pack, basket, delivered meter. -->
+        <div id="licenses-region" hidden></div>
+
+        <!-- Members room: create-invitations entry + table. -->
+        <div id="members-room" hidden>
+          <div class="room-actions">
+            <button class="btn" id="open-invite-modal" type="button">Create invitations</button>
           </div>
-          <!-- THE SEPARATOR LIST IS THE ONLY PROMISE THIS PARAGRAPH MAKES ABOUT THE
-               PASTE, and it is the only one parseAddressList can keep. It used to add
-               "paste straight out of a mail client's To: field and it will work",
-               which the parser disproves: a To: field carries display names, and
-               "Carl Mostert <carl@x.test>" fails the server's shape rule
-               ^[^[:space:]@]+@[^[:space:]@]+$. Worse, since the split widened to
-               commas, Outlook's '"Mostert, Carl" <carl@x.test>' splits INSIDE the
-               quoted name and one person comes back as two refused rows. Saying so
-               is cheaper than an administrator discovering it against a class list.
-               A quote-aware splitter is owed and is deliberately not bolted on here;
-               it is a new parser, not a sentence. -->
           <p class="hint">
-            Type or paste addresses, separated by commas, semicolons, tabs or new lines.
-            Addresses only, so strip the names off first: Carl Mostert
-            &lt;carl@x.test&gt; comes back refused, and a name with a comma in it splits
-            into two refused lines. A column of bare addresses out of a spreadsheet
-            pastes cleanly. We create one invitation per address, each one locked to
-            that address - forwarding it to somebody else does nothing.
+            One table. A member shows as the email address this Organisation has on record
+            for them, and the seat they hold is a column on their row rather than a row of
+            its own. Where we hold no address the row shows the account id and says why.
+            Every row keeps its account id: hover over the name to see it. Somebody you
+            remove keeps their address on their row, so you can still tell who they were.
+            A photographer's Flow bar is their own 200 GB up to the divider, then their
+            share of the shared pack past it - nobody can spend anybody else's 200 GB.
           </p>
           <p class="hint">
-            We do not send the email yet. Copy each person's link from their row and send it
-            however you already talk to them.
+            You can give somebody a seat before they arrive. Set it on their row the
+            moment you invite them - the seat is held for them, comes out of your
+            available seats straight away, and switches on when they join. Cancelling
+            the invitation, or letting it run out, hands the seat back.
           </p>
-          <p class="hint">
-            We can only invite somebody who already has a myClick account. There is no way to
-            sign up from this page, so an invitation to anybody else would go nowhere. Those
-            addresses come back in the list below, unsent, and we tell you which ones.
-          </p>
-        </div>
-        <div id="invite-outcome"></div>
-
-        <div id="members-notice"></div>
-        <div id="members-region">
-          <table>
-            <thead><tr><th>Member</th><th>Standing</th><th>Licence</th><th>Their Flow</th><th>Role</th><th>Change</th></tr></thead>
-            <tbody id="member-rows"></tbody>
-          </table>
-        </div>
-
-        <!-- THE COHORT LINK SURVIVES, and it is folded away rather than deleted.
-             One link forwarded to four hundred parents is a real case -- a class
-             rep, a school newsletter -- and an addressed invitation cannot do it.
-             It is the only surface in this console that still renders a live
-             bearer credential, which is why it says so on the way in. -->
-        <details class="links" id="cohort-links">
-          <summary>Join links - anybody who has one can join</summary>
-          <p class="hint">
-            A link here names nobody. Anybody holding it can join, so treat it like a key:
-            send it to the group it is for, and revoke it when that group is in. Use one
-            only when you cannot address people individually - a class rep forwarding to a
-            year group, a newsletter.
-          </p>
-          <p class="hint">
-            The two ways in are not equally good. Somebody you invited by address shows as
-            confirmed: they proved they hold it by using an invitation sent to it. Somebody
-            who used a link has an address recorded from their account and proven to nobody.
-          </p>
-          <div class="mintbar">
-            <label for="mint-role">Joins as</label>
-            <select id="mint-role">
-              <option value="member" selected>Member</option>
-              <option value="admin">Seat Admin</option>
-            </select>
-            <label for="mint-expiry">Expires in</label>
-            <select id="mint-expiry">
-              <option value="7" selected>7 days</option>
-              <option value="30">30 days</option>
-              <option value="90">90 days</option>
-            </select>
-            <label for="mint-uses">Used by</label>
-            <select id="mint-uses">
-              <option value="1" selected>One person</option>
-              <option value="">Anyone who has it</option>
-            </select>
-            <button class="btn" id="mint-button" type="button">Mint a code</button>
-          </div>
-          <div id="invitations-notice"></div>
-          <div id="minted-region"></div>
-          <div id="invitations-region">
+          <div id="members-notice"></div>
+          <div id="members-region">
             <table>
-              <thead><tr><th>Code</th><th>Joins as</th><th>Used</th><th>Expires</th><th>Standing</th><th>Change</th></tr></thead>
-              <tbody id="invitation-rows"></tbody>
+              <thead><tr><th>Member</th><th>Standing</th><th>Licence</th><th>Their Flow</th><th>Role</th><th>Change</th></tr></thead>
+              <tbody id="member-rows"></tbody>
             </table>
           </div>
-        </details>
+        </div>
+
+        <!-- Audit log room (A24). -->
+        <div id="audit-room" hidden>
+          <p class="hint">
+            Monetary-impact actions only: seats, basket requests, invitations, role and
+            standing changes. Nothing here is a sign-in or a page view. Rows are kept
+            forever and cannot be edited.
+          </p>
+          <div id="audit-notice"></div>
+          <div id="audit-region">
+            <table>
+              <thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th><th>Invoice</th></tr></thead>
+              <tbody id="audit-rows"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </section>
   </div>
@@ -244,11 +165,39 @@
        browser's rather than ours. Its contents are written by views.js. -->
   <dialog id="confirm-dialog" class="confirm"></dialog>
 
+  <!-- A25: invitations are created in a modal. Members only — no role picker. -->
+  <dialog id="invite-dialog" class="confirm invite-dialog">
+    <form method="dialog" id="invite-form">
+      <strong>Create invitations</strong>
+      <p class="hint">
+        Type or paste addresses, separated by commas, semicolons, tabs or new lines.
+        Addresses only, so strip the names off first: a display name comes back refused.
+        Everyone is invited as a Member; Seat Admin is granted later from the Members table.
+      </p>
+      <label for="invite-addresses">Email addresses</label>
+      <textarea id="invite-addresses" rows="4" spellcheck="false"
+                placeholder="parent@example.org, teacher@example.org"></textarea>
+      <p class="hint">
+        We email each address a link to accept. People without myClick yet get the
+        same invitation — the email offers the app download and they accept after
+        signing up at that address. A held licence becomes active when they accept.
+      </p>
+      <div id="invite-outcome"></div>
+      <div class="confirm-buttons">
+        <button type="submit" class="btn quiet" value="cancel">Close</button>
+        <button type="button" class="btn" id="invite-button">Invite</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Classic script, deliberately: the bundle is a top-level `var supabase`, so
        it must run before the deferred module graph that reads window.supabase. -->
   <!-- Generated at deploy time and git-ignored. Absent locally, which is why the
        stamp falls back to "dev" rather than assuming it is there. -->
   <script src="/console/version.js"></script>
+  <!-- A19: classic script so Playwright can set __MYCLICK_PORTAL_E2E__ before it
+       runs (addInitScript). No-op unless that marker is present. -->
+  <script src="/console/env.js"></script>
   <script src="/vendor/supabase-js/supabase.js"></script>
   <script type="module" src="/console/main.js"></script>
 </body>

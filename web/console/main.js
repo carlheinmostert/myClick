@@ -15,11 +15,11 @@ import { makeActions, REGION, parseAddressList } from "./actions.js";
 import {
   organisationSurface,
   renderOrganisationList,
+  renderOverviewCards,
   renderDashboard,
   renderMemberRows,
-  renderInvitationRows,
   renderInviteOutcomes,
-  renderMintedToken,
+  renderAuditRows,
   renderConfirm,
   renderNotice,
   pendingTargets,
@@ -112,7 +112,10 @@ function setViewer(session) {
 // `pending` is the basket: local, unsent, and deliberately NOT re-seeded on every
 // dashboard re-read, or a stepper press followed by a repaint would throw away what
 // the administrator just chose.
-let current = { row: null, dashboard: null, rows: null, invitations: null, pending: null };
+let current = { row: null, dashboard: null, rows: null, auditRows: null, pending: null };
+// A23: which admin room is showing. Overview is the three cards.
+let adminRoom = "overview";
+
 
 // The invitation id carried in ?invite=, if there is one. Held in module state
 // rather than only written into the input, because the ROUTE has to know about it:
@@ -182,8 +185,12 @@ function paintHeader(row) {
   el("org-sub").textContent = `${row.member_count} members - ${row.seat_count} seats`;
 }
 
-function paintDashboard() {
-  el("dashboard-region").innerHTML = renderDashboard(current.dashboard, current.pending, {
+function paintOverview() {
+  el("overview-region").innerHTML = renderOverviewCards(current.dashboard);
+}
+
+function paintLicenses() {
+  el("licenses-region").innerHTML = renderDashboard(current.dashboard, current.pending, {
     nowMs: Date.now(),
   });
 }
@@ -197,8 +204,34 @@ function paintMembers() {
   });
 }
 
-function paintInvitations() {
-  el("invitation-rows").innerHTML = renderInvitationRows(current.invitations ?? [], Date.now());
+function paintAudit() {
+  el("audit-rows").innerHTML = renderAuditRows(
+    current.auditRows ?? [],
+    viewer.id,
+    current.rows,
+  );
+}
+
+function showAdminRoom(room) {
+  adminRoom = room;
+  const overview = room === "overview";
+  el("room-back").hidden = overview;
+  el("overview-region").hidden = !overview;
+  el("licenses-region").hidden = room !== "licenses";
+  el("members-room").hidden = room !== "members";
+  el("audit-room").hidden = room !== "audit";
+  // Room title in the lede under the org name.
+  if (overview) {
+    el("org-sub").textContent = current.row
+      ? `${current.row.member_count} members - ${current.row.seat_count} seats`
+      : "";
+  } else if (room === "licenses") {
+    el("org-sub").textContent = "Licenses";
+  } else if (room === "members") {
+    el("org-sub").textContent = "Members";
+  } else if (room === "audit") {
+    el("org-sub").textContent = "Audit log";
+  }
 }
 
 // Re-read the named regions, repaint them, and hand the fresh rows back.
@@ -238,13 +271,16 @@ async function reload(regions) {
       // than starting from the current inventory.
       if (current.pending === null) current.pending = seedPending(current.dashboard);
       clearNotice("dashboard-notice");
-      paintDashboard();
+      paintOverview();
+      paintLicenses();
     } catch (e) {
       current.dashboard = null;
-      el("dashboard-region").innerHTML = renderNotice({
+      const notice = renderNotice({
         title: "We could not read this Organisation's totals.",
-        body: `Nothing is shown rather than numbers that might be wrong, and the licence column below cannot be changed until this read works. ${e.message}`,
+        body: `Nothing is shown rather than numbers that might be wrong, and the licence column cannot be changed until this read works. ${e.message}`,
       });
+      el("overview-region").innerHTML = notice;
+      el("licenses-region").innerHTML = notice;
     }
   }
 
@@ -270,21 +306,19 @@ async function reload(regions) {
     }
   }
 
-  if (regions.includes(REGION.LINKS)) {
+  if (regions.includes(REGION.AUDIT)) {
     try {
-      current.invitations = fresh.invitations =
-        await api.listOrganisationInvitations(organisationId);
-      clearNotice("invitations-notice");
-      paintInvitations();
+      current.auditRows = fresh.auditRows = await api.listOrganisationAuditLog(organisationId);
+      clearNotice("audit-notice");
+      paintAudit();
     } catch (e) {
-      current.invitations = null;
-      // Same shape, same reason: #invitation-rows lives inside #invitations-region.
+      current.auditRows = null;
       noticeInto(
-        "invitations-notice",
-        "We could not read this Organisation's join links.",
+        "audit-notice",
+        "We could not read this Organisation's audit log.",
         `Nothing is shown rather than a list that might be wrong. ${e.message}`,
       );
-      el("invitation-rows").innerHTML = "";
+      el("audit-rows").innerHTML = "";
     }
   }
 
@@ -325,15 +359,16 @@ const INACTIVE_STATE = (name, state) => [
 ];
 
 async function openOrganisation(row) {
-  current = { row, dashboard: null, rows: null, invitations: null, pending: null };
+  current = { row, dashboard: null, rows: null, auditRows: null, pending: null };
   paintHeader(row);
   clearNotice("org-state");
   clearNotice("dashboard-notice");
   clearNotice("members-notice");
-  clearNotice("invitations-notice");
+  clearNotice("audit-notice");
   el("invite-outcome").innerHTML = "";
-  el("minted-region").innerHTML = "";
+  el("invite-addresses").value = "";
   show("screen-org");
+  showAdminRoom("overview");
 
   // Three surfaces, decided from list_my_organisations alone. The plain-member
   // one shows no failure of any kind: a member reading empty lists is the
@@ -350,7 +385,9 @@ async function openOrganisation(row) {
     return;
   }
 
-  await reload([REGION.DASHBOARD, REGION.MEMBERS, REGION.LINKS]);
+  // Overview needs dashboard metrics; members table loads with it so the People
+  // count and licence controls stay consistent when a room opens.
+  await reload([REGION.DASHBOARD, REGION.MEMBERS]);
 }
 
 async function afterSignIn() {
@@ -417,6 +454,18 @@ el("admin-region").addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-act]");
   if (!button) return;
   const act = button.dataset.act;
+  // A23 room navigation — local, no RPC.
+  if (act === "open-room") {
+    const room = button.dataset.room;
+    showAdminRoom(room);
+    if (room === "audit") await reload([REGION.AUDIT]);
+    return;
+  }
+  if (act === "back-overview") {
+    showAdminRoom("overview");
+    paintOverview();
+    return;
+  }
   // The steppers and the basket reset are LOCAL. They touch no database, so they
   // must not go through runAction, which disables the control while it awaits an
   // RPC that would never be issued.
@@ -444,12 +493,14 @@ el("admin-region").addEventListener("change", async (event) => {
   await runSelectAction(select);
 });
 
-el("invite-button").addEventListener("click", async (event) => {
-  await runAction(event.currentTarget, "invite");
+el("open-invite-modal").addEventListener("click", () => {
+  el("invite-outcome").innerHTML = "";
+  el("invite-dialog").showModal();
 });
 
-el("mint-button").addEventListener("click", async (event) => {
-  await runAction(event.currentTarget, "mint");
+el("invite-button").addEventListener("click", async (event) => {
+  event.preventDefault?.();
+  await runAction(event.currentTarget, "invite");
 });
 
 function adjustBasket(act, button) {
@@ -466,7 +517,7 @@ function adjustBasket(act, button) {
   }
   // pendingTargets floors every figure again on the way out, so a press that would
   // go below the seats already handed out simply does not move.
-  paintDashboard();
+  paintLicenses();
 }
 
 // Back to what the Organisation owns, with nothing pending. Only repaints when
@@ -478,7 +529,7 @@ function resetBasket() {
     return;
   }
   current.pending = seedPending(current.dashboard);
-  paintDashboard();
+  paintLicenses();
 }
 
 // Disable while it runs. Not a retry guard and not a lock -- it stops the same
@@ -501,9 +552,9 @@ async function runAction(button, act) {
     // confirm dialog, and a refusal returns before any RPC is issued and before any
     // region is re-read -- so whatever the slot was explaining is still exactly as
     // true as it was, and clearing it above left the screen with a failure erased and
-    // nothing put in its place. Reachable in one sitting: the join-links read fails,
-    // the notice explains the empty table, the administrator opens "Mint a code" and
-    // presses Escape, and now the table is empty with nothing saying why.
+    // nothing put in its place. Reachable in one sitting: a Members re-read fails,
+    // the notice explains the empty table, the administrator opens a confirmation
+    // and presses Escape, and now the table is empty with nothing saying why.
     //
     // RESTORING IS SAFE ONLY BECAUSE THE DIALOG IS MODAL. showModal() blocks every
     // other control on the page, so nothing can write a NEWER message into this slot
@@ -520,14 +571,12 @@ async function runAction(button, act) {
     // message it just wrote.
     if (!result) return;
     if (result.ok) {
-      if (act === "mint" && result.token) {
-        el("minted-region").innerHTML = renderMintedToken(result.token);
-      }
       if (act === "invite" && result.outcomes) {
-        // Straight off the write's own return value. A failed re-read must not
-        // lose the per-address report or the links inside it.
+        // A25: outcomes live in the modal. Successful invites also appear in the
+        // Members table via the re-read above — no permanent outcomes strip.
         el("invite-outcome").innerHTML = renderInviteOutcomes(result.outcomes);
         el("invite-addresses").value = "";
+        paintOverview();
       }
       return;
     }
@@ -623,8 +672,6 @@ function invitationLicenceChange(select, to) {
 // runAction's try, finally would swallow it, and the administrator would be told
 // nothing at all.
 const NOTICE_BY_ACT = {
-  mint: "invitations-notice",
-  "revoke-invitation": "invitations-notice",
   invite: "invite-outcome",
   "request-seats": "dashboard-notice",
   "withdraw-request": "dashboard-notice",
@@ -657,10 +704,10 @@ async function dispatch(button, act) {
       );
       return null;
     }
+    // A25: always Member. No join-as picker on the invite modal.
     return actions.createInvitations({
       organisationId: row.organisation_id,
       addresses,
-      role: el("invite-role").value,
       // Computed from the browser clock. Minutes of skew are immaterial against a
       // window measured in days, and passing it explicitly keeps what the console
       // asked for visible rather than hidden in a SQL default.
@@ -703,22 +750,6 @@ async function dispatch(button, act) {
     });
     if (result?.ok) resetBasket();
     return result;
-  }
-
-  if (act === "mint") {
-    const usesRaw = el("mint-uses").value;
-    const days = Number(el("mint-expiry").value);
-    return actions.mintInvitation({
-      organisationId: row.organisation_id,
-      organisationName: row.name,
-      role: el("mint-role").value,
-      expiry: new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString(),
-      maxUses: usesRaw === "" ? null : Number(usesRaw),
-    });
-  }
-
-  if (act === "revoke-invitation") {
-    return actions.revokeInvitation({ invitationToken: button.dataset.token });
   }
 
   if (act === "remove") {
@@ -867,6 +898,51 @@ el("join-back").addEventListener("click", async () => {
   el("join-error").innerHTML = "";
   await afterSignIn();
 });
+
+// A19 portal E2E — attach the test door ONLY when env.js installed the marker.
+// Real admins never hit this branch. The door mints a session the same way
+// passkey-login-finish does (verifyOtp on a magic-link token_hash); it does not
+// invent a second auth system. Virtual-authenticator passkey automation is a
+// separate path the harness may attempt; this is the fail-loud fallback when
+// the RP ID (myclick.camera) cannot be satisfied from a local origin.
+if (globalThis.__MYCLICK_PORTAL_TEST__) {
+  Object.assign(globalThis.__MYCLICK_PORTAL_TEST__, {
+    async injectSession(tokenHash) {
+      if (!tokenHash) throw new Error("portal test: injectSession requires a token_hash");
+      const { data, error } = await client.auth.verifyOtp({
+        type: "email",
+        token_hash: tokenHash,
+      });
+      if (error) {
+        throw new Error(`portal test: verifyOtp refused the ticket: ${error.message}`);
+      }
+      if (!data?.session) {
+        throw new Error("portal test: verifyOtp accepted but returned no session");
+      }
+      setViewer(data.session);
+      await afterSignIn();
+      return {
+        userId: data.session.user?.id ?? null,
+        email: data.session.user?.email ?? null,
+        accessToken: data.session.access_token ?? null,
+      };
+    },
+    getViewer() {
+      return { ...viewer };
+    },
+    getCurrent() {
+      return {
+        organisationId: current.row?.organisation_id ?? null,
+        organisationName: current.row?.name ?? null,
+        adminRoom,
+        memberRowCount: Array.isArray(current.rows) ? current.rows.length : null,
+      };
+    },
+    async refreshRoute() {
+      await afterSignIn();
+    },
+  });
+}
 
 // A refresh must not demand Face ID again.
 (async () => {

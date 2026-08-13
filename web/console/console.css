@@ -159,7 +159,7 @@
      scroll sideways: the Members table went from four columns to six, and without
      this the whole page slides and the Role and Change columns leave the screen
      with nothing to say they are there. */
-  #members-region, #invitations-region { overflow-x: auto; }
+  #members-region, #audit-region { overflow-x: auto; }
   #members-region table { min-width: 720px; }
 
   /* The organisation-wide Flow gauge is GONE, and its rules with it. There is no
@@ -213,15 +213,60 @@
 
   /* A write failure reports where the write happened, so it needs air beneath it
      as well as above: the notice sits directly on top of the table it is about. */
-  #dashboard-notice:not(:empty), #members-notice:not(:empty), #invitations-notice:not(:empty),
+  #dashboard-notice:not(:empty), #members-notice:not(:empty), #audit-notice:not(:empty),
   #invite-outcome:not(:empty), #org-state:not(:empty) { display: block; margin-bottom: 22px; }
 
-  .mintbar {
-    display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
-    margin: 0 0 20px;
+  .backrow { margin: 0 0 22px; }
+  .room-actions { margin: 0 0 20px; }
+  .room-actions .btn { margin-top: 0; }
+
+  /* A23 overview cards — visual language from the locked mock. */
+  .nav-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+    margin-top: 8px;
   }
-  .mintbar label { margin-bottom: 0; }
-  .mintbar .btn { margin-top: 0; }
+  .nav-card {
+    display: block;
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 22px 22px 20px;
+    cursor: pointer;
+  }
+  .nav-card:hover { border-color: var(--accent-text); }
+  .nav-card:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 3px;
+  }
+  .nav-card strong {
+    font-weight: 500;
+    display: block;
+    font-size: 17px;
+  }
+  .nav-card .metrics {
+    list-style: none;
+    margin: 16px 0 0;
+    padding: 0;
+  }
+  .nav-card .metrics li {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+    font-size: 15px;
+  }
+  .nav-card .metrics .label { color: var(--muted); }
+  .nav-card .metrics .value {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
 
   /* A freshly minted code. Tinted like every other attention block, because it
      is something to read and copy rather than something to press. */
@@ -286,14 +331,8 @@
      off its edge. */
   .flowbar .divider { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -1px; background: var(--line); }
 
-  /* ---- The invitation panel ---------------------------------------------- */
-  .invitepanel { margin: 0 0 20px; }
-  .invitebar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 12px; }
-  .invitebar label { margin-bottom: 0; }
-  .invitebar .btn { margin-top: 0; }
-
   /* One line per address, in input order. A skipped address is explained in
-     WORDS -- nothing here is red or green. */
+     WORDS -- nothing here is red or green. Lives in the invite modal (A25). */
   .outcomes { list-style: none; margin: 10px 0 0; padding: 0; font-size: 14px; }
   .outcomes li { padding: 7px 0; border-top: 1px solid var(--tint-edge); }
   .outcomes li:first-child { border-top: 0; }
@@ -309,16 +348,8 @@
     color: var(--muted); word-break: break-all; user-select: all;
   }
 
-  /* ---- The cohort-link disclosure ---------------------------------------- */
-  details.links { margin-top: 44px; }
-  details.links > summary {
-    font-size: 11px; font-weight: 500; letter-spacing: 0.1em;
-    text-transform: uppercase; color: var(--muted);
-    padding-bottom: 8px; border-bottom: 1px solid var(--line);
-    cursor: pointer;
-  }
-  details.links > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
-  details.links > .hint:first-of-type { margin-top: 14px; }
+  #audit-region { overflow-x: auto; }
+  #audit-region table { min-width: 640px; }
 
   /* Native <dialog>: the modal behaviour, the focus trap and Escape are the
      browser's rather than ours. */
@@ -327,7 +358,11 @@
     background: var(--bg); color: var(--fg);
     padding: 24px; max-width: 460px; width: calc(100% - 48px);
   }
+  dialog.confirm.invite-dialog { max-width: 560px; }
   dialog.confirm::backdrop { background: rgba(0, 0, 0, 0.42); }
   dialog.confirm strong { font-weight: 500; font-size: 17px; }
   dialog.confirm p { margin: 10px 0 0; color: var(--muted); font-size: 14px; }
+  dialog.confirm label { margin-top: 14px; }
+  dialog.confirm textarea { margin-top: 0; }
   .confirm-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+  .confirm-buttons .btn { margin-top: 0; }
