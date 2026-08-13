@@ -40,6 +40,13 @@ ACCEPT_POOLER="Supabase pooler host; the username routes to the staging project 
 REFUSE_HOST="HOST does not name the"
 REFUSE_POOLER="username does not route to the staging project ref"
 REFUSE_PROD="names the PRODUCTION project"
+# The redirect vectors: things libpq honours that the URL's AUTHORITY does not name, each of
+# which would leave the allowlist reading one database's name while psql connected to another.
+REFUSE_QUERYKEY="query parameter. In a libpq URI that"
+REFUSE_MULTIHOST="names MORE THAN ONE host"
+REFUSE_HOSTADDR="carries hostaddr="
+REFUSE_PGHOSTADDR="PGHOSTADDR is set in the environment"
+REFUSE_ENCODED="query string is percent-encoded"
 
 # A NONEXISTENT pooler subdomain on purpose: accepted cases run on into the connection
 # attempt, and NXDOMAIN fails that attempt instantly without touching live infrastructure.
@@ -104,6 +111,66 @@ assert_absent "$ACCEPT_POOLER" "prod username: the accept line is absent"
 run_gate "postgres://postgres.$STAGING_REF:fake@$POOLER_HOST:6543/postgres?application_name=$PROD_REF"
 assert_contains "$REFUSE_PROD" "staging pooler URL naming prod in a parameter: production wins"
 assert_absent "$ACCEPT_POOLER" "prod in a parameter: the accept line is absent"
+
+# ---------------------------------------------------------------------------------------
+# THE REDIRECT VECTORS
+#
+# Every case below carries a PERFECTLY VALID staging authority -- the exact string the deploy
+# is meant to use -- and then adds one thing that makes libpq connect somewhere else. Each was
+# demonstrated to walk straight through the allowlist before it was refused: the verdict line
+# said "host names the staging project ref" and the transaction happened on another database.
+#
+# So the assertion in each case is BOTH halves: the refusal fires AND the accept line is
+# absent. A test that only looked for the refusal would still pass if the tooth printed its
+# blessing first and refused afterwards, which is precisely the shape of the original bug.
+# ---------------------------------------------------------------------------------------
+STAGING_URL="postgres://postgres:fake@db.$STAGING_REF.supabase.co:5432/postgres"
+
+echo "A ?host= parameter -- which OVERRIDES the authority -- is refused:"
+run_gate "$STAGING_URL?host=127.0.0.1&port=59999"
+assert_contains "$REFUSE_QUERYKEY" "staging authority + ?host=127.0.0.1: refused"
+assert_absent "$ACCEPT_HOST" "?host=: the accept line is absent"
+
+echo "A ?port= parameter is refused for the same reason:"
+run_gate "$STAGING_URL?port=59999"
+assert_contains "$REFUSE_QUERYKEY" "staging authority + ?port=: refused"
+assert_absent "$ACCEPT_HOST" "?port=: the accept line is absent"
+
+echo "A comma-separated second host is refused:"
+run_gate "postgres://postgres:fake@db.$STAGING_REF.supabase.co:5432,elsewhere.example.com:5432/postgres"
+assert_contains "$REFUSE_MULTIHOST" "two hosts, staging first: refused"
+assert_absent "$ACCEPT_HOST" "multi-host: the accept line is absent"
+
+echo "hostaddr= in the URL is refused:"
+run_gate "$STAGING_URL?hostaddr=127.0.0.1"
+assert_contains "$REFUSE_HOSTADDR" "staging authority + hostaddr=: refused"
+assert_absent "$ACCEPT_HOST" "hostaddr=: the accept line is absent"
+
+echo "A percent-encoded query key -- libpq decodes it, this check cannot -- is refused:"
+run_gate "$STAGING_URL?%68ost=127.0.0.1"
+assert_contains "$REFUSE_ENCODED" "percent-encoded query: refused"
+assert_absent "$ACCEPT_HOST" "percent-encoded query: the accept line is absent"
+
+echo "PGHOSTADDR in the environment -- the twin of hostaddr= -- is refused:"
+set +e
+OUT="$(TARGET_DB_URL="$STAGING_URL" PGHOSTADDR=127.0.0.1 DRY_RUN=1 PGCONNECT_TIMEOUT=3 \
+       bash "$SCRIPT" --require-staging 2>&1)"
+set -e
+assert_contains "$REFUSE_PGHOSTADDR" "PGHOSTADDR set: refused"
+assert_absent "$ACCEPT_HOST" "PGHOSTADDR: the accept line is absent"
+
+echo "A parameter that decides NOTHING is still accepted -- the tooth is not just paranoid:"
+run_gate "$STAGING_URL?sslmode=require&application_name=deploy"
+assert_contains "$ACCEPT_HOST" "sslmode + application_name: accepted"
+assert_absent "$REFUSE_QUERYKEY" "harmless parameters: no query-key refusal"
+
+echo "--from-zero cannot be pointed off-box by the same trick:"
+set +e
+OUT="$(TARGET_DB_URL="$STAGING_URL?host=127.0.0.1" DRY_RUN=1 PGCONNECT_TIMEOUT=3 \
+       bash "$SCRIPT" --from-zero 2>&1)"
+set -e
+assert_contains "$REFUSE_QUERYKEY" "--from-zero + ?host=127.0.0.1: refused before the local gate"
+assert_absent "local host" "--from-zero: the local-host verdict is absent"
 
 echo ""
 if [ "$FAILS" = "0" ]; then

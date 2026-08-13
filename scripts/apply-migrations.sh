@@ -249,14 +249,96 @@ say "not production."
   PGHOST/PGPORT/the environment instead. Every identity check below reads the connection
   string; a string that does not say where it points cannot be checked. Give the full URL."
 
-# hostaddr overrides the host for the actual TCP connection while leaving `host` in place for
-# TLS/SNI, so it can send a correctly-named URL to a different server. Nothing in this
-# pipeline needs it.
+# ---------------------------------------------------------------------------------------
+# REDIRECT VECTORS -- everything below decides on the URL's parsed AUTHORITY; libpq does not
+# ---------------------------------------------------------------------------------------
+# The allowlist reads the host (and, on the pooler, the username) that url_host/url_user parse
+# out of the authority. libpq honours several other things that change where the connection
+# actually LANDS, and every one of them leaves the checks reading one database's name while
+# psql talks to another. That is not a weaker version of the `?application_name=` case the
+# comment above dismisses -- these DECIDE the destination, which is precisely the property the
+# host-only match was chosen for.
+#
+# Each was demonstrated against this script before it was refused here:
+#
+#   hostaddr=            overrides the host for the TCP connection while leaving `host` in
+#                        place for TLS/SNI, so a correctly-named URL reaches a different server.
+#   PGHOSTADDR           the ENVIRONMENT twin of the same thing, and it applies even when the
+#                        URL names a host. Refusing hostaddr= in the string while ignoring the
+#                        variable that means exactly it is a gate with a door beside it.
+#   ?host= / ?port=      a query parameter of the same name as a URI component OVERRIDES the
+#                        component: libpq parses the authority into its option array and the
+#                        query pass then overwrites those entries. So the authority can name
+#                        staging while `?host=127.0.0.1&port=59999` lands somewhere else --
+#                        which also walks straight through --from-zero's local-host gate, in
+#                        the direction that replays the ENTIRE chain into whatever answers.
+#   host-a,host-b        libpq accepts a comma-separated list and tries each in turn. The
+#                        authority parse reports the FIRST; the connection may land on the
+#                        SECOND.
+#   %-encoding           libpq percent-DECODES a query keyword before matching it, so `%68ost=`
+#                        is `host=`. Rather than decode here and re-open the question, an
+#                        encoded query is refused outright -- nothing in this pipeline needs one.
+#
+# All are refused rather than modelled. None has a use here, and a check that has to emulate
+# libpq's parser is a check that is wrong the first time libpq changes.
 case "$TARGET_DB_URL" in
   *hostaddr=*)
     die "TARGET_DB_URL carries hostaddr=, which redirects the connection away from the host
   named in the URL. Refusing: the host is the only thing the checks below can trust." ;;
 esac
+
+if [ -n "${PGHOSTADDR:-}" ]; then
+  die "PGHOSTADDR is set in the environment. It does to the connection exactly what the
+  hostaddr= this script already refuses does -- it redirects the TCP connection away from the
+  host named in the URL, even when the URL names one -- so every identity check below would be
+  reading a string while psql connected somewhere else. Unset it and re-run."
+fi
+
+# The authority's HOST PART: after the scheme, before the first /, ? or #, with the userinfo
+# dropped at the LAST @ (libpq's rule). Parsed here rather than reusing url_host because
+# url_host deliberately drops the port, and the port separator is what hides a comma list
+# (`a:5432,b:5432` truncates to `a`). This one keeps the whole thing so the comma is visible.
+URL_HOSTPART="$TARGET_DB_URL"
+case "$URL_HOSTPART" in *://*) URL_HOSTPART="${URL_HOSTPART#*://}" ;; esac
+URL_HOSTPART="${URL_HOSTPART%%/*}"; URL_HOSTPART="${URL_HOSTPART%%\?*}"
+URL_HOSTPART="${URL_HOSTPART%%#*}"
+case "$URL_HOSTPART" in *@*) URL_HOSTPART="${URL_HOSTPART##*@}" ;; esac
+case "$URL_HOSTPART" in
+  *,*)
+    die "TARGET_DB_URL names MORE THAN ONE host. libpq tries them in order and connects to
+  whichever answers first, while the checks below can only read one of them. A deploy must
+  know which database it changed. Give exactly one host." ;;
+esac
+
+# The query string, checked key by key. `?` may legitimately carry sslmode and friends; it may
+# not carry a key that decides the destination.
+URL_QUERY=""
+case "$TARGET_DB_URL" in *\?*) URL_QUERY="${TARGET_DB_URL#*\?}" ;; esac
+if [ -n "$URL_QUERY" ]; then
+  case "$URL_QUERY" in
+    *%*)
+      die "TARGET_DB_URL's query string is percent-encoded. libpq decodes a query keyword
+  before it matches it, so an encoded key is a key this check cannot see. Nothing in this
+  pipeline needs one -- give the parameters in plain form." ;;
+  esac
+  # -f so a query value containing * or ? cannot glob against the working directory; IFS=&
+  # so the split is on parameter boundaries and nothing else. die() exits, so the loop never
+  # needs to restore them on the refusing path.
+  OLD_IFS="$IFS"
+  set -f
+  IFS='&'
+  for kv in $URL_QUERY; do
+    case "${kv%%=*}" in
+      host|hostaddr|port)
+        die "TARGET_DB_URL carries a '${kv%%=*}=' query parameter. In a libpq URI that
+  parameter OVERRIDES the value parsed from the authority, so the host this script checks and
+  the host psql connects to would be different strings. Refusing: the authority must be the
+  whole answer." ;;
+    esac
+  done
+  IFS="$OLD_IFS"
+  set +f
+fi
 
 if [ "$FROM_ZERO" = "1" ]; then
   # A two-name denylist was the wrong shape here. From-zero creates a ledger out of nothing
@@ -366,11 +448,30 @@ fi
 # `name` is the one column that is NOT optional -- the whole matcher keys on it, so a ledger
 # without it cannot be reasoned about at all.
 LEDGER_COLS="version, name"
+#
+# NOT `[ "$(psql_q ...)" != "0" ]`. Inside `[ ]` the command substitution's EXIT STATUS is
+# thrown away and only its output is tested, so a query that FAILED prints nothing, and ""
+# != "0" is TRUE -- every column reports PRESENT, including on the `has_col name || die` line
+# that is declared non-optional, whose die then never fires. That is the same silent fallback
+# gate (a) refuses for `git status`, in the same script: a check must not pass on an answer it
+# did not get. Take the output and the status separately and refuse on the status.
 has_col() {
-  [ "$(psql_q "select count(*) from information_schema.columns
-               where table_schema = 'supabase_migrations'
-                 and table_name   = 'schema_migrations'
-                 and column_name  = '$1';")" != "0" ]
+  local out rc
+  set +e
+  out="$(psql_q "select count(*) from information_schema.columns
+                 where table_schema = 'supabase_migrations'
+                   and table_name   = 'schema_migrations'
+                   and column_name  = '$1';")"
+  rc=$?
+  set -e
+  [ "$rc" = "0" ] \
+    || die "could not ask the target whether supabase_migrations.schema_migrations has a
+  '$1' column (psql exited $rc). The ledger INSERT is built from that answer, so there is
+  nothing safe to do with a question the database did not answer."
+  case "$out" in
+    ''|*[!0-9]*) die "the column check for '$1' returned '$out', which is not a count." ;;
+  esac
+  [ "$out" != "0" ]
 }
 has_col name || die "supabase_migrations.schema_migrations has no 'name' column. That column is
   how every migration in git is matched to its ledger row; without it there is nothing to
@@ -467,8 +568,8 @@ fi
 #
 # `name` is the FULL FILE STEM. That matters beyond tidiness: it is what pass 1 of the
 # matcher -- the exact, unambiguous pass -- consumes. Every row this script writes is
-# therefore matched on the strong pass forever, and the fuzzy ordinal-stripped fallback slowly
-# stops being load-bearing for anything except the hand-relayed history it was built for.
+# therefore matched on the strong pass forever, and pass 2 stays what it now is: a closed,
+# written-down record of the hand-relay era that never gains an entry.
 # THE BASE IS THE LATER OF THE CLOCK AND THE LEDGER, and that is not a detail. Allocating one
 # second per file leaves the newest version up to N-1 seconds AHEAD of the wall clock, so a
 # run starting inside that window mints a first version that does not sort last and refuses
@@ -632,6 +733,21 @@ while IFS= read -r f; do
   # it must never share a tag.
   gtag="mclgrd$(openssl rand -hex 8)"
 
+  # The body is not the only thing that goes inside a dollar-quoted literal. The FILE STEM and
+  # APPLIED_BY do too -- and APPLIED_BY carries the deploy TAG NAME, which is the one value
+  # here that a person types. Checking the body alone left two literals whose contents were
+  # never compared against the tag that quotes them. A 16-hex-digit tag makes a collision
+  # vanishingly unlikely rather than impossible, and "vanishingly unlikely" is not the standard
+  # a gate is held to when the check costs one `case`.
+  for t in "$tag" "$gtag"; do
+    case "$stem$APPLIED_BY$v" in
+      *"\$$t\$"*)
+        die "the generated dollar-quote tag \$$t\$ occurs in the file stem or in APPLIED_BY,
+  so the SQL literal it quotes would end early. Re-run (the tags are random), or take that
+  string out of the tag name." ;;
+    esac
+  done
+
   BUNDLE="$(mktemp)"
   {
     # --- serialise against any other applier, and re-check the ledger under that lock ------
@@ -678,9 +794,49 @@ while IFS= read -r f; do
   if ! psql -X -v ON_ERROR_STOP=1 -1 -f "$BUNDLE" "$TARGET_DB_URL" </dev/null; then
     say ""
     say "MIGRATION FAILED: $f"
-    say "  It was rolled back in full and NOT recorded in the ledger."
     say "  $APPLIED migration(s) before it are committed and recorded; nothing after it ran."
-    say "  Re-running after the fix resumes at this file."
+
+    # WHAT HAPPENED TO THIS FILE IS RE-READ, NOT ASSERTED. This branch used to print "It was
+    # rolled back in full and NOT recorded in the ledger" and "re-running resumes at this
+    # file" without looking, and THREE different things arrive here:
+    #
+    #   the migration itself failed        rolled back, not recorded, resume here. The common one.
+    #   the concurrency guard refused      another applier committed this file while this run
+    #                                      waited for the advisory lock. NOTHING failed, the row
+    #                                      IS there, and a re-run does not resume here -- it
+    #                                      finds nothing pending and exits 0. The old text
+    #                                      described the one case the guard exists for as a
+    #                                      rollback that had not happened.
+    #   the connection dropped after COMMIT  the row is committed and the acknowledgement never
+    #                                      arrived. Safe -- the resume skips it -- but "NOT
+    #                                      recorded" was then simply false.
+    #
+    # One query tells them apart, and a log that states a fact it did not check is how a human
+    # ends up fixing the wrong thing at the wrong hour.
+    set +e
+    RECORDED="$(psql -X -q -t -A -v ON_ERROR_STOP=1 -v nm="$stem" -f - "$TARGET_DB_URL" <<'SQL'
+select count(*) from supabase_migrations.schema_migrations where name = :'nm';
+SQL
+)"
+    RECHECK_RC=$?
+    set -e
+    case "$RECHECK_RC:$RECORDED" in
+      0:0)
+        say "  The ledger was re-read: it carries NO row for $stem, so the file was rolled"
+        say "  back in full and nothing it contains was kept. Re-running after the fix resumes"
+        say "  at this file." ;;
+      0:*)
+        say "  The ledger was re-read and it DOES carry a row for $stem. Nothing is"
+        say "  half-applied. Either another applier committed this file while this run waited"
+        say "  for the advisory lock -- the refusal above says so in as many words, and there"
+        say "  is nothing to fix -- or this file's own transaction committed and the failure"
+        say "  came after it. A re-run applies nothing for this file and carries on." ;;
+      *)
+        say "  The ledger could NOT be re-read (psql exited $RECHECK_RC), so this run cannot"
+        say "  say whether the row landed. Re-run once the connection is back: the applier is"
+        say "  idempotent and its plan is the answer." ;;
+    esac
+
     die "migration $f failed. The ship stops here: the canonical functions are not applied
   and no build is uploaded."
   fi
