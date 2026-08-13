@@ -33,10 +33,10 @@ declare
     v_detail  jsonb;
     v_cohort  uuid;
 begin
-    insert into auth.users (id, email) values
-        (v_admin, 'a23-admin@test.local'),
-        (v_member, 'a23-member@test.local'),
-        (v_stranger, 'a23-stranger@test.local');
+    insert into auth.users (id, email, email_confirmed_at) values
+        (v_admin, 'a23-admin@test.local', now()),
+        (v_member, 'a23-member@test.local', now()),
+        (v_stranger, 'a23-stranger@test.local', now());
     perform pg_temp.become(v_admin); perform public.create_account('a23-admin@test.local');
     perform pg_temp.become(v_member); perform public.create_account('a23-member@test.local');
     perform pg_temp.become(v_stranger); perform public.create_account('a23-stranger@test.local');

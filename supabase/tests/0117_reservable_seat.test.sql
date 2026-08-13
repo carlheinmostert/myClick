@@ -485,6 +485,14 @@ begin
     --    A COHORT LINK CANNOT HOLD A SEAT. It names nobody and is reusable, so the
     --    seat would have no particular arrival to wait for and would bind to
     --    whichever link-holder redeemed first.
+    --    A22 retired the mint RPC; insert an unaddressed row directly so the
+    --    set_organisation_invitation_licence refusal still has something to refuse.
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+    values (v_org, v_admin, 'member', now() + interval '7 days', null, null)
+    returning id::text into v_cohort;
+    assert v_cohort is not null, 'H: precondition — cohort row missing';
+
     v_raised := false; v_msg := '';
     begin perform public.set_organisation_invitation_licence(v_org, v_cohort::uuid, 'photographer');
     exception when others then v_raised := true; v_msg := sqlerrm; end;

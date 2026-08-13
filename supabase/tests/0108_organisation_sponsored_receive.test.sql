@@ -136,12 +136,12 @@ declare
     v_raised boolean;
     v_msg    text;
 begin
-    insert into auth.users (id, email) values
-        (v_admin, 'sp-admin@test.local'), (v_par, 'sp-parent@test.local'),
-        (v_payer, 'sp-payer@test.local'), (v_other, 'sp-other@test.local'),
-        (v_trial, 'sp-trial@test.local'), (v_stale, 'sp-stale@test.local'),
-        (v_sib,   'sp-sibling@test.local'), (v_staff, 'sp-staff@test.local'),
-        (v_out,   'sp-outsider@test.local');
+    insert into auth.users (id, email, email_confirmed_at) values
+        (v_admin, 'sp-admin@test.local', now()), (v_par, 'sp-parent@test.local', now()),
+        (v_payer, 'sp-payer@test.local', now()), (v_other, 'sp-other@test.local', now()),
+        (v_trial, 'sp-trial@test.local', now()), (v_stale, 'sp-stale@test.local', now()),
+        (v_sib,   'sp-sibling@test.local', now()), (v_staff, 'sp-staff@test.local', now()),
+        (v_out,   'sp-outsider@test.local', now());
     perform pg_temp.become(v_admin); perform public.create_account('sp-admin@test.local');
     perform pg_temp.become(v_par);   perform public.create_account('sp-parent@test.local');
     perform pg_temp.become(v_payer); perform public.create_account('sp-payer@test.local');
@@ -158,16 +158,15 @@ begin
 
     -- EVERY ACCOUNT THIS SCHOOL SEATS IS FIRST A MEMBER OF IT (founder decision
     -- D8). sponsor_stream_seat and the organisation arm of assign_licence both
-    -- require an ACTIVE organisation_membership row, so the parents have to come
-    -- in through an invitation before any seat can reach them. One REUSABLE cohort
-    -- invitation (max_uses null) carries the whole group, which is the flow the
-    -- design describes for a school inviting four hundred parents.
+    -- require an ACTIVE organisation_membership row. A22 retired cohort mint, so
+    -- admission here is direct; redemption paths that still need a live token mint
+    -- an addressed invitation at the point of use.
     perform pg_temp.admit_org_member(v_org, v_par);
-    perform pg_temp.become(v_payer); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_trial); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_stale); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_sib);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_other); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org, v_payer);
+    perform pg_temp.admit_org_member(v_org, v_trial);
+    perform pg_temp.admit_org_member(v_org, v_stale);
+    perform pg_temp.admit_org_member(v_org, v_sib);
+    perform pg_temp.admit_org_member(v_org, v_other);
     perform pg_temp.become(v_admin);
 
     -- AGE THE ENTITLEMENT SUBJECTS OUT OF THEIR SIGNUP TRIAL, ONCE, UP FRONT.

@@ -131,15 +131,16 @@ begin
     -- Everybody who needs seats joins both Organisations. D8 scopes the membership
     -- requirement to the organisation whose seat is being handed over.
     perform pg_temp.become(v_admin);
+    -- A22: cohort mint retired — admit members directly for licence-setup.
     perform pg_temp.admit_org_member(v_org, v_staff);
-    perform pg_temp.become(v_other); perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_payer); perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_both);  perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_race);  perform public.accept_organisation_invitation(v_ctok);
+    perform pg_temp.admit_org_member(v_org, v_other);
+    perform pg_temp.admit_org_member(v_org, v_payer);
+    perform pg_temp.admit_org_member(v_org, v_both);
+    perform pg_temp.admit_org_member(v_org, v_race);
 
     perform pg_temp.become(v_admin2);
     perform pg_temp.admit_org_member(v_org2, v_staff);
-    perform pg_temp.become(v_race);  perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org2, v_race);
 
     -- ==================================================================
     -- A. A SECOND PAID PHOTOGRAPHER SEAT IS REFUSED, FROM A SECOND ORGANISATION,
