@@ -4147,6 +4147,11 @@
               "text": "Invite bare address → Members row awaiting email verification + email queued; /org-invite page offers app download and accept; console ?invite= still works for existing accounts; no would-go-nowhere copy [A20]",
               "status": "Pending",
               "notes": "build PR1158"
+            },
+            {
+              "id": "A-T19",
+              "text": "tests/portal playwright-core smoke passes; with staging secrets + is_test_rig reset RPC, live cases run; RESEND_ENDPOINT overridable; env.js hook no-op unless test [A19]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4271,7 +4276,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "24e3846e",
+      "tip": "c1a337d1",
       "deviceBuild": null
     }
   ],
