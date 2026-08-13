@@ -2128,6 +2128,11 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// which is a question about track plumbing, not about what the samples sound like. Everything here runs
     /// headless on the simulator.
     ///
+    /// `audioTailSeconds` extends the AUDIO track that far past the video's end (A39 T2). This is the shape
+    /// Pass 2 writes on every mic-on clip — it flushes the whole audio tail after the last video frame — so a
+    /// fixture can put the ASSET's duration genuinely past the VIDEO track's and a test can tell which of the
+    /// two a consumer read. Requires `includeAudio`; a tail with no audio track is a contradiction, refused loud.
+    ///
     /// THE TWO TRACKS ARE INTERLEAVED BY PRESENTATION TIME, exactly as the render worker writes them (A12). This
     /// used to append every video frame first and only then feed the audio, which is the ordering the worker had
     /// and the ordering that DEADLOCKS: `AVAssetWriter` will not let one input run far ahead of an unfed sibling.
@@ -2143,7 +2148,11 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// space differ, so it is the only branch where a preview frame can disagree with the finished movie.
     static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96),
                                   includeAudio: Bool = false,
+                                  audioTailSeconds: Double = 0,
                                   transform: CGAffineTransform = .identity) throws -> Data {
+        precondition(audioTailSeconds >= 0, "an audio tail cannot be negative")
+        precondition(audioTailSeconds == 0 || includeAudio,
+                     "audioTailSeconds extends the audio track — it needs includeAudio")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("synthetic-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -2180,9 +2189,13 @@ final class VideoRenderWorkerTests: XCTestCase {
         writer.startSession(atSourceTime: .zero)
 
         let fps: Int32 = 15
-        // The audio generator, fed in step with the video below rather than in a block after it.
+        // The audio generator, fed in step with the video below rather than in a block after it. Its duration
+        // is the video's plus the requested tail; everything past the last video frame's PTS is placed by the
+        // `flush()` after the video input finishes — the render worker's exact tail ordering.
         let feeder: SilentAudioFeeder? = try audioInput.map {
-            try SilentAudioFeeder(input: $0, duration: CMTime(value: CMTimeValue(frames), timescale: fps))
+            let videoDuration = CMTime(value: CMTimeValue(frames), timescale: fps)
+            let tail = CMTime(seconds: audioTailSeconds, preferredTimescale: 44_100)
+            return try SilentAudioFeeder(input: $0, duration: CMTimeAdd(videoDuration, tail))
         }
         for i in 0..<frames {
             let pts = CMTime(value: CMTimeValue(i), timescale: fps)

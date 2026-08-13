@@ -46,6 +46,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
     /// keyed off it undershoots every frame index. Markers key off THIS; the transport keys off that.
     /// Nil until the probe resolves (and on a degenerate track): the mapping falls back to its documented
     /// proportional arm rather than divide by a placeholder.
+    /// Pinned BEHAVIOURALLY: `EmbeddedRenderMovieControllerTests` loads an audio-tail fixture (audio 0.9 s
+    /// past the video) and reads this off the production object — feeding the asset duration in here fails
+    /// that test, whatever spelling the revert wears.
     @Published private(set) var movieTiming: VideoTrackTimeline.MovieTiming?
     /// Whether the loaded asset carries an AUDIO track — `nil` until the async probe resolves (AN4 Part 2).
     ///

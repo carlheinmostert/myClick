@@ -161,6 +161,44 @@ final class EmbeddedRenderMovieControllerTests: XCTestCase {
         XCTAssertFalse(controller.soundOn, "teardown returns the surface to the muted default")
     }
 
+    // MARK: - A39 T2: the measured movie truth reads the VIDEO TRACK, never the asset
+
+    /// THE T2 PIN, AT THE PRODUCTION SITE. `movieTiming` is the denominator the marker mapping runs against
+    /// on a legacy clip, and Pass 2 flushes the whole audio tail after the last video frame, so on a mic-on
+    /// clip the ASSET outlives the VIDEO. The controller must measure the truth off the video TRACK's
+    /// duration — fed the asset's instead, fps cancels so mid-clip indices barely move, but the clamp bound
+    /// walks past the video's last frame in the tail: `faces(onFrame:)` reads empty and the markers VANISH
+    /// over the frozen last frame instead of holding on it. The law-level audio-tail test cannot see WHICH
+    /// duration this controller feeds it; this one loads the tail shape for real and reads the answer off
+    /// the production object.
+    func test_movieTiming_measuresTheVideoTrack_neverTheAsset() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let url = dir.appendingPathComponent("play-\(UUID()).mov")
+        // 15 frames at the fixture's 15 fps = a 1.0 s video track; the audio runs 0.9 s past it.
+        try VideoRenderWorkerTests.makeSyntheticClip(frames: 15, includeAudio: true, audioTailSeconds: 0.9)
+            .write(to: url, options: .atomic)
+
+        controller.load(url: url, frameID: UUID())
+        await settle(controller)
+        XCTAssertNil(controller.loadFailure)
+
+        // The transport keeps the ASSET's duration — the scrubber must keep covering the audio tail.
+        XCTAssertGreaterThan(controller.durationSeconds, 1.5,
+                             "the fixture's audio did not outlive its video — the shape under test is gone")
+
+        let timing = try XCTUnwrap(controller.movieTiming,
+                                   "a playable clip with a healthy video track must resolve a measured truth")
+        XCTAssertEqual(timing.videoDurationSeconds, 1.0, accuracy: 0.1,
+                       "the measured truth must be the video track's 1.0 s, not the asset's "
+                       + "\(controller.durationSeconds) s")
+        XCTAssertLessThan(timing.videoDurationSeconds, controller.durationSeconds - 0.5,
+                          "the whole point of the tail fixture: asset and video track genuinely disagree here")
+        XCTAssertLessThanOrEqual(abs(timing.frameCount - 15), 1,
+                                 "nominal 15 fps x 1.0 s video track — got \(timing.frameCount)")
+    }
+
+    // MARK: - lifecycle honesty around the fix
+
     /// A load that is SUPERSEDED before its validation lands must not tear down the load that replaced it.
     /// The two loads are issued in one MainActor turn, so the stale validation is guaranteed to resolve late.
     func test_supersededFailingLoad_doesNotDisableTheLoadThatReplacedIt() async throws {

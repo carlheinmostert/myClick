@@ -16,7 +16,10 @@ import CoreGraphics
 /// off its own video track (`VideoTrackTimeline.MovieTiming`), no reseal needed. The old proportional form
 /// survives only as the documented fallback when neither truth exists. Both marker surfaces — the strip
 /// (`StripTrackMarkers.faces`) and the loupe (`displayFaces`) — consume the one law; the structural guards at
-/// the bottom pin their call sites the same way `StripPlateTapTargetTests` pins the tap wiring.
+/// the bottom pin their call sites the same way `StripPlateTapTargetTests` pins the tap wiring. The chain's
+/// first link — the controller MEASURING the truth off the video track rather than the asset — is pinned
+/// BEHAVIOURALLY in `EmbeddedRenderMovieControllerTests` (the audio-tail fixture), not structurally: that
+/// site is reachable with a real asset, and a behavioural pin catches any spelling of the revert.
 final class VideoMarkerMovieTruthTests: XCTestCase {
 
     // MARK: - fixtures
