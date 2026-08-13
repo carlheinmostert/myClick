@@ -531,6 +531,15 @@ while IFS= read -r f; do
     die "generated dollar-quote tag collides with the contents of $f. Re-run."
   fi
 
+  # A SECOND, DIFFERENT tag, for the DO block that guards against a concurrent applier.
+  # Dollar quoting does not nest by tag depth -- it ends at the next occurrence of the SAME
+  # tag -- so a DO body quoted with $tag$ is terminated by the first $tag$ literal INSIDE it,
+  # and the rest of the block is parsed as bare SQL. That is not theoretical: it is what this
+  # did on the first run, failing on 0001 with "trailing junk after numeric literal" because
+  # the migration's own stem had become a statement. The guard's body and the literals inside
+  # it must never share a tag.
+  gtag="mclgrd$(openssl rand -hex 8)"
+
   BUNDLE="$(mktemp)"
   {
     # --- serialise against any other applier, and re-check the ledger under that lock ------
@@ -551,7 +560,7 @@ while IFS= read -r f; do
     # queue rather than race. This is the tooth that does not depend on that being configured.)
     printf '\\echo >>> serialising %s\n' "$f"
     printf "select pg_advisory_xact_lock(hashtext('myclick:apply-migrations')::bigint);\n"
-    printf 'do $%s$ begin\n' "$tag"
+    printf 'do $%s$ begin\n' "$gtag"
     printf '  if exists (select 1 from supabase_migrations.schema_migrations\n'
     printf '             where name = $%s$%s$%s$) then\n' "$tag" "$stem" "$tag"
     # Dollar-quoted, like every other literal this bundle builds, so a filename can never
@@ -559,7 +568,7 @@ while IFS= read -r f; do
     printf '    raise exception $%s$%s is already recorded in the ledger. Another apply' "$tag" "$stem"
     printf ' committed it while this run waited for the lock; re-applying would replay any'
     printf ' one-shot backfill it carries.$%s$;\n' "$tag"
-    printf '  end if;\nend $%s$;\n' "$tag"
+    printf '  end if;\nend $%s$;\n' "$gtag"
     printf '\\echo >>> %s\n' "$path"
     cat "$path"
     printf '\n'
