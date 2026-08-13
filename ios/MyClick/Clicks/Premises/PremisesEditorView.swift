@@ -531,7 +531,9 @@ struct PremisesEditorView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                Text("This place is always on — it recognises here whenever someone captures under this Click.")
+                // A77 — "captures under this Click" is the internal `can_capture` idiom; the user-facing act is
+                // taking a photo.
+                Text("This place is always on — it recognises here whenever someone takes a photo under this Click.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         } header: {

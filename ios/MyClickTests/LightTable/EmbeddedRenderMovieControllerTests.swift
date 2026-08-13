@@ -2,8 +2,10 @@ import AVFoundation
 import XCTest
 @testable import MyClick
 
-/// OCD3 — the film-strip control band's play/pause + scrubber are gated on
-/// `EmbeddedRenderMovieController.isReady` (`LightTableControlBand`). Opening the Light Table fires
+/// OCD3 — the film strip's video playback is gated on `EmbeddedRenderMovieController.isReady`: focus autoplay
+/// and the centred-plate play/pause tap both read it (`StripVideoFocusPlayback`). It used to gate a play/pause +
+/// scrubber row on the control band; C5 removed that row (the loupe owns transport) and left the same readiness
+/// gate behind the two surviving gestures. Opening the Light Table fires
 /// `syncStripEmbeddedVideo()` from SEVERAL triggers in the same beat — the `.onAppear` warm-up call plus the
 /// `session.currentIndex` and `session.negativeFrames` `onChange`s that `loadFromPocketAsync()` sets off — and
 /// the surface's re-entrancy guard (`loadedFrameID == frame.id, isReady`) cannot close until the FIRST decrypt
@@ -76,6 +78,87 @@ final class EmbeddedRenderMovieControllerTests: XCTestCase {
         XCTAssertEqual(controller.loadedFrameID, id)
         XCTAssertGreaterThan(controller.durationSeconds, 0)
         XCTAssertNotEqual(controller.nativeVideoSize, .zero)
+    }
+
+    // MARK: - AN4 Part 2: the audio-track probe behind the three-state sound control
+
+    /// The probe rides the existing async validation, so it is checkable exactly the way the duration is —
+    /// headless, on a real `AVAssetWriter`-written clip, with no device and no audio hardware.
+    @discardableResult
+    private func writeClip(named name: String, includeAudio: Bool) throws -> URL {
+        let url = dir.appendingPathComponent(name)
+        try VideoRenderWorkerTests.makeSyntheticClip(frames: 6, includeAudio: includeAudio)
+            .write(to: url, options: .atomic)
+        return url
+    }
+
+    /// A SOUND-BEARING clip resolves `hasAudioTrack == true`, which is what lets the control offer an unmute.
+    /// The fixture is the same one the render worker's audio tests use, so "has audio" means the same thing on
+    /// both sides of the pipeline.
+    func test_probe_reportsAnAudioTrackOnAMicOnClip() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let url = try writeClip(named: "play-\(UUID()).mov", includeAudio: true)
+
+        controller.load(url: url, frameID: UUID())
+        await settle(controller)
+
+        XCTAssertNil(controller.loadFailure)
+        XCTAssertEqual(controller.hasAudioTrack, true)
+        XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: controller.hasAudioTrack,
+                                                 userWantsSound: controller.soundOn),
+                       .mutedByUser, "a sound-bearing clip must open muted with a live unmute available")
+    }
+
+    /// The other direction, and it is the one that matters for every clip recorded before AN4 Part 1: a
+    /// video-only asset resolves `false`, so the control shows the no-sound state rather than offering an
+    /// unmute that would do nothing.
+    func test_probe_reportsNoAudioTrackOnAMutedClip() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let url = try writeClip(named: "play-\(UUID()).mov", includeAudio: false)
+
+        controller.load(url: url, frameID: UUID())
+        await settle(controller)
+
+        XCTAssertNil(controller.loadFailure)
+        XCTAssertEqual(controller.hasAudioTrack, false)
+        XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: controller.hasAudioTrack,
+                                                 userWantsSound: controller.soundOn),
+                       .noAudio)
+    }
+
+    /// THE GATE THAT `isReady` COULD NOT PROVIDE. `load` sets `isReady` SYNCHRONOUSLY, before the async probe
+    /// has run, so immediately after a load the transport row is already interactive while the audio answer is
+    /// still unknown. This asserts that gap exists and that the control resolves to `.unknown` inside it —
+    /// which is why the control gates on `hasAudioTrack != nil` and not on `isReady`.
+    func test_probe_isUnknownWhileInFlight_eventhoughTheTransportIsAlreadyReady() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let url = try writeClip(named: "play-\(UUID()).mov", includeAudio: true)
+
+        controller.load(url: url, frameID: UUID())
+
+        XCTAssertTrue(controller.isReady, "isReady is synchronous — that is the whole point of this test")
+        XCTAssertNil(controller.hasAudioTrack, "the probe cannot have resolved in the same turn")
+        XCTAssertEqual(PlaybackSoundState.resolve(hasAudio: controller.hasAudioTrack,
+                                                 userWantsSound: controller.soundOn),
+                       .unknown)
+
+        await settle(controller)
+        XCTAssertEqual(controller.hasAudioTrack, true)
+    }
+
+    /// Tearing down must forget the answer, not leave a stale verdict behind for the next clip. A torn-down
+    /// surface reporting "this has sound" would have the next silent clip offering an unmute for one beat.
+    func test_tearDown_forgetsTheAudioAnswer() async throws {
+        let controller = EmbeddedRenderMovieController()
+        let url = try writeClip(named: "play-\(UUID()).mov", includeAudio: true)
+
+        controller.load(url: url, frameID: UUID())
+        await settle(controller)
+        XCTAssertEqual(controller.hasAudioTrack, true)
+
+        controller.tearDown()
+        XCTAssertNil(controller.hasAudioTrack)
+        XCTAssertFalse(controller.soundOn, "teardown returns the surface to the muted default")
     }
 
     /// A load that is SUPERSEDED before its validation lands must not tear down the load that replaced it.

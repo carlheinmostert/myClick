@@ -143,7 +143,18 @@ enum StreamVideoWire {
         return plaintext
     }
 
-    static func decodeVideoComponentMovie(_ data: Data) throws -> Data {
+    /// Decode `video-component-v1` and return BOTH the MOV bytes and the manifest's audio-capability bit.
+    ///
+    /// Key 8 was already MANDATORY on this decode path — it was pattern-matched purely as a type check
+    /// (`case .bool(_)`) and the value thrown away, which is why no UI could read it. Surfacing it changes
+    /// nothing about the wire: the same field, the same encoder, the same validation.
+    ///
+    /// TREAT `hasAudio` AS A HINT, NEVER A GUARANTEE. The WRITE side (`measureAndValidate`) resolves it with
+    /// `try?`, so an asset-load failure at publish time stamps `hasAudio: false` on a clip that does have
+    /// sound. The Stream UI therefore reads the ASSET rather than this bit — see
+    /// `StreamViewModel.videoHasAudio`, which also covers the X71 video-cache path where a re-opened clip
+    /// never reaches this decoder at all.
+    static func decodeVideoComponent(_ data: Data) throws -> (movie: Data, hasAudio: Bool) {
         guard case let .map(map) = try DeterministicCBOR.decode(data) else {
             throw WireError.malformedComponent
         }
@@ -155,7 +166,7 @@ enum StreamVideoWire {
               case let .uint(timescale)? = map[5], timescale >= 1,
               case let .uint(durationTicks)? = map[6], durationTicks >= 1,
               case let .uint(frames)? = map[7], frames >= 1, frames <= UInt64(maxPresentedFrames),
-              case .bool(_) = map[8]
+              case let .bool(hasAudio)? = map[8]
         else { throw WireError.malformedComponent }
         let longEdge = max(Int(width), Int(height))
         let shortEdge = min(Int(width), Int(height))
@@ -165,7 +176,13 @@ enum StreamVideoWire {
         guard movie.count >= 1, movie.count <= maxEncodedBytes else {
             throw WireError.overByteCap(movie.count)
         }
-        return movie
+        return (movie, hasAudio)
+    }
+
+    /// The long-standing movie-only form, kept as a thin wrapper so every existing call site — the envelope
+    /// crypto, the relay client, the Stream model's classification branches — compiles and behaves unchanged.
+    static func decodeVideoComponentMovie(_ data: Data) throws -> Data {
+        try decodeVideoComponent(data).movie
     }
 
     // MARK: - observation-sidecar-video-v1

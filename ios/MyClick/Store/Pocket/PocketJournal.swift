@@ -193,6 +193,51 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// OPTIONAL so legacy sidecars decode cleanly.
     var keyPhotoIsFullResShutter: Bool? = nil
 
+    /// The GEOMETRY the render owes this item's sealed original movie — upright orientation, capture aspect and
+    /// the quality ceiling (`CaptureGeometry`). Capture stopped baking those into the pixels in real time (it cost
+    /// roughly a quarter of every clip's frames to `FrameWasLate`); the render applies them instead, and this is
+    /// how they get there. Present on VIDEO items only; nil on every still.
+    ///
+    /// A NIL ON A VIDEO ITEM IS AN ASSERTION FAILURE, NOT A DEFAULT. `EncryptedPocketStore.reconcile` stamps every
+    /// pre-existing video record `.legacyPreBaked` on first launch after the change, so after migration a video
+    /// item with no geometry is a record that was written wrong — and `VideoRenderWorker.renderOne` refuses it
+    /// (before it stages any cleartext) rather than guessing a framing for somebody's footage. OPTIONAL purely so
+    /// legacy sidecars DECODE (the same `decodeIfPresent` shape `styleToken` / `dofTier` /
+    /// `keyPhotoIsFullResShutter` use), never so a nil can be read as a value.
+    ///
+    /// Privacy-inert: an orientation, an aspect and two edge caps. No name, no biometric, no key; it rides inside
+    /// the already-encrypted per-item sidecar and crosses no device boundary.
+    var captureGeometry: CaptureGeometry? = nil
+
+    /// A69/A13 — THE RENDER FAILURE THIS VIDEO ITEM LAST ENDED ON, written down so it survives the process.
+    ///
+    /// WHY IT HAS TO BE DURABLE. The failure state was in-memory only (`LightTableSession.renderFailures`), and
+    /// nothing about a failure changed the item's `.rendering` state on disk — so the launch drain re-enqueued
+    /// the identical clip on EVERY cold start and burned a full Pass-1 recognition sweep before failing the same
+    /// way again. A69 made a Pass-2 obscure failure THROW rather than write the frame in the clear (correct, and
+    /// Carl's call), which turned a rare fail-open into a reliably reproducible failure — so that loop stopped
+    /// being theoretical and became a clip that re-renders itself to death in the background forever.
+    ///
+    /// `renderFailureRepeats` counts how many times IN A ROW this item failed with THIS SAME reason. Two is the
+    /// honest cut-off for calling it terminal: once is bad luck (a writer stall, a busy device), twice the same
+    /// way is a statement about the clip rather than about the moment. A DIFFERENT reason resets the count to
+    /// one, because it is a different failure and has earned its own attempt.
+    ///
+    /// Privacy-inert: a `VideoRenderError` description — an error case, a frame index, a box count. No name, no
+    /// biometric, no image data. It rides inside the already-encrypted per-item sidecar and crosses no device
+    /// boundary. OPTIONAL so legacy sidecars decode cleanly (the same `decodeIfPresent` shape as every field
+    /// above it); nil means "never failed, or a later attempt succeeded".
+    var renderFailure: String? = nil
+    /// The STABLE KIND of that failure (`VideoRenderWorker.failureSignature(of:)`) — an error case name, or a
+    /// bridged `NSError`'s domain and code. It is what "the same way" is measured against, and it is a separate
+    /// field from the reason above because the reason cannot do the job: it carries payload that differs
+    /// between two identical attempts, including the pointer addresses a bridged `NSError` prints for its
+    /// userInfo. Comparing reasons counted no repeats at all and left every broken clip retryable forever.
+    var renderFailureSignature: String? = nil
+    /// How many times IN A ROW this item failed with that same signature. Absent or nil alongside a recorded
+    /// failure reads as one.
+    var renderFailureRepeats: Int? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.

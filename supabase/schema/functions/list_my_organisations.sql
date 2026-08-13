@@ -28,7 +28,8 @@ returns table (
     state               public.organisation_state,
     member_count        integer,
     seat_count          integer,
-    assigned_seat_count integer
+    assigned_seat_count integer,
+    held_seat_count     integer
 )
 language sql
 stable
@@ -49,7 +50,19 @@ as $$
            (select count(*)::integer
               from public.licence l
              where l.organisation_id = o.id
-               and l.assignee_id is not null)      as assigned_seat_count
+               and l.assignee_id is not null)      as assigned_seat_count,
+           -- Seats reserved for people who have been invited and have not arrived
+           -- (0117). A SEPARATE number, not folded into assigned_seat_count, for
+           -- 0116's reason: "assigned" means assigned to an account. Out of the
+           -- pool is assigned + held, so a caller rendering "N of M seats used"
+           -- must add the two — and this column existing is what stops that caller
+           -- silently under-counting and offering a seat that is already spoken for.
+           (select count(*)::integer
+              from public.licence l
+             where l.organisation_id = o.id
+               and l.held_for_invitation_id is not null
+               and public._organisation_invitation_is_live(l.held_for_invitation_id))
+                                                   as held_seat_count
       from public.organisation_membership m
       join public.organisation o on o.id = m.organisation_id
      where m.account_id = auth.uid()
@@ -58,7 +71,7 @@ as $$
 $$;
 
 comment on function public.list_my_organisations() is
-    'ADR-0055 — the Organisation console front door. Every Organisation the caller is an ACTIVE member of, with the name, the caller''s role, the Organisation state and three counts, so the picker and the Organisation header render from one read. Active-only: a removed member enumerates nothing, because listing an Organisation you were expelled from is a disclosure.';
+    'ADR-0055 — the Organisation console front door. Every Organisation the caller is an ACTIVE member of, with the name, the caller''s role, the Organisation state and four counts, so the picker and the Organisation header render from one read. held_seat_count (0117) is seats reserved for people who have been invited and have not arrived; it is separate from assigned_seat_count rather than folded into it, because "assigned" means assigned to an account, and a caller rendering seats-in-use must add the two. Active-only: a removed member enumerates nothing, because listing an Organisation you were expelled from is a disclosure.';
 
 -- EXECUTE posture. Never widen these.
 -- ===========================================================================

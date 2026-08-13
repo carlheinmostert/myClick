@@ -67,7 +67,13 @@
     letter-spacing: 0.04em;
   }
 
-  .wrap { max-width: 760px; margin: 0 auto; padding: 56px 24px 96px; }
+  /* The Organisation screen is an admin TOOL with a six-column table on it, so the
+     wrap is wide enough to hold one. The three screens that are read rather than
+     worked in stay narrow and centred: a sign-in form stretched across a 1040px
+     column is unreadable, and it was the only width this page needed before the
+     Members table absorbed the seat list. */
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 56px 24px 96px; }
+  #screen-signin, #screen-join, #screen-picker { max-width: 620px; margin: 0 auto; }
   [hidden] { display: none !important; }
 
   h1 { font-size: 28px; font-weight: 500; letter-spacing: -0.02em; margin: 0 0 8px; }
@@ -79,14 +85,17 @@
   p.lede { color: var(--muted); margin: 0 0 32px; }
 
   label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 7px; }
-  /* The invitation-code box is type=text, and an unstyled text input renders as a
-     white browser default that ignores dark mode entirely. */
-  input[type=email], input[type=text] {
+  /* The invitation-code box is type=text and the address panel is a textarea, and
+     an unstyled one of either renders as a white browser default that ignores dark
+     mode entirely. The textarea joins this rule rather than getting its own, so the
+     two boxes on this console cannot drift apart. */
+  input[type=email], input[type=text], textarea {
     font: inherit; width: 100%; padding: 11px 13px;
     background: transparent; color: var(--fg);
     border: 1px solid var(--line); border-radius: 8px;
   }
-  input[type=email]:focus, input[type=text]:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 26%, transparent); }
+  textarea { resize: vertical; line-height: 1.5; }
+  input[type=email]:focus, input[type=text]:focus, textarea:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 26%, transparent); }
   .btn {
     font: inherit; font-size: 15px; font-weight: 500; margin-top: 16px;
     background: var(--accent); color: var(--on-accent);
@@ -133,20 +142,32 @@
   }
   td { padding: 13px 12px 13px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
   td.id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
-  td.spare { color: var(--muted); }
 
   /* An address is data an administrator reads, not an opaque handle: normal face,
      normal size. td.id stays monospace-muted for the id it still is.
      NO dashed or dotted underline anywhere here -- in this project that affordance
      means "tap to edit inline" and would promise an editor that does not exist. */
-  td.email { color: var(--fg); word-break: break-all; }
+  /* overflow-wrap rather than word-break: an address is kept whole while there is
+     room for it and only broken when there is not. word-break: break-all splits
+     every address mid-word whatever the column width, which turns a readable
+     table into a wall of fragments. The id below keeps break-all, because a UUID
+     has no natural break point to prefer. */
+  td.email { color: var(--fg); overflow-wrap: anywhere; }
   td .sub { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
 
-  .gauge { margin-top: 6px; }
-  .gauge .track { height: 8px; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
-  .gauge .fill { height: 100%; background: var(--fill); width: 24%; }
-  .gauge .nums { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-top: 10px; }
-  .gauge .big { font-size: 26px; color: var(--fg); letter-spacing: -0.02em; }
+  /* A TABLE TOO WIDE FOR THE WINDOW SCROLLS ITSELF. The page body must never
+     scroll sideways: the Members table went from four columns to six, and without
+     this the whole page slides and the Role and Change columns leave the screen
+     with nothing to say they are there. */
+  #members-region, #invitations-region { overflow-x: auto; }
+  #members-region table { min-width: 720px; }
+
+  /* The organisation-wide Flow gauge is GONE, and its rules with it. There is no
+     organisation Flow allowance any more (ADR-0055 section 2.3 as amended): each
+     photographer carries their own 200 GB that nobody else may spend, and the only
+     pooled quantity is the prepaid pack. A single track with one denominator is
+     the pooled reading the amendment reverses. The .stat block above carries the
+     26px figure this used to own; .flowbar below is the per-photographer bar. */
 
   .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; }
   .role { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
@@ -165,6 +186,12 @@
     border: 1px solid var(--line); border-radius: 7px; max-width: 170px;
   }
   select:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 26%, transparent); }
+  /* One width down the licence column, and wide enough for its longest word.
+     Sized to its own content, "Streaming" and "Photographer" render as two
+     different-width controls in the same column; sized to the column, the widest
+     option clips to "Photograp-" the moment the table is squeezed. A min-width is
+     what makes the column reserve the room instead. */
+  select.licence { min-width: 152px; max-width: 190px; }
 
   .btn.small { margin-top: 0; padding: 6px 12px; font-size: 13px; }
   .muted { color: var(--muted); font-size: 13px; }
@@ -186,8 +213,8 @@
 
   /* A write failure reports where the write happened, so it needs air beneath it
      as well as above: the notice sits directly on top of the table it is about. */
-  #seats-notice:not(:empty), #people-notice:not(:empty), #invitations-notice:not(:empty),
-  #org-state:not(:empty) { display: block; margin-bottom: 22px; }
+  #dashboard-notice:not(:empty), #members-notice:not(:empty), #invitations-notice:not(:empty),
+  #invite-outcome:not(:empty), #org-state:not(:empty) { display: block; margin-bottom: 22px; }
 
   .mintbar {
     display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
@@ -209,6 +236,89 @@
     word-break: break-all; user-select: all;
   }
   .minted p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+
+  /* ---- The dashboard -----------------------------------------------------
+     Built entirely from the tokens above. No new palette, nothing red, nothing
+     green, and the only --accent on this whole block is the one button you press
+     to send a request. */
+
+  .dash { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 22px; margin-top: 6px; }
+  /* The shared pack is the hero: it is the only thing the Organisation pools. */
+  .stat.hero { grid-column: 1 / -1; }
+  .stat .big { font-size: 26px; color: var(--fg); letter-spacing: -0.02em; line-height: 1.25; }
+  .stat p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-top: 26px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .card strong { font-weight: 500; display: block; }
+  .card p { margin: 6px 0 14px; color: var(--muted); font-size: 13px; }
+
+  .stepper { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
+  .stepper .btn { margin-top: 0; padding: 2px 11px; font-size: 15px; line-height: 1.4; border-radius: 6px; }
+  .stepper .figure { min-width: 74px; text-align: center; font-variant-numeric: tabular-nums; font-size: 15px; }
+
+  /* The basket reads like every other attention block on this console: something
+     to read before you press, not something that is itself pressed. */
+  .basket {
+    background: var(--tint); border: 1px solid var(--tint-edge);
+    border-radius: 10px; padding: 16px 18px; margin-top: 26px;
+  }
+  .basket strong { font-weight: 500; display: block; }
+  .basket ul { margin: 8px 0 0; padding-left: 20px; font-size: 14px; }
+  .basket p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+  .basket .btn.small { margin-left: 10px; }
+
+  /* ---- The per-photographer Flow bar -------------------------------------
+     Their own 200 GB, a HARD DIVIDER, then their draw on the shared pack past
+     it. Monochrome: the bundle is the solid fill and the pack draw is the same
+     fill at 45%, so the two stretches are one material at two weights rather
+     than two colours carrying two meanings. */
+  td.flow { min-width: 200px; }
+  .flowbar {
+    position: relative; height: 6px; max-width: 210px; margin: 3px 0 6px;
+    border: 1px solid var(--line); border-radius: 999px; overflow: hidden;
+  }
+  .flowbar .own, .flowbar .pack { position: absolute; top: 0; bottom: 0; }
+  .flowbar .own { left: 0; background: var(--fill); }
+  .flowbar .pack { background: color-mix(in srgb, var(--fill) 45%, transparent); }
+  /* Pulled back a pixel so a divider sitting at 100% -- a photographer who has
+     drawn nothing from the pack -- is still inside the track rather than clipped
+     off its edge. */
+  .flowbar .divider { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -1px; background: var(--line); }
+
+  /* ---- The invitation panel ---------------------------------------------- */
+  .invitepanel { margin: 0 0 20px; }
+  .invitebar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 12px; }
+  .invitebar label { margin-bottom: 0; }
+  .invitebar .btn { margin-top: 0; }
+
+  /* One line per address, in input order. A skipped address is explained in
+     WORDS -- nothing here is red or green. */
+  .outcomes { list-style: none; margin: 10px 0 0; padding: 0; font-size: 14px; }
+  .outcomes li { padding: 7px 0; border-top: 1px solid var(--tint-edge); }
+  .outcomes li:first-child { border-top: 0; }
+  .outcomes .addr { color: var(--fg); word-break: break-all; margin-right: 10px; }
+  .outcomes .word { color: var(--fg); }
+  .outcomes .why { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+
+  /* A link an administrator copies and sends themselves, because there is no
+     email rail yet and the console does not pretend there is one. */
+  .joinlink {
+    display: block; margin-top: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    color: var(--muted); word-break: break-all; user-select: all;
+  }
+
+  /* ---- The cohort-link disclosure ---------------------------------------- */
+  details.links { margin-top: 44px; }
+  details.links > summary {
+    font-size: 11px; font-weight: 500; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--muted);
+    padding-bottom: 8px; border-bottom: 1px solid var(--line);
+    cursor: pointer;
+  }
+  details.links > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
+  details.links > .hint:first-of-type { margin-top: 14px; }
 
   /* Native <dialog>: the modal behaviour, the focus trap and Escape are the
      browser's rather than ours. */

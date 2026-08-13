@@ -12,8 +12,8 @@ implemented:
     ciphertext locally.
   facts:
   - id: premises-scoped-union
-    statement: Recognition uses the union of active can-capture Clicks whose premises apply at the device's current
-      location.
+    statement: Recognition uses everyone recognised by the Clicks you are an active photographer in, taken
+      together, and only those Clicks whose places cover where you are standing.
     load_bearing: true
     roles:
     - photographer
@@ -75,6 +75,26 @@ implemented:
       - ios/MyClick/Backend/AuthDiagnostics.swift
       tests:
       - ios/MyClickTests/Backend/RosterCloudBackfillTests.swift
+  - id: publish-destinations-are-the-clicks-you-shoot-for
+    statement: Clicks you don't take photos for don't show up as places to publish. Being in a Click and taking
+      photos for it are two different things — your child can be in a class Click, recognised and opted in
+      exactly as you agreed, without you being one of the people who puts photos into it. That is a separate
+      right, and someone has to offer it to you and you have to accept it. So when you go to publish, you see
+      the Clicks you shoot for. The others aren't hidden from you, and nothing has been taken away — you're
+      just not the one who fills them.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Backend/BackendRosterProvider.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
+      tests:
+      - ios/MyClickTests/Backend/BackendRosterProviderTests.swift
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
   - id: premises-read-failure
     statement: If premises cannot be loaded, the roster resolves to no recognised people and a distinct unavailable
       state.
@@ -89,7 +109,9 @@ implemented:
       - ios/MyClick/Backend/BackendRosterProvider.swift
       tests:
       - ios/MyClickTests/Backend/BackendRosterProviderTests.swift
-  honest_limits: []
+  honest_limits:
+  - Which Clicks you can publish to changes what appears when you go to publish. It does not change what you
+    can see, or what anyone already has.
   failures:
   - A premises read failure cannot be treated as an unrestricted Click.
 planned:

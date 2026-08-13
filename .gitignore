@@ -16,6 +16,13 @@ xcuserdata/
 *.xcscmblueprint
 *.xccheckout
 
+# A30 — DERIVED DATA AT THE WORKTREE ROOT. `ios/.gitignore` already ignores `DerivedDataDevice/`, but a rule
+# inside `ios/` only covers `ios/`, and a `-derivedDataPath` pointed at the worktree root put ~289 MB of build
+# output one `git add -A` away from being staged. Ignored HERE, at the root, rather than by moving every build
+# command: the ignore is what makes the trap unspringable, and a build path is a thing anyone can retype.
+DerivedDataDevice/
+DerivedDataSim/
+
 # Xcode device build cache (local only)
 ios/.build-device/
 

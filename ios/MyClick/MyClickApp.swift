@@ -126,6 +126,21 @@ struct MyClickApp: App {
     /// purely LOCAL set — no push, no server (push is v2). The viewfinder watches scenePhase separately for
     /// its own roster refresh; this is an independent observation on the App scene.
     @Environment(\.scenePhase) private var scenePhase
+    /// A50 — the privacy cover. True from the moment the app resigns active until it becomes active again,
+    /// which is the window iOS photographs the screen in to make the app-switcher card. That card is written
+    /// to disk outside our encryption, in a cache we do not control, so whatever is on the glass when the user
+    /// swipes up persists there.
+    ///
+    /// This mattered nothing until the rendering tile started showing the raw frame during Pass 1 (A50): before
+    /// that no surface in the product ever put an unobscured face on screen — not the viewfinder, which shows
+    /// the obscured frame, not the strip, not the loupe — so there was nothing for the snapshot to take. It is
+    /// raised for the WHOLE app rather than only over a render, on Carl's call: a conditional privacy guard is
+    /// the kind that fails open the day someone adds a third surface and does not think to register it.
+    ///
+    /// Driven by the UIKit notifications rather than `scenePhase` deliberately. `willResignActive` is the hook
+    /// UIKit apps have always used for this and it fires before the snapshot is taken; a SwiftUI phase change
+    /// can land a frame later, and one frame is the whole race.
+    @State private var privacyCoverUp = false
     /// The app-level mirror of the server-blind owed-approval counts, used ONLY to compute the app-icon
     /// badge total on background (#362a). It is loaded just before each badge write so the number is current.
     /// The viewfinder holds its OWN `ActionableCountsModel` for the in-app My Clicks badges; this separate
@@ -453,6 +468,21 @@ struct MyClickApp: App {
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: session.isGateUp)
+                // A50 — the privacy cover, mounted ABOVE the sign-in gate so nothing in the app can outrank it.
+                // No animation: a fade would be photographed halfway through.
+                .overlay {
+                    if privacyCoverUp {
+                        PrivacyCoverOverlay(screenWidth: viewfinder.deviceScreenSize.width)
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(
+                    for: UIApplication.willResignActiveNotification)) { _ in
+                    privacyCoverUp = true
+                }
+                .onReceive(NotificationCenter.default.publisher(
+                    for: UIApplication.didBecomeActiveNotification)) { _ in
+                    privacyCoverUp = false
+                }
                 // Silence the camera while the gate covers it. See `ViewfinderModel.isSuspendedByAuthGate`
                 // for the device evidence (iPhone 12 mini, jetsam `per-process-limit` at 2 GB within
                 // seconds of the gate being frontmost) and for why publishing-pause alone was not enough.
@@ -876,7 +906,15 @@ struct MyClickApp: App {
     @ViewBuilder
     private var rootView: some View {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
+            if ProcessInfo.processInfo.arguments.contains("-TransportRepro") {
+                // A59 — both modes of the one transport, side by side, so "the same control" is verifiable.
+                TransportReproHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-RenderChromeRepro") {
+                // The rendering tile's chrome, mounted the way the strip mounts it, so the progress ring can be
+                // LOOKED AT. Two reading-the-code diagnoses were wrong about it; the geometry probe proved the
+                // shape is right, which leaves the drawing, and a view is measured with a picture.
+                RenderChromeReproHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-LoupeShapeRepro") {
                 LoupeShapeReproHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LoupeChromeRepro") {
                 LoupeChromeReproHarness()
@@ -1159,6 +1197,42 @@ struct MyClickApp: App {
     /// is now a flat near-black, and the camera is stopped outright while the gate is up, so there is
     /// no frame to observe and nothing downstream that wants one — the observation is gone rather than
     /// left in place driving redraws for a picture nobody draws.
+    /// A50 — what the app-switcher card shows instead of the last screen.
+    ///
+    /// Opaque, full-bleed, and branded rather than blank: a black rectangle in the switcher reads as a crashed
+    /// or broken app, and the card is the one place myClick is seen alongside every other app on the phone. The
+    /// mark and wordmark are the sign-in gate's, so the two branded surfaces in the product cannot drift apart.
+    ///
+    /// Clamped to the camera-measured glass width for the same reason the gate is: this `.overlay` inherits an
+    /// inflated width from the composited root (~655pt against 402pt of real glass), so content centred in the
+    /// inherited space lands off-centre on the device. The COVER itself is deliberately unclamped — it must be
+    /// at least the size of the screen and being larger is harmless; only the mark needs to know where centre is.
+    private struct PrivacyCoverOverlay: View {
+        var screenWidth: CGFloat
+
+        var body: some View {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                VStack(spacing: 18) {
+                    Image("BrandIcon")
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 96, height: 96)
+                        .accessibilityHidden(true)
+                    // A61 — the shared mark, so the cover and the sign-in gate cannot drift apart.
+                    MyClickWordmark()
+                }
+                .frame(width: screenWidth > 0 ? screenWidth : nil)
+            }
+            // The cover is not a surface anyone interacts with — it exists for a camera, not a finger — but it
+            // must swallow taps rather than let them reach the app underneath while it is up.
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .accessibilityLabel("myClick")
+            .accessibilityIdentifier("app.privacyCover")
+        }
+    }
+
     private struct SignInGateOverlay: View {
         @ObservedObject var session: AuthSessionModel
         /// The camera-measured true glass width (`viewfinder.deviceScreenSize.width`), threaded down so

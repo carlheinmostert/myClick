@@ -362,7 +362,15 @@ struct RingNavShell: View {
         // ~265pt column on device. A plain overlay conforms to the camera's own frame and never imposes geometry
         // on it. The overlay surfaces park off-screen using the live `UIScreen` width (re-read per render, so it
         // tracks rotation) and the whole layer is clipped so a parked surface can never peek over the camera.
-        ViewfinderView(model: model, queue: queue, settings: settings)
+        // C24b — TELL THE CAMERA WHETHER IT IS THE SURFACE ON SCREEN. This view stays mounted under the Stream /
+        // Light Table overlays on purpose (camera warm-up), so "mounted" is not "showing" and only the shell
+        // knows the difference. `surface` is the SAME state that drives `OrientationGate`'s mask below, so there
+        // is one signal for which room is up, not two. Without it the camera's floating toolbar stayed mounted
+        // under the Light Table and its `ChromeTouchClaim` swallowed a full-width band of the picture at its
+        // persisted rest position — a band that MOVED when the camera pill was dragged. See
+        // `ViewfinderChromeMount`.
+        ViewfinderView(model: model, queue: queue, settings: settings,
+                       isActiveSurface: surface == .camera)
             .overlay {
                 // At REST on the camera, the overlay is ONLY the small edge handles — nothing full-bleed composites
                 // with the camera, so it stays byte-identical to the clean bare-body full-bleed (build 946). The
@@ -429,8 +437,13 @@ struct RingNavShell: View {
             // surface change we set the shared `OrientationGate.mask` accordingly, then ask UIKit to re-query
             // the AppDelegate's `supportedInterfaceOrientationsFor` (a per-frame PULL — it won't repaint on its
             // own). This is separate from `model.physicalOrientation`, the shutter-anchor signal: the mask
-            // decides whether landscape is even PERMITTED for this surface; `physicalOrientation` reacts to the
+            // decides whether landscape is even PERMITTED right now; `physicalOrientation` reacts to the
             // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
+            //
+            // A ROLLING VIDEO CLIP IS THE SECOND INPUT (A37), which is why the gate is re-applied on
+            // `model.recordingOrientation` as well as on `surface`. That property is `@Published` on an
+            // `@ObservedObject`, and it is non-nil for exactly the window the mask must be pinned — so this
+            // fires on both the narrowing and the widening, and never for a Live capture (which is not held).
             .onAppear { applyOrientationGate(for: surface)
                 if surface == .stream {
                     Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
@@ -457,13 +470,18 @@ struct RingNavShell: View {
                     // cannot contend with LT first paint / preference loops).
                     if newSurface == .camera {
                         LightTableOpenTrace.note("camera.start.begin")
-                        model.start()
+                        model.start(route: .lightTable)
                         LightTableOpenTrace.note("camera.start.done")
                     }
                 }
                 if newSurface == .stream {
                     Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
                 }
+            }
+            // A37 — a Video recording started or ended: recompute the mask from the LIVE surface (never a
+            // stored one), so the hold engages and releases without a second writer.
+            .onChange(of: model.recordingOrientation) { _, _ in
+                applyOrientationGate(for: surface)
             }
             .onChange(of: pendingStreamRoute) { _, route in
                 guard let route else { return }
@@ -542,23 +560,34 @@ struct RingNavShell: View {
             #endif
     }
 
-    /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
-    /// portrait-locked) and prompt UIKit to re-read it. Reuses the foreground-active window-scene idiom from
-    /// `ViewfinderModel.refreshPhysicalOrientation()`. When a locked surface comes up while the device is held
-    /// in landscape, `requestGeometryUpdate(.iOS(interfaceOrientations:))` firmly snaps the chrome upright;
-    /// `setNeedsUpdateOfSupportedInterfaceOrientations()` alone would only take effect on the next rotation.
+    /// THE ONLY WRITER of the shared orientation mask. Composes both narrowings — the surface's own (camera =
+    /// landscape-allowed, everything else portrait-locked) and A37's rolling-recording pin — then prompts UIKit
+    /// to re-read it. Reuses the foreground-active window-scene idiom from
+    /// `ViewfinderModel.refreshPhysicalOrientation()`.
+    ///
+    /// KEEPING BOTH NARROWINGS IN ONE FUNCTION IS THE POINT. There is no stored "previous mask": the surface's
+    /// mask is DERIVED from this view's `surface` state, so ending a recording is not "restore
+    /// `.allButUpsideDown`" — it is re-calling this, which recomputes from the live surface. End a clip after
+    /// walking to the Light Table and it correctly stays portrait. That is also why the write cannot move into
+    /// the model: the shell is the only thing that knows the surface.
+    ///
+    /// When the composed mask is NARROWER than the camera's full set, `requestGeometryUpdate(.iOS(...))` firmly
+    /// snaps the chrome into it — a portrait-locked surface opened while the phone is held landscape, or a
+    /// recording started in landscape. `setNeedsUpdateOfSupportedInterfaceOrientations()` alone would only take
+    /// effect on the next rotation. On the WIDENING path (a recording ending, or returning to the camera) only
+    /// `setNeedsUpdate…` is issued, because there is nothing to snap TO — every orientation is allowed again.
     private func applyOrientationGate(for surface: Surface) {
-        OrientationGate.shared.mask = (surface == .camera) ? .allButUpsideDown : .portrait
+        let mask = OrientationGate.mask(isCameraSurface: surface == .camera,
+                                        heldRecordingOrientation: model.recordingOrientation)
+        OrientationGate.shared.mask = mask
 
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive }) else { return }
 
         scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        // Firmer snap: when a portrait-locked surface opens while the phone is physically landscape, force the
-        // interface back to portrait now (a no-op when the camera surface allows the current orientation).
-        if surface != .camera {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+        if mask != .allButUpsideDown {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
         }
     }
 
@@ -1093,7 +1122,7 @@ struct RingNavShell: View {
                 return
             }
             LightTableOpenTrace.checkpoint("camera.stop.begin")
-            model.stop()
+            model.stop(route: .lightTable)
             LightTableOpenTrace.checkpoint("camera.stop.done")
         }
     }

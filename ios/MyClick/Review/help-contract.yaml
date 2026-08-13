@@ -6,7 +6,8 @@ owns:
 - ios/MyClick/Review/**/*.swift
 implemented:
   since_build: current
-  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish captures.
+  purpose: Provide one protected place to inspect, correct, edit, discard, develop and publish the photos and
+    clips you have taken.
   mental_model: Items stay in the encrypted pocket while edits remain reversible; explicit destinations create outputs.
   why_it_works_this_way: Separating protected working state from destination output preserves undo and limits accidental
     disclosure.
@@ -117,8 +118,10 @@ implemented:
       - ios/MyClickTests/LightTable/LightTableFrameTests.swift
   - id: filmstrip-live-long-press
     statement: On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns
-      to the key photo. The strip has no play button or scrubber. Changing which frame is the key photo happens
-      only in the loupe, via Make Key Photo after scrubbing there.
+      to the key photo. Lifting your finger does not stop it — it keeps playing to the end. Swiping the strip stops
+      the clip, and the swipe itself still works as it always does — playing a Live Photo never takes the strip's
+      swipes away. The strip has no play button or scrubber. Changing which frame is the key photo happens only in
+      the loupe, via Make Key Photo after scrubbing there.
     load_bearing: false
     roles:
     - photographer
@@ -131,6 +134,71 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableControlBand.swift
       - ios/MyClick/Review/LightTable/LightTableView.swift
       tests:
+      - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
+  - id: photo-bar-reads-in-full
+    statement: The bar along the bottom of the centred photo always shows the lens and the word Provenance in
+      full. Neither is ever shortened to fit, whatever else the bar is carrying — a speaker on a clip, or a long
+      count on a full table. Where you are in the set is shown beside them as a number out of the total, and on
+      a table of hundreds that number is what gets shortened rather than either label. The bar carries no
+      separate mark for whether a photo has been kept; a kept photo is simply one that has left the film strip.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableControlBand.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableBandNoTruncateTests.swift
+      - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
+  - id: a-published-clip-carries-its-sound
+    statement: Publishing a clip sends its sound along with it. myClick obscures faces and does not touch
+      voices, so whatever was audible in the recording is audible to everyone the clip reaches. When the clip
+      you are publishing carries sound, myClick says so at the moment you send it — that a clip has sound,
+      that faces are obscured, and that voices are not. It says it every time you publish such a clip, not
+      once, because being told months ago is not the same as knowing now, and it says it on a retry of a
+      publish that failed as well, because that sends the same clip with the same sound. If myClick has not
+      managed to check a clip for sound by the time you send it, it says that instead — it never claims sound a
+      clip may not have, and it never lets a clip go without saying something. A clip recorded with the
+      microphone muted carries no sound and says nothing, and neither does a photo. The line stands on its own
+      and is not cut short by the message confirming the clip was delivered.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/PublishSoundNotice.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
+      - ios/MyClick/StreamingUI/Crypto/StreamVideoTrimmer.swift
+      tests:
+      - ios/MyClickTests/LightTable/PublishSoundNoticeTests.swift
+      - ios/MyClickTests/LightTable/LightTablePublishModelTests.swift
+  - id: sound-control-on-the-film-strip
+    statement: A clip with sound plays with the sound off until you ask for it, and you can ask from the film
+      strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the
+      photo to reach it. The choice is remembered for as long as the app is open and applies everywhere, so
+      unmuting on the strip and then opening the photo does not mute it again. A clip that carries no sound at all
+      shows a different, dimmed mark rather than an unmute that would do nothing, and while myClick is still
+      checking whether a clip has sound it says so instead of guessing. Photos show no speaker at all, and the
+      quick look you get by holding a Live Photo on the strip stays silent whatever you have chosen.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/PlaybackSoundControl.swift
+      - ios/MyClick/Review/LightTable/LightTableControlBand.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/PlaybackSoundControlTests.swift
       - ios/MyClickTests/LightTable/LightTableControlBandTests.swift
   - id: lens-decision-ledger-off-by-default
     statement: The lens decision ledger — the on-disk record naming each recognised person and whether they were
@@ -149,13 +217,173 @@ implemented:
       - ios/MyClick/Review/AppSettings.swift
       tests:
       - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
+  - id: refusal-shows-where-you-are
+    statement: Where a refusal message on the Light Table carries a reading time of its own, that time is
+      settled once — at the moment the message goes up, from the surface you were on then. On the film strip
+      that is four seconds; in the loupe it is six, because there you are looking at a single photo. Opening
+      the loupe while a message is up does not restart its time. Clearing a message retires its reading time
+      along with it. The same sentence put up a second time goes up again at a later instant than the first.
+      Closing the Light Table takes a message that is still up down with it. A message that is blank, or only
+      spaces, is not put up at all, and asking for one clears whatever was already there.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+  - id: a-preview-that-cannot-be-built-says-so
+    statement: When you pick a Click to see what its members would get, and myClick cannot build that preview,
+      it says so over the picture and keeps saying it for as long as that Click stays picked. What is
+      underneath is your own copy, in which somebody who is not being shared is still perfectly clear, so the
+      message names both halves — that the preview could not be built, and that you are looking at your copy
+      rather than theirs. Your copy used to stand there bare, on the strength of a caption that appeared once
+      and then went; picking the same Click again said nothing at all. Nothing is published on that path
+      either way. Building the preview and sealing the copy that actually goes out are two separate pieces of
+      work, and the send refuses on its own.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/Publish/LensPlatePresentation.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      tests:
+      - ios/MyClickTests/LightTable/LensPlatePresentationTests.swift
+  - id: an-edit-that-did-not-land-says-which
+    statement: An edit that does not land tells you which of two things happened, because they cost you
+      different amounts. If myClick cannot redraw the photo with a change you have just made, it says the
+      change is not in the picture you are looking at and that you are still seeing the previous version — the
+      change is not lost, it is only undrawn. If the change cannot be kept when you close the photo, it says
+      the edit was not saved and the photo is unchanged, which is the one that costs you the work. Both used
+      to happen in silence, so a blur you had just drawn could fail to appear, or fail to survive the photo
+      closing, with nothing said either time. The message follows you back to the film strip rather than
+      leaving with the photo.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LoupeEditRefusal.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      tests:
+      - ios/MyClickTests/LightTable/LoupeEditRefusalTests.swift
+      - ios/MyClickTests/LightTable/LightTableNoticeTests.swift
+  - id: clip-still-finishing-can-be-looked-at
+    statement: A clip that is still finishing can be looked at in the loupe. Page onto one and you see the frame
+      the app is working on right now, the same progress line round the picture the film strip shows, how many
+      frames are done, and a pause control. The developing picture is the right way up — the same way up as the
+      finished clip will be — on the film strip and in the loupe alike, so a clip never lies on its side while it
+      works and then straightens itself at the end. The picture stays grey until the clip is finished — the
+      content goes grey while it develops, and whatever the app says about it stays readable over it — and it
+      turns into the real thing the moment the work lands. Both surfaces also say in words what the clip is
+      doing, so a tile that looks stuck can be told from one that is not. myClick finishes one clip at a time,
+      so anything recorded behind a long one says it is Waiting rather than sitting at nought with nothing to
+      read; a clip you have set aside says Paused. A clip being worked on names the stage it is in — Finding
+      faces first, then Obscuring — with the frame count beside it running once from start to finish. Those two
+      stages look different on screen and that is expected — during Finding faces the app has not decided who
+      anyone is yet, so nobody is blurred in the picture you can see; once it moves to Obscuring the picture
+      shows the finished treatment. Nothing is written anywhere until the whole clip is done. You cannot edit a
+      clip while it is finishing.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/LightTable/RenderProgressChromeTests.swift
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+  - id: tapping-a-face-in-a-clip
+    statement: Tapping a face in a clip opens a menu in most cases, and where it opens it is the same menu on
+      the film strip and in the loupe. The film strip is the more forgiving of the two on clips — when there is
+      nothing left to change it opens the menu and says so plainly rather than doing nothing. In the loupe
+      the same tap opens that menu for most clips, but not for every one. On a clip
+      that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says
+      plainly that showing someone on video does not say who they are, so they stay blurred in anything you
+      publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in
+      a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face
+      where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the
+      menu opens so the person you named is still the person under your finger. With face markers switched off
+      there is no marker to tap, so no menu opens on either surface, and the rest of the tap carries on as it
+      normally would — which is not the same thing on both surfaces. On the film strip a tap plays or pauses a
+      video — the one in the middle, once myClick has finished obscuring it, and not while you are looking at
+      what a Click would get. A Live Photo has no tap-to-play at all — holding it is still how you watch one. In the
+      loupe a tap never starts or stops anything, whatever the item is; playing, pausing and scrubbing live in the
+      row along the bottom, so the middle of the picture stays the picture. With Blur mode on, a tap still places
+      a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so
+      the one you are working on is never something you can see but cannot touch. That is a loupe promise only —
+      on the film strip a blur is never something you tap, markers on or off; open the photo to move, resize or
+      delete it.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/StripFaceMenuOffer.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/LightTableLayout.swift
+      tests:
+      - ios/MyClickTests/LightTable/StripFaceMenuOnClipsTests.swift
+      - ios/MyClickTests/LightTable/TrackMarkerTapRouterTests.swift
+      - ios/MyClickTests/LightTable/StripPlateTapTargetTests.swift
+      - ios/MyClickTests/LightTable/LoupeMarkerHitSetTests.swift
   honest_limits:
+  - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
+    included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame
+    and ignored by the clip, so it was withdrawn rather than left looking like it worked.
+  - Showing someone in a clip is editorial only. They become visible in this phone's copy and in a copy developed
+    to Photos, and stay blurred in anything published, because a reveal on video asserts no identity.
+  - Tapping a face does not always open a menu, and face markers being switched off is not the only reason. A
+    face you have erased offers no menu on either surface. In the loupe, neither does someone the app first saw
+    partway through a clip — that tap only highlights them, and on a detected face the highlight looks no
+    different, so it reads as a dead tap. An older clip, one whose face markers cannot be matched to the people
+    the photo knows, can behave the same way there, or open nothing at all. The film strip is the more forgiving
+    of the two on clips — it opens the menu and says plainly when there is nothing left to change.
+  - On the film strip only the frame in the middle takes a tap. Face markers are drawn on the frames either side
+    of it as well, and a tap on one of those does nothing — those frames are there to be paged to, not tapped. A
+    clip that is still developing takes no tap either, even while it sits in the middle.
+  - While an import is being picked, or a menu, an alert or another panel is up over the Light Table, a tap on
+    the table is ignored altogether — no face menu, no blur placed. In the loupe the same holds while the erase
+    tool or a touch-up brush is armed — the brush owns the taps, so a dab paints rather than placing a blur or
+    opening a face menu.
+  - A refusal does not always say so. With Blur mode left on, a tap on a video on the film strip plays or
+    pauses it rather than saying that a blur cannot be placed on a clip at all. A Live Photo has no
+    tap-to-play, so the same tap there simply does nothing and says nothing.
+  - myClick does not obscure sound. There is no voice masking and no mute-on-publish — a clip goes out with the
+    audio it was recorded with, or with none if the microphone was muted when it was taken. The only way a
+    published clip carries no voices is to have recorded none.
   - Publishing cannot retract copies already delivered to another person's Photos.
   - Sending a photo again by hand after a part-failed publish can deliver a second copy to a destination that
     already received it. The retry offered with the failure re-sends only the destinations that missed out.
   failures:
   - A publish that reaches its destinations but cannot erase the local original leaves the photo on the Light
     Table with a message, rather than reporting a clean success.
+  - A destination preview that cannot be built is covered over rather than replaced by your own copy. Your copy
+    is what is underneath, and the covering says so.
+  - An edit that cannot be redrawn, or cannot be kept, raises a message instead of leaving the photo looking
+    unchanged with nothing said.
 planned:
   status: none
   references: []
@@ -164,5 +392,6 @@ help:
   - post-shutter-review
   - where-photos-go
   - finished-photo-and-originals
+  - fail-closed
   concepts: []
   icons: []

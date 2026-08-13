@@ -30,14 +30,16 @@ struct StreamProtectedMediaContent: View {
                 StreamProtectedVideoSurface(url: movieURL, big: big,
                                             opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
                                             onOpenOneUp: onOpenOneUp,
-                                            autoplays: autoplays)
+                                            autoplays: autoplays,
+                                            hasAudio: model.videoHasAudioTrack(id))
             } else if let image = model.decryptedImage(id) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let movieURL = model.decryptedVideoURL(id) {
                 StreamProtectedVideoSurface(url: movieURL, big: big,
                                             opensOneUpOnBackgroundTap: opensOneUpOnBackgroundTap,
                                             onOpenOneUp: onOpenOneUp,
-                                            autoplays: autoplays)
+                                            autoplays: autoplays,
+                                            hasAudio: model.videoHasAudioTrack(id))
             } else if model.bytesEncrypted {
                 EncryptedScenePlaceholder(big: big, loading: model.displayDecrypting.contains(id),
                                           failed: model.displayDecryptDidFail(id),
@@ -55,7 +57,7 @@ struct StreamProtectedMediaContent: View {
 /// a plain `AVPlayer` parked at its item end makes the next `play()` a NO-OP, so the transport glyph read "pause"
 /// forever and did nothing until the surface was dismissed and re-opened. A looper never reaches an item end, so the
 /// control can never die.
-private struct StreamProtectedVideoSurface: View {
+struct StreamProtectedVideoSurface: View {
     let url: URL
     let big: Bool
     var opensOneUpOnBackgroundTap: Bool = false
@@ -70,12 +72,62 @@ private struct StreamProtectedVideoSurface: View {
     /// mount-time `play()` would therefore run five clips at once, four of them behind `.allowsHitTesting(false)`
     /// with no way to stop them. Default-false is what makes every non-one-up call site silent by construction.
     ///
-    /// Autoplay is always MUTED — audio still only ever arrives on an explicit tap of the sound control.
+    /// Autoplay mounts SILENT and is then brought in line with the remembered preference (A79) — see
+    /// `applyRememberedSound`. A clip whose sound the user last turned on plays with sound when it opens.
     var autoplays: Bool = false
+    /// Whether this clip carries an audio track — `nil` while the model's asset probe is still in flight
+    /// (`StreamViewModel.videoHasAudio`). AN4 Part 2's third state: before it, this surface offered to unmute
+    /// clips that contain no sound at all, which is an unmute that does nothing with nothing to explain it.
+    var hasAudio: Bool? = nil
+
+    /// THE SOUND CHOICE, REMEMBERED FOR THE RUN OF THE APP AND SHARED WITH THE LIGHT TABLE (A79).
+    ///
+    /// This was `@State private var muted = true`, reset on `.onDisappear`, so every Stream clip opened quiet
+    /// while the film strip remembered — one control, two behaviours, depending on which surface you were
+    /// standing on. Carl reversed AN4 decision 5 to end that. It is the SAME object `LightTableSession
+    /// .playbackSoundOn` opens onto; see `PlaybackSoundPreference` for the lifetime, for why it is not
+    /// persisted, and for the consequence that was chosen along with it.
+    ///
+    /// Injectable (defaulting to the app-wide instance) so a test can pin what this surface opens with without
+    /// leaking an unmute into the next case.
+    @ObservedObject var soundPreference: PlaybackSoundPreference
 
     @State private var loop: LoopingMoviePlayer?
     @State private var playing = false
-    @State private var muted = true
+    /// This surface's stable identity in `AppAudioSession`'s demand set. The five-photo wheel mounts several of
+    /// these at once, and object identity is what stops one dismissal from dropping another's sound demand.
+    @State private var soundOwner = PlaybackSoundOwnerToken()
+
+    /// SPELLED OUT rather than left to the synthesised memberwise initialiser, which the three `private` `@State`
+    /// properties above make `private` too — so nothing outside this file, tests included, could build one. The
+    /// defaults are exactly the ones the property declarations carried; the only new parameter is the sound
+    /// preference, so that a test can hand this surface a fresh one (A79).
+    init(url: URL,
+         big: Bool,
+         opensOneUpOnBackgroundTap: Bool = false,
+         onOpenOneUp: (() -> Void)? = nil,
+         autoplays: Bool = false,
+         hasAudio: Bool? = nil,
+         soundPreference: PlaybackSoundPreference = .shared) {
+        self.url = url
+        self.big = big
+        self.opensOneUpOnBackgroundTap = opensOneUpOnBackgroundTap
+        self.onOpenOneUp = onOpenOneUp
+        self.autoplays = autoplays
+        self.hasAudio = hasAudio
+        _soundPreference = ObservedObject(wrappedValue: soundPreference)
+    }
+
+    /// What the sound control says about THIS clip — the SAME expression the Light Table's three rows evaluate,
+    /// over the SAME two inputs, so the two surfaces cannot answer differently about one clip. Exposed rather
+    /// than inlined into `controls` so the parity is testable on the value type itself.
+    ///
+    /// The Stream does not need the `probeBelongsToThisClip` overload the film strip uses. `hasAudio` is handed
+    /// in per blob id by `StreamProtectedMediaContent` from `StreamViewModel.videoHasAudio`, and the one-up is
+    /// `.id(liveID)`-reminted per clip, so this surface can never be holding another clip's answer.
+    var soundState: PlaybackSoundState {
+        PlaybackSoundState.resolve(hasAudio: hasAudio, userWantsSound: soundPreference.soundOn)
+    }
 
     var body: some View {
         ZStack {
@@ -101,39 +153,109 @@ private struct StreamProtectedVideoSurface: View {
             guard autoplays else { return }
             loop.play()
             playing = true
+            applyRememberedSound(to: loop)
+        }
+        // A79 — the probe usually lands AFTER the mount, and `applyRememberedSound` refuses to unmute a clip it
+        // cannot yet confirm has audio. Without this, a remembered unmute would silently lapse on exactly the
+        // clips where the decrypt is slow — the ones most likely to have a soundtrack worth hearing.
+        .onChange(of: hasAudio) { _, _ in
+            guard let loop else { return }
+            applyRememberedSound(to: loop)
         }
         .onDisappear {
             loop?.teardown()
             loop = nil
             playing = false
-            muted = true
+            // Hand the audio channel back with the surface (AN4 Part 2). A dismissed clip that still held a
+            // `.playback` demand would keep other apps' audio interrupted with nothing playing. The user's
+            // CHOICE is not reset with it any more (A79) — that is the whole change: the channel is per
+            // surface, the answer to "may this make noise at me" is app-wide.
+            AppAudioSession.shared.drop(.playback, owner: soundOwner)
         }
     }
 
     /// The transport + sound controls. On an AUTOPLAYING surface "play" is meaningless — it already is — so SOUND
-    /// leads (the clip opens muted, and in the wheel every clip swiped past would otherwise sound off) with the
-    /// transport beside it. They are kept as two controls because they are two orthogonal states: folding them into
-    /// one glyph always loses a transition, and re-muting a looping clip without pausing it is a real one.
-    /// A non-autoplaying surface keeps the single play/pause control it has always had.
+    /// leads, with the transport beside it. They are kept as two controls because they are two orthogonal states:
+    /// folding them into one glyph always loses a transition, and re-muting a looping clip without pausing it is
+    /// a real one. A non-autoplaying surface keeps the single play/pause control it has always had.
+    ///
+    /// THE SOUND GLYPH IS ON THE AUTOPLAYING SURFACE ONLY, and that is not a gap now that the choice is
+    /// remembered (A79). The only non-autoplaying mounts of this surface are the peek wheel's four sidecars,
+    /// which sit behind `.allowsHitTesting(false)` and are never played, so there is no reachable surface that
+    /// can sound without a control to silence it.
+    ///
+    /// AN4 Part 2 — the sound glyph resolves through `PlaybackSoundState`, the SAME pure state machine the
+    /// Light Table's three rows use, over the same remembered preference, so a clip reads identically wherever
+    /// it is opened.
     private var controls: some View {
         HStack(spacing: big ? 14 : 8) {
             if autoplays {
-                glyphButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                            label: muted ? "Unmute video" : "Mute video") { loop in
-                    muted.toggle()
-                    loop.isMuted = muted
+                let state = soundState
+                glyphButton(state.glyphName, label: state.accessibilityLabel,
+                            enabled: state.isInteractive,
+                            opacity: state.glyphOpacity) { loop in
+                    setSoundOn(!soundPreference.soundOn, on: loop)
                 }
             }
             glyphButton(playing ? "pause.fill" : "play.fill",
                         label: playing ? "Pause video" : "Play video") { loop in
                 if playing { loop.pause() } else { loop.play() }
                 playing.toggle()
+                // A79 — a clip started by hand honours the remembered choice too, exactly as the autoplaying
+                // one does. `applyRememberedSound` reads `playing`, which the toggle above has just settled.
+                applyRememberedSound(to: loop)
             }
+        }
+    }
+
+    /// Answer the sound question for EVERY surface, then make this player obey it. The preference moves first
+    /// because it is the shared answer; the player follows.
+    ///
+    /// ORDER INSIDE THE PLAYER STEP IS LOAD-BEARING and matches the Light Table's
+    /// `EmbeddedRenderMovieController.setSoundOn`: raise or drop the audio-session demand, THEN touch the
+    /// player. `.ambient` (the polite default) is silenced by the hardware silent switch, so unmuting the player
+    /// before the category changed would produce a clip that is unmuted and inaudible on a silenced phone
+    /// (AN4 decision 3).
+    private func setSoundOn(_ on: Bool, on loop: LoopingMoviePlayer) {
+        soundPreference.soundOn = on
+        applyToPlayer(on, loop: loop)
+    }
+
+    /// Bring a freshly-built player in line with the remembered preference (A79) — the Stream's counterpart to
+    /// the film strip's `stripVideoSurface.setSoundOn(session.playbackSoundOn)` after every load. A
+    /// `LoopingMoviePlayer` is muted by construction, so without this a remembered unmute would lapse silently
+    /// on every clip and the glyph would say "on" over a silent player.
+    ///
+    /// TWO GUARDS, both of them the difference between this and a naive unmute:
+    ///
+    /// - **Only a PLAYING surface.** The peek wheel mounts four silent sidecars behind the front card. Four
+    ///   `.playback` demands raised for four players that are not running would interrupt other apps' audio for
+    ///   nothing, and there is no control on a sidecar to take it back.
+    /// - **Only a clip we KNOW has audio.** `hasAudio == nil` is the probe still in flight; the control itself
+    ///   is inert in that state (`PlaybackSoundState.unknown`), and raising a demand behind an inert control
+    ///   would be the same fake-transport lie in the other direction. `.onChange(of: hasAudio)` re-runs this the
+    ///   moment the probe answers.
+    private func applyRememberedSound(to loop: LoopingMoviePlayer) {
+        guard playing, hasAudio == true else { return }
+        applyToPlayer(soundPreference.soundOn, loop: loop)
+    }
+
+    /// The player half of `setSoundOn`, split out so `applyRememberedSound` can obey the preference without
+    /// writing it back to itself.
+    private func applyToPlayer(_ on: Bool, loop: LoopingMoviePlayer) {
+        if on {
+            AppAudioSession.shared.raise(.playback, owner: soundOwner)
+            loop.isMuted = false
+        } else {
+            loop.isMuted = true
+            AppAudioSession.shared.drop(.playback, owner: soundOwner)
         }
     }
 
     /// One circular glyph control, styled exactly as this surface's long-standing play button.
     private func glyphButton(_ systemName: String, label: String,
+                             enabled: Bool = true,
+                             opacity: Double = 1,
                              action: @escaping (LoopingMoviePlayer) -> Void) -> some View {
         Button {
             guard let loop else { return }
@@ -141,11 +263,12 @@ private struct StreamProtectedVideoSurface: View {
         } label: {
             Image(systemName: systemName)
                 .font(.system(size: big ? 22 : 13, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.white.opacity(opacity))
                 .padding(big ? 12 : 7)
                 .background(.black.opacity(0.55), in: Circle())
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
         .accessibilityLabel(label)
     }
 }
@@ -612,6 +735,12 @@ struct StreamView: View {
                 model.setDeviceUnlocked(true)
             }
         }
+        // C24b — THE SURFACE STAMP. The Stream's own floating toolbar claims AS the Stream, so its glass can
+        // never bind a tap observer on another surface. Nothing on the Stream ASKS the claim registry today (the
+        // window-level tap observer is the Light Table loupe's), and the ring unmounts this surface while the
+        // Light Table is up — but leaving one of the three rooms unstamped is exactly the hole C24b closes, and
+        // the enum would be lying about a case nothing sets. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.stream)
     }
 
     // MARK: Focus Mode (the full-screen single-photo viewer over the Stream)

@@ -47,7 +47,8 @@ final class VideoRenderWorkerThresholdParityTests: XCTestCase {
     func test_videoRender_resolvesThresholdProviderPerRender_notACompileTimeConstant() throws {
         let store = try makeStore()
         let clip = try VideoRenderWorkerTests.makeSyntheticClip(frames: 4)
-        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128))
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
 
         let recorded = Recorded()
         let worker = VideoRenderWorker(store: store)

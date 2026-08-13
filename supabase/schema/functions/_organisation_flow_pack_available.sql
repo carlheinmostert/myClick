@@ -29,6 +29,23 @@
 -- on the period rows) and no second ledger that a retry could double-apply or
 -- leave stale.
 --
+-- THE SUM NOW SPANS ACCOUNTS AS WELL AS PERIODS (ADR-0055 §2.3, amended
+-- 2026-08-09). A period's overflow used to be one organisation row's
+-- greatest(consumed - bundled, 0); it is now the SUM of that same expression over
+-- every account row attributed to the organisation in that period. It needs no
+-- ordering, because a CLOSED period's overflow is subtracted wholesale — ordering
+-- decides who draws first WITHIN a period, and that is
+-- _organisation_flow_reconcile_exhaustion's job, over the current period only.
+--
+-- AND THE PER-ACCOUNT SHAPE IS NOT MERELY EQUIVALENT — IT IS THE ONLY CORRECT ONE.
+-- Sum(consumed) - Sum(bundled) is NOT Sum(greatest(consumed - bundled, 0)). Two
+-- seats, a 400 GB organisation total, photographer A delivering 350 and B
+-- delivering 50: the old organisation row reported greatest(400-400,0) = 0 and the
+-- pack was never touched, while the truth under the amendment is A over by 150 and
+-- B under by 150, so the organisation drew 150 GB of pack. The organisation row
+-- structurally offset a heavy photographer's overflow against an idle colleague's
+-- unused allowance, which IS the cross-subsidy the amendment exists to remove.
+--
 -- THE SUBTRAHEND IS OVERFLOW INCURRED, NOT OVERFLOW FUNDED, AND THAT IS ONLY SAFE
 -- BECAUSE OF WHERE THE WINDOW STARTS. A month can overflow further than the pack
 -- that was funding it — the publishing pause stops only NEW publishes and only
@@ -87,7 +104,7 @@ as $$
                  else greatest(
                         k.balance_gb - coalesce((
                             select sum(greatest(f.consumed_gb - f.bundled_gb, 0))
-                              from public.organisation_flow_period f
+                              from public.flow_usage_period f
                              where f.organisation_id = k.organisation_id
                                and f.period_start >= k.charged_from
                                and f.period_start <  p_period_start
@@ -100,6 +117,6 @@ as $$
 $$;
 
 comment on function public._organisation_flow_pack_available(uuid, date) is
-    'ADR-0042 / ADR-0055 — the prepaid Flow Expansion Pack headroom one period may draw on: the balance on the pack row, less the overflow of the periods since it was last credited, floored at zero, or zero once the runway has expired. The single definition of "how much pack is left", shared by the exhaustion reconcile, the portal gauge and the credit that settles the balance, so the pause and the screen cannot disagree.';
+    'ADR-0042 / ADR-0055 §2.3 (amended 2026-08-09) — the prepaid Flow Expansion Pack headroom one period may draw on: the balance on the pack row, less the overflow every ATTRIBUTED PHOTOGRAPHER ran up in the periods since it was last credited, floored at zero, or zero once the runway has expired. Each photographer''s overflow is measured against their OWN 200 GB, so an idle colleague''s unused allowance can no longer offset a heavy one''s over-draw. The single definition of "how much pack is left", shared by the exhaustion reconcile, the console dashboard and the credit that settles the balance, so the pause and the screen cannot disagree.';
 
 revoke all on function public._organisation_flow_pack_available(uuid, date) from public, anon, authenticated;

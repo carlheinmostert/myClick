@@ -103,6 +103,75 @@ final class EmbeddedRenderMovieSurfaceTests: XCTestCase {
         XCTAssertEqual(controller.loadedRevision, 2)
     }
 
+    /// AN4 A19 — the reload gate every host now asks. A matching frame id is NOT enough: a bumped revision (a
+    /// Retry or a Show-anyway re-render landed) must read as not-current so the host reloads instead of
+    /// early-returning on the superseded movie. That early return is why a mic-on clip played silently on the
+    /// film strip under a "no audio in this clip" glyph while Photos played the same clip with sound.
+    @MainActor
+    func test_isCurrent_requiresMatchingRevision_notJustFrameID() {
+        let controller = EmbeddedRenderMovieController()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+        defer {
+            controller.tearDown()
+            try? FileManager.default.removeItem(at: url)
+        }
+
+        let id = UUID()
+        controller.load(url: url, frameID: id, revision: 3)
+        XCTAssertTrue(controller.isCurrent(frameID: id, revision: 3),
+                      "same frame, same render — the host must early-return and leave the player alone")
+        XCTAssertFalse(controller.isCurrent(frameID: id, revision: 4),
+                       "same frame, NEWER render — the host must reload, not keep the stale asset")
+        XCTAssertFalse(controller.isCurrent(frameID: UUID(), revision: 3),
+                       "another frame entirely")
+    }
+
+    /// A torn-down surface is never current, whatever revision is asked about — otherwise a host would skip the
+    /// load that mounts the player at all.
+    @MainActor
+    func test_isCurrent_isFalseAfterTearDown() {
+        let controller = EmbeddedRenderMovieController()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let id = UUID()
+        controller.load(url: url, frameID: id, revision: 0)
+        XCTAssertTrue(controller.isCurrent(frameID: id, revision: 0))
+        controller.tearDown()
+        XCTAssertFalse(controller.isCurrent(frameID: id, revision: 0))
+        XCTAssertEqual(controller.loadedRevision, 0)
+    }
+
+    /// The reload a bumped revision forces must actually REPLACE the asset — same frame id, new movie, new
+    /// revision — and must not shred the incoming file on the way (the OCD3 guard in `load`).
+    @MainActor
+    func test_reloadAtNewRevision_replacesAssetForSameFrame() {
+        let controller = EmbeddedRenderMovieController()
+        let older = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        let newer = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        FileManager.default.createFile(atPath: older.path, contents: Data(), attributes: nil)
+        FileManager.default.createFile(atPath: newer.path, contents: Data(), attributes: nil)
+        defer {
+            controller.tearDown()
+            try? FileManager.default.removeItem(at: older)
+            try? FileManager.default.removeItem(at: newer)
+        }
+
+        let id = UUID()
+        controller.load(url: older, frameID: id, revision: 0)
+        let staleIdentity = controller.loadedAssetIdentity
+        controller.load(url: newer, frameID: id, revision: 1)
+        XCTAssertEqual(controller.loadedRevision, 1)
+        XCTAssertEqual(controller.loadedFrameID, id)
+        XCTAssertNotEqual(controller.loadedAssetIdentity, staleIdentity,
+                          "the player must be pointing at the NEW render, not the one it already had")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newer.path),
+                      "the incoming render movie must survive the teardown of the one it replaces")
+        XCTAssertTrue(controller.isCurrent(frameID: id, revision: 1))
+    }
+
     // MARK: - Play/pause chrome (X8 device Fail build 1593)
 
     func test_playPause_accessibilityIDs_matchHistoricalSeams() {
@@ -188,6 +257,57 @@ final class EmbeddedRenderMovieSurfaceTests: XCTestCase {
             EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: false, surfaceReady: true))
         XCTAssertFalse(
             EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: true, surfaceReady: false))
+    }
+
+    /// THE LOUPE PLAY BUTTON OWNS 56pt OF THE GLASS, NOT THE GLASS.
+    ///
+    /// The control was mounted as the `.overlay` of a FULL-SCREEN `Color.clear` at `.zIndex(20)`. `Color` is a
+    /// hit-testable shape in SwiftUI, so that clear rectangle owned every tap on the loupe — face markers
+    /// included, which is what made unblurring a person in the loupe unreachable even to try. This sweeps a real
+    /// 402x874 glass and pins the law the mount must implement: a tap is swallowed ONLY inside the 56pt centre
+    /// target, and the target is a rounding error of the screen's area rather than all of it.
+    func test_playPause_loupeControl_ownsOnlyItsOwn56ptTarget_notTheWholeGlass() {
+        let screen = CGSize(width: 402, height: 874)
+        let center = EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)
+        let target = EmbeddedVideoPlayPauseChrome.hitTarget(center: center)
+
+        var swallowed = 0
+        var sampled = 0
+        for x in stride(from: 4.0, to: screen.width, by: 6) {
+            for y in stride(from: 4.0, to: screen.height, by: 6) {
+                let point = CGPoint(x: x, y: y)
+                let swallows = EmbeddedVideoPlayPauseChrome.shouldSwallowTap(point, controlCenter: center)
+                XCTAssertEqual(swallows, target.contains(point),
+                               "the swallow region must be exactly the 56pt target at \(point)")
+                sampled += 1
+                if swallows { swallowed += 1 }
+            }
+        }
+        XCTAssertGreaterThan(sampled, 8_000, "the sweep must actually cover the glass")
+        XCTAssertGreaterThan(swallowed, 0, "the control must still claim its own target")
+        // 56x56 of 402x874 is ~0.9%. A full-screen claim would be 100% — the defect, stated numerically.
+        XCTAssertLessThan(Double(swallowed) / Double(sampled), 0.02,
+                          "the play control must not own a meaningful share of the loupe glass")
+    }
+
+    /// The places a face marker actually sits — the corners and edges of the picture — must keep tap ownership.
+    /// These are the taps the full-screen `Color.clear` was eating.
+    func test_playPause_loupeControl_leavesFaceMarkerPositionsTappable() {
+        let screen = CGSize(width: 402, height: 874)
+        let center = EmbeddedVideoPlayPauseChrome.loupeControlCenter(screen: screen)
+        let markerPoints = [
+            CGPoint(x: 60, y: 200),                                  // upper-left face
+            CGPoint(x: 340, y: 220),                                 // upper-right face
+            CGPoint(x: 80, y: 700),                                  // lower-left face
+            CGPoint(x: 330, y: 690),                                 // lower-right face
+            CGPoint(x: center.x, y: center.y - 120),                  // directly above the glyph
+            CGPoint(x: center.x, y: center.y + 120),                  // directly below the glyph
+            CGPoint(x: center.x - 120, y: center.y),                  // beside the glyph
+        ]
+        for point in markerPoints {
+            XCTAssertFalse(EmbeddedVideoPlayPauseChrome.shouldSwallowTap(point, controlCenter: center),
+                           "a face marker at \(point) must keep its tap")
+        }
     }
 
     func test_playPause_control_accessibilityIDs_andHitSize() {

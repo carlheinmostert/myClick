@@ -132,9 +132,8 @@ struct SignInGateContent: View {
     }
 
     private var wordmark: some View {
-        Text("myClick")
-            .font(.largeTitle.weight(.semibold))
-            .foregroundStyle(.white)
+        // A61 — the shared mark: "my" white, "Click" in the brand accent.
+        MyClickWordmark()
             .accessibilityAddTraits(.isHeader)
     }
 

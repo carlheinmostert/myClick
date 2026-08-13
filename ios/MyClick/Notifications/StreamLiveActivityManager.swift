@@ -16,6 +16,10 @@ final class StreamLiveActivityManager {
         var activity: Activity<StreamLiveActivityAttributes>
         var quietEndTask: Task<Void, Never>?
         var updateTokenTask: Task<Void, Never>?
+        /// The moment this tile's quiet gap runs out (A73). Held here as well as in the App Group file so
+        /// every content update can carry it as `staleDate` without a disk read, and so the in-memory tile
+        /// and the durable record cannot describe different deadlines.
+        var quietEndDeadline: Date
     }
 
     private var trackedByClick: [UUID: TrackedActivity] = [:]
@@ -52,6 +56,18 @@ final class StreamLiveActivityManager {
             return
         }
 
+        // A73 (repair) — PUSH THE GAP OUT FIRST, BEFORE ANYTHING CAN DECIDE THIS TILE IS STALE.
+        //
+        // This poke IS the evidence that the Click is live. The arm used to sit below the adopt, so on the first
+        // poke of a process the adopt ran against the PREVIOUS run's deadline — and a tile the app had not
+        // touched for longer than a gap, while the server kept feeding it by Live Activity push (which needs no
+        // app at all), was retired by the very poke that was about to update it. The tile the user was looking
+        // at vanished at the moment a new photo arrived on it.
+        //
+        // Arming here also starts the gap from when the poke ARRIVED rather than from after the thumbnail
+        // decrypt below, which is the more honest of the two anyway.
+        let deadline = armQuietEnd(for: poke.clickID)
+
         // Push-to-start may have created the tile while we were backgrounded; adopt it before update/start.
         await resumeExistingActivities()
 
@@ -71,9 +87,12 @@ final class StreamLiveActivityManager {
             clickID: poke.clickID)
 
         if var tracked = trackedByClick[poke.clickID] {
-            await tracked.activity.update(ActivityContent(state: content, staleDate: nil))
-            scheduleQuietEnd(for: poke.clickID)
+            tracked.quietEndDeadline = deadline
+            await tracked.activity.update(ActivityContent(state: content, staleDate: deadline))
             trackedByClick[poke.clickID] = tracked
+            // AFTER the entry is back in the map: `scheduleQuietEnd` parks the task ON that entry, so
+            // scheduling into a gap where it is absent would orphan a task nothing can cancel.
+            scheduleQuietEnd(for: poke.clickID, after: StreamLiveActivityConstants.quietGapSeconds)
             return
         }
 
@@ -81,14 +100,16 @@ final class StreamLiveActivityManager {
         do {
             let activity = try Activity.request(
                 attributes: attributes,
-                content: ActivityContent(state: content, staleDate: nil),
+                content: ActivityContent(state: content, staleDate: deadline),
                 pushType: .token)
-            var tracked = TrackedActivity(activity: activity, quietEndTask: nil, updateTokenTask: nil)
+            var tracked = TrackedActivity(activity: activity, quietEndTask: nil, updateTokenTask: nil,
+                                          quietEndDeadline: deadline)
             tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: poke.clickID)
             trackedByClick[poke.clickID] = tracked
-            scheduleQuietEnd(for: poke.clickID)
+            scheduleQuietEnd(for: poke.clickID, after: StreamLiveActivityConstants.quietGapSeconds)
             Self.log.notice("started Live Activity for click \(poke.clickID.uuidString, privacy: .public)")
         } catch {
+            LiveActivityQuietEndCache.remove(clickID: poke.clickID)
             Self.log.error("Activity.request failed: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -97,6 +118,9 @@ final class StreamLiveActivityManager {
         guard let tracked = trackedByClick.removeValue(forKey: clickID) else { return }
         recentBlobIDsByClick.removeValue(forKey: clickID)
         LiveActivityRecentBlobCache.remove(clickID: clickID)
+        // A73 — the deadline dies with the tile it describes. Left behind, it would be read back on a later
+        // launch against a DIFFERENT tile for the same Click and retire that one on sight.
+        LiveActivityQuietEndCache.remove(clickID: clickID)
         tracked.quietEndTask?.cancel()
         tracked.updateTokenTask?.cancel()
         let final = StreamLiveActivityAttributes.ContentState(
@@ -197,7 +221,11 @@ final class StreamLiveActivityManager {
             guard state.showThumbnail || !state.recentBlobIDs.isEmpty else { continue }
             state.showThumbnail = false
             state.recentBlobIDs = []
-            await tracked.activity.update(ActivityContent(state: state, staleDate: nil))
+            // Carry the EXISTING deadline (A73). Locking is not a poke and must not push the gap out; passing
+            // nil here would instead clear the staleDate the system is already holding, so a phone locked at
+            // minute fourteen would lose the one signal that works with the app gone.
+            await tracked.activity.update(
+                ActivityContent(state: state, staleDate: tracked.quietEndDeadline))
             trackedByClick[clickID] = tracked
         }
     }
@@ -213,7 +241,8 @@ final class StreamLiveActivityManager {
         var state = tracked.activity.content.state
         state.showThumbnail = true
         state.recentBlobIDs = recentIDs
-        await tracked.activity.update(ActivityContent(state: state, staleDate: nil))
+        // Unlocking is not a poke either — carry the deadline rather than clearing it (A73).
+        await tracked.activity.update(ActivityContent(state: state, staleDate: tracked.quietEndDeadline))
         trackedByClick[clickID] = tracked
     }
 
@@ -277,7 +306,12 @@ final class StreamLiveActivityManager {
 
     /// Adopt any running Live Activity the app did not start locally (push-to-start path).
     private func resumeExistingActivities() async {
-        for activity in Activity<StreamLiveActivityAttributes>.activities {
+        let live = Activity<StreamLiveActivityAttributes>.activities
+        // A73 — prune first. A tile ended by the SYSTEM (its lifetime cap) or swiped away by the user never
+        // runs through `endActivity`, so its deadline is never cleared there and the file would only grow.
+        // ActivityKit's own list is the authority on what still exists.
+        LiveActivityQuietEndCache.retain(only: Set(live.compactMap { UUID(uuidString: $0.attributes.clickID) }))
+        for activity in live {
             await adoptPushStartedActivity(activity)
         }
     }
@@ -306,10 +340,20 @@ final class StreamLiveActivityManager {
             return
         }
 
-        var tracked = TrackedActivity(activity: activity, quietEndTask: nil, updateTokenTask: nil)
+        // A73 — adopt against the deadline the LAST run wrote down. `resumeQuietEnd` may end this tile
+        // outright, so the tracked entry (and its deadline, which `resumeQuietEnd` may correct) goes in first.
+        var tracked = TrackedActivity(
+            activity: activity, quietEndTask: nil, updateTokenTask: nil,
+            quietEndDeadline: LiveActivityQuietEndCache.deadline(for: clickID)
+                ?? Date().addingTimeInterval(StreamLiveActivityConstants.quietGapSeconds))
         tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: clickID)
         trackedByClick[clickID] = tracked
-        scheduleQuietEnd(for: clickID)
+        await resumeQuietEnd(for: clickID)
+        guard trackedByClick[clickID] != nil else {
+            Self.log.notice(
+                "adopted and immediately retired stale tile for click \(clickID.uuidString, privacy: .public)")
+            return
+        }
         await backfillClickNameIfNeeded(for: clickID, activity: activity)
         if !isDeviceLocked {
             await backfillThumbnailsForUnlock(fastPathOnly: false)
@@ -329,18 +373,70 @@ final class StreamLiveActivityManager {
             return
         }
         state.clickName = resolved
-        await activity.update(ActivityContent(state: state, staleDate: nil))
+        // Naming a tile is not a poke — carry whatever deadline it is already running against (A73).
+        await activity.update(
+            ActivityContent(state: state, staleDate: trackedByClick[clickID]?.quietEndDeadline))
         if var tracked = trackedByClick[clickID] {
             tracked.activity = activity
             trackedByClick[clickID] = tracked
         }
     }
 
+    /// Push this Click's quiet-gap deadline out to a full gap from now and WRITE IT DOWN (A73).
+    ///
+    /// Persisting is the whole point. The timer below is an optimisation for the case where the app happens
+    /// to still be running when the gap runs out; the file is what survives the case that actually happens,
+    /// which is the app being suspended and then terminated with the tile still up. Scheduling is left to the
+    /// caller because `scheduleQuietEnd` parks its task on the `trackedByClick` entry, which on the start path
+    /// does not exist yet.
     @discardableResult
-    private func scheduleQuietEnd(for clickID: UUID) -> Task<Void, Never> {
+    private func armQuietEnd(for clickID: UUID) -> Date {
+        let deadline = Date().addingTimeInterval(StreamLiveActivityConstants.quietGapSeconds)
+        LiveActivityQuietEndCache.setDeadline(deadline, for: clickID)
+        return deadline
+    }
+
+    /// Retire a tile the app did NOT arm in this process, against the deadline the last run wrote down (A73).
+    ///
+    /// This is the path that used to be the bug. It called `scheduleQuietEnd` unconditionally, which armed a
+    /// FRESH fifteen minutes — so a tile already three hours stale got another quarter of an hour every time
+    /// the user opened the app, and opening the app was the one thing that could have cleared it.
+    private func resumeQuietEnd(for clickID: UUID) async {
+        let stored = LiveActivityQuietEndCache.deadline(for: clickID)
+        // A73 (repair) — THE FILE IS NOT THE ONLY EVIDENCE. Whatever this run has already armed for this Click
+        // — most importantly a poke that landed moments ago — is newer than anything a previous process wrote
+        // down, and retiring a tile against a stale record while a fresh photo is arriving on it is the exact
+        // thing this path must never do. Later wins; see `StreamQuietEndPlan.decide(storedDeadline:...)`.
+        switch StreamQuietEndPlan.decide(storedDeadline: stored,
+                                         inProcessDeadline: trackedByClick[clickID]?.quietEndDeadline,
+                                         now: Date(),
+                                         gap: StreamLiveActivityConstants.quietGapSeconds) {
+        case .endNow:
+            Self.log.notice(
+                "quiet gap already elapsed for click \(clickID.uuidString, privacy: .public) — ending on resume")
+            await endActivity(clickID: clickID)
+        case .wait(let remaining):
+            if stored == nil {
+                // Nothing durable was ever recorded (push-to-start before this app had run, or a pruned
+                // entry). Record one now so the NEXT launch can reconcile rather than guess again.
+                let deadline = Date().addingTimeInterval(remaining)
+                LiveActivityQuietEndCache.setDeadline(deadline, for: clickID)
+                trackedByClick[clickID]?.quietEndDeadline = deadline
+            }
+            scheduleQuietEnd(for: clickID, after: remaining)
+        }
+    }
+
+    /// Arm the in-process timer that retires this tile in `interval` seconds, replacing any previous one.
+    ///
+    /// It is deliberately no longer the ONLY thing standing between a tile and the Lock Screen — see
+    /// `armQuietEnd`. `interval` is a parameter rather than the constant because the resume path arms what is
+    /// LEFT of a gap that started in an earlier process, not a whole one.
+    @discardableResult
+    private func scheduleQuietEnd(for clickID: UUID, after interval: TimeInterval) -> Task<Void, Never> {
         trackedByClick[clickID]?.quietEndTask?.cancel()
         let task = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(StreamLiveActivityConstants.quietGapSeconds * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(max(0, interval) * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await self?.endActivity(clickID: clickID)
         }

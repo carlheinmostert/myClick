@@ -58,6 +58,12 @@ struct LightTableFrame: Identifiable {
     var keyPhotoIsFullResShutter: Bool
     /// Pass-1 track timeline for video corrections / Show-anyway (#669). Nil for stills.
     var videoTracks: VideoTrackTimeline?
+    /// A69/A13 — the render failure this clip last ended on, seeded from the sidecar so the failure survives a
+    /// relaunch instead of being forgotten and re-run. Nil = never failed / a later attempt succeeded.
+    var renderFailure: String?
+    /// How many times in a row this clip failed the SAME way. Two or more is terminal: the app stops retrying it
+    /// and says so, and the swipe-up cut is the way out.
+    var renderFailureRepeats: Int
 
     /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
     /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
@@ -77,13 +83,20 @@ struct LightTableFrame: Identifiable {
         keyPhotoTimeSeconds = item.keyPhotoTimeSeconds
         keyPhotoIsFullResShutter = item.keyPhotoIsFullResShutter
         videoTracks = item.videoTracks
+        renderFailure = item.renderFailure
+        renderFailureRepeats = item.renderFailureRepeats
     }
 
     #if DEBUG
     /// DEV-ONLY memberwise init for the camera-less sim rigs (e.g. `-TeleportSimDemo`), which need a frame with
     /// a known thumbnail + contributing Clicks WITHOUT a backing `PocketItem`. Never used by production.
+    ///
+    /// `isVideo` is settable (defaulted false — a rig frame is a still unless it says so) because the
+    /// publish-time sound line is gated on it (A80): a photo carries no sound and must say nothing, which is
+    /// the only thing separating "there is nothing to check" from "we could not check".
     init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], mode: String? = nil,
-         styleToken: String? = nil, faces: [FaceRecord] = [], createdAt: Date = Date()) {
+         styleToken: String? = nil, faces: [FaceRecord] = [], createdAt: Date = Date(),
+         isVideo: Bool = false) {
         self.id = id; self.thumbnail = thumbnail; self.render = nil; self.state = .undecided
         self.createdAt = createdAt; self.faces = faces; self.displayOrder = 0
         self.contributingClickIDs = contributingClickIDs
@@ -91,11 +104,13 @@ struct LightTableFrame: Identifiable {
         self.styleToken = styleToken
         self.dofApplied = false
         self.editOps = []
-        self.isVideo = false
+        self.isVideo = isVideo
         self.isLivePhoto = false
         self.keyPhotoTimeSeconds = nil
         self.keyPhotoIsFullResShutter = true
         self.videoTracks = nil
+        self.renderFailure = nil
+        self.renderFailureRepeats = 0
     }
     #endif
 

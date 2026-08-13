@@ -70,7 +70,17 @@ implemented:
   failures: []
 planned:
   status: none
-  references: []
+  references:
+  - 'Internal record, AN4 Part 2 (commit d3cded08) — enrolment changed and nobody hears it. The sweep''s two
+    sounds, the spoken pose prompt and the click that confirms a banked pose, no longer each reach for the
+    phone''s shared audio channel themselves. They now ask one app-wide owner for the posture they need, and
+    it works out a single answer from everything being asked for at that moment. What a person hears is the
+    same. Both still sound with the phone on silent, both still lower other audio rather than stopping it,
+    and each kept its own row in that resolution precisely so neither was rounded into the other. Handing the
+    channel back at the end of the sweep still tells other apps they may resume. What changed is that these
+    two and the camera''s microphone can no longer silently overwrite each other, which used to be settled by
+    whichever ran last; that race was never visible on this surface. No user-visible behavior here, so no
+    claim is recorded above.'
 help:
   atoms:
   - enrolling-a-person

@@ -17,18 +17,31 @@
 // Node with a fake, and so the console has exactly one place that knows how to
 // construct a real one.
 //
-// NOT EXPOSED, DELIBERATELY. Four organisation writes exist server-side and are
-// absent from this file on purpose, so their absence is a decision rather than an
-// oversight:
+// NOT EXPOSED, DELIBERATELY. Eleven organisation functions exist server-side and
+// are absent from this file on purpose, so their absence is a decision rather than
+// an oversight:
 //
+//   assign_licence, revoke_licence, sponsor_stream_seat,
+//   withdraw_stream_sponsorship -- the console reaches all four THROUGH
+//     set_organisation_member_licence, which releases the old seat and hands over
+//     the new one in ONE transaction. Calling them directly from here would put a
+//     half-changed licence on screen between two round trips, and would put a
+//     second copy of sponsor_stream_seat's precedence logic in the browser.
+//   transfer_licence, accept_licence -- iOS surfaces. ApiClient.swift calls both.
+//   list_organisation_seats, list_organisation_members -- superseded by
+//     get_organisation_dashboard and list_organisation_member_rows. Both are kept
+//     server-side, still granted, for operators and for the 0112 tests.
 //   sync_organisation_subscription -- it DELETES unassigned seats, there is no
 //     read that would show an administrator the state they are about to
-//     overwrite, and there is no invoice behind it. The console therefore cannot
-//     buy a seat, and the Seats screen says so in as many words.
+//     overwrite, and there is no invoice behind it.
 //   create_organisation -- minting an Organisation stays an out-of-band act.
-//   transfer_licence -- redundant with assign_licence, which re-points a seat
-//     through the same helper.
-//   accept_licence -- a v1 no-op stub.
+//   settle_organisation_seat_change_request -- granted to nobody. It is the
+//     operator's close-out of a request, and its gate is the ACL rather than a
+//     check in its body.
+//
+// THE CONSOLE STILL CANNOT BUY ANYTHING. request_organisation_seat_change records
+// what an administrator wants and charges nobody; there is no payment rail behind
+// it and no function here mints a seat.
 
 // A failed call throws, and the Postgres error CODE rides along on the thrown
 // Error. The code is load-bearing rather than decoration: 40001 is a
@@ -55,13 +68,13 @@ function unwrap(result, what) {
   return result.data;
 }
 
-// THE VOID WRITE. Eight of the ten writes below return `void`, and PostgREST
-// answers a void function with an EMPTY BODY. The vendored SDK's processResponse
-// only assigns data when the body is non-empty, so a SUCCESSFUL void write
-// resolves to { data: null, error: null } -- which unwrap above treats as a
-// failure. Routing those writes through unwrap would report every successful
-// removal, revocation, assignment and sponsorship to the administrator as a
-// failure, while the write had in fact landed.
+// THE VOID WRITE. Most of the writes below return `void`, and PostgREST answers a
+// void function with an EMPTY BODY. The vendored SDK's processResponse only
+// assigns data when the body is non-empty, so a SUCCESSFUL void write resolves to
+// { data: null, error: null } -- which unwrap above treats as a failure. Routing
+// those writes through unwrap would report every successful removal, revocation
+// and licence change to the administrator as a failure, while the write had in
+// fact landed.
 //
 // So this checks the error and nothing else, and returns nothing. There is no
 // data to return and no absence of data to interpret.
@@ -83,33 +96,48 @@ export function makeApi(client) {
       return unwrap(await client.rpc("list_my_organisations"), "list_my_organisations");
     },
 
-    // Seats owned by one Organisation. Admin-gated inside the function: a
-    // non-admin gets an empty list rather than an error, which is not a failure.
-    async listOrganisationSeats(organisationId) {
-      return unwrap(
-        await client.rpc("list_organisation_seats", { p_organisation_id: organisationId }),
-        "list_organisation_seats",
-      );
-    },
-
-    // Membership rows, ACTIVE AND REMOVED both -- filtering is the caller's job
-    // here, deliberately, because the removed rows are what the reinstate control
-    // acts on. Admin-gated inside the function, so a plain member gets an empty
-    // list rather than an error.
+    // The dashboard: what the Organisation owns, how much is handed out, its
+    // prepaid pack position, how many photographers are in trouble, and any open
+    // seat-change request. ALWAYS exactly one row for an admin of an active
+    // Organisation, even before anything has been bought or published -- so zero
+    // rows is a fault, not an empty state, and must not render as a blank screen.
     //
-    // Since ADR-0057 each row also carries contact_email, its provenance, its date
-    // and contact_email_status. Nothing had to change here for that: unwrap hands
-    // the raw row array back with no field allowlist, so the four new columns
-    // arrive for free.
-    async listOrganisationMembers(organisationId) {
+    // This assertion moved here from get_organisation_flow_pool, which 0113 drops.
+    async getOrganisationDashboard(organisationId) {
+      const rows = unwrap(
+        await client.rpc("get_organisation_dashboard", { p_organisation_id: organisationId }),
+        "get_organisation_dashboard",
+      );
+      if (rows.length !== 1) {
+        throw new Error(
+          `get_organisation_dashboard must return exactly one row, got ${rows.length}`,
+        );
+      }
+      return rows[0];
+    },
+
+    // The Members table in one read: active members, removed members and addressed
+    // invitations as one ordered list, each carrying its licence and, for a
+    // photographer, their own Flow position. Filtering is the caller's job,
+    // deliberately -- the removed rows are what the reinstate control acts on and
+    // the invitation rows are what the cancel control acts on.
+    //
+    // Admin-gated inside the function, so a plain member gets an empty list rather
+    // than an error.
+    async listOrganisationMemberRows(organisationId) {
       return unwrap(
-        await client.rpc("list_organisation_members", { p_organisation_id: organisationId }),
-        "list_organisation_members",
+        await client.rpc("list_organisation_member_rows", {
+          p_organisation_id: organisationId,
+        }),
+        "list_organisation_member_rows",
       );
     },
 
-    // Invitations. invitation_id IS the bearer token -- there is no separate
-    // secret -- so anything that renders this list is rendering live credentials.
+    // COHORT LINKS ONLY. Since the addressed-invitation slice, this function
+    // returns only invitations with no addressee -- the one-link-to-four-hundred
+    // -parents case. invitation_id IS the bearer token, so anything that renders
+    // this list is rendering live credentials, and that is now the only place in
+    // the console that does.
     async listOrganisationInvitations(organisationId) {
       return unwrap(
         await client.rpc("list_organisation_invitations", { p_organisation_id: organisationId }),
@@ -117,103 +145,54 @@ export function makeApi(client) {
       );
     },
 
-    // The Flow gauge. Always exactly one row for an admin, even before anything
-    // has been published -- so zero rows is a fault, not an empty state, and
-    // must not render as a blank gauge.
-    async getOrganisationFlowPool(organisationId) {
-      const rows = unwrap(
-        await client.rpc("get_organisation_flow_pool", { p_organisation_id: organisationId }),
-        "get_organisation_flow_pool",
-      );
-      if (rows.length !== 1) {
-        throw new Error(
-          `get_organisation_flow_pool must return exactly one row, got ${rows.length}`,
-        );
-      }
-      return rows[0];
-    },
+    // ---- Writes: members and licences ------------------------------------
 
-    // ---- Writes: invitations --------------------------------------------
-
-    // Returns the token as text, so this one is NOT a void write. Every call
-    // mints a fresh row: there is no "reuse the live invitation" path, by design,
-    // so that two admins sharing a cohort link can revoke independently.
-    // maxUses null means an unlimited-use link; 1 is the single-use staff case.
-    // Every parameter is passed explicitly rather than leaning on the SQL
-    // defaults, so what the console asked for is visible in one place.
-    async createOrganisationInvitation({ organisationId, role, expiry, maxUses }) {
-      return unwrap(
-        await client.rpc("create_organisation_invitation", {
+    // The three-state licence control, as ONE transaction. p_product null means
+    // None. The function releases whatever the member holds and hands over a spare
+    // seat of the new product, delegating to assign_licence / revoke_licence /
+    // sponsor_stream_seat / withdraw_stream_sponsorship so their gates, their
+    // precedence logic and their audit rows stay in one copy.
+    //
+    // It raises a legible sentence when there is no spare seat of that product, and
+    // that raise is why this console does not try to pre-empt it: the option is
+    // DISABLED in the control when nothing is spare, and the raise is the backstop
+    // for a seat that went between the read and the press.
+    async setOrganisationMemberLicence(organisationId, accountId, product) {
+      return unwrapVoid(
+        await client.rpc("set_organisation_member_licence", {
           p_organisation_id: organisationId,
-          p_role: role,
-          p_expiry: expiry,
-          p_max_uses: maxUses,
-        }),
-        "create_organisation_invitation",
-      );
-    },
-
-    async revokeOrganisationInvitation(invitationToken) {
-      return unwrapVoid(
-        await client.rpc("revoke_organisation_invitation", {
-          p_invitation_token: invitationToken,
-        }),
-        "revoke_organisation_invitation",
-      );
-    },
-
-    // Returns the Organisation id joined, so also not a void write. This is the
-    // only write on the whole console that a non-admin issues.
-    async acceptOrganisationInvitation(invitationToken) {
-      return unwrap(
-        await client.rpc("accept_organisation_invitation", {
-          p_invitation_token: invitationToken,
-        }),
-        "accept_organisation_invitation",
-      );
-    },
-
-    // ---- Writes: seats ---------------------------------------------------
-
-    // Photographer seats only for an Organisation seat: the function refuses a
-    // streaming one outright, because assigning it would bill a seat that funds
-    // no entitlement. sponsor_stream_seat is the streaming path.
-    async assignLicence(licenceId, assigneeAccountId) {
-      return unwrapVoid(
-        await client.rpc("assign_licence", {
-          p_licence_id: licenceId,
-          p_assignee_account_id: assigneeAccountId,
-        }),
-        "assign_licence",
-      );
-    },
-
-    async revokeLicence(licenceId) {
-      return unwrapVoid(
-        await client.rpc("revoke_licence", { p_licence_id: licenceId }),
-        "revoke_licence",
-      );
-    },
-
-    // Assigns the seat and lights the receive entitlement in one call.
-    async sponsorStreamSeat(licenceId, accountId) {
-      return unwrapVoid(
-        await client.rpc("sponsor_stream_seat", {
-          p_licence_id: licenceId,
           p_account_id: accountId,
+          p_product: product,
         }),
-        "sponsor_stream_seat",
+        "set_organisation_member_licence",
       );
     },
 
-    async withdrawStreamSponsorship(licenceId) {
+    // THE SAME CONTROL, FOR SOMEBODY WHO HAS NOT ARRIVED. Founder decision,
+    // 2026-08-09: a seat is assignable in any joining state, so an admin inviting
+    // forty staff allocates every seat in one sitting.
+    //
+    // A SEPARATE FUNCTION RATHER THAN A WIDENED set_organisation_member_licence,
+    // because it points the seat somewhere else entirely: licence.assignee_id is a
+    // foreign key to an ACCOUNT, and an invited person has no membership row to name.
+    // 0117 adds licence.held_for_invitation_id so the seat has something to point at.
+    // The two share _take_spare_seat server-side, which is the part that matters --
+    // one definition of "spare", so the pool cannot be counted one way for a member
+    // and another for an invitation.
+    //
+    // p_product null RELEASES the reservation and returns the seat to the pool. The
+    // reservation consumes from the pool the moment it is made, which is why every
+    // seat count on this console adds `held` to `assigned`.
+    async setOrganisationInvitationLicence(organisationId, invitationId, product) {
       return unwrapVoid(
-        await client.rpc("withdraw_stream_sponsorship", { p_licence_id: licenceId }),
-        "withdraw_stream_sponsorship",
+        await client.rpc("set_organisation_invitation_licence", {
+          p_organisation_id: organisationId,
+          p_invitation_id: invitationId,
+          p_product: product,
+        }),
+        "set_organisation_invitation_licence",
       );
     },
-
-    // ---- Writes: people --------------------------------------------------
 
     // Terminal. Sweeps every seat the account holds and cascades the sponsorship
     // release on each, which is what makes the confirmation copy name a count.
@@ -247,6 +226,101 @@ export function makeApi(client) {
           p_role: role,
         }),
         "set_organisation_role",
+      );
+    },
+
+    // ---- Writes: invitations ---------------------------------------------
+
+    // ONE ADDRESSED, SINGLE-USE INVITATION PER ADDRESS, up to 200 at a time. NOT a
+    // void write: it returns one row per input address, in input order, carrying a
+    // closed outcome word and the server's own explanation. A bad address is a
+    // returned row rather than a raise, so one typo cannot roll back a class list.
+    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry }) {
+      return unwrap(
+        await client.rpc("invite_organisation_members_by_email", {
+          p_organisation_id: organisationId,
+          p_addresses: addresses,
+          p_role: role,
+          p_expiry: expiry,
+        }),
+        "invite_organisation_members_by_email",
+      );
+    },
+
+    // Returns the token as text, so this one is NOT a void write. Every call
+    // mints a fresh row: there is no "reuse the live invitation" path, by design,
+    // so that two admins sharing a cohort link can revoke independently.
+    // maxUses null means an unlimited-use link; 1 is the single-use staff case.
+    // Every parameter is passed explicitly rather than leaning on the SQL
+    // defaults, so what the console asked for is visible in one place.
+    async createOrganisationInvitation({ organisationId, role, expiry, maxUses }) {
+      return unwrap(
+        await client.rpc("create_organisation_invitation", {
+          p_organisation_id: organisationId,
+          p_role: role,
+          p_expiry: expiry,
+          p_max_uses: maxUses,
+        }),
+        "create_organisation_invitation",
+      );
+    },
+
+    // Cancels either kind: an addressed invitation from a Members row, or a cohort
+    // link from the disclosure below it. One function, because the row it acts on
+    // is what decides which kind it was.
+    async revokeOrganisationInvitation(invitationToken) {
+      return unwrapVoid(
+        await client.rpc("revoke_organisation_invitation", {
+          p_invitation_token: invitationToken,
+        }),
+        "revoke_organisation_invitation",
+      );
+    },
+
+    // Returns the Organisation id joined, so also not a void write. This is the
+    // only write on the whole console that a non-admin issues.
+    async acceptOrganisationInvitation(invitationToken) {
+      return unwrap(
+        await client.rpc("accept_organisation_invitation", {
+          p_invitation_token: invitationToken,
+        }),
+        "accept_organisation_invitation",
+      );
+    },
+
+    // ---- Writes: seat change requests ------------------------------------
+
+    // RECORDS A REQUEST. It charges nobody, mints no seat, and there is no invoice
+    // behind it. Returns the request id, so it is not a void write.
+    //
+    // The seat counts are ABSOLUTE TARGETS, not deltas, because a delta recorded
+    // against a moving inventory goes stale. The pack figure is a TOP-UP, because a
+    // pack cannot go down.
+    async requestOrganisationSeatChange({
+      organisationId,
+      photographerSeats,
+      streamingSeats,
+      packTopupGb,
+      note,
+    }) {
+      return unwrap(
+        await client.rpc("request_organisation_seat_change", {
+          p_organisation_id: organisationId,
+          p_photographer_seats: photographerSeats,
+          p_streaming_seats: streamingSeats,
+          p_flow_pack_topup_gb: packTopupGb,
+          p_note: note,
+        }),
+        "request_organisation_seat_change",
+      );
+    },
+
+    async withdrawOrganisationSeatChangeRequest(requestId) {
+      return unwrapVoid(
+        await client.rpc("withdraw_organisation_seat_change_request", {
+          p_request_id: requestId,
+        }),
+        "withdraw_organisation_seat_change_request",
       );
     },
   };

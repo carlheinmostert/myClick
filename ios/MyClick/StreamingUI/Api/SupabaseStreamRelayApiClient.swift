@@ -949,11 +949,27 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     /// Request a pre-signed R2 upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
     /// The device PUTs the ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
-    /// Supabase). The edge fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
-    /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so this transport layer
-    /// throws a generic `.forbidden` and the publish model (`LightTablePublishModel.describe`) resolves
-    /// the honest cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is an
-    /// auth failure (no valid session) → `.notAMember` keeps the existing fail-loud surface.
+    /// Supabase). The gate answers ELIGIBILITY with a single boolean that does NOT distinguish
+    /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so those throw a generic
+    /// `.forbidden` and the publish model (`LightTablePublishModel.failurePresentation`) resolves the honest
+    /// cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is an auth failure (no
+    /// valid session) → `.notAMember` keeps the existing fail-loud surface.
+    ///
+    /// THE ONE EXCEPTION IS A LAPSED LICENCE (ADR-0012 §3 / ADR-0042), and reading it here is the whole point
+    /// of this method's error arm. `authorize_stream_upload` RAISES 42501 for that case rather than returning
+    /// false, the edge fn maps a raised 42501 to a 403 carrying the raised message, and the stable
+    /// `licence_lapsed` token travels inside that message — so we look for it in the response BODY, which is
+    /// the `Data` in `FunctionsError.httpError(code:data:)`. That body used to be discarded here (`_`), which
+    /// is exactly why the honest sentence never reached a user: this gate runs inside `sealAndUpload`, i.e.
+    /// BEFORE the `publish_stream_blob` RPC, so on the real byte path it is this branch — not
+    /// `publishErrorMap`'s classification of the publish RPC — that decides what the failure sheet says, and a
+    /// lapsed photographer was shown the generic "not allowed to publish" instead of "your free trial ended".
+    ///
+    /// Matched on the TOKEN, never the sentence, for the same reason `classifyPublishError` does: the sentence
+    /// is copy and will be rewritten; `licence_lapsed` is the contract. Matched in the raw body rather than a
+    /// decoded field because the edge fn's 403 shape is `{ error, detail }` and the token is inside `detail`'s
+    /// text — a substring test over the whole body needs no second wire contract to keep in sync. Every other
+    /// status code keeps its existing behaviour exactly.
     private func requestUploadSlot(clickID: ClickID) async throws -> UploadSlot {
         do {
             let resp: StreamUploadResponse = try await client.functions.invoke(
@@ -962,13 +978,26 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                     method: .post,
                     body: StreamUploadRequest(path: "upload", click_id: clickID.uuidString)))
             return UploadSlot(storagePath: resp.storagePath, uploadURL: resp.uploadURL)
-        } catch let FunctionsError.httpError(code, _) {
+        } catch let FunctionsError.httpError(code, data) {
             switch code {
             case 401: throw StreamRelayError.notAMember
-            case 403: throw StreamRelayError.forbidden
+            case 403:
+                throw Self.uploadSlotForbiddenError(body: data)
             default: throw StreamRelayError.staleGroupKeyVersion
             }
         }
+    }
+
+    /// Classify the edge fn's 403 on the upload arm from its response body. `.licenceLapsed` when the body
+    /// carries the gate's stable `licence_lapsed` token, `.forbidden` otherwise (including an unreadable or
+    /// empty body — fail to the generic case, never to a claim about the user's wallet we cannot support).
+    ///
+    /// Pure and `static` so the token match is unit-testable without standing up a live client, matching
+    /// `classifyPublishError`. Decoded as UTF-8 rather than JSON: the 403 body is `{ error, detail }` and the
+    /// token lives in `detail`'s prose, so a substring test over the raw bytes needs no second wire contract.
+    static func uploadSlotForbiddenError(body: Data) -> StreamRelayError {
+        guard let text = String(data: body, encoding: .utf8) else { return .forbidden }
+        return text.contains("licence_lapsed") ? .licenceLapsed : .forbidden
     }
 
     /// PUT the AES-256-GCM ciphertext DIRECTLY to R2 via the pre-signed URL (ADR-0041 — bytes never transit
@@ -1094,7 +1123,10 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     /// SQLSTATE codes the stream RPCs raise. Read structurally off `PostgrestError.code` (the SDK's typed
     /// SQLSTATE field) so classification never depends on the error's stringified description (#526).
-    private enum SQLState: String {
+    ///
+    /// Internal (not private) so `classifyPublishError(sqlState:text:)` — the pure, unit-tested half of
+    /// `publishErrorMap` — can name it in its signature.
+    enum SQLState: String {
         case insufficientPrivilege = "42501"   // authz: membership / can_capture / guardian
         case serializationFailure = "40001"    // stale group-key version on publish; CAS conflict class
     }
@@ -1128,28 +1160,59 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
     }
     private var publishErrorMap: (Error) -> StreamRelayError? {
-        { e in
-            let t = self.text(e)
-            // THE BILLING OVERLAY (ADR-0012 §3 / ADR-0042), FIRST — it must beat the generic 42501 arm
-            // below, which would otherwise classify a lapsed licence as `.notAMember` and tell a paying-
-            // ready photographer they are "no longer a photographer for X". They still are; only sending
-            // stopped.
-            //
-            // WHY A MESSAGE TOKEN AND NOT THE DETAIL FIELD. The RPC raises `detail = 'licence_lapsed'`,
-            // which is the structurally-correct place for a machine key — but it is NOT readable from
-            // here. PostgREST serialises the Postgres DETAIL field under the JSON key "details"
-            // (verified against staging), while supabase-swift's `PostgrestError` declares `detail` with
-            // no CodingKeys and is decoded by a plain JSONDecoder, so `.detail` silently stays nil for
-            // every error this app sees. So the RPC ALSO puts the same token in the message text, and we
-            // match that. This is deliberately NOT a match on the human sentence: the sentence is copy
-            // and will be rewritten as the product's wording changes, whereas `licence_lapsed` is the
-            // stable contract. If supabase-swift ever fixes the key, prefer the DETAIL field here.
-            if t.contains("licence_lapsed") { return .licenceLapsed }
-            if self.sqlState(e) == .serializationFailure || t.contains("not current") || t.contains("re-sync") { return .staleGroupKeyVersion }
-            if t.contains("can_capture") { return .notAMember }
-            if self.sqlState(e) == .insufficientPrivilege || t.contains("not an active member") { return .notAMember }
-            return nil
+        { e in Self.classifyPublishError(sqlState: self.sqlState(e), text: self.text(e)) }
+    }
+
+    /// Classify a `publish_stream_blob` rejection from the only two signals the RPC gives us — the SQLSTATE
+    /// and the lower-cased `RAISE` MESSAGE text. Pure and `static` so the ORDER, which is load-bearing, is
+    /// unit-tested without standing up a live client.
+    ///
+    /// The order, most specific first:
+    ///   1. **lapsed licence** — FIRST, and it must beat every arm below. The generic insufficient-privilege
+    ///      arm would otherwise classify a lapsed licence as `.notAMember` and tell a paying-ready photographer
+    ///      they are "no longer a photographer for X". They still are; only sending stopped. NOTE that on the
+    ///      real byte path this arm is the BACKSTOP, not the usual route: `authorize_stream_upload` raises the
+    ///      same token one step earlier and `requestUploadSlot` reads it off the edge fn's 403 body. This arm
+    ///      covers the metadata-only stub path and the race where the trial ends between slot and publish.
+    ///
+    ///      WHY A MESSAGE TOKEN AND NOT THE DETAIL FIELD. The RPC raises `detail = 'licence_lapsed'`, which is
+    ///      the structurally correct place for a machine key — but it is not readable from here. PostgREST
+    ///      serialises Postgres DETAIL under the JSON key "details" (verified against staging), while
+    ///      supabase-swift's `PostgrestError` declares `detail` with no CodingKeys and is decoded by a plain
+    ///      JSONDecoder, so `.detail` silently stays nil for every error this app sees. The RPC therefore also
+    ///      puts the token in the message text and we match that. Deliberately NOT a match on the human
+    ///      sentence: the sentence is copy and will be rewritten, whereas `licence_lapsed` is the contract. If
+    ///      supabase-swift ever fixes the key, prefer the DETAIL field.
+    ///   2. **stale group key** — the serialization-failure class, or the "not current" / "re-sync" wording:
+    ///      a retryable key race, and it must win over the authz checks below.
+    ///   3. **`can_capture`** → `.forbidden`, NOT `.notAMember`. The gate raises
+    ///      `'publish_stream_blob: caller lacks can_capture in click %'` for a caller who IS a current active
+    ///      member and has only lost the PHOTOGRAPHER right. Classifying that as `.notAMember` produced copy
+    ///      that contradicted itself — "Not a member" over a body about photographer rights — and told the
+    ///      user they had been removed from a Click they are still in. `.forbidden` is the case whose copy
+    ///      resolves the honest cause per Click from `ClickNameCache` ("Not authorized to capture"), which is
+    ///      exactly the same surface the sibling upload gate already lands on: `authorize_stream_upload`
+    ///      answers this refusal with a bare boolean, the edge fn maps false to a 403, and
+    ///      `requestUploadSlot` throws `.forbidden`. Since the upload slot is requested BEFORE this RPC on the real byte path, that is
+    ///      the branch a revoked photographer normally hits; this one covers the metadata-only stub path and
+    ///      the narrow race where the right is revoked between the slot grant and the publish.
+    ///   4. **`streaming is not enabled`** → `.forbidden`, for the same reason and by the same symmetry: the
+    ///      sibling upload gate folds streaming-off into its single boolean and already surfaces it as a 403 /
+    ///      `.forbidden`, so classifying the publish RPC's explicit streaming-off raise as `.notAMember` would
+    ///      have the two gates describe one condition two contradictory ways. `.forbidden`'s copy checks
+    ///      `streamingEnabled` BEFORE `canCapture`, so it lands on "Streaming is off".
+    ///   5. **anything else insufficient-privilege**, incl. the explicit "not an active member" wording →
+    ///      `.notAMember`, which now means only what it says.
+    /// An unrecognised error returns nil and is rethrown verbatim by the caller (fail loud, never a wrong map).
+    static func classifyPublishError(sqlState: SQLState?, text: String) -> StreamRelayError? {
+        if text.contains("licence_lapsed") { return .licenceLapsed }
+        if sqlState == .serializationFailure || text.contains("not current") || text.contains("re-sync") {
+            return .staleGroupKeyVersion
         }
+        if text.contains("can_capture") { return .forbidden }
+        if text.contains("streaming is not enabled") { return .forbidden }
+        if sqlState == .insufficientPrivilege || text.contains("not an active member") { return .notAMember }
+        return nil
     }
     private func casErrorMap(_ expected: Int) -> (Error) -> StreamRelayError? {
         { e in

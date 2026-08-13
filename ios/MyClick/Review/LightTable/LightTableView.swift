@@ -76,6 +76,12 @@ extension View {
 //   ├─ b1            (2%)  — the gap BELOW the film strip
 //   └─ Streams UI    (33%) — the rest; the strip slides down below the enlarged B1 gap and Streams takes the loss
 //
+// THE STREAMS BAND IS A CEILING, NOT A HEIGHT, as of the fit-to-content panel (spec:
+// docs/design/light-table-streams-panel-fit-to-content-spec.md). The 33% is what the panel is allowed to be and
+// what it expands to; at rest it fits its content, anchored at the glass bottom, and gives the difference back at
+// the TOP. The freed glass stays EMPTY — the filmstrip must not grow into it, because its 444pt is calibrated to
+// keep a sliver of the previous and next photo showing, and that sliver is the only cue that the strip scrolls.
+//
 // GOVERNING RULE (revised 2026-07-12 — the laser-balance revision): B1 == No Man's Land (the laser table is
 // centred between the Dynamic Island and the film strip). The laser sits at the BOTTOM of No Man's Land, so it
 // already carries 7% of air above it; B1 — the gap below it — grows to match at 7%, so the laser has equal air on
@@ -119,11 +125,25 @@ private struct LightTableBands {
     /// The film strip's bottom edge in screen-y.
     var stripBottom: CGFloat { stripTop + stripHeight }
 
-    /// The Streams UI's top edge in screen-y — the b1 gap below the strip bottom.
+    // DEAD CODE — READ THIS BEFORE CHANGING EITHER OF THE NEXT TWO PROPERTIES.
+    //
+    // Neither is read anywhere at runtime, and no whole-band `LightTableBands` value is ever materialised for the
+    // Streams panel: `bands(for:)` has exactly one caller, `stripLift(for:)`, which reads only `stripCentreY`.
+    // The Streams panel derives its band live in `PublishBandRackMount` from the strip's RENDERED bottom, and the
+    // two shares it genuinely needs (`gapAboveShare`, `gapBelowShare`) are read as statics straight off this type
+    // in `LightTableView.body`.
+    //
+    // So a change here compiles, reads sensibly in review, and has NO effect on the rendered panel. The
+    // fit-to-content spec's original code-sites table pointed an implementer at exactly these two properties and
+    // had to be amended (§16) once that was discovered. They are kept only because deleting them is a separate
+    // cleanup with its own risk of touching `bands(for:)`.
+
+    /// The Streams UI's top edge in screen-y. NOT READ — see the note above.
     var streamsTop: CGFloat { stripBottom + gapBelow }
     /// The Streams UI height — the rest of the screen below its top. Never negative (a pathologically short
     /// screen just yields a zero-height dock rather than a wrap-around, so the layout fails visibly-empty, not
-    /// silently inverted).
+    /// silently inverted). NOT READ — see the note above; the panel's real ceiling is computed in
+    /// `PublishBandRackMount`.
     var streamsHeight: CGFloat { max(0, height - streamsTop) }
 }
 
@@ -408,6 +428,21 @@ struct LightTableView: View {
     /// 1, build-361 feedback: "the Cut word stays up through the whole tear"). The hand has spoken; the word
     /// goes with it.
     @State private var dragActive = false
+
+    /// THE STREAMS PANEL'S RESIZE-FREEZE SIGNAL — true while the hand is dragging the centred photo DOWN toward
+    /// the streams, i.e. while a flick-to-publish is in flight under the finger.
+    ///
+    /// WHY THE PANEL NEEDS IT. The panel now fits its content, so it can resize while the photographer is
+    /// mid-gesture — and the thing it would resize is the DRAG TARGET, moving under the finger during the one
+    /// gesture that commits a photo past the leak boundary. `PublishBandRack` freezes its height on this (and on
+    /// its own active lanes, which it reads off the model directly).
+    ///
+    /// THE `.vertical` + `height > 0` PAIR IS THE WHOLE TEST. `dragAxis` is locked once the drag disambiguates,
+    /// and `drag.height > 0` is the down direction — the only one that publishes. An UP drag is the laser cut and
+    /// never targets this panel, so it deliberately does not freeze it.
+    private var publishDragInFlight: Bool {
+        dragActive && dragAxis == .vertical && drag.height > 0
+    }
 
     /// RELEASE-LEG HEAL BOOST (issue #153 item 1 — the cut must CLOSE the strip DURING the destruction, not as
     /// a separate late beat). At rest 0; on a committed cut release it animates 0 → 1 over `tearHealCloseDur`
@@ -908,8 +943,10 @@ struct LightTableView: View {
         // committed cut release, and the live heal only during a vertical drag, so the old `dragAxis` guard is
         // now redundant. During the release leg `dragAxis` is still `.vertical` anyway (we don't zero it until
         // `finishCut`), so this is a strict superset of the old behaviour with the late-beat lurch removed.
+        // A60 — the PAGED count. `index` comes from the mounted window over `pageableFrames`, so measuring the
+        // strip with `negativeFrames.count` was short by however many clips were rendering.
         return StripGeometry.healShift(index: index, currentIndex: session.currentIndex,
-                                       frameCount: session.negativeFrames.count,
+                                       frameCount: session.pageableFrames.count,
                                        pageStep: pageStep, heal: effectiveHeal)
     }
 
@@ -1139,12 +1176,9 @@ var body: some View {
                                 // X23/X29 — while Import / identity / host modals are up, disable the
                                 // strip pan AND plate taps (`.none`). `.subviews` would still let plate
                                 // `onTapGesture` fire under a confirmationDialog.
-                                // AN-T6 — while Live play-once is in flight, freeze strip pan so playback stays in-aperture.
-                                .highPriorityGesture(
-                                    dragGesture,
-                                    including: overlayBlocksUnderlyingHits || stripLiveAperture.isPlaying
-                                        ? .none
-                                        : (session.editToolArmed ? .subviews : .all))
+                                // A84 — the AN-T6 play-once freeze is GONE from this mask; a pan now cancels
+                                // playback instead. The whole law is `StripPanAvailability.mask`.
+                                .highPriorityGesture(dragGesture, including: stripPanGestureMask)
                                 // X37 / AN-T6 — UIKit pass-through long-press → play-through-once (not press-and-hold).
                                 // Window observer recognizes simultaneously with strip pan; drag past
                                 // allowableMovement cancels recognition so paging is never starved.
@@ -1304,15 +1338,14 @@ var body: some View {
                         }
                 }
 
-                // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
-                // full-screen; mounting these UNDER it buried removal refusals (`session.lastError`) so a
-                // Confirm that fail-closed looked like a silent no-op. Same chrome, now on top of everything.
-                if let message = session.lastError { errorBanner(message) }
-
-                // §13 — the Publish status / fail-loud caption ("Pick a stream to publish to", "Published → …",
-                // "Caught it — retracted from …"). Reuses the same frosted banner chrome as the session error so
-                // the table's notices read as one. Auto-clears (the model holds the timer).
-                if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
+                // C49 — THE TABLE'S NOTICE LAYER. Build 1568 F3 mounted the refusal banner ABOVE the
+                // loupe because a refusal raised under the full-screen inspect overlay was invisible
+                // (Carl: "nothing happened"). That is now fixed on the loupe's own side —
+                // `LightTableInspectEditor.loupeRefusalBanner` draws at loupe level, for every media
+                // type and every mode — so the table's copy genuinely does NOT MOUNT while the loupe
+                // presents. It must not be `.opacity(0)` or `.allowsHitTesting(false)` instead: the
+                // window-level `LoupeTapCatcher` would still be handed the tap.
+                noticeLayer(glassWidth: pillLayoutSize(geo: geo).width)
 
                 // Hit sink mounts as an OUTER overlay (after the pill) — see `.overlay` below. Keeping
                 // it out of this ZStack avoids racing the pill / Streams overlays for hit ownership.
@@ -1325,42 +1358,26 @@ var body: some View {
             // THE STANDALONE BULK-SHRED UNDO DISC IS GONE (this wave, part 4). The bulk-shred take-back now rides
             // the bar's temporary undo chip + the card's gated Undo action (both backed by `undoAvailable` /
             // `performUndo`, which handle the single AND the bulk pending sets), so there is no separate corner disc.
-            // AH34a — the STRIP "Who is this?" menu, popped IN PLACE on a detected-face tap (NO zoom). Mirrors the
-            // loupe's `confirmationDialog` (`LightTableInspectEditor`): the EXISTING roster members (never an "add a
-            // new person" entry — the never-mint guarantee, §4.7), the current identity marked "(identified)", a
-            // Blur / Unblur action, and Cancel. Picking a member teaches their profile + un-blurs the face through
-            // the session's `identifyDetectedFace`; Blur / Unblur flips the obscure state through
-            // `setDetectedFaceHidden` (AH33 — blurring a recognised face clears its identity). The same dialog the
-            // loupe shows, now reachable without ever leaving the strip.
+            // AH34a — the STRIP "Who is this?" menu, popped IN PLACE on a detected-face tap (NO zoom). On a PHOTO
+            // it mirrors the loupe's `confirmationDialog` (`LightTableInspectEditor`): the EXISTING roster members
+            // (never an "add a new person" entry — the never-mint guarantee, §4.7), the current identity marked
+            // "(identified)", a Blur / Unblur action, and Cancel. Picking a member teaches their profile + un-blurs
+            // the face through the session's `identifyDetectedFace`; Blur / Unblur flips the obscure state through
+            // `setDetectedFaceHidden` (AH33 — blurring a recognised face clears its identity).
+            //
+            // A35 — WHAT IT OFFERS NARROWS ON A CLIP, and every part of the menu narrows together off ONE value:
+            // `StripFaceMenuTarget.offer`, computed once from the frame. A clip offers the reveal but no names
+            // (video identity is unbuilt); a LEGACY clip with no track timeline offers neither, only the honest
+            // reason. See `StripFaceMenuOffer` for why each case can or cannot work. The actions are hoisted into
+            // `stripFaceMenuActions` so the conditionals stay out of this already-enormous body.
             .confirmationDialog("Who is this?",
                                 isPresented: Binding(get: { stripFaceMenu != nil },
                                                      set: { if !$0 { stripFaceMenu = nil } }),
                                 titleVisibility: .visible) {
-                if let target = stripFaceMenu {
-                    ForEach(session.rosterMembers(), id: \.id) { member in
-                        // The member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
-                        // shows its current identity, not just the bare list — exactly as the loupe does (AH21).
-                        let isCurrent = (target.currentName == member.name)
-                        Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
-                            identifyStripFace(target, asPersonID: member.id)
-                        }
-                        .accessibilityIdentifier("strip-who-is-this-member-\(member.id.uuidString)")
-                    }
-                    // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals
-                    // a hidden face, Blur re-hides a revealed one (mirrors the loupe).
-                    Button(target.isHidden ? "Unblur" : "Blur") {
-                        session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect, on: target.frameId)
-                        stripFaceMenu = nil
-                    }
-                    .accessibilityIdentifier("strip-who-is-this-blur-toggle")
-                    Button("Cancel", role: .cancel) { stripFaceMenu = nil }
-                        .accessibilityIdentifier("strip-who-is-this-cancel")
-                }
+                if let target = stripFaceMenu { stripFaceMenuActions(target) }
             } message: {
-                if let name = stripFaceMenu?.currentName {
-                    Text("Identified as \(name). Pick a different name, or blur / unblur.")
-                } else {
-                    Text("Identify this person, or unblur to reveal them.")
+                if let target = stripFaceMenu {
+                    Text(target.offer.message(currentName: target.currentName))
                 }
             }
             // AH34a — the honest note when a strip identify did not fully land (§4.7 / spec §14 — never silently
@@ -1431,7 +1448,7 @@ var body: some View {
                 // MODE B — after import, show the plain completion banner. During import there is deliberately no
                 // top/global progress card; the filling grid plus Cancel chrome is the attended progress surface.
                 if importProgress == nil, let banner = importBanner {
-                    importBannerView(banner)
+                    importBannerView(banner, glassWidth: pillLayoutSize(geo: geo).width)
                 }
             }
             // X57 — resolve the signed-in account email once the surface appears (same source as develop's
@@ -1483,6 +1500,10 @@ var body: some View {
                                           // retry's success reaches confirmShred instead of being dropped by the
                                           // consumingFrameIDs guard (the failure already evicted the id).
                                           onRetryArmed: retryArmSink)
+                    // A80 — hand the publish model the clip's own audio answer, so every publish path (the
+                    // flick AND the honest gate's "publish the first N seconds") says the same thing at the
+                    // same moment. Assigned after `configure` because the model does not exist until then.
+                    publishHost.model?.clipHasAudio = { frame in centredClipHasAudio(frame) }
                     LightTableOpenTrace.checkpoint("publishHost.configure")
                     LightTableOpenTrace.checkpoint("playActivation.deferred")
                     playActivation()
@@ -1593,7 +1614,7 @@ var body: some View {
                 syncStripEmbeddedVideo()
                 syncStripLiveAperture()
             }
-            .onChange(of: session.negativeFrames.map(\.id)) { _, _ in
+            .onChange(of: stripPlaybackSyncKey) { (_: Int, _: Int) in
                 syncStripEmbeddedVideo()
                 syncStripLiveAperture()
             }
@@ -1667,12 +1688,22 @@ var body: some View {
                 // chip per the centred photo's contributing Clicks + My Photos; tap to arm, flick the photo down
                 // to publish. The old `DryingLine` is retired; its implementation file stays for reference.
                 //
-                // BAND LAYOUT: the rack no longer docks to the screen BOTTOM (which left the dead gap below the
-                // strip). It sits in the Streams band — its TOP at the b1 gap (2%) below the strip's RENDERED
-                // bottom and its height filling DOWN to the true glass bottom, so the band lands on ~33% of the
-                // glass AS RENDERED (verified on sim under `-LTBandDiag`). `PublishBandRackMount` measures the
-                // overlay's global top to compute that fill; the rack then splits its band into a top header (16%)
-                // plus two equal halves (streams animation / Click polls), given the band height explicitly.
+                // BAND LAYOUT: the Streams band runs from the b1 gap (2%) below the strip's RENDERED bottom down
+                // to the true glass bottom — ~33% of the glass AS RENDERED (verified on sim under `-LTBandDiag`).
+                // `PublishBandRackMount` measures the overlay's global top to compute it.
+                //
+                // THAT 33% IS THE RACK'S CEILING, NOT ITS HEIGHT. The rack FITS ITS CONTENT below it and is
+                // anchored at the glass BOTTOM, so the freed glass comes back at the top (spec:
+                // light-table-streams-panel-fit-to-content-spec.md). It composes its own height from a handle, a
+                // fixed-point header, an empty-state note, the publish lanes and the chip rows — see
+                // `StreamsPanelHeight`. (It used to fill the band unconditionally and split it into a 16% header
+                // plus two equal halves; there are no halves any more.)
+                //
+                // THE FREED GLASS STAYS EMPTY — the filmstrip does NOT grow into it. Its pinned 444pt is
+                // calibrated to keep a SLIVER of the previous and next photo visible at the strip's edges, and
+                // that sliver is the only cue telling the user the strip scrolls. Grow the strip and the slivers
+                // are the first thing eaten. 444 is a scroll affordance expressed as a height, not a number
+                // waiting to be optimised.
                 //
                 // INV-5 (build 896 — the REAL fix). Streams live ONLY in the STRIP. Gated purely on
                 // `inspecting == nil`: opening the loupe (the double-tap) IS the level-1 zoom — the EDITING
@@ -1697,22 +1728,28 @@ var body: some View {
                         .allowsHitTesting(false)
                 }
             }
-            // THE CONTROL BAND (feat/lt-overlay-band) — the static chrome band directly below the centred photo,
-            // carrying the Lens + Provenance tap-to-popup labels, the merged Status chip, and (for video / live)
-            // a play/pause + full-width scrubber row. An OUTER overlay AFTER Streams/teleport so those bands
-            // cannot bury it, and NOT a plate descendant so the filmstrip's `.highPriorityGesture(drag)` cannot
-            // starve its controls (the reason the old in-aperture play/pause lived here too). Positioned over the
-            // strip the centred plate reserves at its aperture bottom — from the SAME `LightTableControlBandLayout`
-            // numbers the plate reserves with, so the reserved space and the band can never separate.
+            // THE CONTROL BAND (feat/lt-overlay-band) — the static chrome band on the bottom edge of the centred
+            // photo, carrying the Lens + Provenance tap-to-popup labels and the merged Status chip. ONE row for
+            // every media type: C5 took the plain-video play/pause + scrubber row off the strip (the loupe owns
+            // every transport), so the band no longer changes height with the centred frame. An OUTER overlay
+            // AFTER Streams/teleport so those bands cannot bury it, and NOT a plate descendant so the filmstrip's
+            // `.highPriorityGesture(drag)` cannot starve its tap targets (the reason the old in-aperture
+            // play/pause lived here too).
+            //
+            // C3 — IT OVERLAYS THE PICTURE AND RESERVES NOTHING. The centred plate used to give the band a strip
+            // of its own aperture, which shrank every photo as it reached the centre and grew it back as it left
+            // (the pulse Carl filmed). Now `bandCentreOffsetY` seats the band's BOTTOM edge on the picture
+            // aperture's bottom edge — the bottom of the photo — and its soft scrim fades up over the picture
+            // from there. Inset by `plateGutter` so it stays inside the picture and never rides the plate's
+            // rebate / sprocket bands.
             .overlay(alignment: .center) {
                 // Hidden while a drag is live (paging / keep-cut) — the band is a fixed root overlay and must not
-                // slide out of sync with the moving plate. The plate keeps its RESERVED band space during the
-                // drag (it travels with the plate), so the band simply reappears on settle with no layout jump.
+                // slide out of sync with the moving plate. Nothing in the plate changes when it disappears (it
+                // reserves nothing), so it simply reappears on settle with no layout jump.
                 if centreBandVisible, !dragActive, let frame = current {
-                    let kind = centreBandPlaybackKind
-                    let bandH = LightTableControlBandLayout.bandHeight(playback: kind)
+                    let bandH = LightTableControlBandLayout.bandHeight
                     let bandW = LightTableControlBandLayout.bandWidth(plateSize: plateSize, gutter: plateGutter)
-                    controlBand(for: frame, kind: kind)
+                    controlBand(for: frame, sound: stripBandSound)
                         .frame(width: bandW, height: bandH)
                         .offset(y: LightTableControlBandLayout.bandCentreOffsetY(
                             plateCentreOffsetY: centreOffset, plateSize: plateSize,
@@ -1834,6 +1871,12 @@ var body: some View {
             .animation(.easeOut(duration: 0.2), value: session.removeMode)
             .animation(.easeOut(duration: 0.2), value: session.dofPhotos)
         }
+        // C24b — THE SURFACE STAMP. Every chrome plate below this point claims AS the Light Table, and the
+        // loupe's window-level tap observer asks AS the Light Table, so a claim planted by another surface's
+        // toolbar cannot swallow a tap on this picture. It lives HERE, on the table's own body, rather than on
+        // whichever shell mounts it: the ring mounts this as its right-hand surface and `ViewfinderView` mounts
+        // it in place for the `-LoupeDiagnostic` dump, and both must stamp the same way. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.lightTable)
     }
 
     /// Compose-env context string for Light Table surfaces (model: strip / loupeAtFit / loupeZoomed).
@@ -1874,15 +1917,26 @@ var body: some View {
                                  frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
                                  thumbnail: { session.thumbnail(of: $0) },
                                  // AF47 — glaze the STREAMS band while the floating toolbar is expanded.
-                                 dimmed: toolbarExpanded)
+                                 dimmed: toolbarExpanded,
+                                 // The fit-to-content panel's resize FREEZE — see `publishDragInFlight`.
+                                 publishDragging: publishDragInFlight)
                 .allowsHitTesting(!overlayBlocksUnderlyingHits)
         }
     }
 
     private var lightTablePillChrome: PillChrome {
         withToolbarExpansionTracking(PillChromeBuilders.lightTable(PillChromeBuilders.LightTableInputs(
+            // The pill reads this to DISABLE (never hide) the Face blur toggle on a Live Photo, a video, or a
+            // still-rendering frame, and to carry the founder-voice reason on a refused tap. Same verdict the
+            // Remove sub-tree reads below — one predicate, two tools, two sentences.
+            manualBlurVerdict: { stillOnlyEditVerdict },
             manualObscureOn: { session.manualObscureMode },
-            toggleManualObscure: { session.manualObscureMode.toggle() },
+            toggleManualObscure: {
+                // Belt-and-braces behind the pill's own gate: the seam into the session refuses too, so a
+                // surface that ever forgets to consult the verdict still cannot arm Blur mode on motion media.
+                guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
+                session.manualObscureMode.toggle()
+            },
             markersOn: { session.showMarkers },
             toggleMarkers: { session.showMarkers.toggle() },
             provenanceOn: { session.showProvenance },
@@ -1896,14 +1950,26 @@ var body: some View {
                 guard let id = styleTargetFrameID else { return }
                 _ = session.setStyleOverride(style, for: id)
             },
+            // The pill reads this to DISABLE (never hide) the whole Focus sub-tree on a plain video or a
+            // still-rendering frame, and to carry the founder-voice reason on a refused tap. SAME predicate as
+            // Blur and Remove above, DIFFERENT tool — `.focus` accepts a Live Photo, which is the one media kind
+            // the three tools disagree about. See `StillOnlyEditAvailability`.
+            focusVerdict: { stillOnlyEditVerdict },
             dofOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
             applyFocus: {
+                // Belt-and-braces behind the pill's own gate, exactly as Blur and Remove do it: the seam into the
+                // session refuses too, so a surface that ever forgets to consult the verdict still cannot run
+                // Focus on a video. `setDepthOfField`'s decrypt failure stays the final backstop below this.
+                guard StillOnlyEditAvailability.allows(styleTargetFrame, for: .focus) else { return }
                 guard let id = styleTargetFrameID else { return }
                 session.chromeTargetPhotoID = id
                 _ = session.applyFocus(for: id)
             },
             dofBrushOn: { session.dofBrushMode },
             toggleDoFBrush: {
+                // Same belt-and-braces as `applyFocus`: Refine touches up a Focus render, so it cannot be live
+                // on media Focus itself is refused on.
+                guard StillOnlyEditAvailability.allows(styleTargetFrame, for: .focus) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.toggleDoFBrushMode()
             },
@@ -1915,27 +1981,50 @@ var body: some View {
             discardFocusRefinements: {
                 session.discardPendingFocusRefinements(for: styleTargetFrameID)
             },
+            // The pill reads this to DISABLE (never hide) the whole Remove sub-tree on a Live Photo, a video, or
+            // a still-rendering frame, and to carry the founder-voice reason on a refused tap.
+            removalVerdict: { stillOnlyEditVerdict },
             removeOn: { session.removeMode },
             armRemovePerson: {
+                // Belt-and-braces behind the pill's own gate: the seam into the session refuses too, so a
+                // surface that ever forgets to consult the verdict still cannot arm removal on motion media.
+                guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.armRemovePerson()
             },
             disarmRemovePerson: { session.disarmRemovePerson() },
             removeBrushOn: { session.removeBrushMode },
             toggleRemoveBrush: {
+                guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
                 session.chromeTargetPhotoID = styleTargetFrameID
                 session.toggleRemoveBrushMode()
             },
+            // C42 — the cue's name, from whichever surface owns the photo. Same predicate on both sides, so the
+            // two surfaces cannot name the same person differently.
+            removalTargetName: { inspecting != nil ? session.loupeRemovalTargetName : stripRemovalTargetName },
             pendingRemoveBrush: { session.hasPendingRemoveBrush },
             applyRemoveBrush: {
-                // The pill's arm-confirm ring already gated this — the confirming SECOND tap is the approval,
-                // so resolve the brush and ERASE directly. No centre confirm card (Carl: never a modal confirm).
-                // `commitStripRemoveBrush` resolves the brush to a pending target (or leaves a rejection notice
-                // when nothing recognised-free is under it); a resolved target is executed immediately.
-                guard let brush = session.takePendingRemoveBrushForCommit(),
+                // The pill's arm-confirm ring already gated this — the confirming SECOND tap is the approval, so
+                // ERASE directly. No centre confirm card (Carl: never a modal confirm). The target is already
+                // resolved by now on BOTH surfaces: the strip resolves in `handleStripBrushStroke` (C42) and the
+                // loupe in `resolveRemovalBrush`.
+                //
+                // C19/C45 — ONE TILE, TWO SURFACES. This closure is the shared toolbar's Apply brush, so it must
+                // dispatch on which surface owns the photo. In the loupe the erase runs against `editFaces`, the
+                // editor's own working copy, so the host cannot do the work itself — it raises a token the loupe
+                // observes. On the strip nothing changed. Before this, the loupe drew its own ring on the glass
+                // because it had no way to be reached from here at all.
+                if inspecting != nil {
+                    session.requestLoupeRemovalConfirm()
+                    return
+                }
+                guard session.takePendingRemoveBrushForCommit() != nil,
                       let id = styleTargetFrameID,
-                      let frame = session.frames.first(where: { $0.id == id }) else { return }
-                commitStripRemoveBrush(brush, on: frame)
+                      let frame = session.frames.first(where: { $0.id == id }),
+                      // Stills only — the last host-side stop before the erase runs. `confirmStripRemoval`'s
+                      // decrypt failure stays the final backstop below it.
+                      StillOnlyEditAvailability.allows(frame) else { return }
+                _ = frame
                 if session.stripPendingRemoval != nil {
                     Task { @MainActor in await session.confirmStripRemoval() }
                 }
@@ -2101,13 +2190,19 @@ var body: some View {
             // bottom edge. The reader is placed BEFORE the offset/scale transforms — it reports the resting
             // layout frame, which IS the on-screen rect because the plate is at rest during a teleport (the
             // flick released the drag and `springBackVertical` settled it). The picture area is the plate
-            // inset by the rebate (top/bottom) + gutter (left/right), matching where `plate` draws the photo.
+            // inset by the rebate (top/bottom) + gutter (left/right) — `pictureAperture`, which since C3 is
+            // exactly where `plate` draws the photo on the centred plate too (the band's reserve used to make
+            // the drawn picture `bandHeight` shorter than this rect, so the drain sat over a rect the photo did
+            // not fill).
             .background {
                 if isCurrent {
                     GeometryReader { g in
                         let f = g.frame(in: .named(Self.teleportSpace))
+                        let ap = LightTableControlBandLayout.pictureAperture(
+                            plateSize: f.size, gutter: plateGutter, rebate: plateRebate,
+                            isCentrePlate: true, bandVisible: centreBandVisible)
                         let picture = CGRect(x: f.minX + plateGutter, y: f.minY + plateRebate,
-                                             width: f.width - 2 * plateGutter, height: f.height - 2 * plateRebate)
+                                             width: ap.width, height: ap.height)
                         Color.clear.preference(key: TeleportGeometryKey.self,
                                                value: TeleportGeometry(stripPhotoRect: picture))
                     }
@@ -2161,8 +2256,10 @@ var body: some View {
             // no stray mask), a lone tap fires `count: 1` after the double-tap window. The location-providing
             // overload reports the tap point in the plate's LOCAL space (the `plateSize` rect this modifier sits
             // on). GATED on `manualObscureMode`: with the mode OFF a single tap is a pure no-op (browse/pan only —
-            // never a stray mask, the same browse-safe gate the loupe enforces). Fail-closed lives in
-            // `placeManualMask` (decrypt/obscure failure places nothing and never surfaces the clear original).
+            // never a stray mask, the same browse-safe gate the loupe enforces) — AND on MEDIA KIND since
+            // 2026-07-27: manual blur is stills-only (`StillOnlyEditAvailability`), so a tap on a Live Photo or a
+            // video plate refuses with the reason instead of placing. Fail-closed lives in `placeManualMask`
+            // (decrypt/obscure failure places nothing and never surfaces the clear original).
             .onTapGesture(count: 1, coordinateSpace: .local) { platePoint in
                 guard isCurrent else { return }
                 // X23/X29 — never open face "Who is this?" under Import / sheets / host modals.
@@ -2171,70 +2268,116 @@ var body: some View {
                 // Un-project the plate-space tap to a FULL-RES image point (AH32). The picture area sits inset by
                 // the plate's gutter (left/right) and rebate (top/bottom), so shift the tap into picture space
                 // FIRST, then invert the SAME aspect-fill the `StripMarkerLayer` projects through — using the
-                // identical picture size (`plateSize` minus those insets), so the inverse matches the forward
-                // projection exactly and the mask lands under the finger. Image extent = the displayed render's
-                // pixel size (what the marker layer's `imagePixelSize` uses). Computed BEFORE the Blur-mode gate so
-                // a detected-face tap can open the identity menu in ANY mode (below).
-                let picture = CGSize(width: plateSize.width - 2 * plateGutter,
-                                     height: plateSize.height - 2 * plateRebate)
+                // identical picture size (`pictureAperture`), so the inverse matches the forward projection
+                // exactly and the mask lands under the finger. Image extent = the displayed render's pixel size
+                // (what the marker layer's `imagePixelSize` uses). Computed BEFORE the Blur-mode gate so a
+                // detected-face tap can open the identity menu in ANY mode (below).
+                //
+                // C3 — this basis and the DRAWN picture agree again. The centred plate used to reserve the
+                // band's height out of its aperture while this un-projection still assumed the full aperture, so
+                // every tap on the centred plate mapped through a picture ~34pt taller than the one on screen.
+                // The reserve is gone; both are `pictureAperture` and the projection maths is untouched.
+                let picture = LightTableControlBandLayout.pictureAperture(
+                    plateSize: plateSize, gutter: plateGutter, rebate: plateRebate,
+                    isCentrePlate: true, bandVisible: centreBandVisible)
                 let picturePoint = CGPoint(x: platePoint.x - plateGutter, y: platePoint.y - plateRebate)
                 let imageSize = CGSize(width: frame.displayRender.width, height: frame.displayRender.height)
                 let imagePoint = StripFaceProjection.imagePoint(fromPicturePoint: picturePoint,
                                                                 imageSize: imageSize, picture: picture)
+                // A36 — HIT-TEST WHAT THE PLATE DREW. `plateFaces` is the SAME call the picture branches above
+                // are handed, so "on a marker" means the marker you can actually see. This line replaced two
+                // separate `frame.faces` searches: `plate` was repointed at the tracking set in July and the
+                // hit-tests were not, so from that commit on, a tap on a MOVING clip's face matched the box the
+                // subject had already walked out of, fell past the caption band, and landed on the play/pause
+                // toggle below. The comment that used to sit here claimed the two matched "exactly what the
+                // `StripMarkerLayer` drew"; it was the defect's cover story. `StripPlateTapTarget` now owns both
+                // searches so the claim is structural rather than asserted.
+                let drawnFaces = plateFaces(for: frame, at: index)
                 // AH34a — a tap that lands INSIDE an existing DETECTED face pops the SAME "Who is this?" menu the
                 // loupe shows, IN PLACE on the strip — NO zoom (the founder's principle: manage faces on the strip;
                 // the loupe is only for fine-tuning a blur). It supersedes AH34's old `openInspect` zoom here. Like
                 // AH29 the menu must be reachable in ANY mode, so this runs regardless of `manualObscureMode` (the
-                // Blur-mode gate below covers ONLY the empty-photo placement). Hit-tested in the SAME full-res image
-                // space the placement uses, so "on a marker" matches exactly what the `StripMarkerLayer` drew. The
-                // tapped record carries the current identity (a recognised match's name) so the menu can mark it.
-                // Skip erased faces (`isRemoved`) — their rects still mark the inpainted hole but must NOT offer
-                // "Who is this?" (build 1616: tap on removed/erased region).
-                // X44 — face markers are a VISIBILITY toggle, and a HIDDEN marker is also NON-INTERACTIVE. When
-                // `session.showMarkers` is OFF the strip draws no marker (the `StripMarkerLayer` / `StripPicture`
-                // gate above), so a tap where a face happens to sit must NOT hit an invisible marker and pop the
-                // "Who is this?" / change-who menu. Gated on the SAME `session.showMarkers` the drawing uses, so
-                // the marker neither draws nor hit-tests when hidden; the tap falls through to the browse/placement
-                // handling below (a no-op in browse, a manual mask only under Blur mode) exactly as empty picture.
-                if session.showMarkers, let hit = frame.faces.first(where: {
-                    $0.source == "detected" && $0.isRemoved != true && $0.rect.contains(imagePoint)
-                }) {
-                    let currentName = (hit.isMatch && !(hit.name ?? "").isEmpty) ? hit.name : nil
-                    stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: hit.rect,
-                                                        isHidden: hit.isHidden, currentName: currentName)
+                // Blur-mode gate below covers ONLY the empty-photo placement). Hit-tested in the same full-res image
+                // space the placement uses. Erased faces and the markers-off case are handled inside the seam.
+                if let hit = StripPlateTapTarget.detectedFace(atImagePoint: imagePoint,
+                                                              among: drawnFaces,
+                                                              showMarkers: session.showMarkers) {
+                    // THE MENU IS WORDED FROM THE POSTER ENTRY, resolved by id — the drawn box is where you
+                    // POINTED, not what the menu is ABOUT. Mid-clip a track face's `isHidden` carries a per-frame
+                    // `associationAmbiguous` term, so an already-revealed person can report hidden on one frame
+                    // and the dialog would offer to show someone who is already showing. See `StripFaceMenuState`.
+                    let target = StripFaceMenuState.resolve(hit: hit, posterFaces: frame.faces)
+                    let currentName = (target.isMatch && !(target.name ?? "").isEmpty) ? target.name : nil
+                    // A36 — PAUSE BEFORE THE MENU, exactly as the loupe's `.identify` branch does. What you see
+                    // must be what you act on: with the clip still running the picture keeps moving between the
+                    // tap and the choice, and the face you were looking at is no longer under the dialog by the
+                    // time you answer. A no-op on a still or an unloaded surface.
+                    stripVideoSurface.pause()
+                    // CARRY THE FACE ID, not just the rect. On a VIDEO the poster face id IS the track id
+                    // (`VideoTrackTimeline.posterFaces` mints `FaceRecord(id: track.id)`), and the session's video
+                    // branch resolves the tapped marker to its track by that id alone — there is no rect fallback,
+                    // because a legacy nil-id face would rect-match a track it has nothing to do with. Throwing the
+                    // id away here was why the strip could only ever act on stills.
+                    //
+                    // A35 — and derive the OFFER here, once, from the frame. This is the only place the frame's
+                    // kind is read for the menu; everything the dialog shows follows from the stored value, so no
+                    // two parts of it can disagree about whether the user tapped a photo, a clip, or a legacy clip.
+                    stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: target.rect,
+                                                        faceID: target.id,
+                                                        offer: StripFaceMenuOffer.of(frame),
+                                                        isHidden: target.isHidden, currentName: currentName)
                     return
                 }
                 // AI4 — a tap on a recognised face's SCORE CAPTION (the pill BELOW the marker) opens the
                 // plain-English explanation of the number, NOT the identity menu. Runs AFTER the face-rect check
                 // above (so identifying a person is never intercepted) and hit-tests a band just under each scored
                 // face's projected box in PICTURE space — the SAME `StripFaceProjection` the caption is drawn
-                // through — so it lands where the caption actually sits in ANY orientation. Gated on `showMarkers`
-                // (a hidden caption is not a target) and only for faces that actually show a score.
-                if session.showMarkers,
-                   let scored = frame.faces.first(where: { face in
-                       guard face.source == "detected", face.isRemoved != true,
-                             face.isMatch, !(face.name ?? "").isEmpty, face.similarity != nil else { return false }
-                       return StripScoreCaptionBand.band(forFace: face.rect, imageSize: imageSize,
-                                                         picture: picture).contains(picturePoint)
-                   }) {
+                // through — so it lands where the caption actually sits in ANY orientation. Against `drawnFaces`
+                // for the A36 reason above: the caption is drawn under the DRAWN box and travels with it.
+                if let scored = StripPlateTapTarget.scoredFace(atPicturePoint: picturePoint,
+                                                               among: drawnFaces,
+                                                               imageSize: imageSize, picture: picture,
+                                                               showMarkers: session.showMarkers) {
                     scoreExplanation = (title: RecognitionScoreExplanation.title,
                                         message: RecognitionScoreExplanation.message(forName: scored.name))
                     return
                 }
                 // AN35 / AN-T9 — browse-mode tap on a focused plain Video toggles play/pause (after face/score
-                // gates above). Live stays long-press play-once; Blur mode still places a mask below.
+                // gates above). Live stays long-press play-once; Blur mode still places a mask below, but ONLY
+                // on media where a mask can land: manual blur is stills-only since 2026-07-27, so on a plain
+                // video Blur mode no longer reserves this tap. Without that term the gate below would have left
+                // this tap dead for anyone who happened to leave Blur mode on — and after C5 it is the ONLY way
+                // to pause a strip video without opening the loupe.
                 let focusedPlainVideo = frame.isVideo && !frame.isLivePhoto && !frame.isRendering
                     && localMotionPlaybackAllowed
-                let surfaceReady = stripVideoSurface.loadedFrameID == frame.id && stripVideoSurface.isReady
-                if StripVideoFocusPlayback.shouldToggleOnPlateTap(focusedIsPlayablePlainVideo: focusedPlainVideo,
-                                                                  surfaceReadyForFocusedFrame: surfaceReady,
-                                                                  manualObscureMode: session.manualObscureMode) {
+                // AN4 A19 — "ready" means ready WITH THE CURRENT RENDER. A surface still holding a superseded
+                // movie must not accept a play tap: the reload is already in flight, and playing the stale asset
+                // is exactly the silent, sound-control-lying playback this revision exists to stop.
+                let surfaceReady = stripVideoSurface.isCurrent(frameID: frame.id,
+                                                               revision: session.renderRevision(of: frame.id))
+                if StripVideoFocusPlayback.shouldToggleOnPlateTap(
+                        focusedIsPlayablePlainVideo: focusedPlainVideo,
+                        surfaceReadyForFocusedFrame: surfaceReady,
+                        manualObscureMode: session.manualObscureMode,
+                        manualBlurAvailable: StillOnlyEditAvailability.allows(frame)) {
                     stripVideoSurface.togglePlayPause()
                     return
                 }
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
                 // pure no-op (browse/pan only — never a stray mask, the same browse-safe gate the loupe enforces).
                 guard session.manualObscureMode else { return }
+                // ...and gated on MEDIA KIND (founder decision 2026-07-27). `placeManualMask` persists through
+                // `applyFaceFix`, which writes `renderBlob` and NEVER `renderVideoBlob`, so on a Live Photo the
+                // mask covered the still while develop shipped the untreated movie beside it — and since manual
+                // blur is the fallback for a person the DETECTOR MISSED, that person has no track on the movie
+                // either and is fully visible there. A plain video refused only by accident, at the decrypt
+                // inside the session, with a message that blamed the photo. Refused here with the RULE named,
+                // in the table's own error banner. The session's gate is the model-level backstop.
+                let blurVerdict = StillOnlyEditAvailability.verdict(for: frame)
+                guard blurVerdict.isAvailable else {
+                    session.lastError = blurVerdict.refusalHint(for: .manualBlur)
+                    return
+                }
                 // K16 (Carl's corrected spec) — PLACING a blur at the FILMSTRIP level AUTO-ADVANCES to that photo
                 // at the 100% single-photo level (the loupe), with the new blur SELECTED there so its
                 // move/resize/delete toolbar shows. Carl: "At the filmstrip level, if I place a blur, it should
@@ -2282,42 +2425,124 @@ var body: some View {
                  bottomInset: keepHintBottomInset)
     }
 
-    // MARK: error banner (a quiet, on-theme surface for a failed action — currently Develop only)
+    // MARK: notice banner (a quiet, on-theme surface for a refused or failed action — Develop, every Light Table edit refusal, and the Publish status caption)
 
-    /// A frosted capsule at the top that names what went wrong in plain language. Auto-dismisses after a
-    /// few seconds, or on tap — both just clear `session.lastError`.
-    private func errorBanner(_ message: String) -> some View {
-        VStack {
-            Text(message)
-                .font(.subheadline.weight(.medium))
-                // Grey, not white: this text sits on a frosted `.ultraThinMaterial` capsule (a
-                // transparent surface that lets the scene through), and the app rule is grey-on-frosted /
-                // white-on-solid. `.secondary` is the established adaptive grey on the dark theme.
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 18).padding(.vertical, 12)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.horizontal, 24)
-                .padding(.top, 60)
-                .onTapGesture { session.lastError = nil }
-                .task {
-                    try? await Task.sleep(for: .seconds(4))
-                    session.lastError = nil
-                }
-            Spacer()
+    /// WHO OWNS THE REFUSAL RIGHT NOW, from the table's side. Deliberately permissive rather than
+    /// strict: the loupe's banner is the ONLY thing that can suppress this one, and only while the
+    /// session says the loupe is presenting. If a future open path ever forgets
+    /// `setNoticeSurface(.loupe)`, the failure mode is a table banner drawn over the loupe (loud,
+    /// what HEAD did) rather than no banner at all (silent). Fail-closed cuts that way.
+    private var tableOwnsNotice: Bool {
+        inspecting == nil || session.noticeSurface != .loupe
+    }
+
+    /// The table's top notices, in ONE stack so they can never draw on top of each other. Before C49
+    /// the refusal and the Publish status were two independent mounts with byte-identical geometry:
+    /// the Publish capsule drew second, so a refusal arriving behind a flash sat underneath a
+    /// translucent capsule and read as mush — a second way for a refusal to be effectively silent.
+    /// The refusal takes the slot; Publish sits below it.
+    ///
+    /// The Publish status is DELIBERATELY NOT gated on the loupe (Carl, C49 decision 3): the loupe
+    /// renders no publish status anywhere and publishing is strip-only, so a status raised before the
+    /// loupe opened must stay visible while it is up.
+    @ViewBuilder
+    private func noticeLayer(glassWidth: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if tableOwnsNotice, let message = session.lastError {
+                errorBanner(message, glassWidth: glassWidth, onDismiss: { session.dismissNotice() })
+            }
+            // A80 (repair) — THE SOUND LINE HAS ITS OWN SLOT, ABOVE THE DELIVERY CONFIRMATION.
+            //
+            // It used to share `status`, and `flash` is cancel-and-replace — so the confirmation of the very
+            // same publish overwrote it: "Saved to My Photos" on a fixed 2.25-second timer, inside the
+            // 2.4-second dwell, every time. The line that says other people's voices are going with this clip
+            // was the one most likely to be cut short. Same reasoning C49 used to separate the refusal from the
+            // Publish flash, applied to the second pair of messages that were fighting over one slot.
+            if let soundNotice = publishHost.model?.soundNotice {
+                errorBanner(soundNotice, glassWidth: glassWidth,
+                            onDismiss: { publishHost.model?.soundNotice = nil })
+            }
+            if let publishStatus = publishHost.model?.status {
+                errorBanner(publishStatus, glassWidth: glassWidth, onDismiss: { publishHost.model?.status = nil })
+            }
+            Spacer(minLength: 0)
         }
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .animation(.easeOut(duration: 0.2), value: session.lastError)
+    }
+
+    /// A frosted capsule at the top that names what went wrong in plain language. RENDER ONLY — it does
+    /// NOT own the dwell any more. C49 moved auto-clear onto the session (one cancel-and-replace `Task`
+    /// behind a generation token), because a view-owned `.task` had three defects: no `isCancelled`
+    /// guard, so `try?` swallowed `CancellationError` and the next line still ran — UNMOUNTING the view
+    /// DESTROYED the message; no `id:`, so an identical repeated string kept view identity and inherited
+    /// the first countdown; and the body nilled `session.lastError` unconditionally regardless of WHICH
+    /// string it had been handed, so a 2.4s Publish flash wiped a live refusal. Dismissal is now injected
+    /// (`onDismiss`), which is what makes the Publish copy structurally unable to touch the refusal.
+    ///
+    /// `glassWidth` IS LOAD-BEARING, not decoration. This banner lives in the body ZStack, which is pinned to
+    /// `geo.size.width` — and on device that reader reports a PHANTOM container ~45% wider than the real glass
+    /// (a recorded `-LoupeDiagnostic` dump caught 583.5 against a true 402 on an iPhone 17 Pro; see the notes at
+    /// :174 and :1832). The capsule was therefore offered ~499pt of wrap budget instead of ~318pt, so a sentence
+    /// of any length never reached its wrap point, rendered as one long line, and — being CENTRED inside a
+    /// phantom that is itself centred on the glass — ran off BOTH physical edges by the same amount. Carl
+    /// photographed it losing exactly 5 characters from the front and 5 from the end.
+    ///
+    /// Passing the device-true width puts the wrap budget back on the real glass. Centre alignment is
+    /// DELIBERATELY kept: anchoring this `.leading` (as the pill does) would slide every banner ~90pt off centre
+    /// on device — and that regression is INVISIBLE on the simulator, where the two readers agree.
+    ///
+    /// The loupe's own notices resolve their own device-true `screen`, so the phantom READER never reached them
+    /// — but `LightTableInspectEditor.loupeRefusalBanner` is `.position`ed, and `.position` hands its child the
+    /// child's IDEAL size, so it overflowed the same way for a different reason and is bounded separately
+    /// (`LightTableBannerLayout.loupeRefusalMaxWidth`). Named by SYMBOL, not by line: C49 lifted the refusal
+    /// banner out of `removalOverlay` and the old `:1749` reference went stale.
+    private func errorBanner(_ message: String, glassWidth: CGFloat,
+                             onDismiss: @escaping () -> Void) -> some View {
+        Text(message)
+            .font(.subheadline.weight(.medium))
+            // Grey, not white: this text sits on a frosted `.ultraThinMaterial` capsule (a
+            // transparent surface that lets the scene through), and the app rule is grey-on-frosted /
+            // white-on-solid. `.secondary` is the established adaptive grey on the dark theme.
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            // Take every line the sentence needs. `glassWidth` decides where the text WRAPS; this decides that
+            // the wrapped lines are all drawn — without it the capsule can be handed a height that clips it back
+            // to one, which is the unreadable banner again from the other direction.
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            // C24 — a DRAWN capsule owns every tap that lands on it, including the ones the loupe's
+            // window-level observer would otherwise also route to the photo. This banner had no claim
+            // at all, and the Publish copy of it stays mounted over the loupe (C49 decision 3), so a
+            // tap on it placed a manual blur mask on the picture underneath. Claimed on the capsule,
+            // before the outer padding, so the gutters either side stay the picture's.
+            .claimsChromeTouches("lightTable.notice")
+            .padding(.horizontal, 24)
+            .padding(.top, 60)
+            .onTapGesture(perform: onDismiss)
+            // The real glass, not the phantom the enclosing reader proposes. Centre alignment comes from
+            // `noticeLayer`'s VStack and must stay — see the note on this function.
+            .frame(width: glassWidth)
+            .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     /// MODE B — the post-import banner (Mode B). Same frosted chrome as `errorBanner` so the table's notices read
     /// as one surface; tap to dismiss, auto-clears after 4s. Drives `importBanner` (nil at rest).
-    private func importBannerView(_ message: String) -> some View {
+    ///
+    /// Takes `glassWidth` for the SAME reason `errorBanner` does — it is a copy of that chrome mounted in the
+    /// same phantom-width container. Its own strings are short today (the longest is ~30 characters), so it
+    /// probably never overflowed in practice; but `runImport` forwards an ARBITRARY caller-supplied note through
+    /// the Mode B gate, so it is not safe by construction. Fixed alongside rather than left as the one copy that
+    /// still trusts the wrong reader. Its `.fixedSize(vertical:)` below is the same wrap guarantee `errorBanner`
+    /// carries.
+    private func importBannerView(_ message: String, glassWidth: CGFloat) -> some View {
         VStack {
             Text(message)
                 .font(.subheadline.weight(.medium))
                 // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.horizontal, 24)
@@ -2329,6 +2554,7 @@ var body: some View {
                 }
             Spacer()
         }
+        .frame(width: glassWidth)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
@@ -2489,7 +2715,9 @@ var body: some View {
     /// the centred play affordance. nil when the centred negative is a still or nothing is centred.
     private var centredPlayableVideoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        let negs = session.negativeFrames
+        // A53 — the PAGED set: `currentIndex` addresses it. The `!isRendering` test below is what keeps a
+        // still-developing clip out, and it is the honest place for that decision.
+        let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
         return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
@@ -2498,7 +2726,8 @@ var body: some View {
     /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not mid-render).
     private var centredLivePhotoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        let negs = session.negativeFrames
+        // A53 — the PAGED set, same reasoning as the plain-video reader above.
+        let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
         return (frame.isLivePhoto && !frame.isRendering) ? frame : nil
@@ -2512,30 +2741,14 @@ var body: some View {
         return publishModel.isMyPhotos(destination)
     }
 
-    // MARK: - Control band (feat/lt-overlay-band) — chrome relocated off the photo into a static band below it
+    // MARK: - Control band (feat/lt-overlay-band) — chrome gathered onto the photo's bottom edge, under a scrim
 
-    /// Whether the centred plate reserves band space AND the band overlay mounts. Inside the filmstrip `roomLit`
-    /// is always true (the reel only mounts when lit), so this is really "a centred photo, not inspecting, not
-    /// importing" — kept explicit so the plate content and the root overlay share ONE gate and cannot drift.
+    /// Whether the band overlay mounts over the centred photo. Inside the filmstrip `roomLit` is always true
+    /// (the reel only mounts when lit), so this is really "a centred photo, not inspecting, not importing".
+    /// C3: it no longer gates any plate GEOMETRY — the band reserves nothing, so the only thing this decides is
+    /// whether the overlay draws and whether the on-photo counter chip is suppressed in favour of the band's.
     private var centreBandVisible: Bool {
         current != nil && inspecting == nil && importProgress == nil && roomLit
-    }
-
-    /// The playback transport the band grows for the centred frame (still/Live → none; plain video → video).
-    /// Live strip transport was removed (AN-T6) — long-press play-once in the aperture; loupe keeps scrub + Make Key.
-    /// Gated on `localMotionPlaybackAllowed` so a stricter destination lens (no honest local movie) shows
-    /// no transport; resolved purely from media flags so band height is stable per frame.
-    private var centreBandPlaybackKind: ControlBandPlaybackKind {
-        guard let frame = current, localMotionPlaybackAllowed else { return .none }
-        return ControlBandPlaybackKind.resolve(isVideo: frame.isVideo,
-                                               isLivePhoto: frame.isLivePhoto,
-                                               isRendering: frame.isRendering)
-    }
-
-    /// The band's total height for the centred frame — the height the centred plate reserves at its aperture
-    /// bottom and the height the root overlay draws.
-    private var centreBandHeight: CGFloat {
-        LightTableControlBandLayout.bandHeight(playback: centreBandPlaybackKind)
     }
 
     /// The provenance summary for the band label, computed regardless of the toolbar toggle (the band's label is
@@ -2545,12 +2758,37 @@ var body: some View {
                                             photographerEmail: accountEmail)   // X57 — "Taken by <email>"
     }
 
-    /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left), the merged
-    /// Status chip (right), and the plain-video playback row grown on top when applicable. The band is a ROOT
+    /// Assemble the control band for the centred frame: Lens + Provenance tap-to-popup labels (left) and the
+    /// merged Status chip (right). That is the whole band since C5 — the plain-video play/pause + scrubber row it
+    /// used to grow on top is gone, because playback transport belongs to the loupe. The band is still a ROOT
     /// overlay (mounted below), never a plate descendant, so the filmstrip's `.highPriorityGesture(drag)` cannot
-    /// starve its controls — the same discipline as the in-aperture play/pause (build 1594).
+    /// starve the labels' taps — the same discipline as the in-aperture play/pause (build 1594).
+    ///
+    /// The loupe mounts this SAME view as its `bottomBandRack` (below), which is why neither surface can duplicate
+    /// the other's transport: there is exactly one band. The two surfaces differ by `contentInset` — the band's
+    /// WIDTH must be the picture's width on both (C3: the scrim's vertical edges have to land on the photo's
+    /// edges, or they draw as visible seams over it), so the loupe insets its TEXT by
+    /// `LoupeChromeStack.contentInset` rather than padding the whole band in by it — by `scrimRampHeight` (A63:
+    /// the loupe's ramp reaches past the transport stacked above the band, the strip's has nothing above it), and
+    /// by `sound` (A45: the STRIP passes the glyph, the loupe passes nil because its transport row already has
+    /// one — feeding both would draw two).
+    ///
+    /// EACH SURFACE HAS TO EARN THAT WIDTH SEPARATELY — the C3 build claimed it for both and only delivered it
+    /// here. On the STRIP the photo fills its plate aperture, so the band takes `bandWidth(plateSize:gutter:)`
+    /// and lines up. In the LOUPE the photo is aspect-FIT inside a full-screen-wide aperture, so the band has to
+    /// be seated at the FITTED PICTURE's x-origin and width (`LoupeChromeStack.Placement.bandMinX` /
+    /// `.bandWidth`); it was seated at the screen's, which spread the scrim's black across the frosted backdrop
+    /// on both sides of any height-limited fit — worst in landscape, ~163pt each side of a 16:9 photo.
+    ///
+    /// THE SAME GUARANTEE HAS A VERTICAL HALF NOW, and only the loupe needs it. Its band anchors to the SCREEN's
+    /// bottom (the founder's screen-bottom stack), so on most aspects the row sits BELOW the aspect-fit picture
+    /// — where the gradient must not draw at all. `scrim` carries how much of the ramp may paint; the strip's
+    /// own mount leaves it at `.full`, because there the band seats on the picture's own bottom edge.
     @ViewBuilder
-    private func controlBand(for frame: LightTableFrame, kind: ControlBandPlaybackKind) -> some View {
+    private func controlBand(for frame: LightTableFrame, contentInset: CGFloat = 10,
+                             scrim: LightTableBandScrimExtent = .full,
+                             scrimRampHeight: CGFloat = LightTableControlBandLayout.scrimHeight,
+                             sound: (state: PlaybackSoundState, onToggle: () -> Void)? = nil) -> some View {
         let lens: (label: LensCornerLabel, context: ContributingClicksContext)? = publishHost.model.map { model in
             (label: LensCornerLabel(activeLensName: model.activeLensName),
              context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
@@ -2561,21 +2799,68 @@ var body: some View {
             provenance: bandProvenance(for: frame),
             statusCounter: positionTop(frame),
             statusMode: CaptureMode.forLightTableMedia(isVideo: frame.isVideo, isLivePhoto: frame.isLivePhoto),
-            statusDot: LightTableStatusDot.resolve(isKept: frame.isKept),
-            playbackKind: kind) {
-            switch kind {
-            case .none:
-                EmptyView()
-            case .video:
-                BandVideoPlaybackRow(controller: stripVideoSurface)
-            }
-        }
+            contentInset: contentInset,
+            scrim: scrim,
+            scrimRampHeight: scrimRampHeight,
+            sound: sound)
+    }
+
+    /// A45 — THE STRIP'S SOUND GLYPH, resolved here so the band stays free of the session and the surface.
+    ///
+    /// `nil` — no glyph at all — unless a PLAYABLE PLAIN VIDEO is centred. A still has nothing to sound, and a
+    /// dead control on a photo is worse than no control: `PlaybackSoundState` already has a dimmed `.noAudio`
+    /// shape, and using it for "this is a photograph" would be saying something false about the medium.
+    ///
+    /// THE LIVE-PHOTO LONG-PRESS PEEK IS DELIBERATELY OUT (AN4, Carl's own decision): it plays unconditionally
+    /// muted, so it has nothing for this to control and `centredPlayableVideoFrame` already excludes Live.
+    ///
+    /// Hoisted out of the overlay rather than built inline, for the reason the rest of this file's chrome is:
+    /// `body` is at the SwiftUI type-checker's ceiling and a tuple literal in a `ViewBuilder` closure is exactly
+    /// the kind of expression that pushes it over.
+    private var stripBandSound: (state: PlaybackSoundState, onToggle: () -> Void)? {
+        guard let frame = centredPlayableVideoFrame else { return nil }
+        // AN4 A19 — the SAME currency test the plate's play tap uses. A surface still holding the previous
+        // clip's asset knows that clip's audio, not this one's; `probeBelongsToThisClip` turns that into
+        // `.unknown` (dimmed, inert) rather than a confident answer about the wrong movie.
+        let state = PlaybackSoundState.resolve(
+            hasAudio: stripVideoSurface.hasAudioTrack,
+            userWantsSound: session.playbackSoundOn,
+            probeBelongsToThisClip: stripVideoSurface.isCurrent(
+                frameID: frame.id, revision: session.renderRevision(of: frame.id)))
+        return (state: state, onToggle: { toggleStripPlaybackSound() })
+    }
+
+    /// The strip glyph's tap. Mirrors the loupe's `togglePlaybackSound(on:)` exactly — flip the app-wide
+    /// preference FIRST, then hand it to the player, which raises the audio-session demand before it unmutes.
+    /// One flag, every surface: the loupe's players re-read it on load, and so does this one.
+    private func toggleStripPlaybackSound() {
+        session.playbackSoundOn.toggle()
+        stripVideoSurface.setSoundOn(session.playbackSoundOn)
+    }
+
+    /// The ONE key the strip's playback surfaces re-sync on, folding the two things that can invalidate what
+    /// they hold: the set of frames on the table, and each frame's RENDER REVISION (AN4 A19 — a Retry or a
+    /// Show-anyway re-render replaces a frame's obscured movie under an unchanged id, and nothing else here
+    /// fires for that, so without the revision the strip sat on the superseded asset until the user paged away
+    /// and back). Folded into a single hashed key, and hoisted out of `body`, because this body is at the
+    /// type-checker's ceiling: adding a second `.onChange` for the revision failed the build outright. The
+    /// syncs' own guards make a bump for an off-centre frame a cheap no-op.
+    private var stripPlaybackSyncKey: Int {
+        var h = Hasher()
+        h.combine(session.negativeFrames.map(\.id))
+        h.combine(session.renderRevisions)
+        return h.finalize()
     }
 
     /// Load the centred plain video's obscured render into the film-strip aperture.
     /// AN35 / AN-T9 — autoplay when the focused plate's surface is ready; pause (via tearDown) when
     /// scrolled past / loupe / non-video. Live long-press play-once is unchanged (separate surface).
     private func syncStripEmbeddedVideo() {
+        // A80 — keep the session's fallback audio answer warm for the CENTRED clip, whatever the playback
+        // surfaces are doing. It is cheap after the first read (one decrypt per clip per render, cached and
+        // de-duplicated) and it is what makes the publish-time sound line survive the states that tear the
+        // players down — a destination lens being viewed, chiefly.
+        if let centred = current, centred.isVideo { session.probeClipAudio(for: centred.id) }
         guard inspecting == nil, let frame = centredPlayableVideoFrame else {
             // Scroll-past / loupe / still: tearDown pauses + shreds the decrypt temp.
             applyStripVideoFocusAction(
@@ -2585,7 +2870,10 @@ var body: some View {
             stripVideoSurface.tearDown()
             return
         }
-        if stripVideoSurface.loadedFrameID == frame.id, stripVideoSurface.isReady {
+        // AN4 A19 — THE RELOAD GUARD, and it must ask about the RENDER, not just the frame. A matching frame id
+        // with a bumped revision (a Retry or a Show-anyway re-render landed) means the asset in the player has
+        // been superseded, so this must fall through and reload rather than early-return on the stale one.
+        if stripVideoSurface.isCurrent(frameID: frame.id, revision: session.renderRevision(of: frame.id)) {
             applyStripVideoFocusAction(
                 StripVideoFocusPlayback.focusAction(focusedIsPlayablePlainVideo: true,
                                                     surfaceReadyForFocusedFrame: true,
@@ -2593,6 +2881,11 @@ var body: some View {
             return
         }
         let id = frame.id
+        // Read the revision BEFORE the decrypt, never after: `writeRenderMovieTemp` copies whatever bytes are
+        // sealed at that moment, so stamping the post-decrypt revision onto them could mark superseded bytes as
+        // current. Reading it first is conservative in the safe direction — a render landing mid-decrypt costs
+        // one extra reload, and can never leave a stale asset believing it is the newest.
+        let revision = session.renderRevision(of: id)
         // X38 — decrypt the render movie OFF the main actor (same class of hang as pocket loadAll).
         Task { @MainActor in
             do {
@@ -2601,7 +2894,11 @@ var body: some View {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
-                stripVideoSurface.load(url: url, frameID: id)
+                stripVideoSurface.load(url: url, frameID: id, revision: revision)
+                // AN4 Part 2 — re-apply the app-wide sound preference to the FRESH player. `load`
+                // tears the old one down (dropping its audio demand and returning to the muted default), so
+                // without this a remembered unmute would silently lapse on every page change.
+                stripVideoSurface.setSoundOn(session.playbackSoundOn)
                 applyStripVideoFocusAction(
                     StripVideoFocusPlayback.focusAction(focusedIsPlayablePlainVideo: true,
                                                         surfaceReadyForFocusedFrame: stripVideoSurface.isReady,
@@ -2614,6 +2911,12 @@ var body: some View {
         }
     }
 
+    /// THE SOUND TOGGLE IS BACK ON THE STRIP (A45) — in the control band's base row (`stripBandSound`), not in a
+    /// transport row. AN4 Part 2 had put the three-state glyph inside the band's plain-video transport row and C5
+    /// deleted that row hours later on another workline, so the merge left the strip autoplaying sound-bearing
+    /// clips with nothing to mute them. The preference itself did not move for A45 — it is now app-wide (A79,
+    /// `PlaybackSoundPreference`), settable from any surface that draws the glyph, and re-applied to each fresh
+    /// strip player above so an autoplay honours the last choice.
     private func applyStripVideoFocusAction(_ action: StripVideoFocusPlayback.FocusAction) {
         switch action {
         case .autoplay:
@@ -2632,9 +2935,12 @@ var body: some View {
     /// movie played underneath it.
     ///
     /// `drivenBy` is the caller's half of the loupe's `trackingSurface` ladder — the surface whose pixels are
-    /// actually on the plate, or nil when the static poster is drawn. The plain-video branch in `plate` passes
-    /// its embedded surface so markers track the movie; Live strip play-once (`PHLivePhotoView`) is
-    /// deliberately NOT a tracking surface: it exposes no playback time, so there is no frame to track to.
+    /// actually on the plate, or nil when the static poster is drawn. Live strip play-once (`PHLivePhotoView`)
+    /// is deliberately NOT a tracking surface: it exposes no playback time, so there is no frame to track to.
+    ///
+    /// SINCE A36 THERE IS EXACTLY ONE CALLER, `plateFaces`, and that is the point rather than a detail: the
+    /// picture branches used to choose a surface each, and the tap handler chose `frame.faces` instead. Call
+    /// this directly from a view body and you have re-opened the divergence — go through `plateFaces`.
     ///
     /// The clock arrives for free. Both surfaces are `@StateObject`s on this view and publish `currentSeconds`
     /// from a periodic time observer, so the body already re-evaluates on every tick — only the face-set
@@ -2653,6 +2959,44 @@ var body: some View {
             posterPixelSize: CGSize(width: frame.displayRender.width, height: frame.displayRender.height))
     }
 
+    /// Is the EMBEDDED RENDER MOVIE eligible to paint this plate's picture? Hoisted out of `plate`'s body so
+    /// `plateFaces` reads the SAME predicate the picture branch does — the draw and the hit-test must not be
+    /// able to disagree about whether a movie is on the plate (A36).
+    private func showsStripVideo(_ frame: LightTableFrame, at index: Int) -> Bool {
+        index == session.currentIndex
+            && inspecting == nil
+            && frame.isVideo
+            && !frame.isLivePhoto
+            && !frame.isRendering
+            // AN4 A19 — draw the movie layer only while it IS this frame's current render. A superseded asset
+            // falls back to the (already refreshed) obscured poster for the beat the reload takes, instead of
+            // painting pixels from a render the table has moved past.
+            && stripVideoSurface.isCurrent(frameID: frame.id,
+                                           revision: session.renderRevision(of: frame.id))
+    }
+
+    /// THE ONE FACE SET A STRIP PLATE DRAWS **AND** HIT-TESTS (A36 — device build 2259: "tapping a face on the
+    /// film strip starts playback instead of opening the menu").
+    ///
+    /// Every `StripPicture` on a plate is handed this, and so is the plate's tap handler. They used to be
+    /// chosen separately — the picture from `stripFaces(drivenBy: stripVideoSurface)`, the tap from
+    /// `frame.faces` — which agree only while a clip is PAUSED ON ITS POSTER FRAME. AN35 autoplays a focused
+    /// clip, so by the time a finger landed the drawn marker had walked away from the box being searched, the
+    /// tap matched nothing, and it fell through to the play/pause toggle. Carl saw the menu earlier the same day
+    /// on a paused clip and the playback toggle on a moving one; both observations were true.
+    ///
+    /// THE BRANCH LAW IS `StripPlateTapTarget.isMovieDriven`, the same three terms `plate` picks its picture
+    /// branch from. On a still, a Live Photo, or a parked clip the surface is nil and
+    /// `StripTrackMarkers.faces` returns `frame.faces` VERBATIM — so those paths are byte-identical to what they
+    /// drew and tapped before, and only a genuinely playing clip changes at all.
+    private func plateFaces(for frame: LightTableFrame, at index: Int) -> [FaceRecord] {
+        let movieDriven = StripPlateTapTarget.isMovieDriven(
+            showsStripVideo: showsStripVideo(frame, at: index),
+            motionPlaybackAllowed: localMotionPlaybackAllowed,
+            hasPlayer: stripVideoSurface.player != nil)
+        return stripFaces(for: frame, drivenBy: movieDriven ? stripVideoSurface : nil)
+    }
+
     /// Prefetch paired Live resources for the centred Live plate (X5 / AN-T6 play-once). Torn down when paging /
     /// loupe / leave. No strip scrub AVPlayer — strip Live chrome was removed.
     private func syncStripLiveAperture() {
@@ -2662,68 +3006,271 @@ var body: some View {
         }
         stripLiveAperture.prepare(frameID: frame.id, session: session,
                                   placeholderImage: frame.displayRender,
-                                  keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
+                                  keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds,
+                                  renderRevision: session.renderRevision(of: frame.id))
+    }
+
+    /// A80 — DOES THE CENTRED CLIP CARRY SOUND, for the publish-time honesty line.
+    ///
+    /// Asks the surface that already knows before spending anything: the strip's plain-video player and the
+    /// strip's Live aperture each probe the pairing they hold, and `isCurrent` is what stops a surface still
+    /// holding the PREVIOUS clip answering for this one. The session probe is the fallback, and it is not
+    /// hypothetical — viewing a destination lens tears both surfaces down (a local render movie is not honest
+    /// under a Click lens), which is precisely a moment someone is about to publish.
+    ///
+    /// `nil` is UNKNOWN and stays unknown: a still, a clip mid-render, or a probe that has not landed. Only a
+    /// positive answer speaks — telling a parent who muted the microphone that their silent clip has sound is
+    /// the fastest way to make the line worth ignoring.
+    private func centredClipHasAudio(_ frame: LightTableFrame) -> Bool? {
+        guard frame.isVideo else { return nil }
+        let revision = session.renderRevision(of: frame.id)
+        if stripVideoSurface.isCurrent(frameID: frame.id, revision: revision),
+           let probed = stripVideoSurface.hasAudioTrack {
+            return probed
+        }
+        if stripLiveAperture.isCurrent(frameID: frame.id, revision: revision),
+           let probed = stripLiveAperture.hasAudioTrack {
+            return probed
+        }
+        return session.clipHasAudio(frame.id)
+    }
+
+    /// A46 / A47 — what this tile SAYS it is doing, or nil for "say nothing". The decision is
+    /// `RenderProgressChrome.caption`'s; this only reads the session facts it needs. Hoisted because it is
+    /// wanted twice in the same builder (the drawn caption and the accessibility label) and this body is at the
+    /// SwiftUI type-checker's ceiling — a second inline expression here has broken the build before.
+    ///
+    /// A72 — the whose-decision-was-it read is done HERE rather than passed in from the builder, for that same
+    /// ceiling: the caller already computes `isPaused`, and one more `let` in that body is exactly the kind of
+    /// addition that has broken this file's type-check before.
+    private func renderCaption(for frame: LightTableFrame,
+                               counts: (current: Int, total: Int)?,
+                               isPaused: Bool) -> String? {
+        RenderProgressChrome.caption(isPaused: isPaused,
+                                     pausedForBackground: session.backgroundPausedRenders.contains(frame.id),
+                                     isInFlight: session.renderInFlightID == frame.id,
+                                     phase: session.renderPhases[frame.id],
+                                     counts: counts)
     }
 
     /// X46 — the IN-PLACE render-progress bar for a still-rendering capture, drawn ON the filmstrip tile (it
-    /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the ONLY affordance while a
-    /// video / Live Photo finishes obscuring: no spinner, no retry, no refresh, no separate badge. It is driven
-    /// by REAL frame-counted progress from `VideoRenderWorker` (`session.renderProgress`), so it tracks actual
-    /// work — never a faked timer. Absent-until-first-tick shows an empty bar (honestly "nothing done yet"),
-    /// never a fabricated fraction. `EmptyView` for a finished frame so `frameView`'s chain never churns.
+    /// REPLACES the retired top "finishing video" banner + its spinner). The bar is the affordance while a
+    /// video / Live Photo finishes obscuring: no spinner, no refresh, no separate badge. It is driven by REAL
+    /// frame-counted progress from `VideoRenderWorker` (`session.renderProgress`), so it tracks actual work —
+    /// never a faked timer. Absent-until-first-tick shows an empty bar (honestly "nothing done yet"), never a
+    /// fabricated fraction. `EmptyView` for a finished frame so `frameView`'s chain never churns.
+    ///
+    /// A13 — and when the render FAILS, the bar gives way to a message and a Retry. The bar used to be the only
+    /// state this tile could ever be in, because nothing bound `VideoRenderWorker.setOnRenderFailed`: a failed
+    /// render left the tile here forever with its bar frozen partway, which reads as "still working" and is the
+    /// one thing it definitely is not. Carl's decision: show the error and let the USER decide to try again —
+    /// never an automatic re-run against whatever broke it the first time.
     @ViewBuilder
     private func renderProgressOverlay(for frame: LightTableFrame) -> some View {
-        if frame.isRendering {
+        if frame.isRendering, let reason = session.renderFailures[frame.id] {
+            renderFailedOverlay(for: frame, reason: reason)
+        } else if frame.isRendering {
             let progress = session.renderProgress[frame.id] ?? 0
             let clamped = min(max(progress, 0), 1)
             let counts = session.renderFrameCounts[frame.id]
-            let barWidth = plateSize.width * 0.55
-            // Enrich the a11y label with the frame count when the worker could estimate a total.
-            let a11yLabel: String = {
-                let base = "Finishing video, \(Int(clamped * 100)) percent"
-                if let counts, counts.total > 0 { return base + ", frame \(counts.current) of \(counts.total)" }
-                return base
-            }()
+            // A55 — THE CHROME BELONGS TO THE PICTURE, NOT THE PLATE. This overlay is mounted on a view framed
+            // to `plateSize`, which is the whole film CELL: the photo plus the border carrying the sprocket
+            // holes. Laying the chrome out in that space put every piece of it in the wrong place at once — the
+            // live preview painted over the film edges (Carl's screenshot, build 2345), the ring traced the
+            // cell's outer rectangle instead of going round the photo, and the controls sat 12pt above the
+            // CELL's bottom, which is inside the border and on top of the Lens / Provenance band. One rect, three
+            // symptoms. `pictureAperture` is the same rect the teleport geometry and the projection maths already
+            // resolve, so this is the existing answer rather than a second opinion about where the photo is.
+            let aperture = LightTableControlBandLayout.pictureAperture(
+                plateSize: plateSize, gutter: plateGutter, rebate: plateRebate,
+                isCentrePlate: true, bandVisible: centreBandVisible)
+            let isPaused = session.pausedRenders.contains(frame.id)
+            // The frame count when the worker could estimate a total, and — since A46/A47 — the same phrase the
+            // caption prints, so VoiceOver hears "waiting" / "paused" / the sweep rather than only a percentage.
+            let a11yLabel = RenderProgressChrome.accessibilityLabel(
+                fraction: clamped, counts: counts,
+                caption: renderCaption(for: frame, counts: counts, isPaused: isPaused))
             ZStack {
-                // Dim the content-free placeholder so the tile reads "not ready yet", with the bar floating over it.
-                Color.black.opacity(0.38)
-                VStack(spacing: 6) {
-                    Capsule()
-                        .fill(.white.opacity(0.22))
-                        .frame(width: barWidth, height: 4)
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(.white)
-                                .frame(width: barWidth * CGFloat(clamped), height: 4)
-                        }
-                    // "Processing N / M frames" — only once the worker has reported an estimated total; the tile
-                    // stays bar-only (no fabricated numbers) until then. Sentence case, shrinks to fit the tile.
-                    if let counts, counts.total > 0 {
-                        Text("Processing \(counts.current) / \(counts.total) frames")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .allowsTightening(true)
-                            .frame(maxWidth: plateSize.width * 0.9)
-                    }
+                // THE WORK ITSELF, when there is any to show. Replaces the grey placeholder with the newest
+                // OBSCURED frame — the pixels being written into the sealed render, never the scene frame the
+                // placeholder exists to keep off the strip. On a long clip this is the difference between a blank
+                // rectangle for minutes and being able to see it is alive.
+                if let live = session.latestRenderedFrame[frame.id] {
+                    Image(decorative: live, scale: 1, orientation: .up)
+                        .resizable()
+                        .scaledToFill()
+                        // THE FRAME IS LOAD-BEARING AND ITS ABSENCE WAS THE RING BUG. `scaledToFill` reports an
+                        // ideal size larger than what it was offered — that is what filling means — and a ZStack
+                        // sizes itself to its largest child. Without this frame the stack inflated to the image's
+                        // overflowed size, and RenderProgressRing, being a flexible Shape, inflated with it. The
+                        // outer `.frame(aperture)` + clip then cropped an oversized ring back to the picture, so
+                        // only the parts that happened to cross the photo were ever drawn. That is exactly what
+                        // Carl saw twice: "the line is only visible on the vertical edges", surviving a complete
+                        // rewrite of the ring's own geometry — because the ring was never wrong.
+                        //
+                        // Reproduced in `-RenderChromeRepro`: identical chrome renders perfectly with no image
+                        // under it and breaks the moment an unframed scaledToFill image is added. Pinning the
+                        // image to the aperture takes it out of the stack's sizing, and `.clipped()` then means
+                        // what it was always meant to mean.
+                        .frame(width: aperture.width, height: aperture.height)
+                        .clipped()
+                        // STILL DEVELOPING, SO IT IS NOT IN COLOUR YET (Carl 2026-08-07). A live frame that looks
+                        // exactly like the finished photo invites you to treat it as one. Draining the colour
+                        // says "this is not done" without a word, and it is the darkroom's own language: the
+                        // picture arrives, then it arrives in colour. The instant the render lands the tile flips
+                        // to the real thing, and that flip IS the developed moment.
+                        //
+                        // IT ALSO EARNS ITS KEEP DURING PASS 1, which is the half worth stating. Those frames are
+                        // RAW — the app has not decided who anyone is yet, so faces are not blurred (A50). A
+                        // colour frame of unblurred people reads as a publishable photo; a grey one reads as work
+                        // in progress, which is exactly what it is.
+                        .grayscale(1)
+                        .allowsHitTesting(false)
+                }
+                // Dim it so the tile still reads "not ready yet" — lighter over a real frame than over grey,
+                // because there is now something worth seeing underneath.
+                Color.black.opacity(session.latestRenderedFrame[frame.id] == nil ? 0.38 : 0.22)
+                // THE LINE ROUND THE EDGE (Carl, 2026-07-31). Traces the picture rather than crossing it: a bar
+                // over the middle competes with the subject, and this session already spent a build learning that
+                // the hard way when the loupe's centre play disc turned out to sit on top of faces.
+                RenderProgressRing(fraction: clamped)
+                    .padding(RenderProgressChrome.lineWidth / 2)
+                // THE CENTRE BAR IS GONE (Carl 2026-08-06). Two progress indicators said the same thing twice,
+                // and the bar said it across the middle of the subject — the ring round the picture is the whole
+                // statement of proportion now. The CAPTION stays, on his call: the ring shows how far along the
+                // work is, never where, and a render runs half an hour on a long clip, so the frame numbers are
+                // the only place the actual position appears.
+                //
+                // AT THE TOP, not the bottom. It went low first, and on build 2347 it vanished behind the
+                // Lens / Provenance band and the frame counter, which are drawn over the bottom of the picture.
+                // Pause owns the centre and the bottom is spoken for, so the top edge is the one place left.
+                //
+                // A46 / A47 — IT SAYS WHAT THE TILE IS DOING, not just how far along it is. Waiting its turn,
+                // paused, finding faces, or obscuring: the string is resolved by `RenderProgressChrome.caption`
+                // so this surface and the loupe cannot word the same state differently.
+                if let caption = renderCaption(for: frame, counts: counts, isPaused: isPaused) {
+                    RenderPhaseCaptionLabel(text: caption, pictureWidth: aperture.width)
                 }
             }
+            // Bound to the PICTURE and clipped to its rounding, so the preview stops at the photo's edge instead
+            // of running out over the film border.
+            .frame(width: aperture.width, height: aperture.height)
+            .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.cornerRadius, style: .continuous))
             .allowsHitTesting(false)
             .accessibilityIdentifier("lighttable.tile.renderProgress")
             .accessibilityLabel(a11yLabel)
+            // THE CONTROLS SIT OUTSIDE THE NON-INTERACTIVE BLOCK, deliberately. Everything above is information
+            // and must never eat a tap meant for the picture; these are the only things here a finger is
+            // aiming at. Hoisted so this view body does not grow — it is at the SwiftUI type-checker ceiling.
+            renderControlRow(for: frame, isPaused: isPaused, aperture: aperture)
         }
+    }
+
+    /// Pause-or-continue and discard, for a clip that is still rendering.
+    ///
+    /// PAUSE, CENTRED ON THE PICTURE (A57, Carl's call) like a player's play control. It is the ONLY control on a
+    /// rendering tile.
+    ///
+    /// THE DISCARD BUTTON IS GONE (Carl 2026-08-06). It was kept for one build as an interim on the reasoning
+    /// that removing it before the swipe-up shred exists would leave no way to throw a clip away mid-render. That
+    /// reasoning was wrong, because the button never threw anything away: A54 proved it hides the tile and quietly
+    /// keeps the clip in the encrypted pocket, so it returns on the next launch and re-renders. Keeping a control
+    /// that lies is not safer than removing it. Destroying a rendering capture becomes the same swipe-up-through-
+    /// the-layers shred every other capture uses (A56); until then pause still stops the work, so nothing real is
+    /// lost. Placed against the PICTURE APERTURE, never the plate (A55).
+    ///
+    /// The old comment here argued for bottom-centre on the grounds that the middle is where faces are, citing
+    /// A-T50. That was earned in the LOUPE, where faces are tapped to reveal or re-blur them; a RENDERING tile
+    /// refuses to open and has no face interaction, so a centred control blocks nothing that exists.
+    ///
+    /// Suppressed on a picture too small to carry them — a far-end filmstrip thumbnail is a few dozen points
+    /// across and a 44pt button on it would be absurd, so the ring goes on alone there.
+    @ViewBuilder
+    private func renderControlRow(for frame: LightTableFrame, isPaused: Bool, aperture: CGSize) -> some View {
+        if RenderProgressChrome.pictureCanCarryControls(aperture) {
+            RenderControlIcon(
+                system: isPaused ? "play.fill" : "pause.fill",
+                label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
+                action: {
+                    if isPaused { session.resumeRender(id: frame.id) }
+                    else { session.pauseRender(id: frame.id) }
+                })
+                .position(RenderProgressChrome.pauseCentre(in: aperture))
+                .frame(width: aperture.width, height: aperture.height)
+                .accessibilityIdentifier("lighttable.tile.renderControls")
+        }
+    }
+
+    /// A13 — the FAILED render tile: what went wrong, in plain English, and one thing to press.
+    ///
+    /// The copy is deliberately about what is and is not true rather than about AVFoundation. The clip was NOT
+    /// lost — its unobscured original is still sealed in the pocket, which is why a retry is a real offer — and
+    /// nothing reached Photos, which is the sentence a photographer actually needs. The worker's own reason
+    /// (`VideoRenderError`) rides in the accessibility label so a device tester can name the failure without the
+    /// tile shouting it at a parent.
+    ///
+    /// A69/A13 — AND WHEN THE SAME FAILURE COMES BACK, THE OFFER GOES AWAY. Retry re-enqueues the same clip
+    /// through the same two passes over the same bytes, so a DETERMINISTIC failure will never succeed no matter
+    /// how many times it is pressed — and A69's throw (right: a lost render is recoverable and a leaked face is
+    /// not) is precisely that kind of failure. A button that cannot work is the app pretending it has an answer.
+    /// Past the second identical failure the copy says the clip cannot be finished and names the way out that
+    /// does work: the swipe-up cut, which still destroys it exactly as it destroys any other capture.
+    ///
+    /// This is the one place in the render overlay that takes taps; the progress state stays `allowsHitTesting(false)`.
+    @ViewBuilder
+    private func renderFailedOverlay(for frame: LightTableFrame, reason: String) -> some View {
+        let terminal = session.terminalRenderFailures.contains(frame.id)
+        ZStack {
+            Color.black.opacity(0.55)
+            VStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text(terminal ? "This video can't be finished" : "Couldn't finish this video")
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                Text(terminal
+                     ? "It failed the same way twice. Nothing was saved to Photos. Swipe up to cut it."
+                     : "Nothing was saved to Photos. Your clip is still here.")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.7)
+                if !terminal {
+                    Button {
+                        Haptics.tap()
+                        session.retryRender(id: frame.id)
+                    } label: {
+                        Text("Retry")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Capsule().stroke(.white.opacity(0.55), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("lighttable.tile.renderRetry")
+                }
+            }
+            .frame(maxWidth: plateSize.width * 0.86)
+            .padding(.horizontal, 6)
+        }
+        .accessibilityIdentifier("lighttable.tile.renderFailed")
+        .accessibilityLabel(terminal
+                            ? "This video can't be finished. It failed the same way twice. Nothing was saved to "
+                              + "Photos. Swipe up to cut it. Reason: \(reason)"
+                            : "Couldn't finish this video. Nothing was saved to Photos. Reason: \(reason)")
     }
 
     @ViewBuilder
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
-        let showStripVideo = index == session.currentIndex
-            && inspecting == nil
-            && frame.isVideo
-            && !frame.isLivePhoto
-            && !frame.isRendering
-            && stripVideoSurface.loadedFrameID == frame.id
-            && stripVideoSurface.isReady
+        let showStripVideo = showsStripVideo(frame, at: index)
+        // A36 — THE ONE SET, drawn here and hit-tested by this plate's tap handler. See `plateFaces`.
+        let drawnFaces = plateFaces(for: frame, at: index)
         // X65 — the on-photo media+counter chip is SUPPRESSED on ALL plates whenever the control band is visible,
         // not just the centred one. The count lives ONLY in the band's merged Status chip for the centred photo;
         // off-centre neighbours are hidden-until-focused (Carl approved: no counter on neighbours). "" draws no
@@ -2753,7 +3300,7 @@ var body: some View {
                    let player = stripVideoSurface.player {
                     return AnyView(
                         StripPicture(image: frame.displayRender,
-                                     faces: stripFaces(for: frame, drivenBy: stripVideoSurface),
+                                     faces: drawnFaces,
                                      showMarkers: session.showMarkers,
                                      embeddedPlayer: player)
                     )
@@ -2768,7 +3315,7 @@ var body: some View {
                     return AnyView(
                         ZStack {
                             StripPicture(image: frame.displayRender,
-                                         faces: stripFaces(for: frame, drivenBy: nil),
+                                         faces: drawnFaces,
                                          showMarkers: session.showMarkers)
                             LivePhotoAperturePressHost(controller: stripLiveAperture,
                                                        surface: .strip,
@@ -2784,6 +3331,7 @@ var body: some View {
                         LensedCentrePicture(model: publishModel,
                                             engine: publishModel.lensEngine,
                                             frame: frame,
+                                            markerFaces: drawnFaces,
                                             effectiveStyle: session.effectiveStyle(for: frame.id),
                                             showMarkers: session.showMarkers)
                             // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
@@ -2797,23 +3345,31 @@ var body: some View {
                 }
                 return AnyView(
                     StripPicture(image: frame.displayRender,
-                                 faces: frame.faces,
+                                 faces: drawnFaces,
                                  showMarkers: session.showMarkers)
                 )
             }()
-            // feat/lt-overlay-band: the on-photo provenance pill is RETIRED — provenance is now a tap-to-popup
-            // label in the control band below the photo (see `controlBand`). The picture stays a clean canvas.
+            // feat/lt-overlay-band: the floating on-photo provenance pill is RETIRED — provenance is now a
+            // tap-to-popup label in the control band on the photo's bottom edge (see `controlBand`), so the rest
+            // of the picture stays a clean canvas.
             let pictured: AnyView = picture
             // FILMSTRIP BRUSH (#676 / build 1570): mount PersonBrushOverlay on the CENTRE plate's picture
             // aperture when a DoF/removal brush is armed for THIS photo. The strip pan is already gated on
             // `editToolArmed`; without this overlay the drag was a silent no-op. Uses strip fit-or-fill
             // projection so portrait centre-crops map correctly (loupe is always aspect-fit).
+            //
+            // STILLS-ONLY REMOVAL (founder decision 2026-07-26). `removalAllowed` used to be missing entirely
+            // and `editable` was hardcoded `true`, so the erase brush and its two-tap confirm mounted happily on
+            // a Live Photo or a plain video plate — the loupe failed closed there, the strip did not. It now
+            // reads the ONE predicate. Note this gates the REMOVAL arm only: a DoF refine brush on the same
+            // plate is untouched, which is why the answer rides `removalAllowed` and not `editable`.
             let brushOn = LoupeBrushGesturePolicy.brushArmed(
                 editable: true,
                 dofBrushMode: session.dofBrushMode,
                 dofOnThisPhoto: session.isDepthOfField(frame.id),
                 removeMode: session.removeMode,
-                removeBrushMode: session.removeBrushMode)
+                removeBrushMode: session.removeBrushMode,
+                removalAllowed: StillOnlyEditAvailability.allows(frame))
             // Hide the brush while a confirm / erase owns the strip (same as the loupe).
             // Do NOT gate on edit-stack depth — Applied edits must not disable the brush.
             let brushIdle = session.stripPendingRemoval == nil
@@ -2841,21 +3397,14 @@ var body: some View {
                     pictured
                 }
             }
-            // feat/lt-overlay-band: RESERVE the control band's height at the aperture bottom of the CENTRE plate
-            // so the photo lifts to make room. For a landscape/letterboxed photo the reclaimed strip was black
-            // anyway; a portrait photo shrinks slightly. The band itself is a root overlay (see `controlBand`),
-            // positioned over exactly this reserved strip from the SAME `LightTableControlBandLayout` numbers.
-            // Neighbours are untouched.
-            if index == session.currentIndex, centreBandVisible {
-                VStack(spacing: 0) {
-                    centreCanvas
-                    Color.clear
-                        .frame(height: centreBandHeight)
-                        .allowsHitTesting(false)
-                }
-            } else {
-                centreCanvas
-            }
+            // C3 — NO BAND RESERVE. Every plate fills its whole picture aperture, centred or not, band up or
+            // band down. This used to be a `VStack { centreCanvas; Color.clear.frame(height: bandHeight) }` on
+            // the CENTRE plate only, so a photo shrank by the band's height on becoming centred and grew back on
+            // leaving — the pulse Carl filmed while scrolling the strip. The band is a pure root overlay now
+            // (see `controlBand` / `LightTableControlBandLayout.bandCentreOffsetY`) and takes nothing from the
+            // picture. It also makes the drawn picture equal `pictureAperture` again, which is the basis the
+            // tap un-projection and the teleport photo rect were already assuming.
+            centreCanvas
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -2872,7 +3421,7 @@ var body: some View {
     private func handleStripBrushStroke(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         BrushGestureDiag.log("strip-drag.brush claimed=true")
         if session.dofBrushMode, session.isDepthOfField(frame.id) {
-            session.lastError = nil
+            session.dismissNotice()
             let img = frame.render ?? frame.displayRender
             let size = CGSize(width: img.width, height: img.height)
             if session.previewDoFBrush(brush, for: frame.id) {
@@ -2883,18 +3432,49 @@ var body: some View {
             }
             return
         }
-        guard session.removeMode, session.removeBrushMode else { return }
+        // Stills only (founder decision 2026-07-26) — the brush overlay is not even mounted on motion media, so
+        // this is defence in depth rather than the gate itself. See `StillOnlyEditAvailability`.
+        guard session.removeMode, session.removeBrushMode,
+              StillOnlyEditAvailability.allows(frame) else { return }
         session.removalRejectionNotice = nil
-        session.lastError = nil
+        session.dismissNotice()
         session.previewRemoveBrushStroke(brush)
         stripBrush = brush
+        // C42 — RESOLVE ON FINGER-LIFT, the loupe's timing, now on both surfaces (founder decision 2026-07-27).
+        // The strip used to resolve inside `commitStripRemoveBrush`, i.e. AFTER the confirming tap. Two things
+        // fell out of that: the confirm cue could not name the person (it read the generic "This paints them out
+        // of the photo…" while the loupe said "Tap again to remove Alex"), and a stroke that hit nobody only said
+        // so after you had already armed and confirmed. Resolving here fixes both, and is what lets one shared
+        // tile carry one cue for both surfaces.
+        resolveStripRemovalTarget(brush, on: frame)
         Haptics.tap()
+    }
+
+    /// Resolve a finished strip erase stroke to a target (C42). Mirrors the loupe's `resolveRemovalBrush`: same
+    /// resolver, same three outcomes, same moment. Execution stays in `confirmStripRemoval`.
+    private func resolveStripRemovalTarget(_ brush: PersonBrushMask, on frame: LightTableFrame) {
+        let faces = frame.faces.map(FaceBridge.face)
+        let imageSize = CGSize(width: (frame.render ?? frame.displayRender).width,
+                               height: (frame.render ?? frame.displayRender).height)
+        let candidates = session.removalCandidates(from: faces)
+        switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: imageSize) {
+        case .targetFace(let id):
+            session.stripPendingRemoval = .face(photoID: frame.id, faceID: id)
+        case .traceRegion:
+            session.stripPendingRemoval = .trace(photoID: frame.id, brush: brush)
+        case .empty:
+            // Say so NOW rather than after the user has armed and confirmed a target that was never there.
+            stripBrush = PersonBrushMask()
+            session.discardPendingRemoveBrush()
+            session.stripPendingRemoval = nil
+            session.removalRejectionNotice = "Brush over the person to remove"
+        }
     }
 
     /// X27 Apply brush — commit the pending erase preview via the existing strip confirm path.
     private func commitStripRemoveBrush(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         session.removalRejectionNotice = nil
-        session.lastError = nil
+        session.dismissNotice()
         let faces = frame.faces.map(FaceBridge.face)
         let imageSize = CGSize(width: (frame.render ?? frame.displayRender).width,
                                height: (frame.render ?? frame.displayRender).height)
@@ -3218,21 +3798,40 @@ var body: some View {
                                 // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
                                 initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
                                 onClose: { closeInspect() },
-                                // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
-                                // cut model the strip uses, then advancing the loupe (or closing when empty).
-                                onKeepCurrent: { keepCurrentFromLoupe() },
-                                onCutCurrent: { cutCurrentFromLoupe() },
+                                // C7 — no `onKeepCurrent` / `onCutCurrent` any more. The loupe's vertical
+                                // decision swipe is switched off (the founder's set-vs-photo rule), so the host
+                                // hands it NO shred/advance hooks: `closeInspect` is the only callback left.
                                 // §13 / INV-5 (build 896). The loupe NEVER shows the STREAMS / publish rack, at
                                 // ANY zoom: opening the loupe IS the level-1 zoom, an EDITING posture, not a place
                                 // you publish from — publishing stays the strip's flick only. But the loupe DOES
-                                // now carry the SAME bottom control band the strip mounts under its centred plate
-                                // (Lens · Provenance · `index / total`), so the two review surfaces read
-                                // identically and the loupe's counter is no longer stranded top-right. `.none`
-                                // playback: the loupe drives its own in-aperture video / Live controls, so the
-                                // band is the base row only (never a duplicate transport). The slot self-gates to
-                                // fit; the inset makes it read as a contained bottom bar.
-                                bottomBandRack: { AnyView(controlBand(for: $0, kind: .none)
-                                    .padding(.horizontal, 22)) })
+                                // now carry the SAME control band the strip draws on its centred picture's
+                                // bottom edge (Lens · Provenance · `index / total`), so the two review surfaces read
+                                // identically and the loupe's counter is no longer stranded top-right. There is
+                                // no playback argument to pass any more: since C5 the band NEVER carries a
+                                // transport on either surface, and the loupe's own transport row is stacked
+                                // directly ABOVE this band at the screen's bottom edge (`LoupeChromeStack`).
+                                // The slot self-gates to fit.
+                                //
+                                // C3 — the 22pt inset is passed INTO the band rather than padded around it. The
+                                // band's scrim has to span the full seated width so its vertical edges land on
+                                // the PICTURE's edges (where they are invisible); a `.padding(.horizontal, 22)`
+                                // here would have drawn two hard gradient edges 22pt inside the picture. The
+                                // seat itself is the loupe's own — `LoupeChromeStack.Placement.bandMinX` /
+                                // `.bandWidth`, the fitted picture's, not the screen's.
+                                //
+                                // THE SECOND CLOSURE ARGUMENT IS THE SCRIM'S PAINTED EXTENT, and it must be
+                                // passed straight through. The loupe's band hangs off the SCREEN's floor now, so
+                                // on most aspects it sits below the fitted picture entirely and the gradient has
+                                // to draw nothing rather than wash the frosted backdrop. Only the loupe knows
+                                // where its picture ends, so only the loupe can compute it.
+                                // The LOUPE's band: a wider text inset, the taller A63 ramp, and NO sound glyph
+                                // (its transport row carries one — feeding this too would draw two).
+                                bottomBandRack: {
+                                    AnyView(controlBand(for: $0,
+                                                        contentInset: LoupeChromeStack.contentInset,
+                                                        scrim: $1,
+                                                        scrimRampHeight: LoupeChromeStack.scrimRampHeight))
+                                })
     }
 
     /// Loupe provenance pill — fixed screen-space chrome that never zooms/pans with the photo (X2 + X30).
@@ -3261,45 +3860,18 @@ var body: some View {
         }
     }
 
-    /// §13 — the loupe swipe-DOWN, at fit. Build 897 (Carl confirmed): the loupe is now a PURE EDIT surface —
-    /// it shows NO streams rack (896), so a down-swipe-to-publish would be a blind, invisible gesture. The
-    /// down-swipe NO LONGER PUBLISHES. Publishing is exclusively the STRIP's flick onto the visible rack.
-    ///
-    /// Minimal non-surprising behaviour for the now-publish-free down-swipe: KEEP-AND-ADVANCE to the next
-    /// photo. The inspect editor's decision machinery already cross-dissolves the current photo out to the
-    /// next; this just advances the model so the loupe lands on that next frame (matching the visual). At the
-    /// last frame there is no next, so the loupe closes back to the strip — mirroring how the up-swipe cut
-    /// closes when the strip empties. The up-swipe cut + pan/zoom/slide are unchanged.
-    private func keepCurrentFromLoupe() {
-        guard !isCurrentRendering else { return }   // X62 fail-closed — never decide a still-rendering tile
-        let n = session.negativeFrames.count
-        let next = session.currentIndex + 1
-        if next < n {
-            session.currentIndex = next   // advance the loupe to the next photo (no publish)
-        } else {
-            closeInspect()                // last photo: nothing to advance to — return to the strip
-        }
-    }
-
-    /// Item I — the loupe swipe-UP cut: crypto-shred the current frame behind the SAME 4s undo window the strip's
-    /// per-photo cut uses (a second cut, or returning to the strip, surfaces the undo disc). Advances the loupe,
-    /// or closes it when the strip empties. On-device data-loss only — never a leak (the drying line is untouched).
-    private func cutCurrentFromLoupe() {
-        guard let f = current, !f.isRendering else { return }   // X62 fail-closed — never cut a still-rendering tile
-        commitPendingShred()              // finalize any prior single pending shred so the windows never overlap
-        let id = f.id
-        session.requestShred(id)          // leaves the strip; not yet destroyed
-        pendingUndo = id
-        undoTask?.cancel()
-        undoTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(undoWindowSeconds))
-            guard !Task.isCancelled, pendingUndo == id else { return }
-            commitShredFailLoud(id)       // a failed erase brings the photo back AND says so
-            pendingUndo = nil
-        }
-        // No haptic here — the loupe's swipe already fired the "shred-laser" cue as it crossed the threshold (AH10).
-        if session.negativeFrames.isEmpty { closeInspect() }
-    }
+    // C7 (2026-07-26) — `keepCurrentFromLoupe()` and `cutCurrentFromLoupe()` are DELETED with the loupe's
+    // vertical decision swipe. Under the founder's standing rule the FILMSTRIP owns the SET of photos and the
+    // LOUPE owns the PHOTO, so neither the north shred nor the south advance belongs on the inspect surface:
+    //   - `cutCurrentFromLoupe` genuinely crypto-shredded the current frame behind the same 4s undo window the
+    //     strip's per-photo cut uses. Set-level — the strip keeps ALL of it: `updateHandTear` /
+    //     `completeHandTear` / `finishCut`, the `LaserCurtainCut` visual, its own sustained feed buzz
+    //     (`updateCutBuzz` / `stopCutBuzz` over `cutHaptics`), and the bulk shred path are untouched here.
+    //   - `keepCurrentFromLoupe` never published or stamped anything: it only advanced `session.currentIndex`
+    //     (or closed the loupe on the last photo). The loupe's horizontal slide already pages, so nothing was
+    //     lost by dropping it.
+    // To bin the photo you are inspecting, return to the strip and cut it there — the rule's intended
+    // consequence, not an oversight. Deliberately NOT compensated with a per-photo Shred on the loupe toolbar.
 
     private func openInspect(_ frame: LightTableFrame) {
         // X46 — a still-rendering tile can NEVER open the loupe (it has no reviewable render yet, only a
@@ -3321,10 +3893,18 @@ var body: some View {
         stripVideoSurface.tearDown()
         stripLiveAperture.tearDown()
         inspecting = frame
+        // C49 — the notice surface follows the loupe. Set HERE and in `closeInspect`, the only two
+        // writers of `inspecting`, and deliberately NOT in the loupe view's own `onAppear`/`onDisappear`:
+        // the loupe is `.id`-reminted on every page, so its lifecycle hooks would toggle this mid-page.
+        session.setNoticeSurface(.loupe)
     }
 
     private func closeInspect() {
         inspecting = nil
+        // C49 — hand the notice back to the table. Synchronous with `inspecting = nil`, which is what
+        // makes the ~0.2s close animation show exactly ONE banner. A live message keeps the dwell it was
+        // raised with; the surface change re-points the owner, never the clock.
+        session.setNoticeSurface(.table)
         loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
         // Reset the mirrored loupe zoom to fit on close, so the floating-tool-pill surface settles back to its
         // resting (table) posture rather than holding a stale `.loupeZoomed` value (the loupe is unmounted now,
@@ -3508,13 +4088,31 @@ var body: some View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
-    /// The photo the style rack edits: the inspected frame in the loupe, else the centred negative on
-    /// the strip. nil on an empty table (the rack then renders nothing).
-    private var styleTargetFrameID: UUID? {
-        if let inspecting { return inspecting.id }
-        let negatives = session.negativeFrames
-        guard negatives.indices.contains(session.currentIndex) else { return negatives.first?.id }
-        return negatives[session.currentIndex].id
+    /// THE PHOTO THE PER-PHOTO EDIT TOOLS ACT ON — the one the surface is actually DRAWING. Resolved through
+    /// `LightTableSession.editTargetFrame`, the single seam the loupe's own `frame` reads too, so the host and
+    /// the loupe cannot disagree about what is on screen. In the loupe that means the frame the user has PAGED
+    /// to (loupe-slide advances `session.currentIndex` and tells the host nothing, so a host that resolved this
+    /// for itself froze on the frame inspect OPENED on and mutated the wrong photo); on the strip it means the
+    /// centred PAGEABLE tile, including a still-rendering video / Live tile (which the old `negativeFrames`-only
+    /// indexing replaced with an unrelated still — the state `focusNewestNegative()` leaves after a video or
+    /// Live capture, and the reason the stills-only gate read `.available` there). nil on an empty table; every
+    /// gate below fails closed on nil.
+    private var styleTargetFrame: LightTableFrame? {
+        session.editTargetFrame(inspectingID: inspecting?.id)
+    }
+
+    /// The id behind `styleTargetFrame`. DERIVED FROM THE FRAME, never resolved on its own — the frame is the
+    /// thing on screen, and an id computed by a second, separate rule is exactly how the two drifted apart.
+    private var styleTargetFrameID: UUID? { styleTargetFrame?.id }
+
+    /// STILLS-ONLY EDITS (person removal, founder decision 2026-07-26; manual blur, 2026-07-27) for the tool's
+    /// current target photo. The single place the Light Table host asks; the toolbar's Remove branch and Face
+    /// blur toggle, the filmstrip brush mount and the loupe's removal overlay all read it, so the rule cannot
+    /// drift between surfaces — or between the two tools. See `StillOnlyEditAvailability` for the leaks this
+    /// closes (an edit on a Live Photo rewrites the still while develop ships the untreated render movie beside
+    /// it; for manual blur the missed person has no track on that movie at all, so they are fully visible).
+    private var stillOnlyEditVerdict: StillOnlyEditAvailability.Verdict {
+        StillOnlyEditAvailability.verdict(for: styleTargetFrame)
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
@@ -3629,9 +4227,17 @@ var body: some View {
                                 isOn: { micEnabled },
                                 activate: { onMicToggle() }),
                 // MANUAL OBSCURE — shared on/off toggle; while ON, touches place a manual mask (the mode gate).
+                // STILLS ONLY (founder decision 2026-07-27): like the `.remove` vendor below, this legacy
+                // tool-card entry is currently UNREFERENCED (the pill chrome tree in `lightTablePillChrome`
+                // replaced it), but if it is ever re-wired it must not become a second, ungated way into manual
+                // blur — so it consults the same predicate the live surfaces do. `PillTool.toggle` has no
+                // `isEnabled` seam, hence the guard inside `activate`.
                 PillTool.toggle(spec: .manualObscure,
                                 isOn: { session.manualObscureMode },
-                                activate: { session.manualObscureMode.toggle() }),
+                                activate: {
+                                    guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
+                                    session.manualObscureMode.toggle()
+                                }),
                 // MARKERS — shared toggle showing the obscuring FOOTPRINT only (fail-closed; never reveals faces).
                 // The glyph + name + state line all come from the single-source `ToggleSpec.markers` (the dashed
                 // footprint), so the card and the HUD finally agree (item 8 — the old card "viewfinder" glyph is gone).
@@ -3655,9 +4261,14 @@ var body: some View {
                 // (see `activeCascade`). It is MUTUALLY EXCLUSIVE with Remove (item 2) — entering it tears Remove
                 // down — enforced in `session.toggleDepthOfFieldMode`. The flat `refineFocus` chip is RETIRED: the
                 // brush is no longer reachable as an always-visible flat pill button; it lives only in the sub-menu.
+                // VIDEO ONLY (founder decision 2026-07-28): like the `.manualObscure` and `.remove` vendors either
+                // side of it, this legacy tool-card entry is currently UNREFERENCED, but if it is ever re-wired it
+                // must not become a second, ungated way into Focus — so it consults the same predicate the live
+                // surfaces do. Asked as `.focus`, so a Live Photo still passes.
                 PillTool.toggle(spec: .depthOfField,
                                 isOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
                                 activate: {
+                                    guard StillOnlyEditAvailability.allows(styleTargetFrame, for: .focus) else { return }
                                     guard let id = styleTargetFrameID else { return }
                                     _ = session.toggleDepthOfFieldMode(for: id)
                                 }),
@@ -3666,9 +4277,17 @@ var body: some View {
                 // EXCLUSIVE with Depth of field (item 2) — entering it tears DoF down for the inspected photo —
                 // enforced in `session.toggleRemoveMode`. Blue while the mode is on (accentWhenOn). The brush does
                 // NOT auto-arm; the user taps the sub-menu's brush button to arm it.
+                // STILLS ONLY (founder decision 2026-07-26): this legacy tool-card vendor is currently
+                // UNREFERENCED (the pill chrome tree in `lightTablePillChrome` replaced it), but if it is ever
+                // re-wired it must not become a second, ungated way into removal — so it consults the same
+                // predicate the live surfaces do. `PillTool.toggle` has no `isEnabled` seam, hence the guard
+                // inside `activate`.
                 PillTool.toggle(spec: .remove,
                                 isOn: { session.removeMode },
-                                activate: { session.toggleRemoveMode(currentPhotoID: styleTargetFrameID) }),
+                                activate: {
+                                    guard StillOnlyEditAvailability.allows(styleTargetFrame) else { return }
+                                    session.toggleRemoveMode(currentPhotoID: styleTargetFrameID)
+                                }),
                 // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
                 // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
                 // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos
@@ -3863,23 +4482,40 @@ var body: some View {
 
     // MARK: 2-axis gesture (vertical: up = cut/shred, down = keep-toggle; horizontal: page)
 
+    /// A84 — WHO OWNS THE STRIP PAN, hoisted out of the `.highPriorityGesture` call site. This body is at the
+    /// SwiftUI type-checker's ceiling, so the mask is resolved by a bare identifier here rather than by a
+    /// compound ternary inline. The law itself (and why in-flight Live playback is NOT one of its inputs) is
+    /// `StripPanAvailability.mask`.
+    private var stripPanGestureMask: GestureMask {
+        StripPanAvailability.mask(overlayBlocksUnderlyingHits: overlayBlocksUnderlyingHits,
+                                  editToolArmed: session.editToolArmed)
+    }
+
     /// Axis-locked so the drag follows ONE straight line — never a diagonal. Once movement passes a small
     /// threshold the dominant direction wins and the off-axis component is zeroed for the rest of the drag,
     /// cleanly separating vertical (keep/shred) from horizontal (page).
     private var dragGesture: some Gesture {
         DragGesture()
             .onChanged { value in
-                guard !stripLiveAperture.isPlaying else { return }
+                // A84 — CANCEL ON SWIPE (Carl 2026-08-12). A pan stops an in-flight Live play-once rather than
+                // being blocked by it, which is what the AN-T6 freeze did. Idempotent and self-guarding: the
+                // controller no-ops unless a play-once is actually pending, so it never touches a loupe hold.
+                stripLiveAperture.cancelPlayThroughOnce()
                 dragActive = true            // the hand is on the table — the verdict hint may show
                 let t = value.translation
                 // Lock the axis the first time the finger has moved enough to disambiguate.
                 if dragAxis == .none, abs(t.width) > 6 || abs(t.height) > 6 {
                     dragAxis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
-                    // X62 fail-closed — a still-rendering centred tile is reachable + shows its X46 progress, but
-                    // the vertical keep/cut/publish verdict is BLOCKED until it flips to a reviewable negative.
-                    // Coerce a vertical lock back to none so ONLY horizontal paging survives (you can still page
-                    // to and away from it). Re-evaluated each tick, so a sustained vertical drag stays inert.
-                    if dragAxis == .vertical, isCurrentRendering { dragAxis = .none }
+                    // A56 — ON A STILL-RENDERING TILE THE VERTICAL AXIS IS NOW DIRECTIONAL, not blocked outright.
+                    // UP (cut/shred) is allowed: Carl's call is that a clip is thrown away by swiping it up
+                    // through the layers whatever state it is in, and that path is the only one that really
+                    // crypto-shreds. DOWN (publish) stays blocked and must — there is no finished render to
+                    // publish, so a downward flick could only send a half-made clip to a Click.
+                    //
+                    // The sign is read at the moment of the lock, where it is unambiguous. A drag that locks UP
+                    // and then reverses is already vertical; the release branch decides, and `dy > commitTravel`
+                    // publishing is separately guarded below.
+                    if dragAxis == .vertical, isCurrentRendering, t.height > 0 { dragAxis = .none }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
@@ -3898,12 +4534,8 @@ var body: some View {
                 if dragAxis == .vertical { updateCutBuzz(dy: drag.height) }
             }
             .onEnded { value in
-                if stripLiveAperture.isPlaying {
-                    dragActive = false
-                    drag = .zero
-                    dragAxis = .none
-                    return
-                }
+                // A84 — no play-once early-return here any more. `onChanged` has already cancelled any
+                // in-flight play-once, so the release commits its page / verdict exactly as a normal pan does.
                 dragActive = false           // the hand has let go — the hint vanishes immediately
                 // LASER-CUT BUZZ STOPS THE INSTANT THE HAND LEAVES (issue #153 item 29 — "the moment I leave it…
                 // stopped", never trailing). Stop here for EVERY release, before any commit branch: letting go is
@@ -3931,7 +4563,10 @@ var body: some View {
                     // before contact (or pulled back below the beam) springs back. KEEP (down) keeps its
                     // unchanged `commitTravel` threshold.
                     if dy < 0, feedFraction(dragY: dy) > 0 { completeHandTear() }
-                    else if dy > commitTravel { publishCurrentFromStrip() }  // down past threshold → PUBLISH (§13)
+                    // A56 — publish stays fail-closed on a rendering clip even if a vertical lock was won going
+                    // UP and then reversed past the threshold. The axis guard cannot catch that case, and a
+                    // half-made clip must never reach a Click.
+                    else if dy > commitTravel, !isCurrentRendering { publishCurrentFromStrip() }
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
                     drag = .zero; dragAxis = .none
@@ -4552,6 +5187,14 @@ var body: some View {
         tearSnapshot = nil
         tearHapticFired = false
         cutReleasing = false             // the release leg is over — disarm the empty-band cutoff
+        // A56 — CUTTING A CLIP THAT IS STILL RENDERING FREES THE WORKER FIRST. Everything below is the ordinary
+        // cut, which is the point: the shred, the undo window and the background safety net are inherited rather
+        // than re-implemented. The one thing a rendering clip needs on top is that the work stops NOW, not when
+        // the undo window closes — somebody destroying a clip wants the worker back for the next one. An undo
+        // re-enqueues it, the same way `retryRender` does.
+        if session.frames.first(where: { $0.id == id })?.isRendering == true {
+            session.stopRenderForCut(id: id)
+        }
         // ANIMATION-FREE MODEL SWAP (issue #153 item 1, the flying-plate fix). By now `tearHealBoost == 1`, so
         // every MOUNTED frame already sits at its final position: the successor's tail is dead-centre via
         // `healShift` (a full `-pageStep`), and removing the torn frame (`requestShred`) drops the successor's
@@ -4710,7 +5353,7 @@ var body: some View {
     /// on-table position so each plate carries its OWN correct number; the frame-based wrapper resolves the
     /// index from the frame's id.
     private func positionTop(at index: Int) -> String {
-        let negs = session.negativeFrames
+        let negs = session.pageableFrames   // A53 — `index` is a paged position
         let onTableIdx: Int
         if index >= 0, index < negs.count, let i = session.onTableIndex1Based(of: negs[index].id) {
             onTableIdx = i
@@ -4730,19 +5373,82 @@ var body: some View {
     private func positionBottom(at index: Int) -> String { "" }
     private func positionBottom(_ f: LightTableFrame) -> String { "" }
 
+    // MARK: AH34a / A35 — the strip "Who is this?" menu actions (a clip offers less than a photo, and says so)
+
+    /// The menu's action set, hoisted out of the view body (which is at the type-checker's ceiling). Every
+    /// conditional here reads the SAME `target.offer` — the one value derived from the frame at hit-test time —
+    /// so the names, the toggle, and the message can never describe different kinds of thing. The copy itself
+    /// lives on `StripFaceMenuOffer`, not here.
+    ///
+    /// A LEGACY clip (`.clipWithoutTracks`) therefore leaves ONLY Cancel standing, with the message carrying the
+    /// reason. That is the intended shape, not an oversight: neither naming nor revealing can work without a
+    /// track timeline, and a visibly broken control is worse than not offering one.
+    @ViewBuilder
+    private func stripFaceMenuActions(_ target: StripFaceMenuTarget) -> some View {
+        // The EXISTING roster members — PHOTOS ONLY (`offersRosterNames`). Naming a person in a clip is separate,
+        // unbuilt work, and the session refuses it independently; this is why the names are not there to tap.
+        if target.offer.offersRosterNames {
+            ForEach(session.rosterMembers(), id: \.id) { member in
+                // The member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
+                // shows its current identity, not just the bare list — exactly as the loupe does (AH21).
+                let isCurrent = (target.currentName == member.name)
+                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
+                    identifyStripFace(target, asPersonID: member.id)
+                }
+                .accessibilityIdentifier("strip-who-is-this-member-\(member.id.uuidString)")
+            }
+        }
+        // Blur / Unblur — a deliberate menu action, so a stray tap never flips the blur: Unblur reveals a hidden
+        // face, Blur re-hides a revealed one (mirrors the loupe). A CLIP words it narrowly on purpose, and a
+        // LEGACY clip does not draw it at all — see `StripFaceMenuOffer.offersBlurToggle` / `toggleLabel`.
+        //
+        // THE STILLS-ONLY GATE IS THE SESSION'S, NOT THIS BUTTON'S (founder decision 2026-07-27, restated for
+        // A35). This action used to run `StillOnlyEditAvailability` here and refuse every clip; a clip now has a
+        // real whole-track path, so a gate here would refuse the one thing the toggle is for. What the gate still
+        // catches on a STILL — a frame whose render has not finished — is caught by `allowManualBlur` inside
+        // `setDetectedFaceHidden`, which raises the same founder-voice refusal into the same table banner. One
+        // gate, at the model, so the two surfaces cannot word the same rule differently.
+        if target.offer.offersBlurToggle {
+            Button(target.offer.toggleLabel(isHidden: target.isHidden)) {
+                session.setDetectedFaceHidden(!target.isHidden, faceRect: target.faceRect,
+                                              faceID: target.faceID, on: target.frameId)
+                stripFaceMenu = nil
+            }
+            .accessibilityIdentifier("strip-who-is-this-blur-toggle")
+        }
+        Button("Cancel", role: .cancel) { stripFaceMenu = nil }
+            .accessibilityIdentifier("strip-who-is-this-cancel")
+    }
+
     // MARK: AH34a — the strip "Who is this?" menu target (the detected face a strip tap opened the menu over)
 
     /// What the strip's in-place "Who is this?" menu needs to act on a detected face WITHOUT zooming into the
     /// loupe (AH34a). A single tap on a detected-face marker sets one of these (instead of `openInspect`); the
-    /// `confirmationDialog` then mirrors the loupe's menu and calls the session's `identifyDetectedFace` /
-    /// `setDetectedFaceHidden` against this target. Faces are matched by RECT (no face id needed) — the same
-    /// full-res rect the strip hit-test read.
+    /// `confirmationDialog` then calls the session's `identifyDetectedFace` / `setDetectedFaceHidden` against this
+    /// target — whichever of them the frame's `offer` actually lets it show.
+    ///
+    /// A STILL face is matched by RECT — the same full-res rect the strip hit-test read. A VIDEO face is matched
+    /// by `faceID` instead: a clip's blur decisions are whole-track, and the poster face id IS the track id, so
+    /// the rect alone cannot address one. Both are carried; the session picks by frame kind.
+    ///
+    /// A35 — it also carries `offer`, the ONE value that decides what the menu may show. Computed once from the
+    /// frame at hit-test time so no part of the dialog re-derives the frame's kind from a different field.
     private struct StripFaceMenuTarget: Identifiable {
         let id = UUID()
         /// The frame the tapped face lives on (the strip plate's id).
         let frameId: UUID
-        /// The detected face's full-res image rect — the key the session matches the face by (CGRect equality).
+        /// The detected face's full-res image rect — the key the session matches a STILL face by (CGRect equality).
         let faceRect: CGRect
+        /// The tapped face record's own id — on a VIDEO frame this is the TRACK id the session resolves the whole
+        /// clip's blur decision against. Nil for a legacy sidecar face written before `FaceRecord.id` existed; the
+        /// session's video branch then fails loud rather than guessing which track was meant.
+        let faceID: UUID?
+        /// What this frame's menu can honestly OFFER — photo, clip, or legacy clip with no track timeline. The
+        /// single predicate behind the roster names, the toggle's presence, its wording, and the message; see
+        /// `StripFaceMenuOffer`. Replaces the old `isVideo` flag, which was set from `videoTracks != nil` and so
+        /// answered "does it have a timeline" while being read as "is it a video" — two different questions, and
+        /// a legacy clip is exactly where they part company.
+        let offer: StripFaceMenuOffer
         /// Whether the face is currently hidden (obscured), so the menu labels its toggle Unblur (hidden) vs
         /// Blur (shown), exactly as the loupe does.
         let isHidden: Bool
@@ -5069,10 +5775,18 @@ struct CentrePlateRenderKey: Hashable {
 // consent layer visible BEFORE sending (spec section 7.3 trust bonus).
 //
 // It `@ObservedObject`s the model so a chip tap (which mutates `viewingDestinationID`) reactively flips the
-// centred photo — the top-level table body does not itself observe the nested publish model. FAIL-CLOSED: if
-// the destination render can't be produced, it falls back to your copy AND flashes a loud caption — never a
-// silently under-blurred lens. Your-copy (no lens, or the My Photos identity lens) is the cheap path: it
-// draws `frame.displayRender` untouched and computes nothing.
+// centred photo — the top-level table body does not itself observe the nested publish model. Your-copy (no
+// lens, or the My Photos identity lens) is the cheap path: it draws `frame.displayRender` untouched and
+// computes nothing.
+//
+// FAIL-CLOSED, AND FAIL-VISIBLE (A71a): if the destination render can't be produced, the plate has nothing but
+// your copy to draw — so it draws it UNDER A STANDING VEIL that says so (`LensUnavailableVeil`), for as long as
+// that destination stays selected. It used to fall back to your copy bare, on the strength of a one-shot 2.4s
+// caption the engine fires at failure time; a re-select of the same failed destination is a known-failed cache
+// hit that fires nothing, so your copy sat there silently posing as the recipient's. Nothing published on that
+// path (the seal path resolves independently and throws), but this is the one surface whose whole job is to
+// show what they get, and it must never answer that question with your own copy and no caveat. The state is
+// decided by `LensPlatePresentation`, a pure function, so it is testable and cannot quietly regrow.
 //
 // BUILD-1512 STALENESS FIX: the resolve now runs through `DestinationLensEngine` — off the main actor,
 // generation-correct (a completed render is presented ONLY under the exact (photo, destination, style,
@@ -5096,6 +5810,11 @@ private struct LensedCentrePicture: View {
     @ObservedObject var model: LightTablePublishModel
     @ObservedObject var engine: DestinationLensEngine
     let frame: LightTableFrame
+    /// THE SET THE PLATE DRAWS — `LightTableView.plateFaces`, the same value its tap handler hit-tests (A36).
+    /// MARKER DRAW ONLY. Everything below that decides PIXELS — the lens key, the engine request, the dev
+    /// decision overlay — stays on `frame.faces`, the persisted set, because a consent re-blur must be computed
+    /// from the photo's own face records and never from a per-frame projection of a playing clip.
+    let markerFaces: [FaceRecord]
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
 
@@ -5137,9 +5856,15 @@ private struct LensedCentrePicture: View {
         // BY-KEY presentation: pixels are shown ONLY if they were computed for exactly this selection +
         // inputs. A stale render (other lens, other photo, colder distribute map) can never appear here.
         let lensImage = key.flatMap { engine.image(for: $0) }
-        // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure falls back
-        // to your copy with the loud caption the engine already flashed).
+        // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure is its own
+        // standing state below, not a wait).
         let awaiting = key.map { engine.image(for: $0) == nil && !engine.hasFailed($0) } ?? false
+        // A71a — WHAT THIS PLATE IS ACTUALLY SHOWING. `.unavailable` is the honest name for "a destination is
+        // selected, its render failed, and the pixels underneath are your copy": it draws the standing veil
+        // rather than letting your copy pose as the recipient's.
+        let plate = LensPlatePresentation.resolve(lensSelected: key != nil,
+                                                  hasLensImage: lensImage != nil,
+                                                  hasFailed: key.map { engine.hasFailed($0) } ?? false)
         // The DISPLAYED image: while a lens render is presented, prefer its treated ("under glass") copy —
         // identity-keyed, so a treatment computed for another render can never be worn by this one. Until
         // (or if ever) the treatment lands, the UNTREATED lens render shows — the consent pixels are what
@@ -5149,7 +5874,7 @@ private struct LensedCentrePicture: View {
             return lens
         }
         ZStack {
-            StripPicture(image: presented ?? frame.displayRender, faces: frame.faces,
+            StripPicture(image: presented ?? frame.displayRender, faces: markerFaces,
                          showMarkers: showMarkers, lensActive: lensImage != nil)
             #if MYCLICK_DEVELOPER
             // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
@@ -5168,10 +5893,14 @@ private struct LensedCentrePicture: View {
             if awaiting, let key, veiledKey == key {
                 LensPendingVeil()
             }
+            if plate == .unavailable {
+                LensUnavailableVeil()
+            }
         }
-        // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo — the Lens control
-        // is now a tap-to-popup label in the control band below the photo (see `controlBand`), built from the
-        // same `model.activeLensName` + `frame.contributingClickIDs`. The picture stays a clean canvas.
+        // feat/lt-overlay-band: the corner "Lens: As Taken" label is RETIRED from the photo's corner — the Lens
+        // control is now a tap-to-popup label in the control band on the photo's bottom edge (see `controlBand`),
+        // built from the same `model.activeLensName` + `frame.contributingClickIDs`. The rest of the picture
+        // stays a clean canvas.
         .task(id: key) { await drive(key) }
         // Treat the CURRENT lens render (id = its image identity) off the main actor. Cancellation on the
         // next change means a superseded treatment is never applied; the identity key means it could not be
@@ -5230,6 +5959,28 @@ private struct LensPendingVeil: View {
         .allowsHitTesting(false)
         .transition(.opacity)
         .accessibilityIdentifier("lens.pendingVeil")
+    }
+}
+
+/// A71a — THE STANDING "this is not their copy" VEIL. Its sibling above says "working"; this one says the
+/// render is not coming. It dims to exactly the same degree on purpose: the pixels underneath are YOUR copy,
+/// in which a sharing-off subject is still clear, and a light scrim under a small caption would leave them
+/// legible enough to be read as the recipient's. It has NO dwell — it stands for as long as the failed
+/// destination stays selected, because the misreading it prevents lasts that long too.
+private struct LensUnavailableVeil: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.75)
+            Text(LensPlatePresentation.unavailableMessage)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 24)
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
+        .accessibilityIdentifier("lens.unavailableVeil")
     }
 }
 
@@ -5626,14 +6377,24 @@ struct TeleportRootOverlay: View {
     }
 }
 
-// MARK: - PublishBandRackMount — measures the overlay's global top, then fills the Streams band to the glass bottom
+// MARK: - PublishBandRackMount — measures the overlay's global top, then bounds the Streams band at the glass bottom
 //
-// The rack must fill from the strip's rendered bottom (+ b1) down to the TRUE glass bottom. The true glass bottom
-// in global screen-y is exactly `refH` (the full glass height, `deviceScreenSize`), so the rack's height is
+// The band reaches from the strip's rendered bottom (+ b1) down to the TRUE glass bottom. The true glass bottom in
+// global screen-y is exactly `refH` (the full glass height, `deviceScreenSize`), so that span is
 // `refH − (boxMinY + streamsTopLocal)` where `boxMinY` is this overlay's measured global top. Measuring `boxMinY`
 // (rather than trusting a threaded bottom inset the sim reports as zero) is what makes the fill correct on BOTH the
 // sim and the device — the device-vs-sim safe-area divergence issue #153 documents. The `.ignoresSafeArea(.bottom)`
 // lets the panel background draw into the bottom safe inset so it reaches the glass edge cleanly (spec).
+//
+// THAT SPAN IS NOW A CEILING, NOT A HEIGHT (spec: light-table-streams-panel-fit-to-content-spec.md §16). The rack
+// fits itself to its content and is usually much shorter; it is passed this number as `bandCeiling` — the
+// expanded stop, and the most the fit-to-content small stop is ever allowed to be — and composes its own height
+// inside. So the box below is sized to the ceiling but the rack is placed at its BOTTOM: the panel stays anchored
+// to the glass bottom and its TOP edge is the one that moves, which is where its handle lives.
+//
+// NOTE FOR ANYONE FOLLOWING THE SPEC'S ORIGINAL CODE-SITES TABLE: `LightTableBands.streamsTop` and
+// `.streamsHeight` are dead code — declared, never read — so the ceiling does NOT come from them. It is the
+// expression below, and nothing else.
 private struct PublishBandRackMount: View {
     @ObservedObject var model: LightTablePublishModel
     let frame: LightTableFrame?
@@ -5649,24 +6410,40 @@ private struct PublishBandRackMount: View {
     let thumbnail: (UUID) -> CGImage?
     /// AF47 — GLAZE the STREAMS band while the floating toolbar is expanded (threaded to `PublishBandRack.dimmed`).
     var dimmed: Bool = false
+    /// The RESIZE FREEZE's publish-drag term — true while the hand is dragging the centred photo down toward the
+    /// streams. Threaded to `PublishBandRack.publishDragging`; one Bool, for the type-checker reason recorded on
+    /// that property.
+    var publishDragging: Bool = false
 
     var body: some View {
         // Fill the host `.overlay(alignment: .top)` region (the whole overlay box) with a top-leading GeometryReader
         // so `probe.frame(in: .global).minY` reports this overlay's GLOBAL top (the content-rect origin, below the
-        // Dynamic Island). The rack is then placed at that origin + `streamsTopLocal` and sized to reach the true
-        // glass bottom (`refH` in global-y). Top-leading so the rack's own `.frame(width:)` starts at the left edge
-        // (not screen-centre — the reason we don't lean on the host overlay's centring for a full-width child).
+        // Dynamic Island). The rack's box is then placed at that origin + `streamsTopLocal` and sized to reach the
+        // true glass bottom (`refH` in global-y). Top-leading so the rack's own `.frame(width:)` starts at the left
+        // edge (not screen-centre — the reason we don't lean on the host overlay's centring for a full-width child).
         GeometryReader { probe in
             let boxMinY = probe.frame(in: .global).minY
-            // Rack top in GLOBAL-y = boxMinY + streamsTopLocal; glass bottom = refH; so its height fills to the edge:
+            // Box top in GLOBAL-y = boxMinY + streamsTopLocal; glass bottom = refH; so the box spans to the edge.
+            // This span is the rack's CEILING; the rack renders at or below it, pinned to the box's BOTTOM.
             let rackHeight = max(0, refH - (boxMinY + streamsTopLocal))
+            // The bottom safe inset, MEASURED the same way the top is: the overlay's content rect ends at
+            // `boxMinY + boxH`, the true glass ends at `refH`, and the difference is the home indicator's
+            // clearance (34pt on an iPhone 17 Pro). Derived here rather than read from `geo.safeAreaInsets`
+            // for the reason the top is measured — this overlay's reported insets do not agree between the sim
+            // and the device. The rack spends it on its CONTENT only; the band's ground still reaches the edge.
+            let bottomInset = max(0, refH - (boxMinY + boxH))
             PublishBandRack(model: model,
                             frame: frame,
-                            bandHeight: rackHeight,
+                            bandCeiling: rackHeight,
                             frameLookup: frameLookup,
                             thumbnail: thumbnail,
-                            dimmed: dimmed)
-                .frame(width: width, height: rackHeight, alignment: .top)
+                            dimmed: dimmed,
+                            publishDragging: publishDragging,
+                            bottomInset: bottomInset)
+                // BOTTOM-aligned: the panel is anchored at the glass bottom, so a rack shorter than the ceiling
+                // gives its space back at the TOP — the edge that carries the handle and the whole read of the
+                // change. Top-aligning it would leave a strip of dead glass along the bottom edge instead.
+                .frame(width: width, height: rackHeight, alignment: .bottom)
                 // Drop the rack from the overlay's content-rect top down to the b1 point below the strip.
                 .offset(y: streamsTopLocal)
                 // Let the panel background reach the true glass bottom (the height already spans into the bottom
@@ -5743,10 +6520,11 @@ private struct LTBandDiagnostic: ViewModifier {
         [LTBandDiag] B1 (gap above): \(Int(gapAbovePx))pt  \(pct(gapAbovePx))   (spec 7%, == No Man's Land)
         [LTBandDiag] Film strip:    \(Int(plateHeight))pt  \(pct(plateHeight))   (spec 51%)
         [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%)
-        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 33%)
-        [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
-        [LTBandDiag] --- Streams internals (header 16% of band, then two EQUAL halves) ---
-        [LTBandDiag] header: \(Int(rackHeight * 0.16))pt  |  each half: \(Int((rackHeight - rackHeight * 0.16) / 2))pt
+        [LTBandDiag] Streams CEILING: \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 33%; the EXPANDED stop)
+        [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack box top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
+        [LTBandDiag] --- Streams internals: handle + header + note + lanes + chips, composed by StreamsPanelHeight ---
+        [LTBandDiag] handle: \(Int(StreamsPanelMetrics.handleHeight))pt  |  header: \(Int(StreamsPanelMetrics.headerHeight))pt (FIXED points, not a share)
+        [LTBandDiag] NOTE: the rendered panel is usually SHORTER than the ceiling above — it fits its content and is pinned to the glass bottom.
         """)
     }
     /// Dedupe key so the dump prints once per distinct rounded geometry, not every render tick.

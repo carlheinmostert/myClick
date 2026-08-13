@@ -9,10 +9,13 @@ import Combine
 // Apple Photos is the irreversible step — feedback_develop_is_the_leak_boundary). It encodes the §13 rules
 // AS REVISED BY THE STREAMING-PUBLISH WAVE:
 //
-//   - Bands are ALL current non-family Clicks with streaming enabled (`streamingClickIDs` from
-//     `list_my_clicks()`, refreshed on every roster pass) + a synthetic My Photos band — NOT limited to this
-//     photo's `LightTableFrame.contributingClickIDs` (the ADR-0014 provenance set still drives recognition;
-//     publish destinations follow the membership streaming flag).
+//   - Bands are ALL current non-family Clicks with streaming enabled that this account can also CAPTURE in
+//     (`streamingClickIDs` from `list_my_clicks()`, refreshed on every roster pass) + a synthetic My Photos
+//     band — NOT limited to this photo's `LightTableFrame.contributingClickIDs` (the ADR-0014 provenance set
+//     still drives recognition; publish destinations follow the membership streaming flag + `can_capture`).
+//     The `can_capture` half is C29: without it the rack listed destinations the server refuses on every
+//     flick. The server (`authorize_stream_upload` / `publish_stream_blob`) is still the authorisation —
+//     giving up `can_capture` is cryptographically inert, so only the RPC can actually stop a publish.
 //   - ARMING IS STICKY ACROSS PHOTOS (INV-1). A freshly-centred photo arms NOTHING by itself; humans
 //     publish in BATCHES, so an armed Click ("Class 3B") stays armed as the user pages to the next photo.
 //     The armed set is keyed by Click IDENTITY, never reset per frame. Disarming is sticky too: once a band
@@ -64,9 +67,11 @@ final class LightTablePublishModel: ObservableObject {
     /// Photos still stands. Resolved by id at render time (the host reads the camera model's live
     /// `familyClickIDs`), so it stays correct without a relaunch.
     private let isFamilyClick: (UUID) -> Bool
-    /// Active non-family Clicks with `streaming_enabled == true` from `list_my_clicks()`, in server list
-    /// order. Destination bands are drawn from this list — not from `frame.contributingClickIDs`. Live-updated
-    /// when the hub toggles streaming or `refreshRoster()` lands (build 1137 fix — was frozen at configure).
+    /// The account's PUBLISH DESTINATIONS: active, non-family, `streaming_enabled == true` Clicks it also
+    /// holds `can_capture` in, from `list_my_clicks()`, in server list order (C29 — the roster provider owns
+    /// the predicate). Destination bands are drawn from this list — not from `frame.contributingClickIDs`.
+    /// Live-updated when the hub toggles streaming, the photographer right changes, or `refreshRoster()`
+    /// lands (build 1137 fix — was frozen at configure).
     @Published private(set) var streamingClickIDs: [UUID]
     /// The My Photos save — the leak boundary. The host wires this to `session.saveToMyPhotos(_:using:)` — the
     /// per-frame leak-boundary save — so the My Photos band inherits the table's irreversible-write gate; the
@@ -156,6 +161,19 @@ final class LightTablePublishModel: ObservableObject {
 
     /// A transient fail-loud / confirmation caption (the view shows it as a banner, then it auto-clears).
     @Published var status: String?
+
+    /// A80 (repair) — the publish-time SOUND honesty line, in a slot of its own.
+    ///
+    /// It used to share `status`, and `flash` is cancel-and-replace: the delivery confirmation of the very same
+    /// publish overwrote it, on a fixed 2.25-second timer for My Photos (inside the 2.4-second dwell, every
+    /// time) and on the server's ack with no floor at all for a Click. So the line most likely to be cut short
+    /// was the one about other people's voices leaving the phone. Two different statements about the same
+    /// moment need two slots; there is nothing to arbitrate.
+    @Published var soundNotice: String?
+
+    /// How long the sound line stays up. Longer than `flash`'s 2.4 seconds on purpose: it is a longer sentence
+    /// and the only one on this surface a reader cannot afford to half-read.
+    static let soundNoticeDwell: TimeInterval = 6
 
     /// The failure sheet currently presented for a frozen publish glyph (tap the red badge to open). nil at rest.
     @Published var presentedFailure: LightTablePublishFailureDetail?
@@ -330,6 +348,10 @@ final class LightTablePublishModel: ObservableObject {
 
     private var flashTask: Task<Void, Never>?
 
+    /// A80 (repair) — the sound line's own dwell task. Separate from `flashTask` so a delivery confirmation
+    /// cannot cancel the sound line's countdown along with its own.
+    private var soundNoticeTask: Task<Void, Never>?
+
     /// Build 898: the running teleport drive (the `p:0→1` ticker). Cancelled + replaced when a new armed flick
     /// teleports in, so two flicks never fight over `teleport`.
     private var teleportTask: Task<Void, Never>?
@@ -374,6 +396,45 @@ final class LightTablePublishModel: ObservableObject {
         lensEngine.onFailure = { [weak self] message in self?.flash(message) }
     }
 
+    /// A80 — does THIS frame's clip carry an audio track? `false` for a muted clip, `nil` for a still and for a
+    /// clip whose probe has not resolved. Set by the host, which owns the playback surfaces that already know
+    /// the answer for the centred clip and the session probe that answers for the rest. Defaults to `nil` so a
+    /// harness / preview model simply never speaks (see `PublishSoundNotice.message` — only a POSITIVE answer
+    /// does).
+    var clipHasAudio: (LightTableFrame) -> Bool? = { _ in nil }
+
+    /// A80 — say, at the moment of publishing, that this clip's sound is going with it.
+    ///
+    /// Fired from EVERY publish start, so the honest gate's "publish the first N seconds" AND a retry of a
+    /// failed publish carry it as well as the flick — all three send the same bytes with the same audio, and a
+    /// fact that is only true on one route is not a fact. Per clip, per publish — never once per lifetime (see
+    /// `PublishSoundNotice`).
+    ///
+    /// IT DOES NOT USE `flash`, AND THAT IS THE REPAIR. `flash` owns a single 2.4-second slot that every later
+    /// message CANCELS AND REPLACES — and the messages that arrive next are the delivery confirmations of this
+    /// very publish. "Saved to My Photos" lands on a fixed 2.25-second timer, so it cut this line short on every
+    /// single My Photos publish; a stream confirmation lands on the server's ack with no floor at all, so on a
+    /// fast link it could cut it to almost nothing. The sentence most likely to be truncated was the one
+    /// standing between a parent and voices they did not think they were sending.
+    private func announceSoundIfCarried(_ frame: LightTableFrame) {
+        guard let message = PublishSoundNotice.message(hasAudio: clipHasAudio(frame),
+                                                       isVideo: frame.isVideo) else { return }
+        raiseSoundNotice(message)
+    }
+
+    /// A80 (repair) — the sound line's OWN dwell, in its own slot. Cancel-and-replace like `flash`, so a second
+    /// publish re-states it rather than queueing behind the first, but nothing else on the surface can take the
+    /// slot away from it.
+    private func raiseSoundNotice(_ text: String) {
+        soundNotice = text
+        soundNoticeTask?.cancel()
+        soundNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.soundNoticeDwell * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { self?.soundNotice = nil }
+        }
+    }
+
     // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
 
     /// The valid destination streams for `frame`, ORDERED over ALL streaming-on destination Clicks
@@ -382,9 +443,11 @@ final class LightTablePublishModel: ObservableObject {
     /// promotes with the same Live signal as a Click once armed.
     /// There is deliberately no separate manual pin state: Live is the sole promotion signal.
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
-        // Only streaming-on destinations appear — the roster snapshot already filters `streaming_enabled`.
-        // Non-streaming Clicks are hidden entirely (not shown disabled). An empty light table (nil frame)
-        // still lists every streaming Click + My Photos — never Apple Photos alone.
+        // Only PUBLISHABLE destinations appear — the roster snapshot already filters `streaming_enabled` AND
+        // `can_capture` (C29). A non-streaming Click, and a Click this account has no photographer right in,
+        // are hidden entirely (not shown disabled): both would be refused by the server on every flick, and a
+        // band you can arm but never publish through is worse than no band. An empty light table (nil frame)
+        // still lists every such Click + My Photos — never Apple Photos alone.
         let destinations = streamingClickIDs.filter { !isFamilyClick($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
@@ -412,6 +475,43 @@ final class LightTablePublishModel: ObservableObject {
         return live + sortedNonLive + (photosBand.armed ? [] : [photosBand])
     }
 
+    /// THE SMALL STOP'S SET — what the fit-to-content STREAMS panel shows before the handle is opened
+    /// (spec: docs/design/light-table-streams-panel-fit-to-content-spec.md, "The default set").
+    ///
+    /// Three things, in `validBands` order (live first, then coverage descending, My Photos last when unarmed):
+    ///   1. LIVE destinations — every armed Click, plus My Photos when it is armed. Non-negotiable: flick-to-
+    ///      publish sends into the armed streams, so an armed destination that is not on screen is a photo the
+    ///      photographer can publish into a Click they cannot see.
+    ///   2. CANDIDATES — un-armed Clicks with recognised faces in THIS photo (`isCandidate`). Part of the
+    ///      default set, NOT an opt-in mode: the green count on an un-armed chip is the app saying *this photo
+    ///      has faces for a Click you have not switched on*, and a signal that only fires when you go looking
+    ///      for it is not a signal.
+    ///   3. MY PHOTOS — always present, positioned by the existing ordering rules.
+    ///
+    /// Everything else — a streaming Click with no faces in this photo and no arm on it — is one tap away at the
+    /// expanded stop.
+    func defaultBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
+        defaultBands(from: validBands(for: frame), frame: frame)
+    }
+
+    /// The default-set filter over an ALREADY-COMPUTED roster. The panel needs both the full roster (for the
+    /// expanded stop and the handle's hidden count) and the default set in the same render pass; taking the
+    /// roster as a parameter keeps `validBands` — which sorts by coverage, so it is not free — to one call.
+    func defaultBands(from bands: [LightTablePublishBand],
+                      frame: LightTableFrame?) -> [LightTablePublishBand] {
+        bands.filter { $0.armed || $0.isMyPhotos || isCandidate($0, frame: frame) }
+    }
+
+    /// How many destinations the small stop is hiding — the handle's collapsed label ("6 more"). Zero means the
+    /// small stop already shows everything, and the handle greys out rather than reading "0 more".
+    ///
+    /// Takes the roster for the same reason `defaultBands(from:frame:)` does: the panel already holds it, and
+    /// `validBands` sorts by coverage, so a convenience overload that recomputed it would be a third sort per
+    /// render in exchange for one shorter call site.
+    func hiddenBandCount(from bands: [LightTablePublishBand], frame: LightTableFrame?) -> Int {
+        max(0, bands.count - defaultBands(from: bands, frame: frame).count)
+    }
+
     private var myPhotosBand: LightTablePublishBand {
         LightTablePublishBand(id: myPhotosID, name: "My Photos", isMyPhotos: true,
                               armed: armedClicks.contains(myPhotosID), hasFaces: false)
@@ -426,6 +526,20 @@ final class LightTablePublishModel: ObservableObject {
         return streamingClickIDs.filter { !isFamilyClick($0) }.isEmpty
     }
 
+    /// True for the NOTHING-LIVE empty state: streaming destinations exist, but nothing is armed.
+    ///
+    /// A DIFFERENT STATE FROM `isZeroClick`, and new copy goes with it. Fit-to-content makes "you have Clicks,
+    /// none of them are armed" a normal and common state — it is the state of every first run — and the panel
+    /// had no copy for it, because the only empty state it handled was zero-Click, which means something else
+    /// entirely (no destinations exist at all). Zero-Click says nothing about choosing a Click because there is
+    /// no Click to choose; this one is a nudge with a next action in it.
+    ///
+    /// Reads the EFFECTIVE armed set (`armedClicks`), not the durable intent, so a Click whose streaming was
+    /// turned off elsewhere counts as not-live here exactly as it does on the chips.
+    func isNothingLive(_ frame: LightTableFrame?) -> Bool {
+        !isZeroClick(frame) && armedClicks.isEmpty
+    }
+
     /// RED state for `band` on `frame` (INV-2): armed, but this photo has zero recognised faces for it.
     /// Advisory only — it still publishes. Never true for My Photos (a save, not a recognition target).
     func isArmedButEmpty(_ band: LightTablePublishBand, frame: LightTableFrame?) -> Bool {
@@ -433,7 +547,15 @@ final class LightTablePublishModel: ObservableObject {
         return coverage(of: frame, in: band.id) == 0
     }
 
-    /// GREEN state for `band` on `frame` (INV-2): a candidate — unarmed but this photo HAS faces for it.
+    /// A CANDIDATE for `frame`: an un-armed Click that this photo has recognised faces for.
+    ///
+    /// LOAD-BEARING as of the fit-to-content STREAMS panel — this is the predicate that decides which un-armed
+    /// Clicks appear at the panel's small stop (`defaultBands`), so it sits on the same surface as the armed set
+    /// and is unit-tested rather than assumed. It was declared and called from nowhere before that.
+    ///
+    /// NOT THE SAME PREDICATE AS THE CHIP'S GREEN (INV-2), and the two must not be "unified". `StreamChip`'s
+    /// green branch is `coverage > 0` ALONE — it fires on an ARMED chip with faces too, which is a SUPERSET of
+    /// this. Folding one into the other would change chip colours, and INV-2 freezes them.
     func isCandidate(_ band: LightTablePublishBand, frame: LightTableFrame?) -> Bool {
         guard !band.isMyPhotos, !band.armed, let frame else { return false }
         return coverage(of: frame, in: band.id) > 0
@@ -694,6 +816,9 @@ final class LightTablePublishModel: ObservableObject {
         // My Photos if armed). At p==1 the glyphs flip non-teleporting and take over in their lanes.
         let targets = validClickTargets + (savesToPhotos ? [myPhotosID] : [])
         startTeleport(frameID: frame.id, targetBandIDs: targets, photoRect: photoRect)
+        // A80 — LAST, so it cannot be overwritten by anything above it, and only on a flick that really
+        // dispatched: the rejection path above has its own caption and this would have stolen the slot.
+        announceSoundIfCarried(frame)
         return true
     }
 
@@ -1101,6 +1226,9 @@ final class LightTablePublishModel: ObservableObject {
         for clickID in gate.clickTargets {
             startTrimmedStreamPublish(frame: frame, into: clickID)
         }
+        // A80 — the trimmed copy is still a clip, and `StreamVideoTrimmer` copies its audio through. This is a
+        // publish, so it says the same thing the flick does.
+        announceSoundIfCarried(frame)
     }
 
     /// Upgrade CTA — the stub hook for the future bolt-on that lifts the distribution cap (raises both length and
@@ -1166,6 +1294,11 @@ final class LightTablePublishModel: ObservableObject {
         // inserted the id into the host's `consumingFrameIDs`; the failure evicted it. Without this re-arm the
         // retry's success outcome is dropped by the host guard and the frame is never consumed/shredded.
         onRetryArmed(frame.id)
+        // A80 (repair) — AND SAY IT AGAIN HERE. A retry re-dispatches the same sealed bytes with the same audio
+        // track, so it is a publish in every sense that matters to the person whose voices are in it. The
+        // contract says the line comes up EVERY time such a clip is published; leaving this route out made that
+        // sentence false on the one path a photographer reaches by pressing something twice.
+        announceSoundIfCarried(frame)
         if detail.isMyPhotos {
             retryMyPhotosSave(frame: frame)
         } else {
@@ -1292,11 +1425,16 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     /// Maps publish errors to plain-English copy for the failure sheet (and the flash banner's short line).
+    ///
+    /// `clickRows` is the account's live `list_my_clicks` set, used ONLY by the `.forbidden` arm to name the real
+    /// per-Click cause. It defaults to nil, which reads `ClickNameCache.shared` — the production source. It is a
+    /// parameter at all so the refusal copy can be asserted without seeding a process-wide singleton from a test.
     static func failurePresentation(for error: Error?,
                                     destination: String,
                                     isMyPhotos: Bool,
                                     clickID: UUID? = nil,
-                                    myPhotosSaveFailed: Bool = false)
+                                    myPhotosSaveFailed: Bool = false,
+                                    clickRows: [MyClickRow]? = nil)
     -> (title: String, message: String, technicalDetail: String?, shortSummary: String) {
         if myPhotosSaveFailed {
             return (title: "Couldn't save to My Photos",
@@ -1340,9 +1478,15 @@ final class LightTablePublishModel: ObservableObject {
                         message: "myClick couldn't unlock the encryption key for \(destination). Make sure you're still a member, then try again.",
                         technicalDetail: nil,
                         shortSummary: "couldn't get this Click's key")
+            // C29: MEMBERSHIP ONLY. This used to read "You're no longer a photographer for X" while the title
+            // said "Not a member" — two different causes in one card, and the wrong one shown to a user who is
+            // still very much a member and has only lost `can_capture`. That case now classifies as
+            // `.forbidden` (see `SupabaseStreamRelayApiClient.classifyPublishError`), which resolves the honest
+            // per-Click cause below. What is left here is the genuine article: no valid session, or no active
+            // membership at all. Say that and nothing else.
             case .notAMember:
                 return (title: "Not a member",
-                        message: "You're no longer a photographer for \(destination), so this photo can't be published there.",
+                        message: "You're not an active member of \(destination), so this photo can't be published there.",
                         technicalDetail: nil,
                         shortSummary: "not a member")
             case .licenceLapsed:
@@ -1352,8 +1496,16 @@ final class LightTablePublishModel: ObservableObject {
                 // streaming seat is the thing a sponsored parent already holds and it does NOT restore
                 // sending. Before this arm existed a lapsed trial fell through to `.notAMember` and told
                 // them they were "no longer a photographer", which was simply untrue.
+                //
+                // DELIBERATELY DOES NOT NAME THE LENGTH OF THE TRIAL. It used to open "The 30 days you got
+                // at signup are up", which put a second copy of that number in the app while the only real
+                // one lives in `_signup_trial_window()` on the server — the function that actually decides
+                // when this refusal fires. Two copies of one number is how they come to disagree, and the
+                // copy on the phone is the one that ships in a build nobody can hot-fix. The server's own
+                // sentence names no number either ("the free trial you got at signup has ended"); this now
+                // matches it.
                 return (title: "Your free trial has ended",
-                        message: "The 30 days you got at signup are up, so myClick can't send this photo to \(destination). Your camera still works and still blurs strangers — this only stops photos leaving the phone. A photographer seat turns sending back on; a streaming seat only lets you receive.",
+                        message: "The free trial you got at signup has ended, so myClick can't send this photo to \(destination). Your camera still works and still blurs strangers — this only stops photos leaving the phone. A photographer seat turns sending back on; a streaming seat only lets you receive.",
                         technicalDetail: nil,
                         shortSummary: "free trial has ended")
             case .streamingDisabled:
@@ -1361,19 +1513,44 @@ final class LightTablePublishModel: ObservableObject {
                         message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",
                         technicalDetail: nil,
                         shortSummary: "streaming is off for this Click")
+            // THE SERVER REFUSED, and the cause is resolved per Click on-device. Two paths land here, and
+            // since C29 they agree: `authorize_stream_upload` folds `can_capture = false` and
+            // `streaming_enabled = false` into one boolean the edge fn turns into a 403 (this is the branch a
+            // revoked photographer normally hits — the upload slot is requested BEFORE the publish RPC on the
+            // real byte path), and `publish_stream_blob`'s own can_capture / streaming-off raises now classify
+            // here too rather than as `.notAMember`. `ClickNameCache` holds the account's live `list_my_clicks`
+            // rows, so it can name the real reason. A stale or missing row falls through to the generic
+            // "Not allowed" — vague, but never a false claim about the user's membership.
+            //
+            // A LAPSED LICENCE NO LONGER LANDS HERE. Both gates now raise the stable `licence_lapsed` token
+            // and both clients read it, so that case reaches `.licenceLapsed` above and gets its own honest
+            // sentence. It used to arrive as this generic "not allowed", which is the vague-but-not-false
+            // surface — and on that one case it WAS false by implication, because nothing about the user's
+            // permissions had changed.
             case .forbidden:
-                if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
+                let rows = clickRows ?? ClickNameCache.shared.rows
+                if let id = clickID, let row = rows.first(where: { $0.clickID == id }) {
                     if !row.streamingEnabled {
                         return (title: "Streaming is off",
                                 message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",
                                 technicalDetail: nil,
                                 shortSummary: "streaming is off for this Click")
                     }
+                    // A77 — DRAW THE DISTINCTION, and draw it in the product's own word. This copy used to read
+                    // "Not authorized to capture" / "You're not a capture-authorized member of X", which got both
+                    // halves wrong at once: `can_capture` is the INTERNAL field name and the house rule is
+                    // PHOTOGRAPHER in user copy, never capture/capturer; and "not a member" is the one claim this
+                    // message exists to AVOID — they ARE a member, which is exactly why the refusal needs saying.
+                    // Carl's wording (2026-08-08): name the membership first, then the missing right.
+                    //
+                    // Calm, not alarming, on purpose: the publish picker already filters to Clicks the account
+                    // holds photographer rights in (`validBands`), so this fires mainly on a stale roster row or
+                    // a revoke that raced the flick — not on something the user did wrong.
                     if !row.canCapture {
-                        return (title: "Not authorized to capture",
-                                message: "You're not a capture-authorized member of \(destination), so this photo can't be published there.",
+                        return (title: "Not a photographer here",
+                                message: "You're in \(destination), but you're not one of its photographers — so photos can't go there from you.",
                                 technicalDetail: nil,
-                                shortSummary: "not a capture-authorized member")
+                                shortSummary: "not one of this Click's photographers")
                     }
                 }
                 return (title: "Not allowed",

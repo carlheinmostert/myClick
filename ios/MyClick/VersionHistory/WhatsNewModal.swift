@@ -12,11 +12,13 @@ struct WhatsNewModal: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("myClick")
-                        .font(.system(size: 13, weight: .bold))
-                        .kerning(1.2)
-                        .textCase(.uppercase)
-                        .foregroundStyle(.secondary)
+                    // A61 — the shared mark in its small-caps label treatment. The case is applied INSIDE the
+                    // wordmark: `.textCase(.uppercase)` does not reach into an AttributedString, so setting it
+                    // here would have left the mark mixed-case while looking like it had been handled.
+                    MyClickWordmark(font: .system(size: 13, weight: .bold),
+                                    leadingColor: .secondary,
+                                    uppercased: true,
+                                    kerning: 1.2)
                         .padding(.bottom, 10)
 
                     (Text("What's New in ")

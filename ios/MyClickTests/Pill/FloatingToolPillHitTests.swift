@@ -3,12 +3,19 @@ import XCTest
 
 /// Regression gate: floating toolbar chrome must swallow touches across glass/padding/grip —
 /// not only individual L1/L2 chip buttons — so strip face markers never receive passthrough taps.
+///
+/// C24 — THE REAL GATE MOVED. This suite's one surviving assertion is a constant, and a constant asserting
+/// `true` is why the "regression anchor" it names did not hold: four separate toolbar-tap leaks shipped in one
+/// day with it green. `ChromeTouchClaimTests` is the gate now — it mounts each real surface in a
+/// `UIHostingController` and walks the rendered UIView tree for the live touch claim that
+/// `floatingToolbarSwallowsTouches()` (and the shared glass modifier) plant. This file stays as the pointer.
 final class FloatingToolPillHitTests: XCTestCase {
 
     func test_floatingToolbarHitChrome_requiresFullBoundsContentShape() {
         XCTAssertTrue(
             FloatingToolbarHitChrome.appliesFullBoundsContentShape,
-            "every chrome cluster must apply floatingToolbarSwallowsTouches()")
+            "every chrome cluster must apply floatingToolbarSwallowsTouches() — proven for real in "
+            + "ChromeTouchClaimTests, which walks the mounted view tree rather than asserting this constant")
     }
 
     // REMOVED: test_expandedLightTablePill_glassPaddingHitDoesNotReachPlateProbe (and its

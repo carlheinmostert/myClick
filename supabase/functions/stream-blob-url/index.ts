@@ -26,7 +26,9 @@
 //   ->  401 if no/invalid JWT
 //   ->  403 if the gating RPC denies the caller (membership / entitlement / scope /
 //          liveness / standing-withdrawal — for deliver; member ∧ guardian-of-subject ∧
-//          live — for reblur; member ∧ can_capture ∧ streaming_enabled — for upload).
+//          live — for reblur; member ∧ can_capture ∧ streaming_enabled ∧ licence — for upload).
+//          A 403 carries `detail` whenever the gate RAISED 42501 rather than answering false —
+//          that is how the upload gate's stable `licence_lapsed` token reaches the device.
 //   ->  400 on a malformed request; 404 if the blob row is gone; 500 on a signing failure.
 //
 // The relay stays BLIND. R2 holds ONLY AES-256-GCM ciphertext under an opaque object key; the
@@ -41,7 +43,8 @@
 //             licence create_account mints, measured from licence.created_at)
 // reblur   -> fetch_for_reblur(p_blob_id)                (entitlement-exempt, withdrawal-denial-
 //             exempt; never meters — a privacy op debits nobody)
-// upload   -> authorize_stream_upload(p_click_id)        (member ∧ can_capture ∧ streaming)
+// upload   -> authorize_stream_upload(p_click_id)        (member ∧ can_capture ∧ streaming ∧ licence;
+//             boolean false for every eligibility refusal, but a 42501 RAISE for a lapsed licence)
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { presignR2 } from "../_shared/r2.ts";
@@ -116,6 +119,17 @@ Deno.serve(async (req: Request) => {
       { p_click_id: clickId },
     );
     if (authzErr) {
+      // The upload gate answers ELIGIBILITY with a bare boolean, but it RAISES 42501 for the one
+      // refusal a bare boolean cannot say honestly: a lapsed licence (ADR-0012 §3 / ADR-0042). Map
+      // that exactly as the deliver arm below already maps its gate's 42501 — a 403 carrying the
+      // raised message — so the 'licence_lapsed' token in that message reaches the device. Mapping
+      // every RPC error to 400 rpc_error, as this arm used to, dropped the honest sentence on the
+      // floor and the app rendered its generic "not allowed to publish" instead. Anything else is
+      // still a 400: an unexpected RPC failure is not an authorization answer.
+      const authzCode = (authzErr as { code?: string }).code;
+      if (authzCode === "42501") {
+        return json({ error: "not_authorized", detail: authzErr.message }, 403);
+      }
       return json({ error: "rpc_error", detail: authzErr.message }, 400);
     }
     if (authorized !== true) {

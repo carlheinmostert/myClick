@@ -42,7 +42,7 @@ extension ApiClient: RecognisedPeopleApi {}
 /// "Others recognised here" curation section — each removable via `adminRemovePerson`.
 ///
 /// **A recognised person is NOT a member.** A member is an ACCOUNT with a relationship to the Click
-/// (admin / capturer); a recognised person is someone opted INTO the Click (often a child). This is the
+/// (admin / photographer); a recognised person is someone opted INTO the Click (often a child). This is the
 /// deliberate counterpart to `ClickMembersModel` so the two nouns are never conflated.
 ///
 /// **Names are E2EE at rest (migration 0020/0028).** The roster read returns each person's name as

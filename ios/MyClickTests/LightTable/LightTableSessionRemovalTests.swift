@@ -56,11 +56,15 @@ final class LightTableSessionRemovalTests: XCTestCase {
     private let keptRect = CGRect(x: 5, y: 5, width: 16, height: 16)
     private let strangerRect = CGRect(x: 30, y: 10, width: 14, height: 14)
 
+    /// The stranger's STABLE face id. Seeded explicitly because `FaceBridge.face` mints a fresh UUID for any
+    /// record whose `id` is nil (the legacy path), which would make a face id unusable across two reads.
+    private let strangerFaceID = UUID()
+
     private func seedFrame(in store: EncryptedPocketStore) throws -> UUID {
         let img = blank(64)
         let kept = FaceRecord(rect: keptRect, isMatch: true, isHidden: false,
                               source: "detected", shape: "rect", name: "Mia")
-        let stranger = FaceRecord(rect: strangerRect, isMatch: false, isHidden: true,
+        let stranger = FaceRecord(id: strangerFaceID, rect: strangerRect, isMatch: false, isHidden: true,
                                   source: "detected", shape: "rect")
         return try store.putUndecided(original: img, render: img, faces: [kept, stranger])
     }
@@ -192,49 +196,86 @@ final class LightTableSessionRemovalTests: XCTestCase {
         XCTAssertEqual(obscurer.callCount, 0, "obscuring never runs when a removal refuses")
     }
 
-    // MARK: - removeStranger (fail-closed + persist)
+    // MARK: - confirmStripRemoval (fail-closed + persist)
+    //
+    // THE LIVE ERASE PATH. These laws used to be pinned on `removeStranger`, a session entry with no production
+    // caller left after #676 moved the strip erase onto `stripPendingRemoval` -> `confirmStripRemoval`; that
+    // entry (and its tests) is deleted, and the same laws are asserted here against the code that actually runs.
 
-    func test_removeStranger_clean_erasesAndPersists() throws {
+    func test_confirmStripRemoval_clean_erasesAndPersists() async throws {
         let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
         let id = try seedFrame(in: store)
         let session = LightTableSession(store: store, remover: SpyRemover(result: .removed(blank(64))),
                                         defaults: defaults)
         try session.load()
 
-        XCTAssertTrue(session.removeStranger(faceRect: strangerRect, on: id))
+        session.stripPendingRemoval = .face(photoID: id, faceID: strangerFaceID)
+        await session.confirmStripRemoval()
+        XCTAssertNil(session.lastError, "a clean erase surfaces no error")
         XCTAssertTrue(session.isRemoved(id))
         XCTAssertTrue(session.removedPhotos.contains(id))
         // The stranger's persisted face is now removed + no longer hidden.
         let reloaded = LightTableSession(store: store, defaults: defaults)
         try reloaded.load()
         XCTAssertTrue(reloaded.isRemoved(id), "the erase survives a reload")
-        let strangerAfter = reloaded.removableStrangers(for: id)
-        XCTAssertTrue(strangerAfter.isEmpty, "the erased stranger is no longer a removal target")
+        XCTAssertTrue(reloaded.removableStrangers(for: id).isEmpty,
+                      "the erased stranger is no longer a removal target")
     }
 
-    func test_removeStranger_refused_failsClosed() throws {
+    func test_confirmStripRemoval_refused_failsClosed() async throws {
         let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
         let id = try seedFrame(in: store)
         let session = LightTableSession(store: store, remover: SpyRemover(result: .refused(reason: "entangled")),
                                         defaults: defaults)
         try session.load()
 
-        XCTAssertFalse(session.removeStranger(faceRect: strangerRect, on: id))
+        session.stripPendingRemoval = .face(photoID: id, faceID: strangerFaceID)
+        await session.confirmStripRemoval()
         XCTAssertNotNil(session.lastError)
         XCTAssertFalse(session.isRemoved(id))
         XCTAssertFalse(session.removedPhotos.contains(id))
         // The stranger is still a removal target (unchanged, still obscured).
         XCTAssertEqual(session.removableStrangers(for: id).count, 1)
+        XCTAssertEqual(session.editUndoDepth(for: id), 0, "a refused erase pushes nothing onto the stack")
     }
 
-    func test_removeStranger_missingFace_isNoOp_surfacesMessage() throws {
+    func test_confirmStripRemoval_missingFace_isNoOp_surfacesMessage() async throws {
         let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
         let id = try seedFrame(in: store)
         let session = LightTableSession(store: store, remover: SpyRemover(result: .removed(blank(64))),
                                         defaults: defaults)
         try session.load()
-        XCTAssertFalse(session.removeStranger(faceRect: CGRect(x: 999, y: 999, width: 1, height: 1), on: id))
-        // Item 3 — no silent nothing: a tap that resolves to no removable stranger tells the user why.
+        session.stripPendingRemoval = .face(photoID: id, faceID: UUID())   // a face that isn't on this photo
+        await session.confirmStripRemoval()
+        // Item 3 — no silent nothing: a confirm that resolves to no removable stranger tells the user why.
         XCTAssertNotNil(session.lastError, "a no-op removal must surface a plain-English message")
+        XCTAssertFalse(session.isRemoved(id))
+    }
+
+    /// THE UNDO CHECKPOINT MUST NEVER BE A THUMBNAIL. `undoRemoval` persists the checkpoint VERBATIM as the
+    /// restored render, so on a dehydrated frame (no full-res `render` in memory) the erase must checkpoint
+    /// NOTHING and let undo re-derive from the encrypted original. The old `render ?? displayRender` quietly
+    /// checkpointed the strip-plate THUMBNAIL — take-back would then have installed a ~400px image as the photo.
+    func test_confirmStripRemoval_onDehydratedFrame_checkpointsNothingRatherThanTheThumbnail() async throws {
+        let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
+        let id = try seedFrame(in: store)
+        let session = LightTableSession(store: store, remover: SpyRemover(result: .removed(blank(64))),
+                                        defaults: defaults)
+        try session.load()
+        // `load()` leaves every frame dehydrated (wave-lazy-render): thumbnail only, no full render.
+        let frame = try XCTUnwrap(session.frames.first { $0.id == id })
+        XCTAssertNil(frame.render, "precondition: the seeded frame is dehydrated")
+
+        session.stripPendingRemoval = .face(photoID: id, faceID: strangerFaceID)
+        await session.confirmStripRemoval()
+        XCTAssertEqual(session.editUndoDepth(for: id), 1)
+        let peeked = try XCTUnwrap(session.editHistory.peekUndo(for: id))
+        XCTAssertNil(peeked.checkpoint,
+                     "a dehydrated frame must checkpoint nil (re-derive from the original), NEVER its thumbnail")
+
+        // And the take-back still works — through the slower, always-correct re-derive path.
+        XCTAssertTrue(session.undoEdit(on: id))
+        XCTAssertEqual(session.removableStrangers(for: id).count, 1, "the stranger came back")
+        XCTAssertFalse(session.isRemoved(id))
     }
 }

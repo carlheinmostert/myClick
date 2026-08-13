@@ -11,9 +11,11 @@
 --
 -- The lapse itself is delegated to _release_sponsored_receive, which is also what
 -- the other five callers use: revoke_licence, transfer_licence, assign_licence,
--- propose_capture and remove_organisation_member. Six callers in all, and
--- sponsor_stream_seat is the seventh writer of licence.assignee_id that
--- deliberately does not call it. There is exactly one implementation of "the
+-- propose_capture and remove_organisation_member. Six callers in all; there are
+-- EIGHT writers of licence.assignee_id, and the two that deliberately do not call
+-- it are sponsor_stream_seat and accept_organisation_invitation's 0117 redemption
+-- bind — neither can have a previous assignee to release. There is exactly one
+-- implementation of "the
 -- entitlement follows the seat", so no path can drift from the others. The lapse
 -- is SILENT in-app; the helper enqueues the owed email notice (founder decision,
 -- 2026-07-27).

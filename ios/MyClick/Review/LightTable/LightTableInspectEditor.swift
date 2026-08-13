@@ -50,6 +50,13 @@ import AVFoundation
 ///    in `display` and rebuilt only when the blur set changes.
 ///  - Persist on close / page. If `editFaces` changed from the seed, the final render is re-obscured and
 ///    persisted via `session.applyFaceFix(id:render:faces:)`. A persist throw is logged LOUD.
+///  - STILLS ONLY for the two gated tools. `applyFaceFix` writes `renderBlob` and the thumbnail and never
+///    `renderVideoBlob`, so on a Live Photo every mask edit and every erase covers the still while develop
+///    ships the untreated movie beside it. Person removal (2026-07-26) and manual blur (2026-07-27) therefore
+///    refuse on motion media via `StillOnlyEditAvailability`. FOCUS/DoF joined that file on 2026-07-28 but on a
+///    NARROWER rule — refused on plain video only, because a video has no still to render against; a Live Photo
+///    keeps working. Style remains deliberately untouched. The loupe hosts no Focus entry of its own (it only
+///    READS `isDepthOfField`), so the gate lives on the shared pill and its host seams.
 struct LightTableInspectEditor: View {
     @ObservedObject var session: LightTableSession
     /// The frame the editor opened on. While in focus mode the loupe-slide pages left/right between photos
@@ -91,31 +98,40 @@ struct LightTableInspectEditor: View {
     /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
     var initialSelection: UUID? = nil
     var onClose: () -> Void
-    /// Item I — the loupe's vertical DECISION swipe at fit. A decisive swipe UP asks the host to SHRED the
-    /// current frame (4s undo window); a decisive swipe DOWN ADVANCES to the next photo (build 897: the loupe
-    /// neither publishes nor stamps — no model keep runs). The host advances the loupe (the live `frame`
-    /// recomputes) or closes it when none remain.
-    /// Zoom-out is double-tap only (the earlier swipe-down-to-zoom-out is retracted). Default no-ops so previews
-    /// / rigs that don't wire them stay harmless.
-    var onKeepCurrent: () -> Void = {}
-    var onCutCurrent: () -> Void = {}
+    // C7 (2026-07-26, the founder's set-vs-photo rule) — THE LOUPE HAS NO DECISION HOOKS. It used to take
+    // `onKeepCurrent` / `onCutCurrent` for a vertical swipe at fit (north shredded the frame, south only
+    // advanced the index — it never published). Both are GONE: the FILMSTRIP owns the SET of photos (shred,
+    // publish, order), the LOUPE owns the PHOTO (zoom, pan, page, edit). Binning the photo you are inspecting
+    // now means returning to the strip — that is the rule's intended consequence, not an oversight, so no
+    // compensating per-photo Shred was added to the loupe's toolbar either.
     /// The loupe's fixed BOTTOM CONTROL BAND slot ("one large photo" surface), fed the live loupe frame. The host
     /// passes the SAME `LightTableControlBand` it mounts under the strip's centred plate (Lens · Provenance ·
-    /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar under a
-    /// pixel-peeked photo would crowd the pan); defaulted to an empty view so existing call sites (previews / the
-    /// repro harness) compile unchanged. The loupe never mounts the Publish / streams rack — publishing is the
-    /// strip's flick only (build 896).
-    var bottomBandRack: (LightTableFrame) -> AnyView = { _ in AnyView(EmptyView()) }
+    /// `index / total` counter), so the loupe carries an identical bottom bar. Shown only at fit (a bar over a
+    /// pixel-peeked photo would cover what the user zoomed in to see); defaulted to an empty view so existing
+    /// call sites (previews / the repro harness) compile unchanged. The loupe never mounts the Publish / streams
+    /// rack — publishing is the strip's flick only (build 896).
+    ///
+    /// THE SECOND ARGUMENT IS THE SCRIM'S PAINTED EXTENT, and the host MUST pass it through to the band. The
+    /// loupe's band is anchored to the screen's floor, so it commonly sits below the aspect-fit picture, over
+    /// the frosted backdrop — where the gradient must not draw at all. Only the loupe can compute that (it owns
+    /// the fitted picture rect), which is why it is handed to the host rather than left for the band to guess.
+    /// The strip's own mount takes `LightTableBandScrimExtent.full` and is unaffected.
+    var bottomBandRack: (LightTableFrame, LightTableBandScrimExtent) -> AnyView = { _, _ in AnyView(EmptyView()) }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The frame currently shown — resolved LIVE from the session index so loupe-slide paging tracks.
     /// `session.currentIndex` pages the NEGATIVES strip (undecided frames), which is where inspect is
     /// entered from. Falls back to the frame the editor opened on if the index is somehow out of range.
+    ///
+    /// RESOLVED THROUGH THE SHARED SEAM (`LightTableSession.editTargetFrame`), not by indexing the strip here.
+    /// `LightTableView` resolves the TOOLBAR's per-photo target through the same call, so the host can never
+    /// arm Remove / Face blur / Style / Focus / Undo against a different photo than this view is drawing. It
+    /// used to: the loupe pages by mutating `session.currentIndex` and tells the host nothing (`onClose` is the
+    /// only callback), so the host froze on the frame inspect opened on and every edit went to the photo the
+    /// user had paged away from. One predicate, one answer, no drift between surfaces — do not re-derive it here.
     private var frame: LightTableFrame {
-        let f = session.negativeFrames
-        if session.currentIndex >= 0, session.currentIndex < f.count { return f[session.currentIndex] }
-        return initialFrame
+        session.editTargetFrame(inspectingID: initialFrame.id) ?? initialFrame
     }
     private var frameNumber: String { frameNumberFor(frame) }
     private var positionLabel: String { positionLabelFor(frame) }
@@ -234,10 +250,6 @@ struct LightTableInspectEditor: View {
     /// current tool-on session — it fades the moment the user first acts (auto-zooms or selects). Re-shown when
     /// the removal tool is toggled off then on again.
     @State private var removalHintDismissed = false
-    /// The PRE-REMOVAL snapshot kept for the quick-undo window (spec d/e): the exact `editFaces` + rendered
-    /// display the loupe showed BEFORE the last erase, so Undo restores the person byte-for-byte. Cleared when
-    /// the window is consumed or a fresh removal replaces it.
-    @State private var removalUndoSnapshot: RemovalUndoSnapshot?
 
     /// v2 (brush-to-trace) — the removal "brush to remove" stroke the user paints over the person to erase. Empty
     /// until they brush (removal never seeds — the user indicates exactly who). On stroke-end it resolves against
@@ -271,15 +283,6 @@ struct LightTableInspectEditor: View {
         case trace(PersonBrushMask)     // no known face under the brush — trace the brushed region
     }
 
-    /// A snapshot of the loupe's working state immediately before an erase, so the quick-undo restores exactly
-    /// what was shown (spec d/e). Holds the pre-removal face set + the display render + its cache keys.
-    private struct RemovalUndoSnapshot {
-        let faces: [ReviewFace]
-        let display: CGImage?
-        let blurKey: [CGRect]
-        let styleToken: String
-        let dofKey: Bool
-    }
     /// AH25 — true ONLY when the decrypt genuinely THREW (view-only). The selected manual mask's action-button
     /// row (move/resize/delete) gates on this, NOT on `editable` (`original != nil`). On AUTO-open the loupe seeds
     /// `selectedFaceId` and decrypts `original` in the SAME `seed()` call; gating the buttons on `editable` made the
@@ -325,9 +328,19 @@ struct LightTableInspectEditor: View {
     /// the pixels that were drawn, and there is no binding to write back during a layout pass.
     @State private var keyPhotoOffer: LoupeKeyPhotoPrompt.Offer?
     /// Mounted transport row's LOCAL height (`LoupeTransportMeasuredHeightKey`). Nil until first layout; the
-    /// chrome stack then seats with `LoupeChromeStack.effectiveTransportHeight` so a Dynamic-Type-taller
-    /// caption (device: 72.33 vs reserved 65) lifts the picture instead of riding over it (AN-T4 A).
+    /// chrome then seats with `LoupeChromeStack.effectiveTransportHeight` so a Dynamic-Type-taller caption
+    /// (device: 72.33 vs a composed 65) gets a seat that fits and the Live key-photo prompt still clears its top
+    /// (AN-T4 A). It moves NOTHING ELSE: the aperture reserves nothing, and both rows' bottom edges are fixed
+    /// off the region floor — a measurement that lands mid-flight must never resize the photo or shift a row.
     @State private var measuredTransportHeight: CGFloat?
+    /// The Lens/Provenance band's TAP TARGETS in true-glass loupe space (`LightTableBandTargetsKey`), so
+    /// `handleCatcherTap` can swallow a tap that belongs to the band. Empty while the band is hidden (at zoom),
+    /// which is also when `LightTableBandHitGate.swallowsTap` is told not to swallow at all.
+    ///
+    /// WHY THIS IS NEEDED AT ALL — see `LightTableBandHitGate`. `LoupeTapCatcher` is a WINDOW-level recogniser
+    /// that never hit-tests, so putting a bigger `contentShape` on the band's labels (which is the whole fix on
+    /// the filmstrip) does not stop the loupe placing a mask underneath: both fired on the same touch.
+    @State private var bandTapTargets: [CGRect] = []
     /// THE PARKED SCRUB FRAME — what keeps "it stays on the frame I scrubbed to" true.
     ///
     /// `liveScrubActive` used to drop the instant the finger lifted (`isPlaying || isScrubbing` both false), so
@@ -386,18 +399,9 @@ struct LightTableInspectEditor: View {
     /// that instant. The drag applies its CUMULATIVE translation to this committed anchor every tick, so the
     /// region follows the finger continuously with no per-tick compounding. nil == the drag is panning/sliding.
     @State private var activeHandle: MarkerHandleKind?
-    /// #276 — how far the cut/keep swipe has travelled (signed: up = cut, down = keep). Tracked ONLY to detect the
-    /// commit threshold and fire the crossing haptic; the photo does NOT move with it (the elaborate lift/strip
-    /// animation was reverted to a dead-simple cross-dissolve — see `commitDecision`). 0 at rest.
-    @State private var decisionDrag: CGFloat = 0
-    /// #276 — the dead-simple cut/keep transition. On commit the OUTGOING photo cross-dissolves out over the next
-    /// (which is rendered behind it), then the host swaps. `committingDecision` gates that behind-render + fade;
-    /// `decisionFadeOpacity` is the outgoing photo's opacity (1 → 0 across the fade). No lift, no strip, no black.
-    @State private var committingDecision = false
-    @State private var decisionFadeOpacity: CGFloat = 1
-    /// AH10 — whether the swipe has crossed the commit threshold (the off-screen laser/line). Latches so the
-    /// "crossing" haptic fires exactly once per crossing; clears when the finger drags back inside the threshold.
-    @State private var decisionCrossed = false
+    // C7 — the cut/keep decision STATE is gone with the gesture (`decisionDrag`, `decisionCrossed`,
+    // `committingDecision`, `decisionFadeOpacity`). The loupe no longer decides anything, so it no longer
+    // tracks a swipe's travel, latches a threshold crossing, or cross-dissolves to a successor frame.
     /// The continuous Core Haptics engine for the handle move/resize buzz (item 12). Lazy + fail-silent on a
     /// device without haptics AND on the simulator (every verb no-ops), so the editor never special-cases either.
     @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
@@ -409,11 +413,11 @@ struct LightTableInspectEditor: View {
     /// `beginHandleDrag` skips its own grab tap/buzz so the two don't double up; reset when the grab ends.
     @State private var handleGrabHapticFired = false
 
-    /// AH26 / #277 — the SUSTAINED feed buzz engine + its playing flag, for "feeling the off-screen laser shred
-    /// the photo" as you push the strip NORTH. Its own continuous Core Haptics player (separate from the handle
-    /// buzz, which never overlaps a decision swipe); fail-silent on the simulator.
-    @State private var feedHaptics: CutHapticsDriving = CutHapticsEngine()
-    @State private var feedBuzzing = false
+    // C7 — AH26 / #277's SUSTAINED "feeding into the off-screen laser" buzz engine (`feedHaptics` /
+    // `feedBuzzing`) is DELETED. It existed only to make the loupe's north shred-swipe felt; with that gesture
+    // switched off nothing drives it. The `CutHapticsEngine` TYPE stays — the strip's own cut still owns an
+    // instance (`LightTableView.cutHaptics`), and the loupe still owns `handleHaptics` for the marker
+    // move/resize grab buzz. Only this loupe-north instance went.
 
     // The SAME obscurer + reverse-detector the review tray uses.
     private let obscurer: ImageObscuring = SegmentationObscurer()
@@ -438,8 +442,64 @@ struct LightTableInspectEditor: View {
             dofBrushMode: session.dofBrushMode,
             dofOnThisPhoto: session.isDepthOfField(frame.id),
             removeMode: session.removeMode,
-            removeBrushMode: session.removeBrushMode)
+            removeBrushMode: session.removeBrushMode,
+            removalAllowed: removalAvailable)
     }
+
+    /// STILLS-ONLY EDITS for the INSPECTED photo, from the one predicate every surface reads
+    /// (`StillOnlyEditAvailability`). Governs PERSON REMOVAL (founder decision 2026-07-26) and MANUAL BLUR
+    /// (founder decision 2026-07-27) — one media answer, two tools, so the loupe cannot let one through and
+    /// refuse the other. Focus/DoF and Style are deliberately NOT gated by it (they only ever ADD obscuring).
+    ///
+    /// A plain video already failed closed here by accident — a movie decrypts no still `original`, so
+    /// `editable` is false and neither tool mounts. A LIVE PHOTO did not: `isEmbeddedVideo` excludes it
+    /// (`frame.isVideo && !frame.isLivePhoto && …`), so the loupe treats it as an ordinary editable still and
+    /// the erase brush, the arm-confirm ring, the erase, AND every manual-mask edit all worked — on the STILL
+    /// half only, while develop pairs that still with the untreated render movie. This closes it explicitly
+    /// rather than leaning on a side effect of the decrypt path.
+    private var stillOnlyEditsAvailable: Bool { StillOnlyEditAvailability.allows(frame) }
+
+    /// The removal arm of `stillOnlyEditsAvailable`, kept as its own name because the removal mounts read it by
+    /// tool rather than by rule. Same answer — one predicate, never two.
+    private var removalAvailable: Bool { stillOnlyEditsAvailable }
+
+    /// Refuse a MANUAL BLUR edit on motion media and say why (founder decision 2026-07-27). The loupe
+    /// surfaces `session.lastError` in `loupeRefusalBanner` — and as of C49 it genuinely does. Before
+    /// that the banner was nested inside `removalOverlay`, which cannot mount for a `.livePhoto` or
+    /// `.video` verdict: exactly the verdicts this function refuses on. The claim was aspirational and
+    /// every refusal raised here was silent. Returns true when the edit may proceed. Manual blur is the fallback for a person the DETECTOR
+    /// MISSED: missed on the still means no track on the render movie, so a mask that only reaches `renderBlob`
+    /// leaves them fully visible in the published motion. See `StillOnlyEditAvailability`.
+    private func allowManualBlurEdit() -> Bool {
+        let verdict = StillOnlyEditAvailability.verdict(for: frame)
+        guard !verdict.isAvailable else { return true }
+        if let hint = verdict.refusalHint(for: .manualBlur) { session.lastError = hint }
+        return false
+    }
+
+    /// Presentation bindings for the two dialogs `body` raises, hoisted out of the chain for the same reason
+    /// `scoreExplanationAlert` was factored out: an inline `Binding(get:set:)` is expensive to infer, and with
+    /// AN4 A19's render-revision `.onChange` added the body went over the type-checker's ceiling and the build
+    /// failed outright. Behaviour is unchanged — same getter, same nil-on-dismiss setter.
+    ///
+    /// Both waves that merged into this file hoisted `whoIsThisPresented` independently, and for the same
+    /// reason: inline, its two closures were the expression the type-checker gave up on. The error it reported
+    /// named THAT line while the real cost was the whole body's budget, so it pointed nowhere near whatever had
+    /// just been added. This body is at the ceiling — put new work in methods and lift compound expressions out.
+    private var whoIsThisPresented: Binding<Bool> {
+        Binding(get: { whoIsThisFaceId != nil }, set: { if !$0 { whoIsThisFaceId = nil } })
+    }
+
+    private var correctionNotePresented: Binding<Bool> {
+        Binding(get: { correctionNote != nil }, set: { if !$0 { correctionNote = nil } })
+    }
+
+    /// AN4 A19 — the inspected frame's RENDER REVISION (`LightTableSession.renderRevision(of:)`), hoisted out of
+    /// `body` for the same reason `renderRefreshToken` is: an inline `session.renderRevision(of: frame.id)` in an
+    /// `.onChange(of:)` pushed this body past the type-checker's budget and failed the build outright. A change
+    /// here means a NEWER obscured render movie landed for the frame under the loupe, so both playback surfaces
+    /// (and the Live pairing) must reload rather than keep the asset they hold.
+    private var frameRenderRevision: Int { session.renderRevision(of: frame.id) }
 
     /// The loupe's photo render IDENTITY (redesign 2026-07-08 — item 4). The zoomed loupe holds its own drawn
     /// image (`displayedImage`), and SwiftUI's value diff of a nested `CGImage` did NOT detect a depth-of-field
@@ -459,10 +519,33 @@ struct LightTableInspectEditor: View {
         return h.finalize()
     }
 
+    /// THE PHOTO ON SCREEN PAIRED WITH ITS EDIT-STACK DEPTH — the signal the host-undo hook watches. Live in the
+    /// body because `session.editHistory` is an `ObservableObject` whose `objectWillChange` the session forwards
+    /// (see `LightTableSession.editHistoryForwarder`), so a push/pop re-runs this body and `.onChange` sees it.
+    ///
+    /// THE ID IS PART OF THE VALUE ON PURPOSE. Depth alone drops when the user PAGES to a neighbouring negative
+    /// with a shallower stack, which is not an undo — `seed()` already owns that path, and a resync racing it
+    /// would fight over `display`.
+    private var editStackDepth: LoupeEditStackResync.StackDepth {
+        LoupeEditStackResync.StackDepth(photoID: frame.id, depth: session.editUndoDepth(for: frame.id))
+    }
+
     private var loupeRenderKey: CentrePlateRenderKey {
         CentrePlateRenderKey(
             frameID: frame.id,
-            source: ObjectIdentifier(displayedImage),
+            // A48 — A RENDERING CLIP IS EXEMPT FROM THE SOURCE IDENTITY, and it has to be. This key is the drawn
+            // photo's `.id`, so a change REMOUNTS the image view. While a clip renders, `displayedImage` is the
+            // worker's newest frame, which is a BRAND NEW `CGImage` about four times a second — so the key would
+            // churn at 4Hz and tear down / rebuild the picture on every tick, for nothing. Pinning it to the
+            // placeholder's identity holds the key still and lets SwiftUI update the image BY VALUE, which is
+            // what it does well.
+            //
+            // Nothing is lost by exempting it: the key exists so a DoF toggle / restyle / erase while ZOOMED
+            // repaints immediately, and a rendering clip is view-only (`seed()`'s decrypt throws, so `editable`
+            // is false) — none of those edits can happen on it. The moment the render lands the frame stops
+            // being `.rendering`, the key returns to the real source, and that transition remounts once, which
+            // is exactly the "developed" flip.
+            source: ObjectIdentifier(frame.isRendering ? frame.thumbnail : displayedImage),
             dofApplied: session.isDepthOfField(frame.id),
             styleToken: session.effectiveStyle(for: frame.id).token,
             dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id),
@@ -491,7 +574,19 @@ struct LightTableInspectEditor: View {
     /// coordinate edit can happen — the thumbnail as a last-resort placeholder. So whenever the loupe is editable,
     /// `displayedImageSize` is the genuine full-res extent and the marker projection / tap un-projection hold; the
     /// thumbnail is reachable only when editing is already impossible (privacy: never the raw original).
+    ///
+    /// A48 — AND ON A CLIP THAT IS STILL RENDERING, THE THUMBNAIL FALLBACK IS A LIE ABOUT THE PICTURE'S SHAPE.
+    /// A `.rendering` item's `thumbnail` is `ViewfinderModel.neutralVideoPlaceholder()`: a 256x256 SQUARE of flat
+    /// grey 0.16, deliberately content-free. Every ladder rung above it is empty at that point (no `display` —
+    /// `seed()`'s decrypt throws for a rendering clip; no `render`; nothing in the pocket), so the loupe fell all
+    /// the way through to it and `aspectFitRect` measured a SQUARE that has nothing to do with the clip. That
+    /// square IS the grey block Carl saw paging onto a rendering clip (A-T71), and any chrome drawn against that
+    /// `fit` would have traced the wrong rectangle. Returning the newest OBSCURED frame the worker has written
+    /// gives `fit`, `loupePictureRect`, the band scrim and the chrome ONE true picture to measure, with no second
+    /// geometry anywhere. It is never the scene frame — that is the whole reason the placeholder exists — and the
+    /// loupe is view-only here (`editable` is false), so no coordinate edit rests on it.
     private var displayedImage: CGImage {
+        if frame.isRendering, let live = session.latestRenderedFrame[frame.id] { return live }
         // Committed movie-res key: resting pixels ARE `frame.render`. Never prefer a re-obscured shutter
         // `display`, and never fall back to `session.render(of:)` (pocket shutter poster) while a key is set.
         if LoupeKeyPhotoDisplaySync.preferCommittedKeyStill(keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds) {
@@ -536,6 +631,11 @@ struct LightTableInspectEditor: View {
     /// THE FACES THE LOUPE DRAWS AND HIT-TESTS — per-frame track boxes while a render movie drives the picture,
     /// `editFaces` (the still poster's set) at every other moment. This is what makes a video's face marker
     /// follow its subject instead of sitting frozen at the key-photo position while the baked-in blur moves.
+    ///
+    /// "AND HIT-TESTS" IS SUBJECT TO THE MARKERS TOGGLE, on both branches, and neither gate lives here. The
+    /// track branch feeds its router a nil hit when markers are off (A64); the still branch filters through
+    /// `LoupeMarkerHitSet.interactive` (A65). Both mirror what `markerLayer` actually draws — nothing at all
+    /// with markers off, except the manual mask you are actively placing.
     ///
     /// DISPLAY + HIT-TEST ONLY (the invariant this whole property rests on). `editFaces` remains the sole
     /// mutation target and the sole persistence baseline (`seedFingerprint`). A track face is a per-frame
@@ -679,36 +779,51 @@ struct LightTableInspectEditor: View {
                 // Sibling of `trueGlass` (not a descendant) so the loupe's highPriorityGesture cannot starve
                 // the control. Mount in TRUE-GLASS space (item 22) — same frame + `.position` as
                 // `LoupeTapCatcher` — so the glyph lands on the video aperture and matches
-                // `EmbeddedVideoPlayPauseChrome.loupeControlCenter` for tap swallowing.
+                // `EmbeddedVideoPlayPauseChrome.loupeControlCenter` for tap swallowing. It claims only its own
+                // 56pt target and nothing else: see `loupePlayPauseControl`.
                 if EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(
                     isEmbeddedVideo: isEmbeddedVideo,
                     surfaceReady: videoSurface.isReady) {
-                    Color.clear
-                        .frame(width: screen.width, height: screen.height)
-                        .overlay {
-                            EmbeddedVideoPlayPauseControl(
-                                isPlaying: videoSurface.isPlaying,
-                                surface: .loupe,
-                                onToggle: { videoSurface.togglePlayPause() }
-                            )
-                        }
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                        .allowsHitTesting(true)
-                        .zIndex(20)
+                    // A59 / A-T50 — THE CENTRE PLAY DISC IS GONE. It sat in the middle of the picture, which is
+                    // where faces are: it physically covered them, and a tap meant for a face played the clip
+                    // instead. Carl reported it on 2259, 2346 and 2349. Play now lives in the transport row
+                    // below, with the sound glyph and the scrubber, exactly as it does for a Live Photo.
 
-                    // The play/scrub transport is the TOP row of the bottom chrome stack, seated against the
-                    // PICTURE's bottom edge like the band below it (`LoupeChromeStack`). It used to hang off the
-                    // SCREEN bottom by `max(safeArea.bottom, 12) + 64` — where the undocumented `+ 64` was the
-                    // Lens/Provenance band's clearance from BEFORE AF4 moved that band onto the picture edge. With
-                    // the band photo-anchored and the transport screen-anchored the two drifted apart, and on a
-                    // letterboxed frame they swapped order outright. One anchor now serves both.
-                    if let stack = chromeStackPlacement(region: region, hasTransport: true) {
-                        seatChromeRow(EmbeddedVideoPlaybackControls(controller: videoSurface)
-                                        .padding(.horizontal, 22)
-                                        .modifier(LoupeTransportFrameReporter()),
-                                      bottomY: stack.transportBottomY, screen: screen, geo: geo)
-                            .zIndex(19)
-                    }
+                    // The play/scrub transport is a SCREEN-BOTTOM OVERLAY stacked directly above the
+                    // Lens/Provenance band — its bottom edge is the band's top edge (`LoupeChromeStack`). The
+                    // aperture reserves NOTHING for it: the photo is full-region whether this row is mounted or
+                    // not, which is the founder's "no movement or resizing".
+                    //
+                    // ON THE PICTURE IS ALLOWED HERE, AND IT IS NOT AN AN-T4 REVERSAL. Carl rejected the capsule
+                    // crossing a subject when it was seated against the PICTURE's bottom edge — on a letterboxed
+                    // photo that rides up INTO the image, photo above and below it. Anchored to the screen it
+                    // lands in the letterbox on almost every shape, and for the tall shapes where the picture
+                    // does reach this far down he accepted the overlap in terms: "if the photo/video needs to go
+                    // underneath them it can". Do not restore a reserve from the AN-T4 note alone.
+                    //
+                    // (Its seat used to hang off the SCREEN bottom by `max(safeArea.bottom, 12) + 64`, where the
+                    // undocumented `+ 64` was the band's clearance from BEFORE AF4 moved the band onto the
+                    // picture edge; the two anchors drifted apart and on a letterboxed frame the rows swapped
+                    // order outright. One anchor serves both, and now it is the screen floor again — with the
+                    // band's height, not a magic 64, as the stacking distance.)
+                    //
+                    // AN4 Part 2 — the row carries the three-state SOUND glyph, resolved HERE from the session's
+                    // app-wide preference and the controller's own audio probe, so the row itself stays
+                    // free of the session. Since C5 took the transport off the filmstrip band, this is the only
+                    // sound control a plain video has.
+                    let stack = chromeStackPlacement(region: region)
+                    seatChromeRow(LoupeTransportControls(
+                                    controller: videoSurface,
+                                    soundState: PlaybackSoundState.resolve(
+                                        hasAudio: videoSurface.hasAudioTrack,
+                                        userWantsSound: session.playbackSoundOn),
+                                    onToggleSound: { togglePlaybackSound(on: videoSurface) })
+                                    .padding(.horizontal, LoupeChromeStack.transportOuterInset)
+                                    .modifier(LoupeTransportFrameReporter()),
+                                  bottomY: stack.transportBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo)
+                        .zIndex(19)
                 }
 
                 // X34 / #669 — Live key-photo scrub. Same sibling mount as video scrub above: inside
@@ -716,25 +831,33 @@ struct LightTableInspectEditor: View {
                 // STAYS MOUNTED during playback (the `&& !liveAperture.isPlaying` gate is gone) so its bar can
                 // sweep the real play-head — the scrubber's own play button drives its AVPlayer, and the X5
                 // long-press motion preview coexists as a separate bottom-of-aperture overlay.
-                if frame.isLivePhoto && !frame.isRendering,
-                   let stack = chromeStackPlacement(region: region, hasTransport: true) {
+                if frame.isLivePhoto && !frame.isRendering {
+                    let stack = chromeStackPlacement(region: region)
                     // X34 — mount EXACTLY like the working video controls above: sibling of `trueGlass`, zIndex
                     // 19. The bar + its play button ride the real `EmbeddedRenderMovieController` (`liveScrubSurface`),
                     // and the interactive `ExclusiveScrubSlider` wins its own touch via UIKit control-tracking.
                     // Same bottom-chrome-stack seating as the video transport, so Live and video place identically.
                     // This row is EXACTLY `LoupeTransportRow.height` — the same capsule the video transport is,
                     // and nothing else. It used to grow a second stacked child (a permanent "Use shutter still"
-                    // button), which took it ~19pt past the reserve; seated by its BOTTOM edge that surplus rode
-                    // UP over the picture and lifted the row off the Provenance band below. Carl rejected that on
-                    // device; the button is gone and the prompt that replaced it mounts SEPARATELY below.
-                    seatChromeRow(LivePhotoKeyPhotoScrub(
+                    // button), which took it ~19pt past the composed height; seated by its BOTTOM edge that
+                    // surplus rode UP over the picture and lifted the row off the Provenance band below. Carl
+                    // rejected that on device; the button is gone and the prompt that replaced it mounts
+                    // SEPARATELY below. The rule stands: nothing else goes in this row.
+                    seatChromeRow(LoupeTransportControls(
                                     controller: liveScrubSurface,
-                                    currentTimeSeconds: frame.keyPhotoTimeSeconds,
-                                    isFullResShutter: frame.keyPhotoIsFullResShutter,
-                                    onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) })
-                                    .padding(.horizontal, 22)
+                                    soundState: PlaybackSoundState.resolve(
+                                        hasAudio: liveScrubSurface.hasAudioTrack,
+                                        userWantsSound: session.playbackSoundOn),
+                                    onToggleSound: { togglePlaybackSound(on: liveScrubSurface) },
+                                    keyPhoto: .init(
+                                        currentTimeSeconds: frame.keyPhotoTimeSeconds,
+                                        isFullResShutter: frame.keyPhotoIsFullResShutter,
+                                        onScrubEnded: { seconds in raiseKeyPhotoPrompt(at: seconds) }))
+                                    .padding(.horizontal, LoupeChromeStack.transportOuterInset)
                                     .modifier(LoupeTransportFrameReporter()),
-                                  bottomY: stack.transportBottomY, screen: screen, geo: geo)
+                                  bottomY: stack.transportBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo)
                         .zIndex(19)
 
                     // THE TRANSIENT KEY-PHOTO PROMPT — a POSITIONED SIBLING of the row above, not a child of it.
@@ -756,22 +879,47 @@ struct LightTableInspectEditor: View {
                     }
                 }
 
-                // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
-                // Only at fit: a band rack mounted under a pixel-peeked photo would crowd the pan; at full zoom
-                // the loupe suppresses the publish flick anyway (the bands stay reachable when zoomed out). It is
-                // inset by the threaded safe area so it clears the home indicator. DEVICE-ONLY-TRUTH: its overlap
-                // with the loupe's pan/zoom gesture lanes is first-pass and verified on device.
-                if showsBottomBand,
-                   let stack = chromeStackPlacement(region: region, hasTransport: hasBottomTransport) {
-                    // AF4 anchored this band to the PHOTO'S aspect-fit BOTTOM EDGE rather than the screen safe-area
-                    // bottom — right instinct (on a letterboxed frame the picture ends well above the home
-                    // indicator, so a screen-pinned band floated far below the image), but it left the play/scrub
-                    // transport screen-pinned and seated the band's bottom ON the picture edge, so the band always
-                    // sat fully OVER the picture and, on a letterboxed frame, ABOVE the transport it should sit
-                    // under. Both rows now come from ONE clamped, photo-anchored stack (`LoupeChromeStack`), in the
-                    // filmstrip's order: transport first, this band beneath it.
-                    seatChromeRow(bottomBandRack(frame),
-                                  bottomY: stack.bandBottomY, screen: screen, geo: geo)
+                // THE LENS / PROVENANCE BAND — the same band the filmstrip draws, but no longer in the same
+                // place. Its BOTTOM edge is the SCREEN's floor (the region's `maxY`, already inside the real
+                // safe inset), so it is the row nearest the glass edge with the transport stacked above it.
+                // Shown only at fit, because zoomed in the picture fills the aperture and the band would cover
+                // pixels the user went in to inspect.
+                //
+                // PICTURE-WIDE, NOT SCREEN-WIDE — unchanged by the move. C3 shipped this seated at
+                // `screen.width`, which is only the same thing when the fit happens to be width-limited.
+                // Aspect-fit a 16:9 photo into a landscape 874x402 glass and the picture is ~547.6pt wide inside
+                // an 874pt band — ~163pt of the scrim's black painted onto the `FrostedViewfinderBackdrop` on
+                // each side, which is documented right here in this file as never opaque black. `bandMinX` /
+                // `bandWidth` come off the SAME fitted rect the marker layer and the pan clamp read.
+                //
+                // AND PICTURE-DEEP. Anchoring to the screen opened the same hole vertically: on almost every
+                // aspect the row now sits BELOW the picture's bottom edge, over the frosted backdrop. So the
+                // scrim's painted extent is computed too (`stack.bandScrim`) and it darkens only the part of the
+                // photo the row actually covers — zero when it covers none. The backdrop plus the band's own
+                // text shadow carry the labels there; a gradient laid on the backdrop would be C3's black bar
+                // relocated.
+                //
+                // MOUNTING AND UNMOUNTING THIS COSTS THE PHOTO NOTHING, and moves nothing else. It used to be
+                // part of the aperture reserve, so pinching past fit grew the picture and pinching back shrank
+                // it; it reserves nothing now, and the transport above it does not drop into its place when it
+                // hides. DEVICE-ONLY-TRUTH: its overlap with the loupe's pan/zoom gesture lanes is first-pass
+                // and verified on device.
+                if showsBottomBand {
+                    let stack = chromeStackPlacement(region: region)
+                    // The seat is NAMED so the band's Lens / Provenance / Status targets report their rects in
+                    // the SAME space `LoupeTapCatcher` reports its tap point in (both are screen-sized boxes
+                    // centred on the phantom geo), and `handleCatcherTap` can swallow a tap that belongs to the
+                    // band. Without that the window-level recogniser places a mask on the photo even when the
+                    // label's own SwiftUI gesture also fired — device-proven. The reported rects follow the seat,
+                    // so moving the row to the screen floor moves the swallow targets with it for free.
+                    seatChromeRow(bottomBandRack(frame, stack.bandScrim),
+                                  bottomY: stack.bandBottomY,
+                                  minX: stack.bandMinX, width: stack.bandWidth,
+                                  screen: screen, geo: geo,
+                                  coordinateSpaceName: LightTableBandHitGate.targetSpace)
+                        .onPreferenceChange(LightTableBandTargetsKey.self) { rects in
+                            if bandTapTargets != rects { bandTapTargets = rects }
+                        }
                         .transition(.opacity)
                 }
 
@@ -783,7 +931,9 @@ struct LightTableInspectEditor: View {
                 // Present the removal chrome (hint / brush / confirm / undo) at ANY zoom (item 1 — brushing must
                 // work while zoomed in to reach one person). The brush SURFACE inside gates on `removeBrushMode`
                 // so pan/zoom stays free until the user arms it; the confirm card + undo ride any zoom.
-                if session.removeMode, let original {
+                // `removalAvailable` is the stills-only gate: on a Live Photo NONE of this chrome mounts, so the
+                // brush, the arm-confirm ring and the erase are all unreachable rather than half-correct.
+                if session.removeMode, removalAvailable, let original {
                     removalOverlay(screen: screen, region: region,
                                    imageSize: CGSize(width: original.width, height: original.height))
                         .frame(width: screen.width, height: screen.height)
@@ -801,9 +951,29 @@ struct LightTableInspectEditor: View {
                                     imageSize: CGSize(width: original.width, height: original.height))
                         .frame(width: screen.width, height: screen.height)
                 }
+
+                // A48 — THE RENDER CHROME (ring + frame caption + pause) for a clip that is still finishing.
+                // A BODY-LEVEL SIBLING, exactly like the refusal banner below and the transport rows above,
+                // never inside `centreFrame`: it seats itself against `loupeRenderChromeRect`, which resolves
+                // through this view's own private aperture/picture methods, so it needs nothing from the
+                // aperture's local geometry. Self-gating on `frame.isRendering` — `EmptyView` otherwise, so a
+                // settled frame's view chain never churns.
+                loupeRenderChrome(screen: screen, region: region)
+
+                // THE REFUSAL BANNER — LOUPE-LEVEL, ALWAYS MOUNTED (C49). It used to be nested
+                // inside `removalOverlay`, so it could not draw on a Live Photo, a plain video, a
+                // still mid-decrypt, or in any mode but remove — every refusal in those cases
+                // looked like a silent no-op. Sized + centred exactly like `removalOverlay`, so
+                // its seat is unchanged on the paths where it already worked. `.zIndex(22)` lives
+                // inside the builder (one above the key-photo prompt's 21). It cannot cover the
+                // floating toolbar or the loupe provenance pill — both are HOST-level overlays
+                // applied AFTER this ZStack, so no internal zIndex outranks them.
+                loupeRefusalBanner(screen: screen, region: region)
             }
-            // Production: widen the chrome reserve when the mounted transport measures taller than the
-            // composed floor (AN-T4 A — measured 72.33 vs reserved 65). Always on, not diagnostic-gated.
+            // Production: widen the transport row's SEAT when the mounted row measures taller than the composed
+            // floor (AN-T4 A — measured 72.33 vs a composed 65). Always on, not diagnostic-gated. Nothing else
+            // follows it: the aperture reserves nothing and both rows are bottom-pinned at fixed Ys, so the
+            // surplus grows upward over the picture and neither the photo nor the band moves.
             .onPreferenceChange(LoupeTransportMeasuredHeightKey.self) { height in
                 if measuredTransportHeight != height {
                     measuredTransportHeight = height
@@ -862,17 +1032,36 @@ struct LightTableInspectEditor: View {
             keyPhotoOffer = nil
             liveScrubParked = false
         }
-        // REMOVE-PERSON UX (spec section 4.2). The host toolbar's Undo sets `undoRequested` (a one-shot command)
-        // — the editor owns the snapshot + live render, so it consumes the flag and performs the restore here.
-        .onChange(of: session.removalFlow.undoRequested) { _, requested in
-            if requested { performRemovalUndo() }
+        // AN4 A19 — a NEWER obscured render landed for the frame under the loupe (a Retry, or the Show-anyway
+        // re-render the loupe itself just asked for). `frame.id` did not change, so nothing else here re-runs the
+        // load and both players would keep the superseded movie: on a mic-on clip that is silent playback under a
+        // sound control claiming the clip has no audio. Both loaders are safe to call — each is a no-op for the
+        // media kind it does not own, and each early-returns when it is already current.
+        .onChange(of: frameRenderRevision) { (_: Int, _: Int) in
+            loadEmbeddedVideoSurface()
+            loadLiveScrubSurface()
+            loadLiveAperture()
         }
-        // Toggling the removal tool OFF tears the flow down and re-arms the activation hint for next time; a
-        // fresh page (a new frame) also clears any stale in-flight selection/undo so it can't act on the wrong
-        // photo. Toggling ON re-shows the hint.
+        // THE HOST UNDO LANDED ON THIS PHOTO (ADR-0035). The toolbar's Undo calls `session.undoEdit` directly —
+        // it never routes through the loupe — so the session rewrites this frame's faces + render UNDER a loupe
+        // that is still drawing its own working copy. Watch the STACK DEPTH, the one signal that always moves
+        // when an op is popped: a REMOVAL inverts into `frames[i].faces[].isRemoved`, which this view MIRRORS in
+        // `editFaces`, so every session-state hook below (`styleOverrides`, `renderRefreshToken`) stayed silent
+        // and the erased person never came back. Re-seeding — not just repainting — is what closes the far worse
+        // second-order defect: a stale `isRemoved` mirror makes the NEXT edit's `persistIfChanged` silently
+        // re-erase the person with no new stack op behind it.
+        //
+        // THIS REPLACED the old `removalFlow.undoRequested` listener the loupe used to consume: that one-shot
+        // command, its `performRemovalUndo` handler and the countdown behind it are all deleted (see
+        // `RemovalFlowController`'s header), so watching the stack depth is now the only signal there is.
+        .onChange(of: editStackDepth) { old, new in
+            guard LoupeEditStackResync.popped(from: old, to: new) else { return }
+            resyncFromSession()
+        }
+        // Toggling the removal tool OFF re-arms the activation hint for next time; a fresh page (a new frame)
+        // also clears any stale in-flight selection so it can't act on the wrong photo. Toggling ON re-shows
+        // the hint.
         .onChange(of: session.removeMode) { _, on in
-            session.removalFlow.reset()
-            removalUndoSnapshot = nil
             removalHintDismissed = false
             // v2 (brush-to-trace): clear any half-painted brush / pending confirm so the tool opens clean, and
             // drop the transient recognised-refusal notice.
@@ -894,9 +1083,16 @@ struct LightTableInspectEditor: View {
         // tool off, brush disarm, or a page change), tear down the armed state + its countdown so no orphaned
         // timer can fire against a stale target. The confirm/cancel paths also disarm eagerly; this is the
         // belt-and-braces catch-all for the clears that happen elsewhere.
-        .onChange(of: pendingRemoval) { _, pending in
-            if pending == nil { disarmRemoval() }
-        }
+        .onChange(of: pendingRemoval) { _, pending in handlePendingRemovalChange(pending) }
+        // C19/C45 — the toolbar's confirming tap arrives HERE. The shared Apply-brush tile lives in the host's
+        // pill, but the erase must run against `editFaces`, this view's own working copy — so the host raises a
+        // token and the loupe does the work. Nothing erases on the token alone: `confirmRemoval` still checks it
+        // has a resolved target, and the entanglement gate still refuses inside `attemptRemoval`.
+        //
+        // Both handlers are METHODS, not inline closures, deliberately: this body is at the Swift type-checker's
+        // complexity ceiling and adding two inline `.onChange` bodies tipped it into "unable to type-check this
+        // expression in reasonable time". Keep new work in methods.
+        .onChange(of: session.loupeRemovalConfirmToken) { _, token in handleRemovalConfirmToken(token) }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
         .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }
@@ -927,41 +1123,23 @@ struct LightTableInspectEditor: View {
         // Picking a member un-blurs the face here and teaches their profile (quality-gated, against the in-memory
         // original); "Show anyway" reveals it without identifying (the old toggle). A plain list of names matches
         // the review screen's minimal style — the SAME dialog `ReviewView` shows, now on the live surface.
+        // A64 — BOTH BUILDERS ARE HOISTED, and that is not tidiness. This body is at the Swift type-checker's
+        // complexity ceiling (see the notes at :1051 and :485), and growing the inline dialog by the media
+        // branches below tipped it into "unable to type-check this expression in reasonable time" — a failure
+        // that names an unrelated line. The strip solved the same problem the same way
+        // (`LightTableView.stripFaceMenuActions`). Keep new work in methods.
         .confirmationDialog("Who is this?",
-                            isPresented: Binding(get: { whoIsThisFaceId != nil },
-                                                 set: { if !$0 { whoIsThisFaceId = nil } }),
+                            isPresented: whoIsThisPresented,
                             titleVisibility: .visible) {
-            ForEach(session.rosterMembers(), id: \.id) { member in
-                // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
-                // shows you its current identity, not just the bare list. Stable per-member id for the rig.
-                let isCurrent = (whoIsThisCurrentName == member.name)
-                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
-                    identify(faceId: whoIsThisFaceId, asPersonID: member.id)
-                }
-                .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
-            }
-            // AH21 — "Show anyway" becomes a deliberate Blur / Unblur, so blurring/revealing happens THROUGH the
-            // menu (a stray tap never flips it): Unblur reveals a hidden face, Blur re-hides a revealed one.
-            Button((whoIsThisFace?.isHidden ?? true) ? "Unblur" : "Blur") {
-                if let id = whoIsThisFaceId { toggleDetected(id: id) }
-                whoIsThisFaceId = nil
-            }
-            .accessibilityIdentifier("who-is-this-blur-toggle")
-            Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
-                .accessibilityIdentifier("who-is-this-cancel")
+            loupeFaceMenuActions()
         } message: {
-            if let name = whoIsThisCurrentName {
-                Text("Identified as \(name). Pick a different name, or blur / unblur.")
-            } else {
-                Text("Identify this person, or unblur to reveal them.")
-            }
+            loupeFaceMenuMessage()
         }
         // Quiet, honest note when a correction did not fully land (§4.7 / spec §14 — never silently swallowed):
         // too poor to teach, face not confirmed (then it also stayed blurred), or a storage failure (named as
         // exactly that — fail loud, house rule). Identical copy to `ReviewView`.
         .alert(correctionNote?.title ?? "",
-               isPresented: Binding(get: { correctionNote != nil },
-                                    set: { if !$0 { correctionNote = nil } })) {
+               isPresented: correctionNotePresented) {
             Button("OK") { correctionNote = nil }
         } message: {
             Text(correctionNote?.message ?? "")
@@ -971,6 +1149,18 @@ struct LightTableInspectEditor: View {
         // Factored into `scoreExplanationAlert` so this large body stays under the type-checker's ceiling.
         .scoreExplanationAlert($scoreExplanation)
     }
+
+    // A59 / A-T50 — THE LOUPE'S CENTRE PLAY DISC IS GONE. It was mounted centred on the video aperture,
+    // which is where faces are: it covered them, and a tap aimed at one played the clip instead. Carl
+    // reported it on 2259, 2346 and 2349. Play now rides the transport row with the sound glyph and the
+    // scrubber (`LoupeTransportControls`), which is where a player's play button belongs and which also
+    // makes the video and Live Photo surfaces one control rather than two that drift.
+    //
+    // The hard-won note this replaces is worth keeping in one line: the glyph once sat on a FULL-SCREEN
+    // `Color.clear` overlay, and because `Color` is a hit-testable shape rather than a transparent hole it
+    // owned every tap on the glass. If a centred control is ever reintroduced here, it claims its own 56pt
+    // target and nothing more.
+
 
     // MARK: the true-glass container (issue #153 item 22 wave-6 — the single coordinate basis)
 
@@ -1063,13 +1253,16 @@ struct LightTableInspectEditor: View {
                 onLivePressChanged: { pressing in
                     guard LivePhotoApertureChrome.loupePressEnabled(
                         isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering) else { return }
-                    // Don't steal Live press while a brush is painting.
+                    // Don't steal Live press while a brush is painting. `removalAvailable` is false on this
+                    // path by construction (it only runs for a Live Photo), so only a DoF refine brush can
+                    // claim the press here — the removal arm is gated off (stills only, 2026-07-26).
                     if pressing, LoupeBrushGesturePolicy.brushArmed(
                         editable: true,
                         dofBrushMode: session.dofBrushMode,
                         dofOnThisPhoto: session.isDepthOfField(frame.id),
                         removeMode: session.removeMode,
-                        removeBrushMode: session.removeBrushMode) { return }
+                        removeBrushMode: session.removeBrushMode,
+                        removalAllowed: removalAvailable) { return }
                     liveAperture.setPressing(pressing)
                 },
                 livePressEnabled: LivePhotoApertureChrome.loupePressEnabled(
@@ -1105,14 +1298,16 @@ struct LightTableInspectEditor: View {
     /// entry/exit/dismiss `frameScale`, anchored centre (the frame heads back toward its small in-strip
     /// footprint, which lives centred on this surface).
     ///
-    /// ITEM 16 — OPAQUE BLACK FILM BETWEEN PHOTOS. The frame and its neighbours sit on a single OPAQUE BLACK
-    /// FILM RIBBON spanning the whole reel, wide enough to cover the inter-frame gutters so the band between
-    /// photos is continuous black film, never transparent to the frosted backdrop. The ribbon fills ONLY the
-    /// picture band (between the rebates) — it must NOT sit behind the perforation rows, or the rebate's
-    /// punched sprocket holes would reveal black instead of the backdrop (the `NegativeTrimFrame` warns of
-    /// exactly this). The per-frame rebate rows draw their own punched black and line up across the slide, so
-    /// the perforations stay continuous; the ribbon only joins the gutters between pictures into one solid
-    /// film. It rides the same `slide`/`frameScale` as the frames so it tracks them exactly.
+    /// THE BLACK FILM RIBBON IS GONE (A62, Carl 2026-08-06). The frame and its neighbours used to sit on one
+    /// opaque black ribbon spanning the reel, so the band between photos read as continuous film rather than
+    /// showing the frosted backdrop. On a screen-shaped region an aspect-fit photo does not reach the top and
+    /// bottom edges, so that ribbon also showed as BLACK BANDS above and below the picture — which is what Carl
+    /// photographed. His call: "they are a reminder of the filmstrip at the higher level, but at this zoomed in
+    /// level (the Loupe) that metaphor is stale."
+    ///
+    /// Removing it lets the backdrop through above, below and between the photos, which is the intent: at loupe
+    /// zoom the surface is a picture on glass, not a strip of film. The strip mode is untouched and still draws
+    /// its rebates and perforations — this was always loupe-only chrome.
     @ViewBuilder
     private func frameReel(in size: CGSize) -> some View {
         let step = size.width + neighbourGap
@@ -1121,11 +1316,6 @@ struct LightTableInspectEditor: View {
             // HORIZONTAL loupe-slide (paging prev/next): the side neighbours on black film. Only while a slide can
             // reveal them.
             if slidingAtFit {
-                Rectangle()
-                    .fill(Color(white: 0.04))
-                    .frame(width: size.width * 3 + neighbourGap * 2,
-                           height: max(0, size.height - interFrameBandInset * 2))
-                    .offset(x: slide)
                 if let prev = neighbour(at: session.currentIndex - 1) {
                     staticFrame(prev, in: size).offset(x: -step + slide)
                 }
@@ -1133,20 +1323,16 @@ struct LightTableInspectEditor: View {
                     staticFrame(next, in: size).offset(x: step + slide)
                 }
             }
-            // #276 — DEAD-SIMPLE cut/keep. On commit the NEXT photo is rendered behind, full-screen, and the
-            // outgoing photo cross-dissolves out over it (`decisionFadeOpacity` 1 → 0). No lift, no strip, no
-            // black layer — the next just comes up cleanly. (The elaborate lift/strip/zoom animation was reverted.)
-            if committingDecision, let succ = decisionSuccessor() {
-                staticFrame(succ, in: size)
-            }
-            // The current negative. It does NOT move with the swipe; on commit it simply fades out over the next.
+            // C7 — the cut/keep cross-dissolve layer is GONE with the vertical decision gesture. There is no
+            // successor rendered behind the current frame and no fade-out: the ONLY way one photo replaces
+            // another in the loupe is the horizontal loupe-slide above, which brings its neighbour in bodily.
+            // The current negative. Nothing fades it; only the horizontal slide moves it.
             centreFrame(in: size)
                 .offset(x: slide)               // only the horizontal loupe-slide moves the centre sideways
-                .opacity(Double(decisionFadeOpacity))
         }
         .frame(width: size.width, height: size.height)
-        // Clip the over-wide ribbon (and the peeking neighbours) to the region so the only black that shows is
-        // the film under the picture window, and the rebate sprocket holes still reveal the backdrop.
+        // Clip the peeking neighbours to the region. (It used to also clip the over-wide black ribbon; that is
+        // gone with A62, but the clip is still load-bearing for the neighbours during a slide.)
         .clipped()
         // The whole reel grows in on entry and shrinks on dismiss/exit, anchored centre.
         .scaleEffect(frameScale, anchor: .center)
@@ -1175,10 +1361,12 @@ struct LightTableInspectEditor: View {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
             GeometryReader { ap in
-                // AN-T4: reserve the chrome stack at the bottom of the well (same height `apertureSize` /
-                // `chromeStackPlacement` use) so the photo lifts instead of the play/scrub capsule riding up
-                // over it. The GeometryReader still fills the NegativeTrimFrame well; the photo aperture is
-                // the top slice.
+                // THE PHOTO APERTURE IS THE WHOLE WELL. `chromeBottomReserve` is ZERO in every state (the
+                // screen-bottom stack), so this subtraction is a no-op — and it is written rather than deleted
+                // on purpose: `apertureSize` (the pinch anchor, the pan clamp, the marker projection and the tap
+                // un-projection) subtracts the SAME value, so the drawn picture and the hit-test basis cannot
+                // drift apart the way the filmstrip's did before C3. Neither chrome row takes anything from the
+                // photo now; both overlay it from the screen's bottom edge.
                 let reserve = chromeBottomReserve
                 let photoAp = CGSize(width: ap.size.width, height: max(0, ap.size.height - reserve))
                 // The aspect-fit rect of the photo inside the aperture at fit — the marker basis and the
@@ -1214,6 +1402,16 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
+                        // A48 — STILL DEVELOPING, SO IT IS NOT IN COLOUR YET (Carl 2026-08-07). The rule the
+                        // strip already follows at `LightTableView.renderProgressOverlay`, applied to the same
+                        // pixels on this surface: while a clip develops the CONTENT is grey and everything the
+                        // APP says is in colour, so the two can never be mistaken for each other. It earns its
+                        // keep hardest during pass 1, whose frames are RAW — the app has not decided who anyone
+                        // is yet, so faces are not blurred (A50). A colour frame of unblurred people reads as a
+                        // publishable photo; a grey one reads as work in progress, which is what it is. The
+                        // instant the render lands the picture flips to the real thing, and that flip IS the
+                        // developed moment.
+                        .grayscale(frame.isRendering ? 1 : 0)
                         .opacity((isEmbeddedVideo && videoSurface.isReady)
                                  || liveAperture.isPlaying || liveScrubActive ? 0 : 1)
                     if isEmbeddedVideo, let player = videoSurface.player {
@@ -1273,7 +1471,8 @@ struct LightTableInspectEditor: View {
                 // the detected branch fires at fit AND zoomed. The fit-sized `markerLayer` stays centred inside
                 // this aperture box (`aspectFitRect` already centres the photo there), so markers are unmoved.
                 //
-                // APERTURE = photo well minus chrome reserve (AN-T4), not the full NegativeTrimFrame well.
+                // APERTURE = the whole photo well. `chromeBottomReserve` is zero (the screen-bottom stack), so
+                // this is the same box `apertureSize` hands the projection — one basis, by construction.
                 .frame(width: photoAp.width, height: photoAp.height)
                 // THE PHOTO ZOOM/PAN. Anchored at the pinch point so the zoom grows AROUND it; the offset
                 // pans the zoomed photo. The FRAME does not carry this — only the aperture content does.
@@ -1294,7 +1493,7 @@ struct LightTableInspectEditor: View {
                 // routed through `routeSingleTap`. The `.contentShape` stays so the aperture is the hit region
                 // (a rebate tap adds no face).
                 .contentShape(Rectangle())
-                // Top-align the reserved photo aperture so the chrome stack owns the bottom strip.
+                // Top-align the reserved photo aperture so the transport strip owns the bottom of the well.
                 .frame(width: ap.size.width, height: ap.size.height, alignment: .top)
             }
         }
@@ -1328,10 +1527,11 @@ struct LightTableInspectEditor: View {
     private let neighbourGap: CGFloat = 16
 
     private func neighbour(at index: Int) -> LightTableFrame? {
-        // X62 — the PAGEABLE set (undecided + still-rendering), so a loupe-slide can PEEK the newest rendering
-        // tile as a static neighbour. The slide is prevented from COMMITTING onto a rendering tile (see the
-        // `onEnded` guard) and `clampIndex(_:)` bounds the index to editable negatives, so the loupe's ACTIVE
-        // frame is always a reviewable negative — fail-closed, a rendering placeholder is never edited here.
+        // The PAGEABLE set (undecided + still-rendering), in capture order. Since A48 the slide also COMMITS
+        // onto a rendering tile rather than only peeking it, so the loupe's active frame may be one — which is
+        // the point, because it now shows the live rendered picture. Fail-closed is preserved a level up rather
+        // than here: `StillOnlyEditAvailability` answers `.rendering` for every per-photo tool, so a rendering
+        // placeholder can be LOOKED AT and never edited.
         let f = session.pageableFrames
         guard index >= 0, index < f.count else { return nil }
         return f[index]
@@ -1407,6 +1607,12 @@ struct LightTableInspectEditor: View {
                     // off shows nothing — no outline, and (since the handles sit on the selected manual face) the
                     // edit affordances looked absent too. The footprint toggle governs the AMBIENT markers; the one
                     // you are actively placing/editing is exempt so you can always see + grab it.
+                    //
+                    // A65 — THIS EXPRESSION IS ALSO THE TAP RULE. `LoupeMarkerHitSet.interactive` is this exact
+                    // predicate, and `handlePhotoTap` filters its still hit-tests through it so the one marker
+                    // still drawn is the one marker still touchable. Change the exemption here and it must
+                    // change there in the same edit, or the loupe goes back to drawing one set and touching
+                    // another — which is the whole shape of the defect A65 closed.
                     let isActiveManualMask = (face.source == .manual && selectedFaceId == face.id)
                     if session.showMarkers || isActiveManualMask {
                         MarkerShape(face: face,
@@ -1477,19 +1683,29 @@ struct LightTableInspectEditor: View {
             .frame(width: region.width, height: region.height)
             .position(x: region.midX, y: region.midY)
 
-            // Hint / stranger-refusal / keeps-nobody notice (build 1572 D2 — fail-closed must not look silent).
+            // Hint / stranger-refusal / keeps-nobody notice (build 1572 D2 — fail-closed must not
+            // look silent).
+            //
+            // C49 — THE `?? session.lastError` FALLBACK IS GONE, and its removal is the point. This
+            // capsule preferred `dofBrushRejectionNotice`, which SHADOWS a refusal and has no dwell
+            // of its own (cleared only when the brush disarms or the surface powers down). So one
+            // stranger-refine stroke pinned a coaching line here, and every later refusal — a failed
+            // save, a failed undo, a failed Develop — was invisible behind it for its whole life,
+            // on a capsule that is `.allowsHitTesting(false)` and could not be dismissed. Refusals
+            // now belong to `loupeRefusalBanner` alone, and this capsule stands down while one is up.
             VStack {
-                Text(session.dofBrushRejectionNotice
-                     ?? session.lastError
-                     ?? "Brush the people to keep sharp")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16).padding(.vertical, 9)
-                    .background(.black.opacity(0.62), in: Capsule())
-                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("dofBrush.hint")
+                if session.lastError == nil {
+                    Text(session.dofBrushRejectionNotice
+                         ?? "Brush the people to keep sharp")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(.black.opacity(0.62), in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("dofBrush.hint")
+                }
                 Spacer()
                 brushSizeControl                                   // item 4 — adjust the brush thickness
                     .padding(.bottom, max(safeArea.bottom, 12) + 8)
@@ -1505,7 +1721,7 @@ struct LightTableInspectEditor: View {
     /// overlay strokes CLEAR (the photo change is the feedback — leaving the blue path looked like a no-op).
     /// On failure, restore the auto-kept seed dabs and surface the reason in the hint.
     private func applyDoFBrushStroke(_ mask: PersonBrushMask, imageSize: CGSize) {
-        session.lastError = nil
+        session.dismissNotice()
         // X25 — Refine strokes are preview-only until Apply refinements.
         let ok = session.previewDoFBrush(mask, for: frame.id)
         if ok {
@@ -1535,6 +1751,297 @@ struct LightTableInspectEditor: View {
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(.black.opacity(0.62), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+        // C24 — a real `Slider` on a drawn capsule, floating over the picture. Dragging it is safe (the loupe's
+        // observer only recognises a stationary tap), but a TAP on it also reached the photo. Claimed.
+        .claimsChromeTouches("loupe.brushSize")
+    }
+
+    /// FAIL-LOUD REFUSAL IN THE LOUPE — the loupe's ONLY refusal surface (C49; originally build
+    /// 1568 F3).
+    ///
+    /// This lived INSIDE `removalOverlay`, which mounts only under `session.removeMode`,
+    /// `removalAvailable` AND a decrypted `original`. `removalAvailable` is
+    /// `stillOnlyEditsAvailable`, i.e. `StillOnlyEditAvailability.allows(frame)`, and
+    /// `verdict(_:)` answers `.livePhoto` FIRST — so on a Live Photo, on a plain video, and on a
+    /// still whose `original` has not finished decrypting, the slab could not mount IN ANY MODE.
+    /// Every refusal that names a media rule (`allowManualBlurEdit`, Apply Focus) is raised for
+    /// exactly those verdicts: the loupe was silent precisely when it had the most to say. It is
+    /// now mounted at the top of the loupe's own ZStack — always available, every mode, every
+    /// media type. Its two old gates (`!flow.isRemoving`, `pendingRemoval == nil`) are GONE:
+    /// both predate the confirm ring moving off the glass (C19/C45), and both were live
+    /// fail-closed holes, because `confirmRemoval` raises its refusals from inside `withRemoving`.
+    ///
+    /// The host's table banner is NO LONGER a backstop: `LightTableView` genuinely does not mount
+    /// it while the loupe presents. It must not be `.opacity(0)` there — `errorBanner` carries no
+    /// `claimsChromeTouches`, so a mounted-but-invisible capsule would still let the window-level
+    /// `LoupeTapCatcher` take the tap and place a manual blur mask on the photo (C24).
+    ///
+    /// Gated on `session.noticeSurface`, not on "am I mounted": `closeInspect` flips the surface to
+    /// `.table` in the same synchronous turn it nils `inspecting`, so during the ~0.2s close
+    /// animation this banner is already off while the loupe is still fading and the table's is on —
+    /// exactly one banner, never two. ACCEPTED (Carl, C49): a refusal raised inside that window draws
+    /// on the table over the fading loupe. No state is added for it.
+    ///
+    /// THE TOP NOTICE SLOT HAS ONE OCCUPANT, AND A HARD REFUSAL OWNS IT. The DoF brush hint and
+    /// the erase brush activation hint both stand down while this is up (see their gates). Not
+    /// for a geometric reason — this slab is `.position`ed (a CENTRE) and the DoF hint is
+    /// `.padding(.top,)`ed (a TOP EDGE), so they are not actually co-located — but because a
+    /// refusal outranks coaching. Yielding the other way would be silent-refusal by construction:
+    /// `dofBrushRejectionNotice` SHADOWS `lastError` in that capsule's chain and has no dwell.
+    ///
+    /// HIT-TESTING IS CONDITIONAL, ON PURPOSE. This slab sits ABOVE `PersonBrushOverlay`, which
+    /// covers the whole region — and a `.onTapGesture` swallows any drag that BEGINS inside it.
+    /// So while a brush is armed the banner goes hit-transparent and the band stays paintable;
+    /// tap-to-dismiss is then unavailable and the dwell is the message's only exit. The
+    /// `claimsChromeTouches` plate is hit-transparent by construction (it registers on
+    /// `didMoveToWindow`, not on hit-testing), so the "a tap here never places a mask" guarantee
+    /// holds in BOTH states — the same shape the erase brush's own hint already uses.
+    ///
+    /// Kept as a `@ViewBuilder` func, never inline in `body` — that body is at the Swift
+    /// type-checker's complexity ceiling and the error it emits names an unrelated line (see the
+    /// notes at :993 and :1849).
+    // MARK: A48 — the render chrome, on the LOUPE (the strip has worn it since A55; this surface never did)
+
+    /// The rect the render chrome traces — the true PICTURE once there is one, the whole APERTURE before that.
+    ///
+    /// CARL'S CALL, AND THE PLACEHOLDER IS EXACTLY WHY. Until the worker writes its first frame there is nothing
+    /// on this surface whose shape we know: `displayedImage` still falls through to the 256x256 grey placeholder,
+    /// so `loupePictureRect` would hand back a SQUARE that is not the clip's shape and not the picture's — a ring
+    /// traced on it would sit wrong and then jump. Tracing the aperture says something true instead ("the work is
+    /// happening in here"), and the moment a real frame lands the rect snaps to the picture it belongs to. One
+    /// jump, at the moment there is finally something to be right about.
+    ///
+    /// The picture branch reads the SAME `loupePictureRect` the band scrim and the chrome stack read, so the ring
+    /// cannot disagree with the rest of the loupe about where the photo is (A55's lesson, on this surface).
+    private func loupeRenderChromeRect(region: CGRect) -> CGRect {
+        RenderProgressChrome.chromeRect(
+            picture: loupePictureRect(region: region),
+            aperture: CGRect(origin: apertureOrigin(region: region), size: apertureSize(in: region.size)),
+            hasLiveFrame: session.latestRenderedFrame[frame.id] != nil)
+    }
+
+    /// THE CLIP THAT IS STILL FINISHING, SEEN IN THE LOUPE — the ring, the frame caption, and pause.
+    ///
+    /// WHY IT EXISTS. `renderProgressOverlay` is private to `LightTableView` and mounted on the STRIP PLATE, and
+    /// it was the only place this chrome had ever been drawn. Paging onto a rendering clip in the loupe therefore
+    /// gave a plain grey block: no picture, no ring, no caption, nothing to press (A-T71, build 2358). Carl's
+    /// original spec asked for the ring and the pause on BOTH surfaces; the strip got them and this did not.
+    ///
+    /// A BODY-LEVEL SIBLING, LIKE `loupeRefusalBanner` AND `removalOverlay`, not something inside `centreFrame`.
+    /// It positions against `loupeRenderChromeRect`, which resolves through `apertureSize` / `apertureOrigin` /
+    /// `loupePictureRect` — all private methods on this view, no body-local lets to thread — so the hoist costs
+    /// nothing and keeps the main body under the type-checker's ceiling.
+    ///
+    /// THE PICTURE IS NOT REDRAWN HERE, and that is the difference from the strip's version. There the tile shows
+    /// the grey placeholder and the overlay paints the live frame on top of it; here `displayedImage` already
+    /// RETURNS the live frame, so the loupe's own photo view draws it (in grey, at the aperture body) and this
+    /// chrome is only the things the app is saying about it. Drawing it twice would put a `scaledToFill` copy
+    /// over an aspect-fit one.
+    ///
+    /// The information block is `allowsHitTesting(false)`; pause sits OUTSIDE it, because it is the only thing
+    /// here a finger is aiming at. Same split as the strip, same reason.
+    @ViewBuilder
+    private func loupeRenderChrome(screen: CGSize, region: CGRect) -> some View {
+        if frame.isRendering {
+            let picture = loupeRenderChromeRect(region: region)
+            let clamped = RenderProgressChrome.drawableFraction(session.renderProgress[frame.id] ?? 0)
+            let counts = session.renderFrameCounts[frame.id]
+            let isPaused = session.pausedRenders.contains(frame.id)
+            let hasLiveFrame = session.latestRenderedFrame[frame.id] != nil
+            ZStack {
+                ZStack {
+                    // Dimmed so the picture still reads "not ready yet" — lighter once a real frame is under it,
+                    // because there is now something worth seeing. Same two values the strip uses.
+                    Color.black.opacity(hasLiveFrame ? 0.22 : 0.38)
+                    // The line round the edge rather than a bar across the middle: a bar competes with the
+                    // subject, and this surface in particular has already learned that lesson (A-T50).
+                    // ROUNDED LIKE THE PICTURE IT IS TRACING, not like the strip plate. The loupe's photo is
+                    // clipped at `NegativeTrimFrame`'s trimHidden radius; the strip's shared 14 cut this ring's
+                    // corners tighter than the photo's own, so the line curved away from the edge it draws.
+                    RenderProgressRing(fraction: clamped,
+                                       cornerRadius: RenderProgressChrome.loupeCornerRadius)
+                        .padding(RenderProgressChrome.lineWidth / 2)
+                    // The ring shows how FAR ALONG the work is, never WHERE — and a long clip renders for half an
+                    // hour, so the frame numbers are the only place the actual position appears. Since A46/A47
+                    // the same line also says WHAT is happening (waiting / paused / finding faces / obscuring),
+                    // resolved by `RenderProgressChrome.caption` so this surface and the strip cannot word the
+                    // same state differently.
+                    if let caption = renderCaption(counts: counts, isPaused: isPaused) {
+                        RenderPhaseCaptionLabel(text: caption, pictureWidth: picture.width)
+                    }
+                }
+                .frame(width: picture.width, height: picture.height)
+                .clipShape(RoundedRectangle(cornerRadius: RenderProgressChrome.loupeCornerRadius,
+                                            style: .continuous))
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("loupe.renderProgress")
+                .accessibilityLabel(RenderProgressChrome.accessibilityLabel(
+                    fraction: clamped, counts: counts,
+                    caption: renderCaption(counts: counts, isPaused: isPaused)))
+                .position(x: picture.midX, y: picture.midY)
+
+                // PAUSE, CENTRED ON THE PICTURE like any player's play control (A57). Seated by framing a
+                // container to the picture and using the shared `pauseCentre` inside it — the same two steps the
+                // strip takes — so the two surfaces cannot drift on where this control belongs. Suppressed on a
+                // picture too small to carry it, which in the loupe is only the degenerate case.
+                if RenderProgressChrome.pictureCanCarryControls(picture.size) {
+                    RenderControlIcon(
+                        system: isPaused ? "play.fill" : "pause.fill",
+                        label: isPaused ? "Continue processing this clip" : "Pause processing this clip",
+                        action: {
+                            if isPaused { session.resumeRender(id: frame.id) }
+                            else { session.pauseRender(id: frame.id) }
+                        })
+                        .position(RenderProgressChrome.pauseCentre(in: picture.size))
+                        .frame(width: picture.width, height: picture.height)
+                        .position(x: picture.midX, y: picture.midY)
+                        .accessibilityIdentifier("loupe.renderControls")
+                }
+            }
+            .frame(width: screen.width, height: screen.height)
+            // Above the picture and the transport rows (19), below the key-photo prompt (21) and the refusal
+            // banner (22) — a refusal must always be readable over this.
+            .zIndex(20)
+        }
+    }
+
+    /// A46 / A47 — what the loupe's render chrome SAYS this clip is doing, or nil for "say nothing". The strip's
+    /// twin is `LightTableView.renderCaption`; both defer to `RenderProgressChrome.caption`, which is where the
+    /// decision lives, so the two surfaces cannot word the same state differently. Hoisted because it is wanted
+    /// twice in the same builder (the drawn caption and the spoken label) and this body is at the type-checker's
+    /// ceiling. (It replaces `renderChromeAccessibilityLabel`, whose whole body moved to
+    /// `RenderProgressChrome.accessibilityLabel` so the strip could stop keeping its own copy.)
+    /// A72 — the whose-decision-was-it read is done HERE rather than passed in from the builder, for the same
+    /// ceiling reason the hoist itself exists, and identically to the strip's twin.
+    private func renderCaption(counts: (current: Int, total: Int)?, isPaused: Bool) -> String? {
+        RenderProgressChrome.caption(isPaused: isPaused,
+                                     pausedForBackground: session.backgroundPausedRenders.contains(frame.id),
+                                     isInFlight: session.renderInFlightID == frame.id,
+                                     phase: session.renderPhases[frame.id],
+                                     counts: counts)
+    }
+
+    // MARK: A64 — the loupe's "Who is this?" menu (the same offer the strip's menu reads)
+
+    /// The menu's action set, hoisted out of the view body. Every conditional reads ONE `StripFaceMenuOffer`
+    /// derived from the frame, so the names, the toggle and the message cannot describe different kinds of
+    /// thing — the same discipline `LightTableView.stripFaceMenuActions` follows, against the same seam.
+    ///
+    /// THE PRESENTER IS DELIBERATELY NOT SHARED WITH THE STRIP'S. That one is private to `LightTableView` and
+    /// closes over `stripFaceMenu` / `identifyStripFace` / `stripCorrectionNote`, all of which are its own
+    /// state; this one closes over `whoIsThisFaceId`, `editFaces` and `identify`, all of which are the loupe's.
+    /// Two presenters, ONE offer — the seam is where the rule lives, so they cannot word it differently.
+    ///
+    /// A LIVE PHOTO LOSES ITS ROSTER NAMES HERE, and that withdrawal is the point rather than a side effect
+    /// (Carl, A64, explicitly). `StripFaceMenuOffer.of` classes a Live Photo as `.clip`, so `offersRosterNames`
+    /// is false. The loupe used to list them and teach through `session.identify(faceRect:in:asPersonID:)`,
+    /// which — unlike the strip's `identifyDetectedFace` — carries NO media guard, so the teach succeeded and
+    /// stamped an identity onto the POSTER while the movie's `videoTracks` timeline, the only thing deciding who
+    /// is blurred in the clip, ignored it and overwrote the poster on the next re-render. A control that appears
+    /// to work and does not is worse than one that is not offered.
+    @ViewBuilder
+    private func loupeFaceMenuActions() -> some View {
+        let offer = StripFaceMenuOffer.of(frame)
+        let isHidden = whoIsThisFace?.isHidden ?? true
+        if offer.offersRosterNames {
+            ForEach(session.rosterMembers(), id: \.id) { member in
+                // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
+                // shows you its current identity, not just the bare list. Stable per-member id for the rig.
+                let isCurrent = (whoIsThisCurrentName == member.name)
+                Button(isCurrent ? "\(member.name)  (identified)" : member.name) {
+                    identify(faceId: whoIsThisFaceId, asPersonID: member.id)
+                }
+                .accessibilityIdentifier("who-is-this-member-\(member.id.uuidString)")
+            }
+        }
+        // AH21 — blurring / revealing happens THROUGH the menu, so a stray tap never flips it. The WORDING is the
+        // offer's, not this view's: a still says "Unblur" / "Blur"; a clip says "Show them in this clip", because
+        // a video reveal is EDITORIAL and asserts no identity, so it must not promise the stronger thing.
+        if offer.offersBlurToggle {
+            Button(offer.toggleLabel(isHidden: isHidden)) {
+                applyFaceMenuToggle(offer: offer, isHidden: isHidden)
+            }
+            .accessibilityIdentifier("who-is-this-blur-toggle")
+        }
+        Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
+            .accessibilityIdentifier("who-is-this-cancel")
+    }
+
+    /// The menu's message line — the SHARED copy, so the loupe and the strip say the same sentence about the
+    /// same media. For a still this is verbatim what the inline dialog said before the hoist.
+    @ViewBuilder
+    private func loupeFaceMenuMessage() -> some View {
+        Text(StripFaceMenuOffer.of(frame).message(currentName: whoIsThisCurrentName))
+    }
+
+    /// Apply the menu's blur toggle — through the RIGHT machinery for the media, which is the whole reason this
+    /// is not one call.
+    ///
+    /// A STILL is the loupe's own working copy: `toggleDetected` flips `editFaces` and re-obscures in memory, and
+    /// the change persists when the loupe closes. That path is correctly stills-only and stays exactly as it was.
+    ///
+    /// A CLIP is a SESSION edit and cannot go through `editFaces` at all. A video's blur is a whole-TRACK
+    /// decision living on the sealed timeline, not a per-rect flip on a poster: `setDetectedFaceHidden` routes to
+    /// `showAnywayTrack` / `obscureTrack`, which rewrite the timeline and re-enqueue the render. The poster face
+    /// id IS the track id (`posterFaces` and `faces(onFrame:)` both mint `FaceRecord(id: track.id)`), which is
+    /// what lets the tapped marker address a track at all — and why `faceID` is the key the session resolves by,
+    /// with no rect fallback. `.onChange(of: frameRenderRevision)` reloads the loupe when the re-render lands.
+    ///
+    /// The rect is carried for the STILL path's benefit only; the session's video branch never reads it. It is
+    /// taken from `editFaces` — poster space, the space a "faceRect" means — never from a mid-clip track box.
+    private func applyFaceMenuToggle(offer: StripFaceMenuOffer, isHidden: Bool) {
+        defer { whoIsThisFaceId = nil }
+        guard let id = whoIsThisFaceId else { return }
+        switch offer {
+        case .photo:
+            toggleDetected(id: id)
+        case .clip, .clipWithoutTracks:
+            let posterRect = editFaces.first(where: { $0.id == id })?.rect ?? .zero
+            session.setDetectedFaceHidden(!isHidden, faceRect: posterRect, faceID: id, on: frame.id)
+        }
+    }
+
+    @ViewBuilder
+    private func loupeRefusalBanner(screen: CGSize, region: CGRect) -> some View {
+        // The ZStack is ALWAYS mounted and the `if` is INSIDE it, so `.animation(value:)` has a
+        // persistent host to animate against. A conditionally-mounted view cannot fade in — a
+        // fresh mount inside an animated transaction pops.
+        ZStack {
+            if session.noticeSurface == .loupe, let message = session.lastError {
+                Text(message)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    // Take every line the sentence needs, once the bound below gives it a width to wrap in.
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(.white.opacity(0.2), lineWidth: 1))
+                    // C24 — claimed on the SLAB (before the outer padding + `.position`), so the
+                    // 28pt gutters either side of it stay the picture's.
+                    .claimsChromeTouches("loupe.refusal")
+                    // THE BOUND, and `.padding(.horizontal, 28)` alone was never it. `.position` hands its child
+                    // the child's IDEAL size, so a full `session.lastError` sentence laid out on ONE unbounded
+                    // line and was then centred — running off both edges of the glass, exactly the way the
+                    // table's `errorBanner` did. The padding could not help: it sits OUTSIDE a view that was
+                    // already far too wide. `screen` is the loupe's device-true size (`resolvedScreen`), never
+                    // the phantom nested reader, and the `- 56` leaves the 28pt inset the padding was reaching
+                    // for on each side of the real glass. The bound sits outside the capsule chrome on purpose,
+                    // so a short refusal stays a snug pill and only a long sentence widens to the limit and
+                    // wraps; on the Text it would stretch every capsule to full width instead.
+                    .frame(maxWidth: LightTableBannerLayout.loupeRefusalMaxWidth(screenWidth: screen.width))
+                    .padding(.horizontal, 28)
+                    .position(x: screen.width / 2, y: region.minY + 46)
+                    .allowsHitTesting(!session.dofBrushMode && !session.removeBrushMode)
+                    .transition(.opacity)
+                    .onTapGesture { session.dismissNotice() }
+                    .accessibilityIdentifier("remove.refusal")
+            }
+        }
+        .frame(width: screen.width, height: screen.height)
+        .animation(.easeOut(duration: 0.2), value: session.lastError)
+        .zIndex(22)
     }
 
     /// THE REMOVE-PERSON OVERLAY (design spec section 4.2, brush-to-trace). Laid out in TRUE-glass (`screen`)
@@ -1553,11 +2060,24 @@ struct LightTableInspectEditor: View {
         let bottomY = region.maxY - max(safeArea.bottom, 12) - 44
         ZStack {
             // THE BRUSH SURFACE — only while the erase brush is ARMED (the sub-menu's brush button; never auto —
-            // item 3), nothing is pending confirm, and no undo window is open. Dragging over the person paints the
-            // removal brush; on stroke-end it resolves (recognised -> refuse; stranger -> pending face; undetected
-            // -> pending trace). Reuses the shared `PersonBrushOverlay` family. When the brush is NOT armed the
-            // surface is absent, so pan/zoom stays free until the user reaches for the brush.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
+            // item 3) and no erase is mid-flight. Dragging over the person paints the removal brush; on stroke-end
+            // it resolves (recognised -> refuse; stranger -> pending face; undetected -> pending trace). Reuses the
+            // shared `PersonBrushOverlay` family. When the brush is NOT armed the surface is absent, so pan/zoom
+            // stays free until the user reaches for the brush.
+            //
+            // C-T33, build 2254 — THIS USED TO ALSO REQUIRE `pendingRemoval == nil`, AND THAT WAS A TRAP. The
+            // reason was purely physical: the arm-confirm ring used to be drawn ON THE GLASS, so you could not be
+            // allowed to paint underneath it, and the ring's Cancel was the documented "honest escape hatch (no
+            // silent trap)". C19/C45 moved the confirm into the toolbar and deleted that Cancel — but left this
+            // gate behind. So when the toolbar's arm window simply TIMED OUT, the target stayed pending, the brush
+            // surface stayed unmounted, and the user was left with a dead brush while the toolbar still read
+            // "Erase brush · On". Carl caught it on device.
+            //
+            // The gate is gone rather than replaced with another state sync: with the confirm off the picture
+            // there is nothing to paint underneath, so the brush simply stays live and painting again re-resolves
+            // to a new target. The timeout keeps its C20 meaning — the window elapsing DISARMS, it never cancels
+            // and never removes on its own, so the resolved target survives and Apply brush stays offered.
+            if session.removeBrushMode && !flow.isRemoving {
                 PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
                                    zoom: zoom, pan: pan,
                                    anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $removalBrush) { mask in
@@ -1569,7 +2089,11 @@ struct LightTableInspectEditor: View {
 
             // (a) ACTIVATION HINT / recognised-refusal notice — shown while the brush is armed + brushing (nothing
             // pending). Founder voice, subtle. The refusal notice replaces the hint text when it fires.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving && !removalHintDismissed {
+            //
+            // C49 — stands down while a hard refusal is up. A refusal outranks coaching, and this
+            // capsule renders `removalRejectionNotice` only: it would never have shown the refusal
+            // itself, so leaving it up would put a coaching line where the failure belongs.
+            if session.removeBrushMode, pendingRemoval == nil, !flow.isRemoving, !removalHintDismissed, session.lastError == nil {
                 Text(session.removalRejectionNotice ?? "Brush over a stranger to remove them")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
@@ -1577,15 +2101,20 @@ struct LightTableInspectEditor: View {
                     .padding(.horizontal, 16).padding(.vertical, 9)
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                    // C24 — inert to SwiftUI, and now inert to the loupe's window observer too. Claimed before
+                    // `.position` so the rect is the capsule, not the screen-wide positioning frame.
+                    .claimsChromeTouches("loupe.remove.hint")
                     .position(x: screen.width / 2, y: topY)
                     .transition(.opacity)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("remove.hint")
             }
 
-            // The shared BRUSH-SIZE control (item 4) — only while the erase brush is armed + idle (no pending
-            // confirm, not mid-erase), so it never sits over the confirm card or the spinner.
-            if session.removeBrushMode && pendingRemoval == nil && !flow.isRemoving {
+            // The shared BRUSH-SIZE control (item 4) — while the erase brush is armed and no erase is mid-flight.
+            // It used to hide on a pending confirm too, for the same now-obsolete reason as the brush surface
+            // above: the confirm card it would have sat under is no longer on the glass. Hiding it after a resolve
+            // was half the dead-brush trap — the size control vanished with the brush that used the size.
+            if session.removeBrushMode && !flow.isRemoving {
                 brushSizeControl
                     .position(x: screen.width / 2, y: bottomY)
                     .transition(.opacity)
@@ -1600,29 +2129,15 @@ struct LightTableInspectEditor: View {
             // `confirmRemoval`. A plain Cancel sits below — the brush surface is hidden while a removal is pending,
             // so this is the honest escape hatch (no silent trap). Centred by the UNIT-TESTED pure
             // `RemovalFlowController.confirmFrame`. Carl: NO modal confirms anywhere.
-            if pendingRemoval != nil {
-                let ringCentre = RemovalFlowController.confirmFrame(
-                    cardSize: CGSize(width: 120, height: 150), container: screen, safeArea: safeArea)
-                VStack(spacing: 12) {
-                    ActionTile(tool: removalActionTile,
-                               isArmed: removalArmed,
-                               armProgress: removalArmProgress,
-                               reduceMotion: reduceMotion,
-                               onTap: handleRemovalTileTap)
-                    Button { cancelRemoval() } label: {
-                        Text("Cancel")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .padding(.horizontal, 18).padding(.vertical, 8)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("remove.cancel")
-                }
-                .position(x: ringCentre.midX, y: ringCentre.midY)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                .accessibilityIdentifier("remove.confirmRing")
-            }
+            // (No confirm ring here any more — C19/C45, founder on device 2026-07-27.) The arm-confirm ring and
+            // its Cancel used to be drawn HERE, mid-glass, positioned by `RemovalFlowController.confirmFrame`.
+            // The filmstrip never did that: it vends an "Apply brush" tile into the toolbar's own two-tap
+            // arm-confirm, and Carl's rule is that a tool's controls belong IN the toolbar, not on the picture.
+            // The loupe now publishes its resolved target to the session (`setLoupeRemovalPending`), so the SAME
+            // shared tile serves both surfaces and there is one confirm affordance in the app rather than two.
+            //
+            // Deleting this also retires two on-glass touch claims ("loupe.remove.cancel" and `ActionTile`'s own)
+            // rather than re-homing them: chrome that no longer sits over the picture cannot leak a tap into it.
 
             // (b) PROCESSING SPINNER (item 2) — while the erase runs, a centre-screen spinner replaces the confirm
             // card so the user sees the app is working, not frozen. `pendingRemoval` is already cleared by the time
@@ -1641,33 +2156,26 @@ struct LightTableInspectEditor: View {
                 .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(.white.opacity(0.16), lineWidth: 1))
+                // C24 — a drawn slab dead centre of the picture while the erase runs. A tap on it must do
+                // nothing at all, not place a mask behind the word "Removing…".
+                .claimsChromeTouches("loupe.remove.spinner")
                 .position(x: screen.width / 2, y: screen.height / 2)
                 .transition(.opacity)
                 .accessibilityIdentifier("remove.spinner")
             }
 
-            // FAIL-LOUD REFUSAL IN THE LOUPE (build 1568 F3 follow-up). A Confirm that refuse-closed used to set
-            // `session.lastError` under the full-screen inspect overlay — Carl saw "nothing happened". Surface it
-            // here too (tap to dismiss). The host banner is also remounted above the loupe as belt-and-braces.
-            if let message = session.lastError, !flow.isRemoving, pendingRemoval == nil {
-                Text(message)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16).padding(.vertical, 11)
-                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(.white.opacity(0.2), lineWidth: 1))
-                    .padding(.horizontal, 28)
-                    .position(x: screen.width / 2, y: topY)
-                    .transition(.opacity)
-                    .onTapGesture { session.lastError = nil }
-                    .accessibilityIdentifier("remove.refusal")
-            }
+            // The fail-loud refusal used to be drawn HERE, and was therefore mode-gated, media-gated
+            // and flow-gated. C49 promoted it to loupe level (`loupeRefusalBanner`). Do not re-add a
+            // second copy on this overlay.
 
-            // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only
-            // (`performRemovalUndo` still consumes host `undoRequested`). Brush-size slider stays above.
+            // X32 — on-photo Undo chrome removed. Undo lives on floating-toolbar L1 only; it calls
+            // `session.undoEdit` directly and this view adopts the result via `resyncFromSession`.
+            // Brush-size slider stays above.
         }
+        // C49 — no `value: session.lastError` here on purpose: the refusal banner LEFT this overlay
+        // for loupe level and carries its own `.animation(.easeOut(duration: 0.2), value:
+        // session.lastError)`. While the banner lived here this list omitted `lastError` entirely,
+        // which is why it POPPED in and out with no fade at all.
         .animation(.easeOut(duration: 0.2), value: session.removeMode)
         .animation(.easeOut(duration: 0.2), value: pendingRemoval)
         .animation(.easeOut(duration: 0.2), value: session.removalFlow.isRemoving)
@@ -1710,21 +2218,63 @@ struct LightTableInspectEditor: View {
     /// hard refuse; an undetected person becomes a `.trace` pending removal. Either way the ARM-CONFIRM RING
     /// (X54) appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
     private func resolveRemovalBrush(_ brush: PersonBrushMask) {
+        // Stills only (founder decision 2026-07-26) — the brush surface is not mounted on a Live Photo or a
+        // video at all, so this is defence in depth on the stroke seam. See `StillOnlyEditAvailability`.
+        guard removalAvailable else { return }
         session.removalRejectionNotice = nil
-        session.lastError = nil
+        session.dismissNotice()
         let candidates = session.removalCandidates(from: editFaces)
         switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: displayedImageSize) {
         case .targetFace(let id):
             removalHintDismissed = true
             pendingRemoval = .face(id)
+            // C19/C45 — TELL THE SESSION, so the SHARED toolbar hosts the confirm instead of this view drawing
+            // its own ring on the glass. `previewRemoveBrushStroke` is what makes the pill vend its Apply-brush
+            // tile; it is the same call the strip already makes, which is why the strip was already correct.
+            session.previewRemoveBrushStroke(brush)
+            session.setLoupeRemovalPending(true, targetName: removalTargetName(for: id))
         case .traceRegion:
             removalHintDismissed = true
             pendingRemoval = .trace(brush)
+            session.previewRemoveBrushStroke(brush)
+            // A trace has no detected face, so no name — the cue falls back to its unnamed wording.
+            session.setLoupeRemovalPending(true, targetName: nil)
         case .empty:
             // A stroke that painted nothing (a stray tap while armed): clear it and re-show the gentle nudge
             // rather than a silent nothing (item 3 — no silent no-op).
             removalBrush = PersonBrushMask()
             removalHintDismissed = false
+            session.discardPendingRemoveBrush()
+            session.setLoupeRemovalPending(false, targetName: nil)
+        }
+    }
+
+    /// X54 teardown + C19/C45 publication, in one place. Whenever the pending removal clears — confirm, cancel,
+    /// tool off, brush disarm, or a page change — tear down the armed state and its countdown so no orphaned
+    /// timer can fire against a stale target, AND retract what the toolbar was told, so it cannot keep offering
+    /// Apply brush for a target this view has already forgotten.
+    private func handlePendingRemovalChange(_ pending: PendingRemoval?) {
+        guard pending == nil else { return }
+        disarmRemoval()
+        if session.loupeRemovalPending {
+            session.discardPendingRemoveBrush()
+            session.setLoupeRemovalPending(false, targetName: nil)
+        }
+    }
+
+    /// The shared toolbar's confirming tap, relayed through the session. See the `.onChange` note in `body`.
+    private func handleRemovalConfirmToken(_ token: UUID?) {
+        guard token != nil, pendingRemoval != nil else { return }
+        confirmRemoval()
+    }
+
+    /// The recognised person's name for a resolved face target, or nil for a stranger. Mirrors the strip's
+    /// `stripRemovalTargetName` exactly — same predicate, so the two surfaces cannot name the same person
+    /// differently.
+    private func removalTargetName(for id: UUID) -> String? {
+        editFaces.first(where: { $0.id == id }).flatMap { face -> String? in
+            let n = face.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!face.isHidden && face.isMatch && !n.isEmpty) ? n : nil
         }
     }
 
@@ -1734,6 +2284,10 @@ struct LightTableInspectEditor: View {
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
         session.removalRejectionNotice = nil
+        // Keep the toolbar in step — a cancelled removal must un-vend the Apply-brush tile, not leave a live
+        // confirm pointing at a target this view has already dropped.
+        session.discardPendingRemoveBrush()
+        session.setLoupeRemovalPending(false, targetName: nil)
     }
 
     // MARK: X54 — the removal ARM-CONFIRM ring handlers (the SHARED ActionGate/ActionTile two-tap gate)
@@ -1808,8 +2362,31 @@ struct LightTableInspectEditor: View {
     #endif
 
     /// The detected face the "Who is this?" menu is open over (AH21), and the name it is CURRENTLY identified as
-    /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message.
-    private var whoIsThisFace: ReviewFace? { editFaces.first { $0.id == whoIsThisFaceId } }
+    /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message,
+    /// and — since A64 — the blur toggle's WORDING.
+    ///
+    /// IT READS THE LIVE SOURCES BEFORE THE WORKING COPY, and that ordering is the fix for a stale label. A
+    /// clip's reveal is a SESSION edit: `showAnywayTrack` rewrites `frames[i].faces` and re-renders. `editFaces`
+    /// is seeded ONCE in `seed()` and only re-seeds on a page or an undo pop — `.onChange(of: frameRenderRevision)`
+    /// reloads the movie surfaces but deliberately does not touch it. So within one loupe session: reveal a
+    /// person, tap the same face again, and a label read off `editFaces` still said "Show them in this clip"
+    /// about someone already showing.
+    ///
+    /// The order is the same picture-source ladder the rest of the loupe reads. The DRAWN track boxes first, but
+    /// only while a render movie is actually driving the picture — `displayFaces` falls back to `editFaces` on
+    /// its own, so consulting it blind would return the stale copy and never reach the live poster set below it.
+    /// Then the session's own `frame.faces`, which the reveal rewrote. Then the working copy, which is the right
+    /// answer for a still (where nothing edits behind the loupe's back).
+    private var whoIsThisFace: ReviewFace? {
+        LoupeFaceMenuTarget.resolve(
+            id: whoIsThisFaceId,
+            // Only while a render movie genuinely drives the picture: `displayFaces` falls back to `editFaces`
+            // on its own, so passing it unconditionally would hand back the stale copy and shadow `live` below.
+            drawn: trackingSurface != nil ? displayFaces : nil,
+            // A clip's faces are rewritten by the SESSION (`showAnywayTrack`); a still's are not.
+            live: frame.isVideo ? frame.faces.map(FaceBridge.face) : nil,
+            working: editFaces)
+    }
     private var whoIsThisCurrentName: String? {
         guard let f = whoIsThisFace, f.isMatch, !f.name.isEmpty else { return nil }
         return f.name
@@ -1852,9 +2429,10 @@ struct LightTableInspectEditor: View {
     /// EXIT and the top-left zoom-out RESET-to-fit button — are GONE: both moved onto the floating tool bar's
     /// single drill-OUT handle (single-press = loupe-to-strip at fit / zoom-to-fit when zoomed; long-press = the
     /// camera). The bar is the consistent, always-present back control across every depth, so the loupe no longer
-    /// carries its own. The GESTURE paths are untouched (double-tap fit<->zoom + exit-at-fit, pinch-to-dismiss,
-    /// the decision swipe) — they remain the fast path alongside the bar's button. `chrome` is kept as an empty
-    /// view so the body's composition is unchanged; if a future loupe-local affordance is needed it slots here.
+    /// carries its own. The GESTURE paths are untouched (double-tap fit<->zoom + exit-at-fit, pinch-to-zoom, the
+    /// horizontal loupe-slide) — they remain the fast path alongside the bar's button. The vertical decision
+    /// swipe that used to sit alongside them is gone (C7). `chrome` is kept as an empty view so the body's
+    /// composition is unchanged; if a future loupe-local affordance is needed it slots here.
     @ViewBuilder
     private var chrome: some View {
         EmptyView()
@@ -1874,7 +2452,8 @@ struct LightTableInspectEditor: View {
     ///       * AT FIT -> the LOUPE-SLIDE: 1:1 horizontal travel to the prev/next negative, the neighbouring
     ///         FULL-SCREEN frame dragging in alongside; release past the threshold commits the page (and
     ///         updates `session.currentIndex` so the strip underneath stays synced), else snaps back;
-    ///         rubber-bands at the ends. A clearly-vertical drag at fit is ignored.
+    ///         rubber-bands at the ends. A clearly-VERTICAL drag at fit does NOTHING (C7) — it neither
+    ///         decides nor dismisses; it just parks the slide at 0 and lets go. See `LoupeFitDragPolicy`.
     ///       * ZOOMED -> a PAN of the photo, clamped to content so it can't be dragged off its own edges.
     /// Two-finger pinch — always mounted (build 1568 F6 keeps it alive while the brush owns one-finger drag).
     private func loupeMagnifyGesture(screen: CGSize, region: CGRect) -> some Gesture {
@@ -1904,7 +2483,7 @@ struct LightTableInspectEditor: View {
             }
     }
 
-    /// One-finger drag: at fit = loupe-slide / cut-keep; zoomed = pan. Masked to `.subviews` while `brushArmed`
+    /// One-finger drag: at fit = loupe-slide (a vertical drag is inert since C7); zoomed = pan. Masked to `.subviews` while `brushArmed`
     /// so the brush overlay owns the drag (build 1568 F6).
     private func loupeDragGesture(screen: CGSize, region: CGRect) -> some Gesture {
         let aperture = apertureSize(in: region.size)
@@ -1948,36 +2527,18 @@ struct LightTableInspectEditor: View {
                                  height: committedPan.height + value.translation.height)
                     clampPan(aperture: aperture)
                 } else if !dismissing {
-                    // AT FIT -> HORIZONTAL is the loupe-slide; VERTICAL is the cut/keep decision swipe (item I).
+                    // AT FIT -> HORIZONTAL is the loupe-slide. VERTICAL is INERT (C7): the loupe owns the PHOTO,
+                    // the filmstrip owns the SET, so there is no north shred and no south advance any more.
                     // Build 1568 F6 diag: this path only runs when the drag mask is `.all` (brush disarmed).
                     BrushGestureDiag.log("fit-drag.paging brushArmed=false dx=\(Int(value.translation.width)) dy=\(Int(value.translation.height))")
-                    // One axis at a time: whichever dominates this tick owns the gesture and the other resets,
-                    // so the frame never slides and lifts at once.
-                    if abs(value.translation.height) > abs(value.translation.width) {
-                        // #276 (dead-simple) — TRACK the vertical swipe to detect the commit + fire the felt cues;
-                        // the photo itself does NOT move (no lift), so nothing can expose a black layer behind it.
-                        decisionDrag = value.translation.height
+                    // One axis at a time, decided by the SAME pure policy the release reads: whichever axis
+                    // dominates this tick owns the gesture. A vertical-dominant tick parks the slide at 0 so a
+                    // drag that starts sideways and turns north can never leave a half-slid frame behind.
+                    switch LoupeFitDragPolicy.outcome(translation: value.translation) {
+                    case .inert:
                         slide = 0
-                        let progress = min(abs(decisionDrag) / max(region.size.height * decisionCommitFraction, 1), 1)
-                        // #277 — feeding NORTH into the off-screen laser: a SUSTAINED buzz that rises as you push
-                        // deeper, so you FEEL the laser even though nothing visibly shreds. Keep (south) has none.
-                        if decisionDrag < 0 { driveFeedBuzz(progress: Double(progress)) } else { stopFeedBuzz() }
-                        // AH10 — the one-shot "crossing the laser/line" cue ONCE as the swipe passes the commit
-                        // point. Re-arms if the finger drags back inside.
-                        let crossPoint = region.size.height * decisionCommitFraction
-                        if abs(decisionDrag) >= crossPoint {
-                            if !decisionCrossed {
-                                decisionCrossed = true
-                                if decisionDrag < 0 { Haptics.cutTear() } else { Haptics.keepLanded() }
-                            }
-                        } else {
-                            decisionCrossed = false
-                        }
-                    } else {
+                    case .page:
                         slide = rubberBanded(value.translation.width)
-                        decisionDrag = 0
-                        decisionCrossed = false
-                        stopFeedBuzz()                 // a horizontal slide is never a cut — no feed buzz
                     }
                 }
             }
@@ -1993,33 +2554,30 @@ struct LightTableInspectEditor: View {
                     endHandleDrag()
                     return
                 }
-                // Build 1572 D4z: brush owns the drag — do not commit pan/slide/decision from this gesture.
+                // Build 1572 D4z: brush owns the drag — do not commit pan/slide from this gesture.
                 if brushArmed { return }
                 if zoom > fitZoom + 0.001 {
                     committedPan = pan
                 } else if !dismissing {
-                    // VERTICAL release at fit -> the cut/keep decision (item I): up past the threshold cuts, down
-                    // past it keeps; short of it the frame springs back. Decided on the FINAL translation's
-                    // dominant axis so a diagonal commits the way it ended.
-                    if abs(value.translation.height) > abs(value.translation.width) {
-                        let commitV = region.size.height * decisionCommitFraction
-                        if value.translation.height <= -commitV {
-                            commitDecision(.cut, region: region.size)   // fly the negative up + complete the heal
-                        } else if value.translation.height >= commitV {
-                            commitDecision(.keep, region: region.size)
-                        } else {
-                            snapDecisionBack()                          // springs the negative + heal back to centre
-                        }
+                    // C7 — A VERTICAL RELEASE AT FIT DECIDES NOTHING. No shred, no publish, no advance, no
+                    // dismiss: the loupe owns the photo, not the set. The dominance test is kept (and is now the
+                    // load-bearing guard) so a near-vertical flick can never fall through into the horizontal
+                    // page commit below; it settles any residual slide and lets go.
+                    if LoupeFitDragPolicy.outcome(translation: value.translation) == .inert {
+                        snapSlideBack()
                         return
                     }
                     let commit = region.size.width * slideCommitFraction
-                    // X62 fail-closed — a still-rendering neighbour may PEEK during the slide but the loupe never
-                    // COMMITS onto it (there is no reviewable render to edit): rubber-band back instead.
-                    if value.translation.width <= -commit,
-                       let next = neighbour(at: session.currentIndex + 1), !next.isRendering {
+                    // A48 — THE LOUPE NOW LANDS ON A RENDERING CLIP. It used to peek one and refuse to commit,
+                    // on the grounds that there was no reviewable render to edit. That was true when the tile
+                    // was a grey placeholder; since A50 it carries the live rendered frame, so there is a moving
+                    // picture to look at. Refusing also made a rendering clip a WALL in the loupe — Carl:
+                    // "I can't swipe onto them... I have to go back to the film strip, and that does not make
+                    // any sense." Landing on one is safe because paging is not editing: every per-photo tool
+                    // resolves through `StillOnlyEditAvailability`, which answers `.rendering` and refuses.
+                    if value.translation.width <= -commit, neighbour(at: session.currentIndex + 1) != nil {
                         commitSlide(direction: 1, in: region.size)
-                    } else if value.translation.width >= commit,
-                              let prev = neighbour(at: session.currentIndex - 1), !prev.isRendering {
+                    } else if value.translation.width >= commit, neighbour(at: session.currentIndex - 1) != nil {
                         commitSlide(direction: -1, in: region.size)
                     } else {
                         snapSlideBack()
@@ -2076,6 +2634,13 @@ struct LightTableInspectEditor: View {
     /// `local` is in the catcher overlay's own space, which fills the true-glass container, so it is loupe-space
     /// points — exactly what the SwiftUI side used. Handle K31 CONTROL taps first (delete / move-resize handles),
     /// then route the tap through `handlePhotoTap` (place / select / identity). Fully logged.
+    ///
+    /// C24 — WHAT NO LONGER REACHES HERE. Every DRAWN chrome surface that plants a `ChromeTouchClaim` (the whole
+    /// floating toolbar and its cascade / card / scrim / hints, and the loupe's own play-scrub transport rows,
+    /// removal chrome and key-photo prompt) is refused at `LoupeTapCatcher`'s admission gate, so this function is
+    /// never called for those taps at all. The bespoke swallow branches below are the surfaces that predate the
+    /// claim and keep their own rects for a stated reason (the key-photo prompt needs an OUTSIDE-tap verdict the
+    /// claim cannot express; the control band is drawn twice at once — see `LightTableBandHitGate`).
     private func handleCatcherTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
         LoupeTapDiag.log("single-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel))")
         // THE LIVE KEY-PHOTO PROMPT'S OUTSIDE-TAP DISMISSAL, decided FIRST and by the same authority every other
@@ -2119,6 +2684,15 @@ struct LightTableInspectEditor: View {
             LoupeTapDiag.log("video-play-pause swallow single-tap loc=\(LoupeTapDiag.p(local))")
             return
         }
+        // THE LENS / PROVENANCE BAND, same convention. Its labels sit ON the photo since C3, so a tap that opens
+        // the Lens popover must not ALSO place a manual mask under it — which is exactly what happened on device
+        // once the labels got real targets, because this recogniser is a window-level observer that no SwiftUI
+        // shape can outrank. ONLY the three drawn elements' reported rects swallow; the band's empty middle is
+        // not in `bandTapTargets`, so a face in the bottom 34pt of the picture is still tappable through it.
+        if LightTableBandHitGate.swallowsTap(local, targets: bandTapTargets, bandVisible: showsBottomBand) {
+            LoupeTapDiag.log("control-band swallow single-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
         // BUG B (K16 unification) — CONTROL TAPS FIRST, and they NEVER fall through to place/select. The catcher
         // is the SOLE tap authority: a tap on the DELETE button (reported rect grown to a >=44pt target plus the
         // handle slop) deletes; a tap on the move/resize handles is a deliberate no-op (they are drag
@@ -2150,6 +2724,12 @@ struct LightTableInspectEditor: View {
             LoupeTapDiag.log("video-play-pause swallow double-tap loc=\(LoupeTapDiag.p(local))")
             return
         }
+        // And the band swallows the DOUBLE tap too: at fit a double-tap DISMISSES the loupe, so two quick taps
+        // on the Lens label would otherwise open the popover and walk out from under it.
+        if LightTableBandHitGate.swallowsTap(local, targets: bandTapTargets, bandVisible: showsBottomBand) {
+            LoupeTapDiag.log("control-band swallow double-tap loc=\(LoupeTapDiag.p(local))")
+            return
+        }
         let aperture = apertureSize(in: region.size)
         if zoom > fitZoom + 0.001 {
             // Zoomed beyond 100% (via pinch): a double-tap returns to fit/100% first (stay in the loupe).
@@ -2174,87 +2754,24 @@ struct LightTableInspectEditor: View {
         return rect.insetBy(dx: -(growW + handleHitSlop), dy: -(growH + handleHitSlop)).contains(point)
     }
 
-    // MARK: the vertical cut/keep decision swipe (item I — consistent with the strip)
-
-    /// How far (as a fraction of the frame region's height) the vertical swipe must travel before it commits a
-    /// cut or keep. ~22% — a deliberate flick, clear of an accidental nudge while inspecting.
-    private let decisionCommitFraction: CGFloat = 0.22
-
-    private enum Decision { case keep, cut }
-
-    // MARK: AH26 — the loupe decision MIRRORS the Light Table strip's cut/keep/heal, zoomed in
-
-    /// The cross-dissolve span — the outgoing photo fades out over the next on commit. Short and plain: the cut/
-    /// keep is FELT via the haptics; the visual is just a clean hand-off (no lift, no strip, nothing clever).
-    private let decisionFadeDuration: Double = 0.28
-    /// The strip's settle curve (`LightTableView`'s `.timingCurve(0.22, 0.61, 0.36, 1)`), reused so the fade reads
-    /// in keeping with the table.
-    private func decisionCurve(_ duration: Double) -> Animation { .timingCurve(0.22, 0.61, 0.36, 1, duration: duration) }
-
-    /// The frame that becomes current after this one leaves: the NEXT frame normally, or the PREVIOUS for the last
-    /// negative (the index clamps down). Rendered full-screen BEHIND the outgoing photo during the commit fade so
-    /// the cross-dissolve lands cleanly on it. nil for a lone frame (the host closes the loupe once it is decided).
-    private func decisionSuccessor() -> LightTableFrame? {
-        let f = session.negativeFrames
-        let i = session.currentIndex
-        if i + 1 < f.count { return f[i + 1] }
-        if i > 0 { return f[i - 1] }
-        return nil
-    }
-
-    /// Fire the decision (#276 — dead-simple). A cut shreds the current frame; a keep hangs it on the line. Either
-    /// way the VISUAL is the same clean cross-dissolve to the next photo — differentiated only by the felt cue
-    /// (`Haptics.cutTear` vs `keepLanded`). No lift, no strip, no black layer; the elaborate animation was reverted.
-    private func commitDecision(_ kind: Decision, region: CGSize) {
-        finishDecision(cut: kind == .cut)
-    }
-
-    /// Render the next photo behind, fade the current out over it, then ask the host to cut/keep and reset — an
-    /// invisible swap under the faded-out photo. The felt cue fires once (guarded against the threshold double).
-    private func finishDecision(cut: Bool) {
-        stopFeedBuzz()
-        if !decisionCrossed { if cut { Haptics.cutTear() } else { Haptics.keepLanded() } }
-        let dur = reduceMotion ? 0.15 : decisionFadeDuration
-        committingDecision = true             // mount the next photo behind the outgoing one
-        withAnimation(decisionCurve(dur)) { decisionFadeOpacity = 0 }   // the current fades out, the next shows through
-        DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
-            var swap = Transaction()
-            swap.disablesAnimations = true
-            withTransaction(swap) {
-                if cut { onCutCurrent() } else { onKeepCurrent() }   // host advances; the next is now the centre frame
-                committingDecision = false
-                decisionFadeOpacity = 1
-                decisionDrag = 0
-                decisionCrossed = false
-            }
-        }
-    }
-
-    /// Released short of the threshold — nothing decided. Reset (the photo never moved); silence the feed buzz.
-    private func snapDecisionBack() {
-        decisionCrossed = false
-        stopFeedBuzz()
-        decisionDrag = 0
-    }
-
-    /// AH26 / #277 — the SUSTAINED "feeding into the off-screen laser" buzz. Driven from the up-drag so the photo
-    /// being shredded off-screen is FELT (not just a single tap); intensity rises as the strip feeds deeper north.
-    /// Its own continuous Core Haptics player (`feedHaptics`), fail-silent on the simulator. Stopped instantly on
-    /// release / commit / short let-go / flip-to-keep.
-    private func driveFeedBuzz(progress: Double) {
-        let intensity = Float(0.4 + 0.6 * min(max(progress, 0), 1))
-        if feedBuzzing {
-            feedHaptics.update(intensity: intensity, sharpness: 0.7)
-        } else {
-            feedBuzzing = true
-            feedHaptics.start(intensity: intensity, sharpness: 0.7)
-        }
-    }
-    private func stopFeedBuzz() {
-        guard feedBuzzing else { return }
-        feedBuzzing = false
-        feedHaptics.stop()
-    }
+    // MARK: the vertical drag at fit — DELIBERATELY INERT (C7)
+    //
+    // THE WHOLE cut/keep DECISION MACHINERY IS GONE. It was: a 22% commit threshold, a `Decision` enum, a
+    // cross-dissolve to `decisionSuccessor()`, `commitDecision` / `finishDecision` / `snapDecisionBack`, and
+    // AH26/#277's sustained north feed-buzz (`driveFeedBuzz` / `stopFeedBuzz` over a dedicated
+    // `CutHapticsEngine`). Under the founder's standing rule (2026-07-26) the FILMSTRIP owns the SET of photos
+    // and the LOUPE owns the PHOTO, so neither swipe survives:
+    //   - NORTH really did shred (`LightTableView.cutCurrentFromLoupe`, 4s undo window) — a set-level action.
+    //   - SOUTH was never a publish. It only did `session.currentIndex += 1` (or closed on the last photo), and
+    //     the horizontal loupe-slide already pages better than it did.
+    // Nothing replaced them: a vertical drag at fit performs NO action at all. Pull-down-to-dismiss was
+    // considered and rejected — it would be a fourth way out of the loupe alongside the double-tap at fit, the
+    // floating bar's drill-out handle, and the host's own close.
+    //
+    // The strip's cut/keep is untouched — it has its own threshold, its own `LaserCurtainCut` animation, and
+    // its own sustained feed buzz (`LightTableView.updateCutBuzz` over `cutHaptics`, driven by the pure
+    // `CutHaptics.action` policy). None of that was shared with this file, so nothing here was load-bearing
+    // for the strip.
 
     // MARK: marker-drag routing (item 14 — the container drag drives the handles continuously)
 
@@ -2353,7 +2870,12 @@ struct LightTableInspectEditor: View {
     /// continuous gesture (the previous behaviour) piled full-res buffers at finger speed while the runloop never
     /// drained, until Jetsam killed the app (~1.7GB resident). The phase gate is the pure
     /// `MarkerDrag.shouldReObscure` law, so the deferral can never silently regress.
+    ///
+    /// Stills only (founder decision 2026-07-27) — a move/resize is a manual-blur edit. Defence in depth behind
+    /// the selection gate (no selection on motion media means no handle row means no drag), silent because a
+    /// continuous gesture is the wrong place to float a sentence; the refusal was already spoken at the tap.
     private func applyHandleDrag(_ kind: MarkerHandleKind, translation: CGSize, fit: CGRect, phase: MarkerDrag.DragPhase) {
+        guard stillOnlyEditsAvailable else { return }
         guard let id = selectedFaceId,
               let i = editFaces.firstIndex(where: { $0.id == id }), editFaces[i].source == .manual else { return }
         // THE ONE honest size (item 22): the handle-drag maps its delta against the SAME image the marker layer,
@@ -2490,8 +3012,11 @@ struct LightTableInspectEditor: View {
         withAnimation(.spring(response: settleResponse, dampingFraction: settleDamping)) { slide = 0 }
     }
 
+    /// A53/A48 — bound to the PAGED set. It used to clamp to the negatives, which pinned the loupe's reachable
+    /// range to the finished clips: with renders appended last that merely stopped it at the newest negative,
+    /// but in capture order it would strand every clip that happens to sit after a rendering one.
     private func clampIndex(_ i: Int) -> Int {
-        max(0, min(i, session.negativeFrames.count - 1))
+        max(0, min(i, session.pageableFrames.count - 1))
     }
 
     /// Animate the PHOTO zoom back to fit (the `fit` rung of the discrete ladder — reached by a double-tap that
@@ -2632,27 +3157,28 @@ struct LightTableInspectEditor: View {
     /// past the real edge). The film chip rides `NegativeTrimFrame`'s own 6pt trailing margin, a hair further in,
     /// so the chip tucks just inside the disc — the two read as one stacked corner.
     private let chromeCornerInset: CGFloat = 18
-    /// The inset from the frame's top/bottom edge to the perforation row's INNER edge: how deep the inter-frame
-    /// black band reaches INTO each rebate (stopping flush against the holes, never behind them — the holes must
-    /// still reveal the backdrop). 20pt for the production 26/14 geometry. Pure math in `LoupeFrame`.
-    private var interFrameBandInset: CGFloat {
-        LoupeFrame.interFrameBandInset(rebate: frameRebate, holeHeight: frameHoleHeight)
-    }
     /// Seat height for the transport slot — composed floor, or measured when taller (AN-T4 A).
     private var effectiveTransportHeight: CGFloat {
         LoupeChromeStack.effectiveTransportHeight(measured: measuredTransportHeight)
     }
 
-    /// Bottom strip reserved for the loupe chrome stack (transport + Lens/Provenance), matching
-    /// `LoupeChromeStack.stackHeight`. Same numbers the overlay seats with — photo and chrome cannot drift.
+    /// Bottom strip the loupe photo aperture gives up to chrome, from `LoupeChromeStack.apertureReserve`: ZERO.
+    ///
+    /// THE SCREEN-BOTTOM STACK — NOTHING IS RESERVED, AND THE LIVE GATES ARE STILL PASSED IN so a test can prove
+    /// it. Both chrome rows are screen-bottom OVERLAYS now, so the photo must not change size when a clip
+    /// becomes ready, when you page from a still to a video, or when a pinch past fit hides the Lens/Provenance
+    /// band — and it must not be permanently shorter than the region either, which is what C3's unconditional
+    /// 65pt transport reserve cost every still and what the founder rejected on device. Reading the reserve
+    /// through a named function rather than deleting the arithmetic is deliberate: `apertureSize` and
+    /// `centreFrame` both subtract THIS, so the drawn picture and the hit-test basis cannot drift apart the way
+    /// they did on the filmstrip before C3.
     private var chromeBottomReserve: CGFloat {
-        LoupeChromeStack.stackHeight(hasTransport: hasBottomTransport, hasBand: showsBottomBand,
-                                     transportHeight: effectiveTransportHeight)
+        LoupeChromeStack.apertureReserve(hasTransport: hasBottomTransport, hasBand: showsBottomBand)
     }
 
-    /// Photo aperture inside the film region — FULL width (minus gutter), height SHORTENED by the chrome
-    /// reserve so a portrait Live Photo / video lifts to leave the play/scrub + Lens/Provenance stack snug
-    /// below the picture (AN-T4). Pinch, pan, markers and `chromeStackPlacement` all read this size.
+    /// Photo aperture inside the film region — FULL width (minus gutter) and, since the screen-bottom stack,
+    /// FULL height (minus rebate): `chromeBottomReserve` is zero, so the picture uses the whole region in every
+    /// state. Pinch, pan, markers and `chromeStackPlacement` all read this size.
     private func apertureSize(in regionSize: CGSize) -> CGSize {
         let fullHeight = max(0, regionSize.height - frameRebate * 2)
         return CGSize(width: max(0, regionSize.width - frameGutter * 2),
@@ -2666,42 +3192,77 @@ struct LightTableInspectEditor: View {
 
     // MARK: - the bottom chrome stack (transport + Lens/Provenance band on ONE photo-relative anchor)
 
-    /// Does the Lens/Provenance band show right now? Only at fit: a band rack mounted under a pixel-peeked photo
-    /// would crowd the pan, and at full zoom the loupe suppresses the publish flick anyway.
+    /// Does the Lens/Provenance band show right now? Only at fit — zoomed in, the picture fills the aperture, so
+    /// a band at the screen's bottom would cover pixels the user went in to inspect. (This used to add "and at
+    /// full zoom the loupe suppresses the publish flick anyway"; C7 retired the loupe's vertical swipe at EVERY
+    /// zoom, so the crowding reason is the whole reason now.) Hiding it costs the photo nothing — the band
+    /// reserves no aperture — AND it moves nothing else: the transport's seat is a constant off the region
+    /// floor, so it does not slide down into the vacated row.
     private var showsBottomBand: Bool { zoom <= fitZoom + 0.001 }
 
-    /// Is a play/scrub transport row mounted above the band right now — the UNION of the two transport gates in
-    /// `body` (a ready embedded video, or a settled Live photo)? The band has to know, because the stack's clamp
-    /// reserves the transport's height before deciding where the band's bottom edge lands.
+    /// Is a play/scrub transport row mounted right now — the UNION of the two transport gates in `body` (a ready
+    /// embedded video, or a settled Live photo)? This NO LONGER sizes or moves anything: the aperture reserves
+    /// nothing and both chrome rows sit at fixed Ys, precisely so that this flag flipping (a clip finishing its
+    /// load, a page from a still to a video) cannot resize the photo or shift the band. It survives as a
+    /// diagnostic read.
     private var hasBottomTransport: Bool {
         EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: isEmbeddedVideo,
                                                          surfaceReady: videoSurface.isReady)
             || (frame.isLivePhoto && !frame.isRendering)
     }
 
-    /// Where this frame's bottom chrome rows sit — the ONE anchor shared by the transport and the band.
+    /// THE FITTED PICTURE, in true-glass screen space — the ONE rect every bottom-chrome seat reads.
     ///
-    /// The picture's bottom edge comes from the SAME aspect-fit geometry the marker layer and the pan clamp read
-    /// (`aspectFitRect` inside the rebate/gutter-free aperture), so the stack tracks the real picture bottom at
-    /// ANY aspect with no hard-coded offset. FAIL-SAFE: a degenerate image size (mid-render) falls back to the
-    /// region bottom, which is already inside the safe inset, so the chrome is never placed over the home
-    /// indicator. Returns `nil` when neither row is showing.
-    private func chromeStackPlacement(region: CGRect, hasTransport: Bool) -> LoupeChromeStack.Placement? {
-        let bandAperture = apertureSize(in: region.size)
-        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
-        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
-        return LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
-                                          hasTransport: hasTransport, hasBand: showsBottomBand,
-                                          transportHeight: effectiveTransportHeight)
+    /// It is the SAME aspect-fit geometry the marker layer and the pan clamp read (`aspectFitRect` inside the
+    /// rebate/gutter-free aperture), shifted by the aperture's screen origin. Returned as a whole RECT because
+    /// the chrome seats need all of it: the band takes the picture's WIDTH and LEFT EDGE (its scrim's vertical
+    /// edges have to fall on the photo's edges), and both rows' overlap plus the scrim's painted extent come off
+    /// the picture's vertical span. Nothing here recomputes the fit — the loupe already computed it, and a
+    /// second copy is exactly how the band's width and the photo's width drifted apart in the first place.
+    ///
+    /// IT NO LONGER SEATS EITHER ROW'S Y. Both rows hang off the region floor now (`LoupeChromeStack`), so a
+    /// change in this rect can change what the chrome COVERS but never where the chrome IS.
+    ///
+    /// A degenerate image size (mid-render) yields `.zero`; `LoupeChromeStack.placement` owns the fallback to
+    /// the region, so this and the diagnostic dump cannot disagree about it.
+    private func loupePictureRect(region: CGRect) -> CGRect {
+        let aperture = apertureSize(in: region.size)
+        let fit = aspectFitRect(imageSize: displayedImageSize, in: aperture)
+        guard fit.width > 0, fit.height > 0 else { return .zero }
+        let origin = apertureOrigin(region: region)
+        return CGRect(x: origin.x + fit.minX, y: origin.y + fit.minY, width: fit.width, height: fit.height)
+    }
+
+    /// Where this frame's bottom chrome sits — the ONE anchor shared by the transport and the band: the film
+    /// region's FLOOR, with the band on it and the transport stacked directly above. Both Ys are constants for a
+    /// given region, so no chrome moves when a clip loads, when the band hides at zoom, or when a taller row
+    /// measures. The picture rect still feeds the band's LEFT EDGE and WIDTH, the two rows' reported overlap,
+    /// and how much of the band's scrim may paint.
+    ///
+    /// FAIL-SAFE: a degenerate image size (mid-render) makes `loupePictureRect` return `.zero` and the placement
+    /// falls back to the region, so the band spans the region rather than collapsing to a sliver. The rows' own
+    /// Ys are already inside the safe inset by construction — the region's floor IS the safe floor — so the
+    /// chrome is never placed over the home indicator.
+    ///
+    /// A63 — IT PASSES THE LOUPE'S OWN RAMP HEIGHT. `scrimHeight` here and `scrimRampHeight` on the mounted band
+    /// are the SAME number by construction (`LoupeChromeStack.scrimRampHeight`): this one decides how much of the
+    /// ramp may paint, that one decides how tall the ramp is drawn. Two different values would trim the gradient
+    /// against a ramp it is not made of, and the fade would stop in the wrong place.
+    private func chromeStackPlacement(region: CGRect) -> LoupeChromeStack.Placement {
+        LoupeChromeStack.placement(pictureRect: loupePictureRect(region: region), region: region,
+                                   transportHeight: effectiveTransportHeight,
+                                   scrimHeight: LoupeChromeStack.scrimRampHeight)
     }
 
     // MARK: - the Live key-photo prompt
 
-    /// Where the prompt sits right now, in true-glass screen space — or `nil` when there is no transport row to
-    /// hang it above. Derived, never stored: the body positions the prompt with this and `handleCatcherTap`
-    /// hit-tests with this, so the target and the pixels are the same rect by construction.
-    private func keyPhotoPromptRect(screen: CGSize, region: CGRect) -> CGRect? {
-        guard let stack = chromeStackPlacement(region: region, hasTransport: true) else { return nil }
+    /// Where the prompt sits right now, in true-glass screen space. Derived, never stored: the body positions the
+    /// prompt with this and `handleCatcherTap` hit-tests with this, so the target and the pixels are the same
+    /// rect by construction. (It used to be optional because the placement was — the transport row's seat is a
+    /// constant off the region floor now, computed whether or not a row is mounted, so there is no "nowhere to
+    /// hang it" case left.)
+    private func keyPhotoPromptRect(screen: CGSize, region: CGRect) -> CGRect {
+        let stack = chromeStackPlacement(region: region)
         return LoupeKeyPhotoPrompt.frame(transportBottomY: stack.transportBottomY,
                                          screenWidth: screen.width,
                                          transportHeight: effectiveTransportHeight)
@@ -2815,23 +3376,42 @@ struct LightTableInspectEditor: View {
         withAnimation(.easeOut(duration: 0.18)) { keyPhotoOffer = nil }
     }
 
-    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` in true-glass screen space: a `[0, bottomY]`-tall
-    /// wrapper pins the row to its own bottom, then a full screen-tall wrapper pinned to the TOP places that edge
-    /// exactly at `bottomY`. The trailing `.position` is the same true-glass centring every other loupe surface
-    /// uses (item 22), so screen-space Ys map straight through the phantom `geo` — the rows line up with the
-    /// photo, not with the phantom width.
+    /// THERE IS NO SCREEN-WIDE OVERLOAD ANY MORE (A63). There used to be one, taken by the play/scrub transport,
+    /// and its whole justification was the capsule: "it is padded chrome inside its OWN capsule plate, so its
+    /// darkening is bounded and can never wash the frosted backdrop the way an unbounded gradient would; nothing
+    /// about it needs to line up with a photo edge." Dropping the capsule inverted every clause of that. The
+    /// transport is now chrome over an unbounded soft shade, and over the band's gradient when one paints — so on
+    /// a narrow picture a screen-wide seat would put its controls outside the scrim, on the frosted backdrop,
+    /// which is the defect `7a888a36` already fixed once for the band (~163pt each side of a 16:9 photo in
+    /// landscape). BOTH rows are seated at the fitted picture now, and there is exactly one way to seat a row.
     ///
-    /// Pinning by the BOTTOM (rather than the top) is deliberate: it is what keeps the clamp's promise — chrome
-    /// never runs off the bottom of the screen — even if a row's intrinsic height ever drifts from the constant.
-    /// That is a BACKSTOP, not a licence: the reserve is fixed and every row mounted here must measure
-    /// `LoupeTransportRow.height`. A taller row does not fall off the bottom, but it does ride up over the
-    /// picture and lift itself off the band below, which is exactly the defect the Live scrubber shipped with.
-    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat,
-                                        screen: CGSize, geo: GeometryProxy) -> some View {
+    /// Seat a bottom-chrome row's BOTTOM edge at `bottomY` and its LEFT edge at `minX`, `width` wide, in
+    /// true-glass screen space: a `[0, bottomY]`-tall wrapper pins the row to its own bottom, a leading pad
+    /// carries it out to `minX`, then a full screen-sized wrapper pinned TOP-LEADING places that corner exactly.
+    /// The trailing `.position` is the same true-glass centring every other loupe surface uses (item 22), so
+    /// screen-space coordinates map straight through the phantom `geo` — the rows line up with the photo, not
+    /// with the phantom width.
+    ///
+    /// Pinning by the BOTTOM (rather than the top) is deliberate: it is what keeps the promise that chrome never
+    /// runs off the bottom of the screen — even if a row's intrinsic height ever drifts from the constant. That
+    /// is a BACKSTOP, not a licence: every row mounted here must measure `LoupeTransportRow.height`. Since the
+    /// screen-bottom stack the placement hands this a `bottomY` fixed off the region floor, so a taller row
+    /// reaches further UP over the picture — an overlay doing what an overlay does, but still an overflow, and
+    /// the row's height is still pinned by test.
+    ///
+    /// `coordinateSpaceName` names the finished screen-sized box — applied BEFORE the `.position`, so the named
+    /// space's origin is the true-glass origin, the same origin `LoupeTapCatcher` reports its tap points against.
+    /// Anything inside the row that reports `frame(in: .named(...))` therefore yields catcher-comparable
+    /// coordinates. Only the band asks for it (so its labels can be swallowed); the transport passes nil.
+    private func seatChromeRow<V: View>(_ row: V, bottomY: CGFloat, minX: CGFloat, width: CGFloat,
+                                        screen: CGSize, geo: GeometryProxy,
+                                        coordinateSpaceName: String? = nil) -> some View {
         row
-            .frame(width: screen.width)
-            .frame(width: screen.width, height: max(0, bottomY), alignment: .bottom)
-            .frame(width: screen.width, height: screen.height, alignment: .top)
+            .frame(width: max(0, width))
+            .frame(width: max(0, width), height: max(0, bottomY), alignment: .bottom)
+            .padding(.leading, max(0, minX))
+            .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+            .coordinateSpace(name: coordinateSpaceName ?? "loupeChromeSeat")
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
     }
 
@@ -2959,8 +3539,21 @@ struct LightTableInspectEditor: View {
         // defers to the same mode gate the still path uses.
         if !session.removeMode, !brushArmed, frame.videoTracks != nil, let surface = trackingSurface {
             let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
-            let hitID = onScreenHit(at: location, among: displayFaces,
-                                    imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
+            // A64 / X44 PARITY — A HIDDEN MARKER IS ALSO A NON-INTERACTIVE ONE. `session.showMarkers` is a
+            // visibility toggle, and the strip has treated it as an interactivity toggle since X44
+            // (`LightTableView.swift`): with markers off, a tap where a face happens to sit must not hit an
+            // invisible box and pop a menu. The loupe's track branch never had that gate.
+            //
+            // EXPRESSED AS "EMPTY PICTURE", NOT AS AN EARLY RETURN, and the difference is load-bearing. The
+            // strip lets a markers-off tap fall through to its browse/placement handling; this branch MUST NOT,
+            // because falling through here reaches the STILL router — and on a Live Photo mid-scrub (which IS
+            // editable) that is precisely the stray-mask path this whole branch exists to close. Feeding the
+            // router a nil hit keeps the tap inside the enum and still deselects, which is exactly what a tap
+            // on blank picture does.
+            let hitID = session.showMarkers
+                ? onScreenHit(at: location, among: displayFaces,
+                              imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
+                : nil
             // Erased faces are excluded: their rect marks an inpainted hole, and `tapDetected` would drop the
             // menu on its own `isRemoved` guard — a silent dead end. They route to `.select` instead.
             //
@@ -2970,10 +3563,18 @@ struct LightTableInspectEditor: View {
             // the menu is lost on a clip that old, but the tap still never reaches the still router. Losing the
             // menu is acceptable; painting a stray mask on the photo is not.
             let stillIDs = Set(editFaces.filter { !$0.isRemoved }.map(\.id))
+            // A64 — THE PREDICATE IS ABOUT THE MEDIA, NOT ABOUT THE DECRYPT. This used to pass `editable`, which
+            // asks "did the still original decrypt, so a face could be cropped and taught?". On an embedded video
+            // that is false by construction (`seed()` returns early and leaves `original` nil), so EVERY tap on a
+            // clip's face marker fell to select-only — and a detected face's marker looks identical selected or
+            // not, so the tap changed nothing on screen. The clip menu needs no crop; it needs a TRACK to reveal.
+            // `StripFaceMenuOffer` is the seam that answers that, and it is the same value the strip's menu reads,
+            // so the two surfaces cannot word the same rule differently.
+            let menuOffer = StripFaceMenuOffer.of(frame)
             let action = TrackMarkerTapRouter.route(hitTrackID: hitID,
                                                     identifiableStillFaceIDs: stillIDs,
                                                     selectedID: selectedFaceId,
-                                                    canIdentify: editable)
+                                                    canOpenFaceMenu: menuOffer.offersAnyAction)
             switch action {
             case .identify(let id):
                 // PAUSE BEFORE THE MENU, always. What you see must be what you act on: with the surface still
@@ -2994,7 +3595,7 @@ struct LightTableInspectEditor: View {
             case .none:
                 break
             }
-            LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) canIdentify=\(editable) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+            LoupeTapDiag.log("route track-marker id=\(LoupeTapDiag.id(hitID)) action=\(String(describing: action)) offer=\(menuOffer) canOpenFaceMenu=\(menuOffer.offersAnyAction) markers=\(session.showMarkers) loc=\(LoupeTapDiag.p(location)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
             return
         }
         // AN14 FAIL-SAFE (privacy). The track branch above requires a `videoTracks` timeline; if a render-movie
@@ -3044,12 +3645,25 @@ struct LightTableInspectEditor: View {
             return
         }
 
+        // A65 — X44 PARITY ON THE STILL PATH, AND IT IS THE DRAW RULE, NOT A BLANKET KILL. Both hit-tests below
+        // ran ungated on `session.showMarkers`, so with markers switched off a tap where a face sat still opened
+        // "Who is this?" — the one surface still contradicting the help contract A64 shipped. `markerLayer` does
+        // draw ONE marker while markers are off (the actively-selected manual mask, item E, with its
+        // move/resize/delete row), so killing every hit would leave a visible outline you could not touch AND,
+        // under Blur mode, let a tap on it fall through to `PhotoTapRouter` with an empty region set — where
+        // K31's `placementClearance` has nothing to defer to and drops a SECOND mask over the first.
+        // `LoupeMarkerHitSet` is that draw predicate transcribed, so the two cannot drift.
+        //
+        // `editFaces`, deliberately, and unchanged: the faces below this line feed the MUTATING router (toggle /
+        // place / teach), and only the working copy may reach it. A per-frame track box is never a mutation
+        // target, and the video branch at the top of this method has already returned by the time we get here.
+        let interactiveFaces = LoupeMarkerHitSet.interactive(faces: editFaces,
+                                                             showMarkers: session.showMarkers,
+                                                             selectedID: selectedFaceId)
         // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees), via the shared
-        // forward projection in `onScreenHit` (which carries the full rationale). `editFaces`, deliberately: the
-        // faces below this line feed the MUTATING router (toggle / place / teach), and only the working copy may
-        // reach it. A per-frame track box is never a mutation target, and the video branch at the top of this
-        // method has already returned by the time we get here.
-        let hit = onScreenHit(at: location, among: editFaces, imageSize: imageSize, fit: fit, anchorPt: anchorPt)
+        // forward projection in `onScreenHit` (which carries the full rationale).
+        let hit = onScreenHit(at: location, among: interactiveFaces,
+                              imageSize: imageSize, fit: fit, anchorPt: anchorPt)
         if let hit {
             let action = ManualPlacementGate.resolve(
                 hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
@@ -3067,7 +3681,12 @@ struct LightTableInspectEditor: View {
         // THE ROUTING DECISION is the pure, regression-checked `PhotoTapRouter` (item 33): a tap inside a
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
-        let regions = editFaces.map {
+        // A65 — the SAME set the on-screen pass used. This is the image-space SECOND pass, and leaving it on the
+        // full `editFaces` would have re-opened the identity menu by the back door the moment the first pass
+        // missed by a pixel. It also carries K31's `placementClearance`, which is why the actively-selected
+        // manual mask must stay IN the set while markers are off rather than be filtered out with the rest: a
+        // near-miss on the one marker still drawn has to act on it, not spawn a duplicate beside it.
+        let regions = interactiveFaces.map {
             PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual,
                                   isRemoved: $0.isRemoved)
         }
@@ -3093,6 +3712,8 @@ struct LightTableInspectEditor: View {
         // mask (which selects it) or INSIDE a detected face. A detected-face tap ALWAYS opens the "Who is this?"
         // identity menu regardless of Blur mode (AH29, superseding AH5) — the menu must never be unreachable just
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
+        // It is MEDIA-BLIND — the stills-only manual-blur rule (2026-07-27) is applied one step later, on the
+        // `.addManual` and `.selectManual` arms of `applyTapAction`, so this mode law keeps its own clean shape.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
     }
@@ -3105,7 +3726,11 @@ struct LightTableInspectEditor: View {
         let pending = pendingRemoval
         pendingRemoval = nil
         removalBrush = PersonBrushMask()
-        session.lastError = nil
+        session.dismissNotice()
+        // The toolbar's tile has fired; retire it and the published target before the erase runs, so the tile
+        // cannot be tapped a second time against a target that is already being consumed.
+        session.discardPendingRemoveBrush()
+        session.setLoupeRemovalPending(false, targetName: nil)
         guard pending != nil else { return }
         // ITEM 2 / build 1568 F2 — PROCESSING FEEDBACK. The LaMa erase is real, seconds-long work; hold the
         // processing flag over it (the removal overlay shows a spinner while it's set) so the user isn't left
@@ -3142,8 +3767,7 @@ struct LightTableInspectEditor: View {
             session.lastError = "Couldn't open that photo to remove someone. Nothing was changed."
             return
         }
-        let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
-                                           styleToken: displayStyleToken, dofKey: displayDoFKey)
+        let checkpoint = display   // the pre-erase pixels; the stack's instant-undo path restores from these
         var trial = editFaces
         trial[i].isRemoved = true
         trial[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
@@ -3154,7 +3778,7 @@ struct LightTableInspectEditor: View {
             session.lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
             return
         }
-        commitRemoval(trial: trial, render: out, undoFaceID: face.id, snapshot: snapshot)
+        commitRemoval(trial: trial, render: out, undoFaceID: face.id, checkpoint: checkpoint)
     }
 
     /// Attempt to erase an UNDETECTED person the user brushed (spec section 4.2, brush-to-trace). Traces the
@@ -3171,8 +3795,7 @@ struct LightTableInspectEditor: View {
             session.lastError = "Couldn't find a person there to remove. Try brushing over them again."
             return
         }
-        let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
-                                           styleToken: displayStyleToken, dofKey: displayDoFKey)
+        let checkpoint = display   // the pre-erase pixels; the stack's instant-undo path restores from these
         // Entanglement protects every OTHER recognised person (not the one being erased). For a traced
         // (undetected) erase there is no recognised target, so the full recognised union stays protected.
         let recognisedRects = editFaces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
@@ -3187,13 +3810,15 @@ struct LightTableInspectEditor: View {
         }
         let synth = ReviewFace(rect: traced.bbox, isMatch: false, isHidden: false,
                                source: .manual, isRemoved: true)
-        commitRemoval(trial: editFaces + [synth], render: out, undoFaceID: synth.id, snapshot: snapshot)
+        commitRemoval(trial: editFaces + [synth], render: out, undoFaceID: synth.id, checkpoint: checkpoint)
     }
 
     /// Commit a successful erase (shared by the detected + traced paths): promote the trial to the live edit +
     /// display, persist, and push a Removal op onto the photo-level undo stack (ADR-0035 — no 10s countdown).
+    /// `checkpoint` is the PRE-ERASE render; the stack's instant-undo path restores it byte-for-byte, and a nil
+    /// one (view-only, never reached here) sends undo down the slower re-derive-from-original path.
     private func commitRemoval(trial: [ReviewFace], render out: CGImage, undoFaceID: UUID,
-                               snapshot: RemovalUndoSnapshot) {
+                               checkpoint: CGImage?) {
         editFaces = trial
         display = out
         displayBlurKey = blurRects
@@ -3204,32 +3829,49 @@ struct LightTableInspectEditor: View {
             seedFingerprint = editFaces.map(FaceFingerprint.init)   // this render is now the persisted baseline
             Haptics.shutter()
             // ADR-0035: removal is a stack op; take-back is photo-level Undo for as long as pre-burn.
-            session.recordLoupeRemoval(faceID: undoFaceID, on: frame.id,
-                                       checkpointRender: snapshot.display)
-            removalUndoSnapshot = nil
-            session.removalFlow.clearUndo()
+            session.recordLoupeRemoval(faceID: undoFaceID, on: frame.id, checkpointRender: checkpoint)
         } catch {
             print("[LightTable] inspect: removal persist failed for \(frame.id): \(error). Kept in-memory only.")
         }
     }
 
-    /// UNDO via the photo-level stack (ADR-0035). Driven by the host toolbar (L1 Undo / `undoRequested`).
-    /// On-photo Undo chrome was removed (X32). The 10s countdown path is retired — stack undo is the authority.
-    private func performRemovalUndo() {
-        defer {
-            session.removalFlow.clearUndo()
-            removalUndoSnapshot = nil
+    /// ADOPT THE SESSION'S STATE after the host popped an op off this photo's edit stack (ADR-0035 Undo). Not a
+    /// repaint — a full re-seed of the working copy, because the loupe's `editFaces` mirror is itself one of the
+    /// things the undo rewrote (a `.removal` inverts into `frames[i].faces[].isRemoved`). Leaving the mirror stale
+    /// would make the next edit's `persistIfChanged` re-render the person back out and persist it with NO stack op
+    /// behind it — the pixels erased, the stack reading zero, and no Undo chip to take it back.
+    ///
+    /// Resolved through the SHARED SEAM `frame` (`LightTableSession.editTargetFrame`) — the same predicate the host
+    /// toolbar resolves its target through. A second `session.frames.first(where:)` lookup here is exactly the
+    /// drift that made the tools act on a photo other than the one on screen; do not reintroduce one.
+    ///
+    /// `seedFingerprint` is restamped too: the restored render IS the persisted baseline now, so a clean close
+    /// writes nothing.
+    private func resyncFromSession() {
+        let copy = LoupeEditStackResync.workingCopy(
+            for: frame,
+            styleToken: session.effectiveStyle(for: frame.id).token,
+            dof: session.isDepthOfField(frame.id),
+            brushFingerprint: session.dofBrushFingerprint(for: frame.id))
+        editFaces = copy.faces
+        seedFingerprint = editFaces.map(FaceFingerprint.init)
+        display = copy.display
+        displayBlurKey = copy.blurKey
+        displayStyleToken = copy.styleToken
+        displayDoFKey = copy.dofKey
+        displayBrushKey = copy.brushKey
+        displayRemovedKey = copy.removedKey
+        // A traced removal's SYNTHESIZED face is dropped entirely by the undo, so a selection pointing at it now
+        // names nothing. Clear it rather than leave a handle row bound to a face that no longer exists.
+        if let selected = selectedFaceId, !editFaces.contains(where: { $0.id == selected }) {
+            selectedFaceId = nil
         }
-        guard session.undoEdit(on: frame.id) else { return }
-        // Refresh the loupe's working copy from the session's restored frame.
-        if let restored = session.frames.first(where: { $0.id == frame.id }) {
-            editFaces = restored.faces.map(FaceBridge.face)
-            display = restored.displayRender
-            displayBlurKey = blurRects
-            displayStyleToken = session.effectiveStyle(for: frame.id).token
-            displayDoFKey = session.isDepthOfField(frame.id)
-            seedFingerprint = editFaces.map(FaceFingerprint.init)
-        }
+        // Dehydrated frame: the session restored the pocket + thumbnail but holds no full-res render. Rebuild from
+        // the decrypted original rather than install the thumbnail — `editFaces[].rect` are full-res coordinates.
+        // The five keys above are already the session's truth, so `refreshDisplay()` proceeds only because
+        // `display == nil`, and every OTHER hook (the style watcher, `renderRefreshToken`) now short-circuits on
+        // that same key comparison instead of firing a second heavy re-obscure for the op we just adopted.
+        if copy.needsRebuild { refreshDisplay() }
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the
@@ -3245,6 +3887,15 @@ struct LightTableInspectEditor: View {
             tapDetected(id: id)
             LoupeTapDiag.log("outcome detected-menu id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .selectManual(let id):
+            // STILLS ONLY (founder decision 2026-07-27). SELECTING a manual mask is the gateway to moving,
+            // resizing and deleting it — the handle row mounts only for a selected mask — so on motion media
+            // the selection itself is refused. That leaves no dead affordance: the user never gets handles that
+            // silently ignore the drag, they get the reason instead. `deleteSelected` / `applyHandleDrag` keep
+            // their own guards as defence in depth.
+            guard allowManualBlurEdit() else {
+                LoupeTapDiag.log("outcome select REFUSED stills-only id=\(LoupeTapDiag.id(id))")
+                return
+            }
             selectedFaceId = (selectedFaceId == id) ? nil : id   // tap-again toggles off; select at current level
             LoupeTapDiag.log("outcome select id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .deselect:
@@ -3255,6 +3906,14 @@ struct LightTableInspectEditor: View {
             // on the picture; this re-guards the pixel bounds before the reverse-detect). Reached only with
             // the mode ON (the gate above). Placed + selected AT THE CURRENT LEVEL — no auto-zoom (already 100%
             // or deeper via pinch; the toolbar renders at 100% via the BUG A flip/clamp fix).
+            //
+            // STILLS ONLY (founder decision 2026-07-27) — refused here, where the user can be TOLD why, rather
+            // than only deep in `addManualFace`. A mask placed on a Live Photo would cover the still while
+            // develop ships the untreated movie beside it.
+            guard allowManualBlurEdit() else {
+                LoupeTapDiag.log("outcome place REFUSED stills-only imgPt=\(LoupeTapDiag.p(imgPt))")
+                return
+            }
             guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else {
                 LoupeTapDiag.log("outcome place DROPPED out-of-bounds imgPt=\(LoupeTapDiag.p(imgPt))")
                 return
@@ -3268,7 +3927,10 @@ struct LightTableInspectEditor: View {
     }
 
     /// Reverse-detect a face at `imagePoint` and append the hidden, blur-only ReviewFace. Returns its id.
+    /// Stills only (founder decision 2026-07-27) — defence in depth behind the router's own refusal above, so a
+    /// future caller that reaches this directly still cannot place a mask the render movie will never carry.
     private func addManualFace(atImagePoint imagePoint: CGPoint) -> UUID? {
+        guard stillOnlyEditsAvailable else { return nil }
         guard let original else { return nil }
         let face = manualCapture.face(atImagePoint: imagePoint, in: original)
         editFaces.append(face)
@@ -3276,24 +3938,49 @@ struct LightTableInspectEditor: View {
         return face.id
     }
 
-    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). While editable, a tap on a detected
-    /// face ALWAYS opens the "Who is this?" menu (roster picker + current identity + Blur/Unblur — AH21, so a
-    /// stray tap never flips the blur), the §4.7 correction contract reachable on the live surface; only the
-    /// view-only path (the original couldn't decrypt) falls back to the plain toggle. Acts only while editable
-    /// (the original decrypted), so a teach always has the in-memory frame to crop against.
+    /// A tap on a DETECTED face (item 52 — the live-surface teach flow). A tap on a detected face opens the
+    /// "Who is this?" menu (AH21: roster picker + current identity + the blur toggle in one place, so a stray tap
+    /// can never silently flip the blur); only the genuine view-only-STILL path falls back to the plain toggle.
+    ///
+    /// A64 — `editable` WAS THE SECOND WRONG PREDICATE ON THIS PATH, for the same reason as the router's. It asks
+    /// whether the still original decrypted, which on a CLIP is always no — so a clip's tap, having finally been
+    /// routed here, would have fallen straight back out to `toggleDetected`, whose own stills-only gate refuses
+    /// it. Two gates, one dead end. The menu's contents are decided by the media (`StripFaceMenuOffer`), and a
+    /// clip's menu is a real offer — the whole-track editorial reveal — so a clip OPENS it.
+    ///
+    /// What is left for `toggleDetected` is the case the fallback was written for, and ONLY that case: a STILL
+    /// whose original could not be decrypted. There the menu's actions genuinely have nothing to work against —
+    /// both identify and the still blur toggle act on the in-memory original — so the plain toggle stays.
+    ///
+    /// THE BRANCH IS PER-OFFER, NOT `editable || offersAnyAction`, and the difference is a real regression that
+    /// shape would have caused: `.photo.offersAnyAction` is true, so an `||` would open the full menu on a
+    /// view-only still — the one surface that has always, correctly, fallen back.
+    ///
+    /// A LEGACY CLIP OPENS THE MENU TOO, with only Cancel under a message explaining why nothing can be done.
+    /// That is the STRIP's behaviour for the same frame, and matching it is the point of sharing the offer: the
+    /// alternative here would be `toggleDetected`'s refusal banner, which words the same situation differently.
     private func tapDetected(id: UUID) {
         guard let face = editFaces.first(where: { $0.id == id }), !face.isRemoved else { return }
-        // AH21 — a tap on a detected face ALWAYS opens the menu (it carries the roster picker, the current
-        // identity, AND the Blur/Unblur action), so a tap can never silently flip the blur. Only VIEW-ONLY (the
-        // original couldn't decrypt) falls back to the plain toggle, since the menu's actions need the original.
-        if editable {
+        let opensMenu: Bool
+        switch StripFaceMenuOffer.of(frame) {
+        case .photo:                     opensMenu = editable
+        case .clip, .clipWithoutTracks:  opensMenu = true
+        }
+        if opensMenu {
             whoIsThisFaceId = id
         } else {
             toggleDetected(id: id)
         }
     }
 
+    /// Stills only (founder decision 2026-07-27): this IS manual blur — the same hand edit
+    /// `LightTableSession.setDetectedFaceHidden` runs on the strip, and gated identically. Both directions are
+    /// refused, because letting the unblur half through would leave an incoherent tool rather than a smaller
+    /// gate. The refusal names the rule in `loupeRefusalBanner`, which since C49 mounts at LOUPE level
+    /// rather than inside `removalOverlay` — before that this path refused silently on exactly the
+    /// media it refuses for. See `StillOnlyEditAvailability`.
     private func toggleDetected(id: UUID) {
+        guard allowManualBlurEdit() else { return }
         guard let i = editFaces.firstIndex(where: { $0.id == id }) else { return }
         // AH33 — flip the obscure state through `setHidden`, which BLURRING a recognised face CLEARS its identity
         // (a freshly-hidden matched face becomes a hidden UNNAMED face: name "", isMatch false), so `caption(for:)`
@@ -3376,7 +4063,12 @@ struct LightTableInspectEditor: View {
     /// report — the signature of a gesture/preference re-entrancy fault, not a Swift trap). Hopping one turn
     /// lets the tap fully resolve and the gesture machinery settle BEFORE the view tree changes, so the unmount
     /// happens on a clean turn. Idempotent: a stale double-fire after the id already cleared no-ops at the guard.
+    ///
+    /// Stills only (founder decision 2026-07-27) — defence in depth: on motion media a manual mask can no longer
+    /// be SELECTED (see `applyTapAction`), so this row does not mount at all, but deleting a mask is a
+    /// manual-blur edit and must refuse on its own terms if it is ever reached another way.
     private func deleteSelected() {
+        guard stillOnlyEditsAvailable else { return }
         guard selectedFaceId != nil else { return }
         DispatchQueue.main.async {
             guard let id = selectedFaceId else { return }
@@ -3388,12 +4080,31 @@ struct LightTableInspectEditor: View {
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
+    /// The loupe's sound glyph (AN4 Part 2). Flip the app-wide preference FIRST, then hand it to the
+    /// player, which raises the audio-session demand before it unmutes (`EmbeddedRenderMovieController.
+    /// setSoundOn` — category before unmute, the same ordering `CameraSession.setMicrophoneEnabled` documents).
+    ///
+    /// ONE flag, three players. `videoSurface` and `liveScrubSurface` are mutually exclusive (a frame is a
+    /// plain video or a Live, never both) and the film strip's surface is torn down while the loupe is open, so
+    /// applying to the caller's controller alone is complete — every other surface re-reads the flag on load.
+    private func togglePlaybackSound(on controller: EmbeddedRenderMovieController) {
+        session.playbackSoundOn.toggle()
+        controller.setSoundOn(session.playbackSoundOn)
+    }
+
     private func loadEmbeddedVideoSurface() {
         guard isEmbeddedVideo else {
             videoSurface.tearDown()
             return
         }
         let id = frame.id
+        // AN4 A19 — read the revision BEFORE the decrypt (see `LightTableView.syncStripEmbeddedVideo` for why),
+        // and early-return only when the surface already holds THIS render of THIS frame. The guard is new: this
+        // used to be called once per `seed()`, which had already torn the surface down, but it is now also driven
+        // by the render-revision `.onChange` below — without the guard a bump would tear down and re-decrypt a
+        // player that was already correct, under a user who may be mid-playback.
+        let revision = session.renderRevision(of: id)
+        if videoSurface.isCurrent(frameID: id, revision: revision) { return }
         // X38 — decrypt off MainActor (same hang class as strip open / Live pairing).
         Task { @MainActor in
             do {
@@ -3402,7 +4113,11 @@ struct LightTableInspectEditor: View {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
-                videoSurface.load(url: url, frameID: id)
+                videoSurface.load(url: url, frameID: id, revision: revision)
+                // AN4 Part 2 — re-apply the app-wide sound preference to the FRESH player. `load` tears
+                // the previous one down (dropping its audio-session demand and returning to the muted default),
+                // so without this the remembered unmute would lapse on every loupe open and every page.
+                videoSurface.setSoundOn(session.playbackSoundOn)
             } catch {
                 videoSurface.tearDown()
                 print("[LightTable] loupe embedded video: could not decrypt render movie for \(id): \(error)")
@@ -3419,7 +4134,8 @@ struct LightTableInspectEditor: View {
         }
         liveAperture.prepare(frameID: frame.id, session: session,
                              placeholderImage: displayedImage,
-                             keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds)
+                             keyPhotoTimeSeconds: frame.keyPhotoTimeSeconds,
+                             renderRevision: session.renderRevision(of: frame.id))
     }
 
     /// X34 — back the loupe Live key-photo SCRUBBER with a real player over the obscured render movie, decrypted
@@ -3434,6 +4150,12 @@ struct LightTableInspectEditor: View {
         }
         let id = frame.id
         let restore = frame.keyPhotoTimeSeconds ?? 0
+        // AN4 A19 — same pre-decrypt read + already-current guard as `loadEmbeddedVideoSurface`. A Live's paired
+        // clip is the same obscured render movie and is replaced by the same re-render paths, so the key-photo
+        // scrubber was pinned to a superseded asset in exactly the same way. The guard also protects a scrub in
+        // progress: an unrelated frame's render landing must not yank this player back to `restore`.
+        let revision = session.renderRevision(of: id)
+        if liveScrubSurface.isCurrent(frameID: id, revision: revision) { return }
         // X38 — decrypt off MainActor (same hang class as the loupe video surface / Live pairing).
         Task { @MainActor in
             do {
@@ -3442,7 +4164,10 @@ struct LightTableInspectEditor: View {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
-                liveScrubSurface.load(url: url, frameID: id, restoringAt: restore)
+                liveScrubSurface.load(url: url, frameID: id, revision: revision, restoringAt: restore)
+                // AN4 Part 2 — same re-apply as the video surface above: a Live's paired clip carries sound
+                // through the identical path, and its player is torn down and rebuilt on every page.
+                liveScrubSurface.setSoundOn(session.playbackSoundOn)
             } catch {
                 liveScrubSurface.tearDown()
                 print("[LightTable] loupe live scrub: could not decrypt render movie for \(id): \(error)")
@@ -3458,7 +4183,8 @@ struct LightTableInspectEditor: View {
         liveAperture.tearDown()
         liveScrubSurface.tearDown()
         handleHaptics.prepare()   // AH22 — spin the haptic engine up the moment the loupe (tool surface) appears
-        feedHaptics.prepare()     // AH26/#277 — warm the sustained feed-buzz engine so the up-feed shred is felt with no spin-up
+        // C7 — the second `feedHaptics.prepare()` that warmed AH26/#277's north feed-buzz went with the shred
+        // swipe. `handleHaptics` (the marker move/resize grab buzz) is the loupe's only haptic engine now.
         display = nil
         displayBlurKey = []
         original = nil
@@ -3511,6 +4237,10 @@ struct LightTableInspectEditor: View {
             original = nil
             decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
             dofBrush = PersonBrushMask()
+            // C49 — NOTE: this path raises no `session.lastError`, so `loupeRefusalBanner` has nothing
+            // to draw. That is deliberate and is not a silent refusal: `decryptFailed` hides the action
+            // buttons (AH25), so the loupe presents as view-only rather than offering tools that would
+            // fail. The Help contract's refusal fact is worded for a REFUSED EDIT, not for this.
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
         }
         loadLiveAperture()
@@ -3551,6 +4281,13 @@ struct LightTableInspectEditor: View {
             displayBrushKey = brushFingerprint
             displayRemovedKey = removedCount
         } else {
+            // A71b — SAY IT. Keeping the previous render is the right pixels (the original is never exposed by a
+            // failed re-obscure), but it is the WRONG PICTURE: the blur the user just drew is not in it, and for
+            // the whole of this defect's life the only trace was a `print`. So the loupe showed an unchanged
+            // photo and the user's reasonable reading was "my edit did nothing" — or worse, "my edit is there,
+            // it just looks like that". `session.lastError` is the loupe's existing refusal surface
+            // (`loupeRefusalBanner`), which is where a refused edit already speaks from.
+            session.lastError = LoupeEditRefusal.couldNotRedraw
             print("[LightTable] inspect: re-obscure failed for \(frame.id) — keeping the previous render.")
         }
     }
@@ -3558,10 +4295,11 @@ struct LightTableInspectEditor: View {
     // MARK: persist on close / page
 
     /// Persist the face-fix if anything changed, then dismiss.
+    ///
+    /// C7 — the three decision teardowns that used to lead this (silence the feed buzz, clear
+    /// `committingDecision`, restore `decisionFadeOpacity`) are gone with the vertical decision swipe: there is
+    /// no half-faded decision or hanging buzz the loupe can now leave behind.
     private func close() {
-        stopFeedBuzz()                 // never leave the feed buzz running past the loupe
-        committingDecision = false     // never leave a half-faded decision behind
-        decisionFadeOpacity = 1
         persistIfChanged(for: frame)
         onClose()
     }
@@ -3576,12 +4314,20 @@ struct LightTableInspectEditor: View {
         guard let finalRender = session.rerender(original: original, faces: editFaces,
                                                  style: session.effectiveStyle(for: target.id),
                                                  for: target.id) else {
+            // A71b — THE LOUDER HALF OF THE SAME FAULT. This runs on close / page-away / dismiss, and its failure
+            // means the edit is GONE, not merely undrawn. It used to `print` and return, so an edit could be lost
+            // between the loupe closing and the strip redrawing with nothing to show for it. The notice survives
+            // the close: `setNoticeSurface(.table)` re-points the owner without touching the dwell, so the table's
+            // banner picks up a message raised a moment earlier in the loupe.
+            session.lastError = LoupeEditRefusal.couldNotSave
             print("[LightTable] inspect: final re-obscure failed for \(target.id) — face-fix NOT persisted.")
             return
         }
         do {
             try session.applyFaceFix(id: target.id, render: finalRender, faces: editFaces)
         } catch {
+            // A71b — same fault, storage rather than render: the re-obscure worked and the write did not.
+            session.lastError = LoupeEditRefusal.couldNotSave
             print("[LightTable] inspect: applyFaceFix failed for \(target.id): \(error). Face-fix NOT persisted.")
         }
     }
@@ -3646,11 +4392,13 @@ struct LightTableInspectEditor: View {
         let chipLoupe = diagChromeFrames[.chip] ?? .null
         let photoLoupe = diagChromeFrames[.photo] ?? .null
 
-        let bandAperture = apertureSize(in: region.size)
-        let photoFit = aspectFitRect(imageSize: displayedImageSize, in: bandAperture)
-        let photoBottomY = photoFit.height > 0 ? region.minY + photoFit.maxY : region.maxY
-        let placement = LoupeChromeStack.placement(photoBottomY: photoBottomY, region: region,
-                                                   hasTransport: hasBottomTransport, hasBand: showsBottomBand)
+        // The SAME fitted rect the live seat reads, so the dump records what was actually drawn — including the
+        // band's width, which is the number the screen-wide-scrim defect got wrong, and (since the screen-bottom
+        // stack) how far each row's fixed Y sits below the photo's bottom edge.
+        let picture = loupePictureRect(region: region)
+        let photoBottomY = picture.height > 0 ? picture.maxY : region.maxY
+        let placement = LoupeChromeStack.placement(pictureRect: picture, region: region,
+                                                   transportHeight: effectiveTransportHeight)
         let measuredTransport = diagChromeFrames[.transport].map(\.height)
         let chrome = LoupeDiagnostic.chromeDump(
             chromeBottomReserve: chromeBottomReserve,
@@ -3687,6 +4435,13 @@ struct LightTableInspectEditor: View {
         )
         let trigger = diagKeyPhotoBranch ?? LoupeDiagnostic.Trigger.loupeOpen.rawValue
 
+        // A66 — the two rects the developing clip's chrome is built from, hoisted rather than written inline at
+        // the call below. They are only meaningful while a clip renders; on anything else there is no chrome to
+        // describe and a rect here would be a number inviting a wrong conclusion.
+        let renderPicture: CGRect? = frame.isRendering ? loupePictureRect(region: region) : nil
+        let renderChrome: CGRect? = frame.isRendering ? loupeRenderChromeRect(region: region) : nil
+        let renderHasLive: Bool? = frame.isRendering ? (session.latestRenderedFrame[frame.id] != nil) : nil
+
         let snapshot = LoupeDiagnostic.Snapshot(
             capturedAt: isoFmt.string(from: Date()),
             trigger: trigger,
@@ -3710,6 +4465,9 @@ struct LightTableInspectEditor: View {
             frameChipRectRegionLocal: LoupeDiagnostic.r(regionLocal(chipLoupe, region: region)),
             photoLayerRect: LoupeDiagnostic.r(photoLoupe),
             photoLayerRectRegionLocal: LoupeDiagnostic.r(regionLocal(photoLoupe, region: region)),
+            loupePictureRect: renderPicture.map { LoupeDiagnostic.r($0) },
+            loupeRenderChromeRect: renderChrome.map { LoupeDiagnostic.r($0) },
+            loupeRenderHasLiveFrame: renderHasLive,
             frameNumber: frameNumber,
             positionLabel: positionLabel,
             negativeCount: session.negativeFrames.count,
@@ -3722,7 +4480,12 @@ struct LightTableInspectEditor: View {
                 "chromeControlSize": Double(chromeControlSize),
                 "loupeChipGap": Double(loupeChipGap),
                 "loupeChipTopInset": Double(loupeChipTopInset),
-                "chromeTopPadding": Double(safeArea.top + safeEdgeMargin)
+                "chromeTopPadding": Double(safeArea.top + safeEdgeMargin),
+                // A66 — so a reading can check the ring's inset arithmetic without opening the source. The ring
+                // is padded by HALF this, which is what makes an edge-to-edge picture put the stroke's outer half
+                // exactly on the glass edge rather than past it.
+                "renderRingLineWidth": Double(RenderProgressChrome.lineWidth),
+                "renderRingLoupeCornerRadius": Double(RenderProgressChrome.loupeCornerRadius)
             ],
             chrome: chrome,
             faces: faces
@@ -3760,8 +4523,8 @@ private struct LoupePhotoFrameReporter: ViewModifier {
 }
 
 /// Preference the loupe transport row publishes with its LOCAL rendered height. Lives here (SwiftUI), not in
-/// `LightTableLayout` (pure CoreGraphics), so the chrome stack can widen its reserve when the mounted row
-/// measures taller than `LoupeTransportRow.height` (AN-T4 A — device dump reserved 65 / measured 72.33).
+/// `LightTableLayout` (pure CoreGraphics), so the chrome stack can widen the row's SEAT when the mounted row
+/// measures taller than `LoupeTransportRow.height` (AN-T4 A — device dump composed 65 / measured 72.33).
 struct LoupeTransportMeasuredHeightKey: PreferenceKey {
     static var defaultValue: CGFloat? { nil }
     static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
@@ -3769,8 +4532,9 @@ struct LoupeTransportMeasuredHeightKey: PreferenceKey {
     }
 }
 
-/// Reports the transport row's LOCAL height so the loupe can widen `LoupeChromeStack`'s reserve when the
-/// mounted row exceeds the composed floor (AN-T4 A). Uses local size — not `loupeSpace` — because the
+/// Reports the transport row's LOCAL height so the loupe can widen the row's SEAT (and the Live key-photo
+/// prompt's hang above it) when the mounted row exceeds `LoupeChromeStack.transportHeight` (AN-T4 A). It cannot
+/// move the row's bottom edge or the picture — both are fixed. Uses local size — not `loupeSpace` — because the
 /// transport is a sibling of `trueGlass`. Always on in production; also feeds the DEBUG diagnostic dump.
 private struct LoupeTransportFrameReporter: ViewModifier {
     func body(content: Content) -> some View {
@@ -3853,46 +4617,10 @@ private struct MarkerShape: View {
         .position(x: rect.midX, y: rect.midY)
     }
 }
-
-/// In-loupe seek bar for the embedded obscured movie. Exclusive touch keeps it out of the photo-pan lane.
-private struct EmbeddedVideoPlaybackControls: View {
-    @ObservedObject var controller: EmbeddedRenderMovieController
-    @State private var scrubSeconds: Double = 0
-    @State private var isScrubbing = false
-
-    var body: some View {
-        VStack(spacing: 4) {
-            ExclusiveScrubSlider(
-                value: $scrubSeconds,
-                range: 0...max(controller.durationSeconds, 0.01),
-                onEditingChanged: { editing in
-                    isScrubbing = editing
-                    controller.setScrubbing(editing)
-                },
-                onValueChanged: { controller.seek(to: $0) }
-            )
-            .frame(height: 36)
-
-            HStack {
-                Text(String(format: "%.1fs", scrubSeconds))
-                Spacer()
-                Text(String(format: "%.1fs", controller.durationSeconds))
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.8))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.5), in: Capsule())
-        .accessibilityIdentifier("loupe.video.scrub")
-        .onChange(of: controller.currentSeconds) { _, seconds in
-            if !isScrubbing { scrubSeconds = seconds }
-        }
-        .onChange(of: controller.loadedFrameID) { _, _ in
-            scrubSeconds = 0
-        }
-    }
-}
+/// `EmbeddedVideoPlaybackControls` IS GONE (A59). It and the Live Photo row were two implementations of
+/// one control; they are now `LoupeTransportControls`. Play moved into that row from the centre of the
+/// picture, which is what fixes A-T50 — a disc in the middle of the frame sat on faces and swallowed the
+/// taps meant for them.
 
 /// The kind of marker handle — the move/resize DRAG routing key (item 14) plus, since K31, the DELETE button's
 /// frame-report key. Delete never routes a drag (it stays a discrete tap), but its reported rect lets the touch

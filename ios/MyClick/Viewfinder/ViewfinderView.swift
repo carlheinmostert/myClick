@@ -305,10 +305,44 @@ private struct CameraStateReadout: View {
     }
 }
 
+/// WHETHER THE CAMERA'S OWN FLOATING CHROME MAY BE MOUNTED (C24b) — the routing decision, pulled out of the body
+/// so it can be pinned by a test rather than read off a view hierarchy.
+///
+/// TWO INDEPENDENT REASONS THE CAMERA MUST HAVE NO TOOLBAR, and conflating them is what shipped the defect:
+///
+///   * `showsInPlaceReview` — this view's OWN Light Table overlay is up (`model.showReview`). That flag hides the
+///     camera chrome AND mounts a `LightTableView` inside this body, which is why the ring must never set it: the
+///     ring owns the Light Table as a PEER SURFACE, and setting `showReview` would stand up a SECOND table under
+///     the ring's own. So the flag stayed false on every ring cross, and with it the camera's toolbar stayed
+///     mounted under the Light Table — invisible, but still planting `ChromeTouchClaim`s over the picture at its
+///     persisted rest position. A full-width dead band, which MOVED WHEN THE CAMERA PILL WAS DRAGGED.
+///   * `isTheSurfaceOnScreen` — the ring is showing some OTHER surface. `ViewfinderView` stays deliberately
+///     mounted underneath (the camera warms up there; unmounting it is a much larger behaviour change), but
+///     nothing it draws is visible, so nothing it draws may own a touch.
+///
+/// The second reason is the one that had no signal. It has one now: `ViewfinderView.isActiveSurface`, fed from
+/// the same `RingNavShell` surface state that drives `OrientationGate`'s mask.
+enum ViewfinderChromeMount {
+    static func showsFloatingChrome(isTheSurfaceOnScreen: Bool, showsInPlaceReview: Bool) -> Bool {
+        isTheSurfaceOnScreen && !showsInPlaceReview
+    }
+}
+
 struct ViewfinderView: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// WHETHER THE CAMERA IS THE SURFACE THE SHELL IS ACTUALLY SHOWING (C24b).
+    ///
+    /// `RingNavShell` keeps this view mounted as its always-present base layer — the camera warms up there and is
+    /// not torn down on every cross — so "mounted" and "on screen" are different facts here, and only the shell
+    /// knows the second one. It feeds this from the same `surface` state that drives `OrientationGate`'s mask on
+    /// every surface change; `true` while the camera room is showing, `false` while the Stream or the Light Table
+    /// covers it.
+    ///
+    /// Defaults to `true` so the hosts that mount this view AS the whole screen (`CameraStreamShell` and the
+    /// `ShutterFeedbackRig` / `ClicksPillRig` sim rigs) are unchanged and need no argument.
+    var isActiveSurface: Bool = true
     /// The signed-in auth session, injected at the app root over the whole nav stack (same instance the
     /// nav-chip-pushed SignInView + RosterListView bind to). The Slice-4 soft-gate card's "Try again" CTA
     /// re-runs `refreshAndProvision()` through it; reading it here also lets the People-route push the
@@ -848,9 +882,16 @@ struct ViewfinderView: View {
     /// completely free and unhinged of any other defining context"), EXCEPT the top is inset by the device-true
     /// top safe inset. The old full-width system nav bar is gone (Layer 1, floating tool pill), so the top band
     /// is free chrome now; the only thing still up there is the system Dynamic Island. We keep the pill BELOW it
-    /// so the pill can never tuck under the island and become ungrabbable (the trap this layer fixes), in both
-    /// orientations. Bottom / left / right stay free — the bar may still sit over the shutter and to the screen
+    /// so the pill can never tuck under the island and become ungrabbable (the trap this layer fixes).
+    /// Bottom / left / right stay free — the bar may still sit over the shutter and to the screen
     /// edges (AH3). The default spawn spot still clears the island (see `PillRest.defaultRest`).
+    ///
+    /// A38 — THIS USED TO CLAIM THE TOP INSET KEPT THE PILL CLEAR OF THE ISLAND "IN BOTH ORIENTATIONS", AND
+    /// THAT WAS THE BUG WRITTEN DOWN AS AN INTENTION. In landscape the Island is on the SIDE, so
+    /// `safeAreaInsets.top` is 0 and this inset collapses to nothing — which is fine for the Island (there is
+    /// nothing up there to tuck under) but left the bar free to park on the recording countdown, which IS up
+    /// there at an absolute offset. The recording band is now reserved explicitly instead of being assumed
+    /// away; see `RecordingHUDBand`.
     /// Viewfinder FT host — Misc · Timer · Capture mode. Extracted so `body` type-checks.
     @ViewBuilder
     private func viewfinderFloatingToolPill(safeFrame: CGRect) -> some View {
@@ -887,8 +928,23 @@ struct ViewfinderView: View {
         )
     }
 
+    /// A38 / A68 — the top inset is the device-true safe inset, EXCEPT while a Video clip is rolling, where it
+    /// becomes the recording HUD's whole band so the bar cannot park on the countdown. The whole decision
+    /// lives in `RecordingHUDBand` (pure, tested); this is the thin call into it.
+    ///
+    /// IN BOTH ORIENTATIONS since A68. It was landscape-only, and portrait — the orientation people actually
+    /// shoot in — overlapped the countdown by 26.33pt with only its bottom lip showing. The orientation
+    /// argument is gone with the gate: `RecordingHUDBand.band` carries the difference through the top safe
+    /// inset itself, which is 0 in landscape and the Island's inset in portrait.
+    ///
+    /// Expect the toolbar to STEP DOWN as recording starts and back as it stops. That is the accepted cost of
+    /// a readable countdown; see `RecordingHUDBand`.
     private func pillSafeFrame(proxy: GeometryProxy) -> CGRect {
-        let top = deviceSafeArea.top
+        let top = RecordingHUDBand.reservedTopInset(
+            topSafeInset: deviceSafeArea.top,
+            isRecording: model.isRecordingVideo,
+            showsElapsedTimer: CaptureModeRouting.showsRecordingElapsedTimer(
+                modeRawValue: model.captureMode.rawValue))
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 
@@ -1119,8 +1175,11 @@ struct ViewfinderView: View {
                model.isRecordingVideo,
                CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureMode.rawValue),
                let started = model.recordingStartedAt {
-                RecordingCapCountdownHUD(startedAt: started)
-                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                RecordingCapCountdownHUD(startedAt: started,
+                                         rotationHeld: model.rotationHeldDuringRecording)
+                    // A38 — the SAME number `pillSafeFrame` reserves out of the toolbar's float area. Read
+                    // from one place so the HUD's position and the band kept clear for it cannot drift apart.
+                    .padding(.top, RecordingHUDBand.topPadding(topSafeInset: deviceSafeArea.top))
                     .transition(.opacity)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("viewfinder.recording.timer")
@@ -1571,10 +1630,19 @@ struct ViewfinderView: View {
             if reviewing { collapsePullPresets(clearHint: true) }
         }
         // THE FLOATING TOOL PILL on the viewfinder — Misc · Timer · Capture mode (Mic promotes on
-        // video|live). No chevron / no bottom card. Mounted only while the Light Table is NOT covering.
+        // video|live). No chevron / no bottom card. Mounted only while the CAMERA IS THE SURFACE ON SCREEN.
         // Built via a helper so the root body stays under the Swift type-check budget.
+        //
+        // C24b — THE MOUNT IS THE ROOT FIX. This used to read `!model.showReview` alone, and the ring never sets
+        // that flag (it cannot — see `ViewfinderChromeMount`), so the camera's toolbar stayed mounted underneath
+        // the Light Table and kept claiming a full-width band of the picture at its persisted rest. It is the
+        // ONLY camera-surface chrome that plants a `ChromeTouchClaim` (the claim rides `floatingToolsGlassChrome`
+        // / `floatingToolbarSwallowsTouches`, and nothing else on this surface wears either), so gating it here is
+        // both necessary and sufficient for the leak. Everything else on the camera stays gated on `showReview`
+        // as before — it draws nothing that owns a touch, and the ring's camera freeze covers it anyway.
         .overlay {
-            if !model.showReview {
+            if ViewfinderChromeMount.showsFloatingChrome(isTheSurfaceOnScreen: isActiveSurface,
+                                                         showsInPlaceReview: model.showReview) {
                 GeometryReader { proxy in
                     viewfinderFloatingToolPill(safeFrame: pillSafeFrame(proxy: proxy))
                         // Countdown blocks FT until cancel/fire (design §9).
@@ -1585,7 +1653,7 @@ struct ViewfinderView: View {
             }
         }
         .onAppear {
-            model.start()
+            model.start(route: .onAppear)
             // Slice 3 refresh trigger (appear): re-decrypt the backend roster when the viewfinder
             // appears. The cold-launch fetch in the model's init may have landed fail-closed before the
             // auth session + crypto finished bootstrapping (MyClickApp's async launch task); this catches
@@ -1594,9 +1662,17 @@ struct ViewfinderView: View {
             // Freshness §8 moment 1: load the server-blind owed-approval counts on appear so the My Clicks
             // button's summed badge is current the moment the camera shows. Fail-soft (keeps last-known).
             Task { await actionableCounts.load() }
+            // Let the model push the mic toggle back to muted when it has to — a denied microphone permission
+            // (workline AN4 decision 5). `settings.micEnabled` is owned HERE, so the model can only ask.
+            model.onMicrophoneReverted = { settings.micEnabled = false }
             // Apply the persisted mic state so the polite (muted) audio session is in force from the
             // first frame — this is what keeps other audio playing when the camera opens.
-            model.applyMicrophone(enabled: settings.micEnabled)
+            //
+            // `userInitiated: false`: opening the camera must NEVER pop a microphone prompt. An existing install
+            // whose persisted setting says mic-on has not been asked for the microphone yet, and a prompt nobody
+            // tapped for is not something a camera open gets to do — the toggle just reverts to muted, silently,
+            // and the next tap on it is what asks.
+            model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false, route: .onAppear)
             // Seed the live-detection burst-suspend lever into the model from the persisted setting
             // (wave-suspend-detect). `start()` already re-sources it from UserDefaults, but pushing the
             // live `@Published` value here keeps the model in step if the toggle was flipped while the
@@ -1647,11 +1723,42 @@ struct ViewfinderView: View {
                 // (a no-op if it is already running because we never stopped it across a navigation push),
                 // so this only does real work after a true background teardown. This is the start side of
                 // the scene-driven lifecycle that replaced the disappear-driven `model.stop()`.
-                model.start()
+                model.start(route: .scene)
+                // AN4 A18: re-claim the MICROPHONE too, not just the camera. Backgrounding runs `model.stop()`
+                // below, which drops the mic demand and hands the audio session back so the user's music resumes
+                // — correct, and the whole point of that fix. But the RAISE on the way back in was never written:
+                // `applyMicrophone` is reachable only from `onAppear` (which does not re-fire on a foreground
+                // return, because the view never unmounted) and from a tap on the toggle. So the mic tile kept
+                // reading ON from the persisted setting while the session sat at `.ambient`, and — exactly as
+                // `CameraSession.setMicrophoneEnabled` warns — an input attached to a still-`.ambient` session
+                // "connects happily and then never delivers a single buffer". Every recording made after an
+                // app-switch was silent; the capture-side empty-audio check is what caught it on device.
+                // `userInitiated: false` for the same reason `onAppear` uses it: returning to the foreground is
+                // not a tap, and must never pop a microphone prompt nobody asked for.
+                //
+                // SUPERSEDED BY A19, DELIBERATELY KEPT FOR THIS BUILD. `CameraSession.start()` now restores the
+                // whole audio posture — the demand AND the graph attach — on every open, which is the mechanism
+                // this line was a single instance of. The `model.start(route:)` call directly above therefore
+                // already does everything this line does, and this is a redundant duplicate (harmless: the raise
+                // is idempotent per owner and the graph sync is a no-op when the input is already attached).
+                // It stays because A18 is the only mechanism CONFIRMED to work on a real phone, and A19's
+                // replacement is not confirmed yet. REMOVE IT once a device run shows the foreground return
+                // still records sound with this line gone.
+                model.applyMicrophone(enabled: settings.micEnabled, userInitiated: false, route: .scenePhase)
                 Task { await model.refreshRoster() }
                 // Freshness §8 moment 1: refresh the owed-approval counts on foreground so the button
                 // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
                 Task { await actionableCounts.load() }
+                // A72 (repaired) — AND PICK UP ANY CLIP iOS PARKED WHILE WE WERE AWAY. A render whose background
+                // grace window ran out is set aside rather than failed, and this is the moment that stops being
+                // true. It restores what backgrounding did before A72 — the render froze and carried on when the
+                // photographer came back — with a state they could see in between.
+                //
+                // HERE, BESIDE THE OTHER FOREGROUND WORK, because this view stays mounted across a push to the
+                // Light Table (that is the whole reason the camera lifecycle moved onto scenePhase), so it fires
+                // whether the photographer comes back to the viewfinder or to the table. A no-op when nothing was
+                // parked, so it costs a set check on every foreground and nothing else.
+                model.resumeRendersPausedForBackground()
             } else {
                 // Self-timer §8: background / leave active cancels countdown; armed delay stays.
                 model.cancelSelfTimerCountdown()
@@ -1663,15 +1770,20 @@ struct ViewfinderView: View {
                 // `model.stop()` also stops GPS sampling
                 // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
                 // re-arms location when a Click is premises-gated.
-                model.stop()
+                model.stop(route: .scene)
             }
         }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
         // turning the mic on/off takes effect without re-opening the camera (the onAppear above applies
         // the persisted state on open; this covers a flip while the camera is live).
-        .onChange(of: settings.micEnabled) { _, enabled in
-            model.applyMicrophone(enabled: enabled)
-        }
+        // `userInitiated: true`: this fires from a TAP on the mic toggle, so an undetermined microphone permission
+        // is prompted for here and only here (workline AN4).
+        // The one microphone trigger, in a hoisted modifier (see `MicrophonePostureModifier`) rather than
+        // inline: `body` is at the SwiftUI type-checker ceiling, and keeping this out of the chain is free
+        // headroom. It was inline until A40 hoisted a PAIR out here; Layer 2's capture-mode trigger is
+        // reverted and the wrapper is kept, because putting the survivor back inline buys nothing and costs
+        // type-check budget.
+        .modifier(MicrophonePostureModifier(model: model, settings: settings))
         // Apply a live flip of the burst-suspend lever to the running camera (wave-suspend-detect), so an
         // A/B flip in Settings > Developer takes effect immediately without re-opening the camera.
         .onChange(of: settings.pauseDetectionDuringBurst) { _, newValue in
@@ -1698,12 +1810,54 @@ struct ViewfinderView: View {
         // `LivePreviewLayer`). What routed here was the OPPOSITE shape — a persistent condition, not an
         // event — so an alert could only ever be dismissed, after which nothing was left on screen. The
         // `.noInput` branch of `cameraSession(_:didFailInputWith:)` no longer writes `lastError` at all.
+        //
+        // THE TITLE IS NO LONGER A CONSTANT (workline AN4). Almost every message here is about a capture that did
+        // not happen, and "Capture failed" is the right words for those — it stays the default and the model resets
+        // to it on every write. The microphone messages are the exception: the loudest of them describes a clip that
+        // saved perfectly and merely came out without sound, and titling that "Capture failed" would tell the
+        // photographer they lost a video that is sitting in the pocket. See `ViewfinderModel.lastErrorTitle`.
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
-        .alert("Capture failed", isPresented: $showError) {
+        .alert(model.lastErrorTitle, isPresented: $showError) {
             Button("OK") { model.lastError = nil }
         } message: {
             Text(model.lastError ?? "")
         }
+        // C24b — THE SURFACE STAMP, outermost so it covers every overlay this body hangs (the pill above all).
+        // Chrome drawn here claims AS the camera, so it can never bind the Light Table loupe's window-level tap
+        // observer even if it is somehow mounted while the table owns the glass — the belt to the mount's braces.
+        // The in-place `LightTableView` overlay above re-stamps itself `.lightTable`, and the nearest stamp wins,
+        // so the `-LoupeDiagnostic` path keeps working. See `ChromeTouchClaim`.
+        .chromeTouchSurface(.camera)
+    }
+}
+
+/// THE ONE THING THAT MOVES THE MICROPHONE: the photographer tapped the mic tile. `userInitiated: true` —
+/// they just asked for the microphone, so an undetermined permission is prompted for here and only here
+/// (workline AN4), and that prompt is the answer to their tap.
+///
+/// THERE WAS A SECOND TRIGGER HERE AND IT IS REVERTED (build 2368). A40 Layer 2 added
+/// `.onChange(of: model.captureMode)`, re-applying the microphone on every capture-mode switch so that Photo
+/// could hold the polite `.ambient` posture and leave the photographer's music playing. It wedged the camera:
+/// the re-apply pushed `microphoneEnabled` false in Photo and true again on the switch to Video, which moved
+/// `CameraSession`'s mic-input attach off the stopped session in `start()` and onto a RUNNING session at the
+/// switch. On device the whole capture session then went silent — zero video AND zero audio sample buffers,
+/// no `AVCaptureSessionRuntimeError`, dead until force-quit. The evidence is written up in
+/// `CaptureModeRouting`, where the gate used to live.
+///
+/// DO NOT RE-ADD A CAPTURE-MODE TRIGGER HERE without separating the audio-session claim from the
+/// capture-graph attach. It is the attach, not the posture, that cannot move.
+///
+/// A VIEWMODIFIER RATHER THAN AN INLINE `.onChange`: `ViewfinderView.body` is at the SwiftUI type-checker
+/// ceiling. Hoisting was A40's doing and it is kept — putting the survivor back inline buys nothing.
+private struct MicrophonePostureModifier: ViewModifier {
+    @ObservedObject var model: ViewfinderModel
+    @ObservedObject var settings: AppSettings
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: settings.micEnabled) { _, enabled in
+                model.applyMicrophone(enabled: enabled, userInitiated: true, route: .toggle)
+            }
     }
 }
 
@@ -1712,11 +1866,40 @@ struct ViewfinderView: View {
 /// is NEVER auto-stopped — the red only signals "past here it won't distribute in full". Both the countdown and
 /// the badge read the single `StreamDistributionCap`, so a future bolt-on that lifts the cap moves both here.
 /// Mounted only for Video, never Live (Live auto-stops with still-like chrome).
+///
+/// A38 — WHERE THIS SITS IS NOT THIS VIEW'S PRIVATE BUSINESS ANY MORE. The floating toolbar reserves the band
+/// this occupies out of its own float area while a clip rolls in landscape, and it reads that band from
+/// `RecordingHUDBand`. So the `.padding(.vertical, 6)` on the capsule below is load-bearing OUTSIDE this
+/// struct: change it, or the font, and `RecordingHUDBand.capsuleHeight` has to move with it or the toolbar
+/// will start clipping the countdown again.
 private struct RecordingCapCountdownHUD: View {
     let startedAt: Date
+    /// A37 — the phone was turned while recording. The line below is why nothing rotated.
+    var rotationHeld: Bool = false
     private let cap = StreamDistributionCap.current
 
     var body: some View {
+        VStack(spacing: 6) {
+            countdown
+            // SAY IT, rather than let a control quietly stop responding. A clip carries ONE orientation, fixed
+            // at the shutter, so turning the phone mid-recording cannot change the clip — and chrome that turned
+            // anyway would be promising something the recording never delivers. Transient: it answers the
+            // question the user just asked by turning the phone.
+            if rotationHeld {
+                Text("Rotation is held while recording")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .transition(.opacity)
+                    .accessibilityLabel("Rotation is held while recording")
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: rotationHeld)
+    }
+
+    private var countdown: some View {
         TimelineView(.periodic(from: startedAt, by: 1)) { context in
             let elapsed = context.date.timeIntervalSince(startedAt)
             let remaining = RecordingCountdown.remainingWholeSeconds(elapsed: elapsed, cap: cap)

@@ -5,6 +5,15 @@
 // AVPlayerViewController here: that presents a detached full-screen transport surface
 // (ORTU 1565) and orphans the loupe scrubber + face markers. Same lesson as Live Photo
 // strip peek (ORTU 1542).
+//
+// "CHROME-FREE" IS ABOUT AVKit, NOT ABOUT HAVING NO CONTROLS — an honest exception, added with AN4 Part 2's
+// sound control. This surface has never been control-free: the in-aperture play/pause
+// (`EmbeddedVideoPlayPauseControl`, further down this file) and the strip's + loupe's transport rows are its
+// controls, and they are built as ROOT-LEVEL SIBLING OVERLAYS rather than descendants of the player, so the
+// film strip's `highPriorityGesture(drag)` cannot starve them (build 1594). AN4 Part 2 adds a third glyph —
+// the three-state sound control — to those same rows, in the same posture. What stays forbidden is the AVKit
+// transport: a `VideoPlayer` / `AVPlayerViewController` brings a DETACHED FULL-SCREEN surface, which is what
+// orphaned the scrubber and the face markers. Our own glyph in our own row is not that.
 
 import AVFoundation
 import Combine
@@ -26,9 +35,32 @@ final class EmbeddedRenderMovieController: ObservableObject {
     @Published private(set) var currentSeconds: Double = 0
     @Published private(set) var nativeVideoSize: CGSize = .zero
     @Published private(set) var preferredTransform: CGAffineTransform = .identity
+    /// Whether the loaded asset carries an AUDIO track — `nil` until the async probe resolves (AN4 Part 2).
+    ///
+    /// THE THREE-STATE SOUND CONTROL GATES ON THIS BEING NON-NIL, and it must not gate on `isReady` instead.
+    /// `isReady` is set SYNCHRONOUSLY in `load`, before the probe below has run, so the transport row is
+    /// already live and interactive during the probe window. A control keyed off `isReady` would therefore
+    /// have to guess, and guessing "no audio" is a positive claim we cannot make yet — see
+    /// `PlaybackSoundState.unknown`. Folding the probe into the existing duration load removes most of the
+    /// flicker; this explicit nil gate removes the rest.
+    @Published private(set) var hasAudioTrack: Bool?
+    /// Whether the user has asked THIS player for sound. Mirrors `LightTableSession.playbackSoundOn` — which
+    /// since A79 is a door onto `PlaybackSoundPreference.shared`, the APP-WIDE authority (one flag for the
+    /// strip, the loupe, the Live key-photo scrub and the Stream's one-up — separate players that share no
+    /// instance, which is exactly why the flag cannot live here or in a `@State`).
+    /// The host re-applies it after every `load`; `tearDown` returns this to the muted default.
+    @Published private(set) var soundOn = false
     /// Frame id whose render movie is currently loaded (nil when torn down).
     @Published private(set) var loadedFrameID: UUID?
-    /// Session render revision the current player asset represents.
+    /// WHICH render of that frame this player's asset is — `LightTableSession.renderRevision(of:)` as it stood
+    /// when the decrypt that produced this asset started (AN4 A19).
+    ///
+    /// A frame id alone does not identify a render movie. `applyVideoRender` lands again on a Retry and on a
+    /// loupe Show-anyway re-render, replacing the movie bytes under the same id, and until A19 every host
+    /// guarded on the id alone — so a surface that had already loaded a frame kept playing the SUPERSEDED asset
+    /// forever. On a mic-on clip that meant silent playback and a "no audio in this clip" glyph over an asset
+    /// that genuinely had no audio track, while Photos played the same clip with sound (device, build 2232).
+    /// `isCurrent(frameID:revision:)` below is what the hosts ask; nothing should compare `loadedFrameID` alone.
     @Published private(set) var loadedRevision: Int = 0
     /// Stable, development-diagnostic identity for the decrypted asset currently assigned to the player.
     @Published private(set) var loadedAssetIdentity: String?
@@ -62,10 +94,25 @@ final class EmbeddedRenderMovieController: ObservableObject {
     /// path at all. Comparing URLs would silently regress both.
     private var loadGeneration: UInt64 = 0
 
+    /// Whether this surface is live AND holding the CURRENT render of `frameID` (AN4 A19).
+    ///
+    /// THE ONLY QUESTION A HOST SHOULD ASK. Every host used to compare `loadedFrameID == frame.id` and treat a
+    /// match as "nothing to do", which is what pinned a superseded render movie in place after a Retry or a
+    /// Show-anyway re-render. Pass `LightTableSession.renderRevision(of:)` and a newer render reads as
+    /// not-current — the reload guard reloads, and the "is the surface showing this frame" checks fall back to
+    /// the poster for the beat it takes rather than showing (or playing) the stale clip.
+    func isCurrent(frameID: UUID, revision: Int) -> Bool {
+        isReady && loadedFrameID == frameID && loadedRevision == revision
+    }
+
+    /// Point the player at a decrypted render-movie temp. `revision` is the frame's render revision at the time
+    /// the decrypt that produced `url` STARTED (`LightTableSession.renderRevision(of:)`) — every app call site
+    /// passes it; the 0 default serves the revision-agnostic lifecycle tests only.
     func load(url: URL, frameID: UUID? = nil, revision: Int = 0, restoringAt seconds: Double = 0) {
         // NEVER delete the file we are about to play. An unconditional delete here unlinks the incoming asset
         // before `AVPlayerItem` ever opens it; the item then fails validation, `markLoadFailed` tears the surface
-        // down, and the band's play/pause + scrubber sit disabled until the user pages away and back (OCD3).
+        // down, and the centred video sits dead until the user pages away and back (OCD3) — on the strip that is
+        // no autoplay and a plate tap that toggles nothing; in the loupe, a disabled play/scrub transport.
         //
         // Decrypts now mint a UNIQUE path each (`LightTablePlaybackTemp`), so overlapping loads of one frame no
         // longer arrive on a shared URL and this guard rarely fires in practice. It stays, and stays pinned by a
@@ -84,6 +131,12 @@ final class EmbeddedRenderMovieController: ObservableObject {
         let item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.allowsExternalPlayback = false
+        // EVERY PLAYER IS BUILT MUTED (AN4 decision 2) — and this line is load-bearing rather than defensive.
+        // `AVPlayer`'s own default is UNMUTED, and this controller never touched `isMuted` before AN4, so the
+        // first mic-on clip would have played its audio in the loupe with no way to silence it. The host then
+        // re-applies the remembered preference via `setSoundOn` right after this load, so "built muted" is the
+        // SAFE FLOOR, not the answer — since A79 the answer is app-wide and the Stream reads the same one.
+        p.isMuted = true
         player = p
         isReady = true
         isPlaying = false
@@ -91,6 +144,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
         durationSeconds = 1
         nativeVideoSize = .zero
         preferredTransform = .identity
+        hasAudioTrack = nil
 
         // Prefer async load — synchronous `asset.duration` is often invalid until ready.
         durationLoadTask = Task { [weak self] in
@@ -105,11 +159,16 @@ final class EmbeddedRenderMovieController: ObservableObject {
                 }
                 let native = try await track.load(.naturalSize)
                 let transform = try await track.load(.preferredTransform)
+                // AN4 Part 2 — the audio-track probe rides the SAME async load as the duration and the video
+                // track, and lands in the SAME `MainActor.run` block below, so the sound control resolves in
+                // one beat with the rest of the transport rather than flickering through a second state.
+                let audioTracks = try await item.asset.loadTracks(withMediaType: .audio)
                 await MainActor.run { [weak self] in
                     guard let self, generation == self.loadGeneration else { return }
                     self.durationSeconds = seconds
                     self.nativeVideoSize = native
                     self.preferredTransform = transform
+                    self.hasAudioTrack = !audioTracks.isEmpty
                     self.seek(to: min(self.pendingRestoreSeconds, seconds), exact: true)
                 }
             } catch {
@@ -200,6 +259,26 @@ final class EmbeddedRenderMovieController: ObservableObject {
         isPlaying = false
     }
 
+    /// Apply the Light Table's sound preference to this player (AN4 Part 2). Called by the host right after
+    /// every `load`, and again whenever the user taps the sound glyph.
+    ///
+    /// ORDER IS LOAD-BEARING, and it is the same order `CameraSession.setMicrophoneEnabled` documents for the
+    /// microphone: raise the audio-session demand FIRST, then unmute the player. The demand is what switches
+    /// the process's shared session from the polite mixing `.ambient` default to `.playback` — and `.ambient`
+    /// is silenced by the hardware silent switch, so unmuting first would produce a player that is unmuted and
+    /// inaudible on a silenced phone, with nothing on screen to explain it (AN4 decision 3). On the way DOWN
+    /// the order is naturally the reverse: mute the player, then hand the channel back.
+    func setSoundOn(_ on: Bool) {
+        soundOn = on
+        if on {
+            AppAudioSession.shared.raise(.playback, owner: self)
+            player?.isMuted = false
+        } else {
+            player?.isMuted = true
+            AppAudioSession.shared.drop(.playback, owner: self)
+        }
+    }
+
     func tearDown(deleteTemp: Bool = true) {
         // Invalidate any in-flight validation. `cancel()` alone is not enough — `AVAsset.load` does not reliably
         // honour cancellation, so the generation bump is what makes a superseded result inert deterministically.
@@ -224,6 +303,14 @@ final class EmbeddedRenderMovieController: ObservableObject {
         durationSeconds = 1
         nativeVideoSize = .zero
         preferredTransform = .identity
+        hasAudioTrack = nil
+        // Hand the audio channel back WITH the player (AN4 Part 2). A torn-down surface that still held a
+        // `.playback` demand would pin an interrupting session with nothing playing — the user's music would
+        // simply stay dead. `soundOn` returns to the muted default too; the app-wide preference itself lives on
+        // `PlaybackSoundPreference` (reached here through `LightTableSession.playbackSoundOn`) and the host
+        // re-applies it on the next `load`, so nothing is forgotten.
+        soundOn = false
+        AppAudioSession.shared.drop(.playback, owner: self)
         loadedFrameID = nil
         loadedRevision = 0
         loadedAssetIdentity = nil

@@ -308,7 +308,8 @@ struct PlacesSubpageView: View {
     private func subtitle(for row: PremisesRow) -> String {
         switch row.kind {
         case .permanent:
-            return "Recognises here whenever you capture"
+            // A77 — the user-facing act is taking a photo; "capture" is the internal word.
+            return "Recognises here whenever you take a photo"
         case .event:
             guard let start = row.startAt, let end = row.endAt else { return "Time-limited" }
             let f = DateFormatter()

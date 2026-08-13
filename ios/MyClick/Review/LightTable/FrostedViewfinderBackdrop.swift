@@ -1,8 +1,20 @@
 import SwiftUI
 
-/// The frosted live-viewfinder backdrop the Light Table plate floats over. It draws the current live
-/// frame (`ViewfinderModel.livePreview.displayImage`) blurred, with a soft top/bottom edge glow, so the table reads
-/// as resting on the camera the photographer just shot from. Opaque (`blur(opaque:)` + a black base) so
+/// The frosted viewfinder backdrop the Light Table plate floats over. It draws the most recent obscured
+/// display frame (`ViewfinderModel.livePreview.displayImage`) blurred, with a soft top/bottom edge glow, so the
+/// table reads as resting on the camera the photographer just shot from.
+///
+/// IT IS NOT LIVE BEHIND THE LIGHT TABLE, and that is deliberate on both counts. `LiveFrameStore` caps every
+/// card backdrop at ONE frame per second app-wide, because repainting a full-screen blur at camera rate cooked
+/// the phone and made scrolling stutter. More decisively, opening the Light Table STOPS the camera outright
+/// (`RingNavShell`, `DeferredLightTableCameraStop`), so nothing publishes at all while the table is up and the
+/// frost holds the last frame from before it opened.
+///
+/// Carl looked at this on 2026-08-07, asked what it was meant to show, and chose to LEAVE IT: the frozen frame
+/// still grounds the table in where the photographer was, and the blur means nobody mistakes it for a picture.
+/// Keeping the camera alive behind the table would cost battery and heat, which is the reason the stop exists.
+/// This paragraph is here so the next reader does not "fix" a still backdrop that is doing its job. What was
+/// corrected is only this comment, which said "the current live frame" — behind the Light Table it is not. Opaque (`blur(opaque:)` + a black base) so
 /// the plate's shadow lands on something solid. When there is NO live frame the two treatments diverge:
 /// `.glassCard` paints a flat light frosted grey (`noFrameSurface`, the legibility floor — see below),
 /// `.viewfinder` stays plain black.

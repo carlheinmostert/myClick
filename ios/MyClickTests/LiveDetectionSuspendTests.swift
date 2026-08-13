@@ -68,4 +68,70 @@ final class LiveDetectionSuspendTests: XCTestCase {
         c.setPauseEnabled(true)
         XCTAssertFalse(c.shouldRunLiveDetection())  // lever on again, still mid-burst -> re-suspend
     }
+
+    // MARK: - AN4 A21: the RECORDING arm (the shared-queue starvation fix)
+
+    /// A recording suspends the overlay pass on its own, with no burst anywhere near it. This is the arm that
+    /// build 2235 needed: the 4 Hz detect -> embed -> match runs on the camera's sample-buffer queue, and
+    /// leaving it running through a clip cost 39% of the video frames and blocked the delegate queue for
+    /// 871 ms in one stretch.
+    func test_recordingAlone_suspendsDetection() {
+        XCTAssertFalse(LiveDetectionSuspend.shouldRunLiveDetection(
+            burstInFlight: false, recordingInFlight: true, pauseEnabled: true))
+        XCTAssertTrue(LiveDetectionSuspend.shouldRunLiveDetection(
+            burstInFlight: false, recordingInFlight: false, pauseEnabled: true))
+    }
+
+    /// THE ARM ANSWERS TO NO TOGGLE, and that is the point of this test rather than an incidental property.
+    /// `pauseEnabled` is the user-facing "Pause detection during burst" lever, whose OFF position exists to
+    /// reproduce the pre-lever BURST behaviour for an A/B. If that toggle could also switch off the recording
+    /// arm, a user who flipped it would silently get clips missing 40% of their sound back again — the exact
+    /// silent fallback this project forbids.
+    func test_recordingSuspends_evenWithTheBurstLeverOff() {
+        XCTAssertFalse(LiveDetectionSuspend.shouldRunLiveDetection(
+            burstInFlight: false, recordingInFlight: true, pauseEnabled: false))
+        XCTAssertFalse(LiveDetectionSuspend.shouldRunLiveDetection(
+            burstInFlight: true, recordingInFlight: true, pauseEnabled: false))
+    }
+
+    /// `isSuspended` stays the exact complement of `shouldRunLiveDetection` across ALL EIGHT combinations now
+    /// that there is a third input, and only the documented corners suspend: (burst AND lever) OR recording.
+    func test_isSuspended_isTheComplement_acrossAllThreeInputs() {
+        for burst in [false, true] {
+            for recording in [false, true] {
+                for pause in [false, true] {
+                    let run = LiveDetectionSuspend.shouldRunLiveDetection(
+                        burstInFlight: burst, recordingInFlight: recording, pauseEnabled: pause)
+                    let suspended = LiveDetectionSuspend.isSuspended(
+                        burstInFlight: burst, recordingInFlight: recording, pauseEnabled: pause)
+                    XCTAssertEqual(run, !suspended,
+                                   "run/suspended must be complements (burst=\(burst) rec=\(recording) pause=\(pause))")
+                    XCTAssertEqual(suspended, (burst && pause) || recording,
+                                   "only (burst AND lever) OR recording suspends (burst=\(burst) rec=\(recording) pause=\(pause))")
+                }
+            }
+        }
+    }
+
+    /// The controller's recording input transitions the decision the same way the burst input does, and the
+    /// two are INDEPENDENT: clearing one while the other is still set must not resume detection.
+    func test_controller_recordingTransitionsFlipTheDecision_independentlyOfBurst() {
+        let c = LiveDetectionSuspendController(pauseEnabled: true)
+        XCTAssertTrue(c.shouldRunLiveDetection())    // idle
+        c.setRecordingInFlight(true)
+        XCTAssertFalse(c.shouldRunLiveDetection())   // clip started -> suspend
+        c.setBurstInFlight(true)
+        XCTAssertFalse(c.shouldRunLiveDetection())   // both set -> still suspended
+        c.setRecordingInFlight(false)
+        XCTAssertFalse(c.shouldRunLiveDetection())   // clip sealed, burst still draining -> still suspended
+        c.setBurstInFlight(false)
+        XCTAssertTrue(c.shouldRunLiveDetection())    // both clear -> resume
+    }
+
+    /// A default-constructed controller is NOT recording, so nothing about the new arm changes the camera's
+    /// resting behaviour: an idle viewfinder runs detection exactly as before.
+    func test_controller_defaultsToNotRecording() {
+        let c = LiveDetectionSuspendController(pauseEnabled: false)
+        XCTAssertTrue(c.shouldRunLiveDetection())
+    }
 }

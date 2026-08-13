@@ -8,6 +8,7 @@ import Combine
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
 
 /// Viewfinder framing aspects. Saved still/movie is a tight center crop; preview chrome
 /// is always full viewfinder width in portrait (letterbox top/bottom only) — see
@@ -109,6 +110,157 @@ enum CaptureAspectCrop {
     }
 
     private static func evenFloor(_ n: Int) -> Int { max(2, n - (n % 2)) }
+}
+
+/// WHERE A CAPTURED CLIP'S UPRIGHT + CROP + QUALITY-SCALE LIVE — a sealed record of the geometry the RENDER pass
+/// owes the movie, rather than work the capture pass already did.
+///
+/// WHY IT EXISTS. The capture recorder used to run the whole CoreImage pass on EVERY frame in real time: orient
+/// upright, centre-crop to the photographer's aspect, scale to the quality ceiling, render into a fresh pixel
+/// buffer, append through a pixel-buffer adaptor. That does not fit a 33 ms frame budget — the hardware delivered
+/// about 30 fps and only about 22 fps reached the file, every loss stamped `FrameWasLate`. None of that work is
+/// needed until develop time, and the render pass already decodes and re-encodes every frame to obscure faces, so
+/// it can do the same three operations inside a pass it was paying for anyway. The scratch original is now written
+/// untouched and this value rides beside it in the pocket sidecar.
+///
+/// ORIENTATION TRAVELS TWICE AND THIS IS THE AUTHORITY. The scratch movie also carries
+/// `CameraSession.recordingTransform(for:)` on its writer input, so the file is self-describing to any player that
+/// opens it. The render must NOT read that back: a display transform expresses ROTATION only — never the crop, and
+/// never the quality downscale — and splitting one geometry across two carriers is how a 90-degree bug is born.
+/// One record, read once.
+enum CaptureGeometry: Equatable, Sendable {
+    /// The sealed original is RAW sensor pixels. The render applies, in this order:
+    /// `.oriented(upright)` -> `CaptureAspectCrop.crop(_:to:)` -> scale to `fittedEvenDimensions`.
+    case deferred(upright: CGImagePropertyOrientation,
+                  aspect: CaptureAspectRatio,
+                  maxLongEdge: Int,
+                  maxShortEdge: Int)
+
+    /// The movie is ALREADY in its final geometry: upright, crop and scale are in its pixels, and whatever display
+    /// transform it carries is the whole of the rest. THREE things are this, and none of them is a fallback —
+    /// a clip captured before the deferral (stamped by the one-time migration in `EncryptedPocketStore.reconcile`),
+    /// an already-rendered movie fed back through the render (the Stream recipient re-mask), and every synthetic
+    /// identity-transform movie the tests build.
+    case legacyPreBaked
+}
+
+extension CaptureGeometry {
+    /// The upright, cropped, quality-fitted PIXEL SIZE a source frame of `sourceSize` renders to — the render
+    /// writer's output dimensions, and the space the Pass-1 timeline's boxes therefore live in. Nil for
+    /// `.legacyPreBaked`, whose source size is already the answer.
+    ///
+    /// IT MUST AGREE WITH `prepare(_:)` TO THE PIXEL, AND NOTHING WILL TELL YOU IF IT DOES NOT. The render writer
+    /// is configured from this and then fed frames from that — and Pass 2 renders each frame into a pool buffer
+    /// of the WRITER's size, which SCALES it. Measured, not assumed: forcing the two apart produces a silently
+    /// squashed movie, not a rejected append and not an error. So both come from the same two calls
+    /// (`CaptureAspectCrop.centerCropRect` then `fittedEvenDimensions`) and neither may be re-derived
+    /// independently; `CaptureGeometryTests` pins them equal.
+    func renderedSize(forSourceSize sourceSize: CGSize) -> (width: Int, height: Int)? {
+        guard case let .deferred(upright, aspect, maxLongEdge, maxShortEdge) = self else { return nil }
+        let uprightSize = Self.uprightSize(sourceSize, orientation: upright)
+        // `CaptureAspectCrop.crop(_ image: CIImage, …)` always takes `centerCropRect` — unlike its CGImage
+        // sibling it has no identity short-circuit — so mirroring that one call is exact.
+        let cropped = CaptureAspectCrop.centerCropRect(in: uprightSize, aspect: aspect).size
+        return CaptureAspectCrop.fittedEvenDimensions(size: cropped,
+                                                      maxLongEdge: maxLongEdge,
+                                                      maxShortEdge: maxShortEdge)
+    }
+
+    /// Apply the geometry to one decoded frame, returning the prepared image and the EXACT integral bounds to
+    /// rasterise it from. A no-op pair for `.legacyPreBaked`.
+    ///
+    /// This is the pass that used to run on the camera's sample-buffer queue (the recorder's `append` +
+    /// `makePixelBuffer`), moved verbatim: same orientation call, same crop call, same non-uniform scale onto the
+    /// same integral target rect. Verbatim is the point — every frame entering Pass 1, Pass 2, the timeline and
+    /// the poster has to frame identically to what capture used to bake, or the whole change is a silent
+    /// re-framing of everybody's footage.
+    func prepare(_ image: CIImage) -> (image: CIImage, bounds: CGRect) {
+        guard case let .deferred(upright, aspect, maxLongEdge, maxShortEdge) = self else {
+            return (image, image.extent)
+        }
+        let cropped = CaptureAspectCrop.crop(image.oriented(upright), to: aspect)
+        let fitted = CaptureAspectCrop.fittedEvenDimensions(size: cropped.extent.size,
+                                                            maxLongEdge: maxLongEdge,
+                                                            maxShortEdge: maxShortEdge)
+        let bounds = CGRect(x: 0, y: 0, width: fitted.width, height: fitted.height)
+        guard cropped.extent.width > 0, cropped.extent.height > 0 else { return (cropped, bounds) }
+        let scaled = cropped.transformed(by: CGAffineTransform(
+            scaleX: bounds.width / cropped.extent.width,
+            y: bounds.height / cropped.extent.height))
+        return (scaled, bounds)
+    }
+
+    /// The extent `CIImage.oriented(_:)` leaves behind: the four quarter-turns transpose the axes, the four
+    /// mirrors alone do not. Capture never produces a mirrored value (`CameraOrientationTests` pins that), but
+    /// the transposing mirrors are grouped with their rotations here so a future caller cannot get a half-answer.
+    private static func uprightSize(_ size: CGSize, orientation: CGImagePropertyOrientation) -> CGSize {
+        switch orientation {
+        case .left, .right, .leftMirrored, .rightMirrored:
+            return CGSize(width: size.height, height: size.width)
+        default:
+            return size
+        }
+    }
+}
+
+/// ON-DISK SHAPE, written by hand rather than synthesised. The sidecar is ours and encrypted, but it is also
+/// long-lived, so the discriminator is an explicit `kind` string (the same idiom `mode` / `styleToken` / `dofTier`
+/// already use on `PocketRecord`) instead of the synthesised enum encoding, whose key is the Swift case name and
+/// therefore renames with it. An unknown `kind`, or an orientation raw value outside the enum, THROWS — a
+/// geometry we cannot read is not a geometry we may guess at.
+extension CaptureGeometry: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case kind, uprightOrientation, aspect, maxLongEdge, maxShortEdge
+    }
+
+    private enum Kind: String, Codable {
+        case deferred
+        case legacyPreBaked
+    }
+
+    /// THE EIGHT DECLARED EXIF ORIENTATIONS, LISTED OUT — because `CGImagePropertyOrientation(rawValue:)` cannot
+    /// reject anything. It is an imported NON-EXHAUSTIVE C enum, so its failable initialiser accepts any `UInt32`
+    /// and hands back a value with no matching case; measured, not assumed (`rawValue: 99` comes back non-nil).
+    /// The obvious `guard let upright = CGImagePropertyOrientation(rawValue: raw)` is therefore DEAD CODE, and a
+    /// corrupt sidecar would decode to a nonsense orientation that `prepare` would quietly treat as upright —
+    /// a clip rendered sideways with nothing anywhere saying so. Membership is the only check that rejects.
+    private static let knownOrientations: Set<UInt32> = Set(
+        [CGImagePropertyOrientation.up, .upMirrored, .down, .downMirrored,
+         .left, .leftMirrored, .right, .rightMirrored].map(\.rawValue))
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .kind) {
+        case .legacyPreBaked:
+            self = .legacyPreBaked
+        case .deferred:
+            let raw = try container.decode(UInt32.self, forKey: .uprightOrientation)
+            guard Self.knownOrientations.contains(raw),
+                  let upright = CGImagePropertyOrientation(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .uprightOrientation, in: container,
+                    debugDescription: "unknown CGImagePropertyOrientation raw value \(raw)")
+            }
+            self = .deferred(upright: upright,
+                             aspect: try container.decode(CaptureAspectRatio.self, forKey: .aspect),
+                             maxLongEdge: try container.decode(Int.self, forKey: .maxLongEdge),
+                             maxShortEdge: try container.decode(Int.self, forKey: .maxShortEdge))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .legacyPreBaked:
+            try container.encode(Kind.legacyPreBaked, forKey: .kind)
+        case let .deferred(upright, aspect, maxLongEdge, maxShortEdge):
+            try container.encode(Kind.deferred, forKey: .kind)
+            try container.encode(upright.rawValue, forKey: .uprightOrientation)
+            try container.encode(aspect, forKey: .aspect)
+            try container.encode(maxLongEdge, forKey: .maxLongEdge)
+            try container.encode(maxShortEdge, forKey: .maxShortEdge)
+        }
+    }
 }
 
 /// Photo / Live still quality. Bracket copy shows estimated HEIF file size in MB

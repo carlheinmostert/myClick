@@ -55,8 +55,31 @@ implemented:
       - ios/MyClick/Notifications/ApprovalNotificationDestinationView.swift
       tests:
       - ios/MyClickTests/Notifications/ApprovalDeepLinkTests.swift
+  - id: live-activity-winds-down-after-a-quiet-gap
+    statement: The Lock Screen tile for a Click winds down once photos stop arriving for a while. myClick
+      writes down when that quiet gap runs out rather than counting down to it, which matters because the
+      usual end of a notification is you glancing at the phone and putting it back in your pocket — iOS then
+      shuts myClick down, and anything it was still counting stops with it. Because the moment is written
+      down, the tile is retired the next time myClick runs even if that is hours later, and it can no longer
+      be extended by simply opening the app. From the moment the gap runs out the system also stops treating
+      the tile as current, so a tile still on screen with myClick shut down is not claiming to be up to date.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/Notifications/StreamQuietEndPlan.swift
+      - ios/MyClick/Notifications/StreamLiveActivityManager.swift
+      tests:
+      - ios/MyClickTests/Notifications/StreamQuietEndPlanTests.swift
   honest_limits:
   - Notification delivery is best-effort and never substitutes for in-app state.
+  - A Lock Screen tile can only be retired early by myClick itself running, or by the system reaching its own
+    limit on how long any such tile may live. While myClick is shut down the tile stops being treated as
+    current, but nothing removes it before one of those two things happens.
   failures: []
 planned:
   status: none

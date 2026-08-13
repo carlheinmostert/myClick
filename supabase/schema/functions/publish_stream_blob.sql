@@ -34,7 +34,6 @@ declare
     v_ttl_days      int;
     v_blob_id       uuid;
     v_pid           uuid;
-    v_pool_org      uuid;
 begin
     if v_account is null then
         raise exception 'publish_stream_blob: no authenticated account';
@@ -120,22 +119,31 @@ begin
             using errcode = '42501', detail = 'licence_lapsed';
     end if;
 
-    -- ADR-0042 §2.5 OVERFLOW PAUSE (ADR-0055). When this publisher draws on an
-    -- ORGANISATION Flow pool, and that pool has been over its allowance for longer
-    -- than the grace window, a NEW publish is refused. Everything else keeps
-    -- working: capture never touches the server, already-published photos stay
-    -- live and keep being delivered, and nothing on any device is lost. A personal
-    -- publisher resolves to a NULL pool and is never affected — the predicate
-    -- returns true for NULL, so the entire existing user base passes straight
-    -- through this branch.
+    -- ADR-0042 §2.5 OVERFLOW PAUSE, PER PHOTOGRAPHER (ADR-0055 §2.3, amended
+    -- 2026-08-09). When THIS PUBLISHER has been over their own allowance — their
+    -- own 200 GB plus their share of any organisation pack — for longer than the
+    -- grace window, a NEW publish is refused. Everything else keeps working:
+    -- capture never touches the server, already-published photos stay live and keep
+    -- being delivered, and nothing on any device is lost.
+    --
+    -- IT PAUSES ONE PERSON, NEVER A SCHOOL. This was a two-step check that resolved
+    -- the publisher's organisation and then asked whether the ORGANISATION was
+    -- exhausted, which paused every colleague alongside the one who ran over. That
+    -- is the property the amendment reverses, so it is now one step against the
+    -- account. A publisher with no organisation seat has no exhaustion stamp at all
+    -- and passes straight through, exactly as before.
+    --
+    -- THE MESSAGE NAMES THE PHOTOGRAPHER, NOT THE SCHOOL, and that is the
+    -- amendment's user-visible point rather than incidental wording: the warning has
+    -- to reach the person who can act on it. It carries no organisation id, because
+    -- the organisation is no longer what ran out.
     --
     -- PLACED AFTER THE IDEMPOTENCY SHORT-CIRCUIT ABOVE, deliberately: a retry of a
-    -- blob that is already published must keep returning that blob's id, and a
-    -- pool that filled up between the first call and the retry must not turn a
+    -- blob that is already published must keep returning that blob's id, and an
+    -- allowance that filled up between the first call and the retry must not turn a
     -- successful publish into an error after the fact.
-    v_pool_org := public._flow_pool_for_publisher(v_account);
-    if v_pool_org is not null and not public._organisation_flow_admits_publish(v_pool_org) then
-        raise exception 'publish_stream_blob: organisation % has exhausted its Flow pool and the grace window has passed; new publishing is paused until the pool is topped up or the period rolls over', v_pool_org
+    if not public._flow_admits_publish(v_account) then
+        raise exception 'publish_stream_blob: you have used all of your Flow for this month and the grace window has passed, so new publishing is paused. Your camera and its blurring keep working, and everything you have already sent stays live. It resumes when the month rolls over, or as soon as more Flow is added.'
             using errcode = 'disk_full';
     end if;
 
@@ -199,7 +207,7 @@ end;
 $function$;
 
 comment on function public.publish_stream_blob(uuid, uuid, text, text, text, uuid[], uuid, bigint) is
-    'PROTOCOL.md §11.2 / §11.9 / ADR-0042 §2.5 / ADR-0012 §3 — publishes a shared-copy stream blob; on a NEW insert enqueues content-light Stream poke deliveries for eligible recipients. Idempotent retries return the existing blob without re-enqueueing, without consulting the Flow pool, and WITHOUT re-testing the licence. Requires a licence covering capture in the Click (a paid PHOTOGRAPHER seat, or the signup trial while its window is open) — the ADR-0012 §3 billing overlay applied at the SHUTTER, to the act of sending, and never to membership.can_capture: a lapsed account still captures and still obscures, only distribution stops. Refuses a NEW publish when the publisher''s ORGANISATION Flow pool has been exhausted for longer than the grace window; personal publishers are unaffected.';
+    'PROTOCOL.md §11.2 / §11.9 / ADR-0042 §2.5 / ADR-0012 §3 — publishes a shared-copy stream blob; on a NEW insert enqueues content-light Stream poke deliveries for eligible recipients. Idempotent retries return the existing blob without re-enqueueing, without consulting the Flow pool, and WITHOUT re-testing the licence. Requires a licence covering capture in the Click (a paid PHOTOGRAPHER seat, or the signup trial while its window is open) — the ADR-0012 §3 billing overlay applied at the SHUTTER, to the act of sending, and never to membership.can_capture: a lapsed account still captures and still obscures, only distribution stops. Refuses a NEW publish when THIS PHOTOGRAPHER has been over their own Flow allowance for longer than the grace window (ADR-0055 §2.3 as amended 2026-08-09); a colleague in the same Organisation is unaffected, and personal publishers are never paused.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 -- ----------------------------------------------------------------------

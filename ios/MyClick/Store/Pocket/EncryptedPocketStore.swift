@@ -177,7 +177,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
                                   videoTracks: record.videoTracks,
                                   isLivePhoto: record.isLivePhoto == true,
                                   keyPhotoTimeSeconds: record.keyPhotoTimeSeconds,
-                                  keyPhotoIsFullResShutter: record.keyPhotoIsFullResShutter ?? true)
+                                  keyPhotoIsFullResShutter: record.keyPhotoIsFullResShutter ?? true,
+                                  renderFailure: record.renderFailure,
+                                  renderFailureRepeats: record.renderFailureRepeats ?? 0)
             }
     }
 
@@ -482,9 +484,16 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// to Apple Photos, and destroyed with the item on crypto-shred. ATOMICITY (ADR-0008): blobs first, sidecar
     /// (the commit marker) LAST — a crash before the sidecar leaves orphan blobs that `reconcile` deletes.
     @discardableResult
+    ///
+    /// `captureGeometry` is the upright + crop + quality-ceiling the RENDER owes this movie, sealed alongside it
+    /// (see `PocketRecord.captureGeometry`). The capture path supplies the value the recorder froze at the
+    /// shutter; it is never re-read here, because a second read a second later is a read across a device rotation.
+    /// It defaults to nil only so store-level tests that never render can keep their call sites — a real capture
+    /// always states it, and `VideoRenderWorker.renderOne` refuses a video item that does not.
     func putRenderingVideo(originalMovie: Data, placeholderThumbnail: CGImage,
                            mode: String? = nil, clickRefs: [UUID]? = nil,
-                           isLivePhoto: Bool = false) throws -> UUID {
+                           isLivePhoto: Bool = false,
+                           captureGeometry: CaptureGeometry? = nil) throws -> UUID {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalVideoName = "\(id).origvid.enc"
@@ -506,7 +515,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
             originalVideoBlob: originalVideoName, renderVideoBlob: nil,   // no render movie yet
             isLivePhoto: isLivePhoto ? true : nil,
             livePhotoContentIdentifier: isLivePhoto ? UUID().uuidString : nil,
-            keyPhotoIsFullResShutter: isLivePhoto ? true : nil)
+            keyPhotoIsFullResShutter: isLivePhoto ? true : nil,
+            captureGeometry: captureGeometry)
         try journal.upsert(record)                // commit marker, written LAST
         return id
     }
@@ -550,6 +560,71 @@ final class EncryptedPocketStore: @unchecked Sendable {
     func videoTracks(for id: UUID) throws -> VideoTrackTimeline? {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         return record.videoTracks
+    }
+
+    /// EVERY sealed Pass-1 timeline in the pocket, oldest first — the input to the dev-only sweep-cadence
+    /// replay (`VideoSweepCadenceDump`), and the ONLY reason this method exists.
+    ///
+    /// Its one non-test caller is `#if DEBUG && MYCLICK_DEVELOPER`, so in Release and in ReleaseDev (the
+    /// dev-TestFlight config) nothing in the app calls this at all. The method itself stays ungated: it is an
+    /// ordinary read on the store, and gating it would put a `#if` between the tests and the thing they prove.
+    ///
+    /// READ-ONLY AND METADATA-ONLY. It decrypts the small per-item sidecars (`<id>.meta.enc`) and nothing
+    /// else: no original, no render, not even a thumbnail. That is why it does not simply call `loadAll`,
+    /// which decodes a thumbnail image per item — a cost, and a decryption, that a numbers-only diagnostic
+    /// has no business paying. It writes nothing and mutates nothing.
+    ///
+    /// Items with NO timeline (every still, a legacy clip, a clip whose Pass 1 has not finished) are absent
+    /// from the result rather than present with a nil, so a caller counts only clips it can actually replay.
+    func sealedVideoTimelines() throws -> [(id: UUID, createdAt: Date, timeline: VideoTrackTimeline)] {
+        try journal.load()
+            .compactMap { record in
+                record.videoTracks.map { (id: record.id, createdAt: record.createdAt, timeline: $0) }
+            }
+            .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// A69/A13 — WRITE DOWN THE RENDER FAILURE THIS CLIP JUST ENDED ON, and say whether it is now terminal.
+    ///
+    /// Returns the repeat count AFTER this failure: 1 for a first (or newly-different) failure, 2+ when the SAME
+    /// reason has now come back. Two the same way is what makes a failure terminal — see `PocketRecord`
+    /// `.renderFailure` for the argument.
+    ///
+    /// The caller gets the count rather than a Bool because the count is the durable fact and "terminal" is a
+    /// reading of it; a caller that wanted a different cut-off should not have to re-derive the history.
+    @discardableResult
+    func recordRenderFailure(id: UUID, reason: String, signature: String) throws -> Int {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        // COMPARED ON THE SIGNATURE, NEVER ON THE REASON. Two identical attempts produce different reason
+        // strings — a bridged `NSError` prints pointer addresses for its userInfo — so comparing reasons counted
+        // no repeats at all and left every deterministically-broken clip retryable forever.
+        let repeats = (record.renderFailureSignature == signature) ? ((record.renderFailureRepeats ?? 1) + 1) : 1
+        record.renderFailure = reason
+        record.renderFailureSignature = signature
+        record.renderFailureRepeats = repeats
+        try journal.upsert(record)
+        return repeats
+    }
+
+    /// A69/A13 — forget a recorded render failure. Called when a render SUCCEEDS, so a clip that failed once and
+    /// then worked is not carrying a history that would make its next unrelated failure look terminal.
+    ///
+    /// Silent on an unknown id, unlike its siblings: this runs on the success path beside `setVideoRender`, and
+    /// throwing here would fail a render that has already produced its movie.
+    func clearRenderFailure(id: UUID) {
+        guard var record = try? journal.loadOne(id), record.renderFailure != nil else { return }
+        record.renderFailure = nil
+        record.renderFailureSignature = nil
+        record.renderFailureRepeats = nil
+        try? journal.upsert(record)
+    }
+
+    /// The render-owed capture geometry for a video item (`PocketRecord.captureGeometry`). O(1) sidecar read,
+    /// mirroring `videoTracks(for:)`. Nil means the record carries no stamp at all — for a video item that is an
+    /// assertion failure after the reconcile migration, and `VideoRenderWorker.renderOne` treats it as one.
+    func captureGeometry(for id: UUID) throws -> CaptureGeometry? {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        return record.captureGeometry
     }
 
     /// Whether a pocket item is a Live Photo (#669). O(1) sidecar read.
@@ -826,6 +901,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// (a torn write), and delete orphan blob files with no sidecar. The pocket persists — it is not emptied.
     /// Sidecar-driven instead of journal-driven, but the same reconcile: torn writes and orphans heal
     /// per item, no global lock.
+    ///
+    /// It also carries the one-time CAPTURE-GEOMETRY migration for video records (see the loop below). That rides
+    /// here rather than in its own pass because this loop already decrypts and re-writes sidecars, so the
+    /// migration costs no additional I/O — and because this is the one sweep guaranteed to see every record.
+    /// Note this is NOT launch-only: `ViewfinderModel` and the streaming rig call it too, so nothing added here
+    /// may log per record or do work that is not already idempotent and cheap on the second run.
     func reconcile() throws {
         // Migration is idempotent and crash-safe; re-running it here too means a launch that calls reconcile
         // without re-init (or after a torn init) still retires any legacy journal (ADR-0008 §Migration).
@@ -841,7 +922,29 @@ final class EncryptedPocketStore: @unchecked Sendable {
             // missing its load-bearing blobs is a torn write and is dropped — its blobs AND sidecar deleted
             // (ADR-0008). The thumbnail blob is NOT load-bearing (re-derived from the render on load).
             if Self.isIntact(record, blobs: blobs) {
-                kept.append(record)
+                // ONE-TIME CAPTURE-GEOMETRY MIGRATION. Every video sealed before the render took over the upright
+                // + crop + scale has those operations ALREADY in its pixels, and says so with an explicit
+                // `.legacyPreBaked` stamp. Stamping it is what lets `VideoRenderWorker.renderOne` treat a MISSING
+                // geometry as the assertion it is — after this pass, an unstamped video record is a record written
+                // wrong, not an old one, and the refusal there becomes unreachable in normal operation.
+                //
+                // IT KEYS OFF `originalVideoBlob`, NEVER OFF THE RECORD'S AGE. Age would stamp a meaningless
+                // geometry onto every still in the pocket and rewrite every sidecar to do it; the movie blob is
+                // the exact and only question being asked.
+                //
+                // IT RIDES THE LOOP THAT WAS ALREADY LOADING AND RE-WRITING SIDECARS, so it adds no I/O pass — and
+                // it runs on the KEPT branch only, because `reconcile` is also what DROPS torn records and an
+                // upsert on the other branch would resurrect one. `reconcile` is called on every camera open, not
+                // only at launch, so there is deliberately no per-record log here: the write happens once per
+                // record and every later run finds the stamp already present and does nothing.
+                if record.originalVideoBlob != nil, record.captureGeometry == nil {
+                    var migrated = record
+                    migrated.captureGeometry = .legacyPreBaked
+                    try journal.upsert(migrated)
+                    kept.append(migrated)
+                } else {
+                    kept.append(record)
+                }
             } else {
                 for name in Self.blobNames(of: record) { try blobs.delete(name: name) }
                 try journal.remove(record.id)     // drop the dangling sidecar
@@ -940,4 +1043,11 @@ struct PocketItem: Identifiable {
     var keyPhotoTimeSeconds: Double? = nil
     /// Whether the current key photo is the full-res shutter still (vs a movie-res scrub pick).
     var keyPhotoIsFullResShutter: Bool = true
+    /// A69/A13 — the render failure this clip last ended on, surfaced from the sidecar so the Light Table can
+    /// seed its failure state across a relaunch instead of forgetting and re-running the same doomed render.
+    /// Nil = never failed, or a later attempt succeeded.
+    var renderFailure: String? = nil
+    /// How many times in a row this clip failed with THAT reason. Two or more is terminal. Zero when it has
+    /// never failed.
+    var renderFailureRepeats: Int = 0
 }

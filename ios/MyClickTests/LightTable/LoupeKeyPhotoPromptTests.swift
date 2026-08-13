@@ -219,7 +219,7 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
     // MARK: - the rendered row, measured (the actual regression guard for the defect)
 
     /// THE MEASUREMENT, not the arithmetic. `LightTableLayoutTests` pins that `LoupeTransportRow.height` equals
-    /// the reserve; this pins that the REAL `LivePhotoKeyPhotoScrub` renders at that height once the "Use shutter
+    /// the reserve; this pins that the REAL `LoupeTransportControls` renders at that height once the "Use shutter
     /// still" button is gone. Those are different claims — the whole defect was the row's rendered height
     /// silently diverging from the constant reserved for it, which no amount of arithmetic about the constant
     /// would have caught.
@@ -236,15 +236,39 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
     /// measurement reads 84.667pt, so the guard has ~40x the margin it needs.
     @MainActor
     func test_livePhotoTransportRow_rendersAtTheReservedHeight() {
-        let host = UIHostingController(rootView: LivePhotoKeyPhotoScrub(
+        let host = UIHostingController(rootView: LoupeTransportControls(
             controller: EmbeddedRenderMovieController(),
-            currentTimeSeconds: nil,
-            isFullResShutter: true,
-            onScrubEnded: { _ in }))
+            soundState: .mutedByUser,
+            onToggleSound: {},
+            keyPhoto: .init(currentTimeSeconds: nil,
+                             isFullResShutter: true,
+                             onScrubEnded: { _ in })))
         let measured = host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude))
         XCTAssertEqual(measured.height, LoupeChromeStack.transportHeight, accuracy: 0.5,
                        "the Live transport row must fit the reserve it is seated into — the button that broke "
                        + "this took it to 84.667pt, which is the device-confirmed defect")
+    }
+
+    /// AN4 Part 2 added the three-state sound glyph to this row, and the row's whole scar is a second control
+    /// growing it past the reserve. The glyph is a HORIZONTAL sibling on the slider line, so the row must
+    /// measure the reserve in EVERY sound state — including the two dimmed ones, which render a different
+    /// symbol. Measured, not argued: the constant said 65 the last time this row silently rendered at 84.667.
+    @MainActor
+    func test_livePhotoTransportRow_soundGlyphAddsNoHeight_inAnyState() {
+        func measure(_ state: PlaybackSoundState) -> CGFloat {
+            let host = UIHostingController(rootView: LoupeTransportControls(
+                controller: EmbeddedRenderMovieController(),
+                soundState: state,
+                onToggleSound: {},
+                keyPhoto: .init(currentTimeSeconds: nil,
+                                 isFullResShutter: true,
+                                 onScrubEnded: { _ in })))
+            return host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        for state in [PlaybackSoundState.on, .mutedByUser, .noAudio, .unknown] {
+            XCTAssertEqual(measure(state), LoupeChromeStack.transportHeight, accuracy: 0.5,
+                           "the \(state) sound glyph grew the row past its reserve")
+        }
     }
 
     /// The state that USED to grow the row. `isFullResShutter: false` with a picked time is precisely the
@@ -254,11 +278,13 @@ final class LoupeKeyPhotoPromptTests: XCTestCase {
     @MainActor
     func test_livePhotoTransportRow_isTheSameHeightWithAKeyTimePicked() {
         func measure(isFullResShutter: Bool, currentTimeSeconds: Double?) -> CGFloat {
-            let host = UIHostingController(rootView: LivePhotoKeyPhotoScrub(
+            let host = UIHostingController(rootView: LoupeTransportControls(
                 controller: EmbeddedRenderMovieController(),
-                currentTimeSeconds: currentTimeSeconds,
-                isFullResShutter: isFullResShutter,
-                onScrubEnded: { _ in }))
+                soundState: .mutedByUser,
+                onToggleSound: {},
+                keyPhoto: .init(currentTimeSeconds: currentTimeSeconds,
+                                 isFullResShutter: isFullResShutter,
+                                 onScrubEnded: { _ in })))
             return host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude)).height
         }
         XCTAssertEqual(measure(isFullResShutter: false, currentTimeSeconds: 0.7),

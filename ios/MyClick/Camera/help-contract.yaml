@@ -54,10 +54,168 @@ implemented:
       - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:
       - ios/MyClickTests/Video/VideoRenderWorkerThresholdParityTests.swift
+  - id: video-blur-holds-through-a-missed-frame
+    statement: Someone the clip blurs stays blurred on the frames where face detection loses them. If the app
+      found them before a stretch of frames and finds them again after it, they were plainly there the whole
+      time, so the blur holds their last known position across the whole stretch instead of blinking off. A
+      frame the app could not read is a frame it covers rather than guesses at. It used to hold for only two
+      frames, which on a real clip left about a fifth of it showing someone the app had already found.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      - ios/MyClick/Camera/VideoTrackAnalyser.swift
+      tests:
+      - ios/MyClickTests/Video/VideoTrackTimelineHoldTests.swift
+      - ios/MyClickTests/Video/VideoTrackAnalyserTests.swift
+  - id: a-face-that-comes-back-much-later-is-treated-as-someone-new
+    statement: myClick stops following a face once it has not seen it for a set number of frames — about a
+      second and a half of video at Good or Best, and about three quarters of a second at Better, which records
+      twice as many frames a second. A face that turns up after that, even in the same spot, is treated as
+      somebody new and judged on its own. This is why a decision the app made about one person cannot quietly
+      carry over to whoever stands there next — without it, a stranger who walked out of shot and a recognised
+      person who walked into the same spot a minute later would be followed as one person, and recognising the
+      second one would have uncovered the first.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoTrackAnalyser.swift
+      tests:
+      - ios/MyClickTests/Video/VideoTrackAnalyserTests.swift
+  - id: a-face-shown-clear-in-a-clip-proves-itself-frame-by-frame
+    statement: A recognised person is shown clear in a clip only on the frames where recognition itself backs
+      it being them. Deciding who someone is once and then showing every frame of them used to be enough, and
+      a real clip showed why it is not - two people crossed, one slipped behind the other, and the app came
+      out the far side following the wrong person, showing a stranger clear for around nine seconds on the
+      strength of a decision made about somebody else. Now every frame shown clear has to stand on its own
+      reading for the specific person being shown - either the frame recognised them outright, or it scored
+      against that person, and only that person, above a bar measured from what strangers actually score.
+      Resembling somebody else in the circle does not count, and neither does a reading against a sunglasses
+      photo - those are exactly the readings strangers can produce. A dip of a frame or two between solid
+      sightings rides through rather than flickering, and anything longer is covered. A clip also has to
+      recognise a face on at least two frames before it will treat it as a known person at all. The check
+      runs when a clip is drawn, not when it was first analysed, so clips already on the Light Table get it
+      too when they render again.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      - ios/MyClick/Camera/VideoTrackAnalyser.swift
+      tests:
+      - ios/MyClickTests/Video/VideoClearCorroborationFloorTests.swift
+      - ios/MyClickTests/Video/VideoTrackAnalyserTests.swift
+  - id: a-clip-that-cannot-be-blurred-is-not-finished
+    statement: If myClick cannot blur a frame while it works through a clip, it stops there and says so instead
+      of finishing the clip with that frame in the open. The tile reads Couldn't finish this video, tells you
+      nothing was saved to Photos, and offers Retry. Your recording is untouched underneath, so the retry is a
+      real second attempt, and you can still throw the clip away instead. The alternative was to write that
+      frame through exactly as it was, which would have put faces the clip was meant to cover into your Photos
+      and into any copy published to a Click.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+  - id: leaving-the-app-mid-clip-does-not-cut-it-off-instantly
+    statement: Switching away from myClick while a clip is still finishing does not throw the work away. myClick
+      asks iOS for a short stretch of time to carry on, so a quick glance at another app often lets the clip
+      finish outright. How long that stretch is is iOS's decision and it is not long. When it runs out, myClick
+      sets the clip aside between frames rather than stopping part-way through one, and the clip says it is
+      paused and picks up when you come back. It does pick up on its own, the next time you open myClick. This
+      is not the message you get for a clip that could not be finished — nothing went wrong, and there is
+      nothing for you to press.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/RenderBackgroundTask.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+  - id: camera-comes-back-once-and-says-so
+    statement: If the camera stops working part-way through, myClick starts it again for you and tells you it
+      did. The message is headed Camera restarted rather than Capture failed, because nothing you had already
+      taken was lost, and it says plainly that a clip you were recording ended where the camera stopped — that
+      is the part that costs you something. It never does this quietly. A camera that fixed itself in silence
+      would leave you thinking it had merely glitched, and would hide the fault from us as well. It also only
+      does it once. If the camera stops again after that, myClick stops trying and tells you the camera is
+      unavailable, rather than looping behind a reassuring sentence.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Camera/CameraSession.swift
+      - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      tests:
+      - ios/MyClickTests/CameraSessionTests.swift
   honest_limits:
   - Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only
     path.
-  failures: []
+  - The blur holds across a gap the app can see both ends of. If face detection loses someone for longer than
+    myClick follows a face — about a second and a half at Good or Best, about three quarters of a second at
+    Better — the face that comes back is treated as somebody new, so the last part of a long gap can still show
+    them uncovered and a decision made before the gap does not carry across it.
+  - How long myClick follows a face is counted in frames, not in seconds, so it is half as long in time at
+    Better, which records twice as many frames a second. Choosing Better therefore buys smoother video at the
+    cost of a shorter window in which a face that drops out and comes back is still recognised as the same
+    person. It never makes the app show more than it would have — a face it is no longer sure about is covered.
+  - The blur also holds for a moment past the last time the app saw someone, but only a moment. Once a person
+    has left the picture there is nothing to say they are still there, and covering the spot they used to
+    occupy for as long as myClick follows a face would blank out most of a clip.
+  - Leaving myClick for more than a short while with a clip still finishing will still stop the work. The extra
+    time is a grace window iOS grants, not an open-ended one, and myClick does not carry on working in the
+    background past it. The clip is set aside rather than lost, and it starts again from where the app can pick
+    it up rather than from the exact frame it stopped on, so a long clip left for a long while can take a while
+    to finish once you are back.
+  - Asking every frame to prove itself costs a little the other way - someone the clip correctly recognises
+    can blur for a stretch where the match genuinely drops, a long look away from the camera being the usual
+    case. On those frames the score cannot tell them from a stranger, and myClick covers what it cannot back
+    rather than extending trust across it. That trade is deliberate.
+  - Clips finished before frame-by-frame checking existed carry decision records written under the old rule,
+    and the new check can only read what those records kept. Some overwrote the very scores the check reads.
+    All of them scored each frame against the whole circle at once rather than against the one person being
+    shown, so on an old clip a stranger who merely resembles someone - anyone in the circle, or their
+    sunglasses photo - can still pass. Neither can be repaired after the fact, because the measurements that
+    would tell the difference were deliberately never kept. Old clips only live on the Light Table until you
+    develop or discard them, which bounds how long this lasts. New recordings do not have any of it - what
+    the app measured, for the right person, is what is kept, untouched.
+  - The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a
+    different fault and this does not fire for it, so not every camera problem ends in a Camera restarted
+    message.
+  - Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera
+    stopped; there is no way to pick it up again from there.
+  failures:
+  - A clip whose frames cannot be blurred does not finish. It stays on the Light Table with a message and a
+    Retry rather than reaching Photos, and the recording it was made from is kept so the retry has something to
+    work from.
 planned:
   status: none
   references: []

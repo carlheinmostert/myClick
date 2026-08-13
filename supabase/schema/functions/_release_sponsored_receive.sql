@@ -13,13 +13,35 @@
 -- touched stream_entitlement, there is no trigger on public.licence, and
 -- _stream_entitlement_admits gates on status alone — so revoke-then-re-sponsor
 -- let ONE billed seat back an unlimited number of live entitlements, and a
--- transfer left the old assignee entitled. sponsor_stream_seat is the SEVENTH
--- writer of licence.assignee_id and does not call this: it refuses a seat already
--- assigned to somebody else, so it never has a previous assignee to release.
--- Six callers, seven writers. The same two numbers are in the SQL COMMENT at the
+-- transfer left the old assignee entitled. TWO writers of licence.assignee_id do
+-- NOT call this, and both for the same reason — they can never have a previous
+-- assignee to release:
+--   * sponsor_stream_seat, which refuses a seat already assigned to somebody else;
+--   * accept_organisation_invitation, whose 0117 redemption bind moves a seat from
+--     HELD-for-an-invitation to assigned-to-the-arriving-account. A reserved seat
+--     has no assignee by construction (licence_assignee_or_reservation forbids it
+--     holding both), so there is nothing to release, and a reserved STREAMING seat
+--     has lit no entitlement either — the entitlement is written at redemption,
+--     through _light_sponsored_receive.
+-- Six callers, EIGHT writers. The same two numbers are in the SQL COMMENT at the
 -- foot of this file, in the lock note further down this header, and in the plan's
 -- invariant table; if this block and any of those three disagree, the enumeration
 -- a reviewer is meant to check against is the thing that has drifted.
+--
+-- WHAT THE 2026-08-06 OCCUPIED-SLOT DECISION DID AND DID NOT CHANGE HERE. Both
+-- numbers still hold. What changed is which of them can still reach anything:
+-- exactly ONE writer may now re-point a seat somebody else already holds, and that
+-- is transfer_licence. assign_licence and propose_capture join sponsor_stream_seat
+-- in REFUSING an occupied seat; the other three only ever FREE one. So those two
+-- refusing callers now hand this function a null previous assignee on every
+-- reachable input, and take the `return 0` on its first line every time.
+--
+-- DO NOT DELETE THOSE TWO CALLS AS DEAD CODE. That is the trap this paragraph
+-- exists to spring. They are the same defence in depth transfer_licence's own call
+-- became when ADR-0055 gave it the streaming refusal: removing them would make the
+-- enumeration above false, would silently break the path if a refusal is ever
+-- loosened or a third product added, and would leave 0108 cases I, J and L
+-- asserting against definitions that no longer mention this helper.
 --
 -- READS THE PRODUCT ITSELF, and does nothing for a photographer seat. A staffer
 -- may hold BOTH a photographer seat and a sponsored streaming seat; releasing
@@ -39,6 +61,35 @@
 -- organisation, so the column never names a former sponsor. The set of funders is
 -- the set of assigned streaming seats; this column is a pointer into it, and this
 -- function is what keeps the pointer honest.
+--
+-- D3'S PREMISE WAS REMOVED ON 2026-08-09, AND THE ARM STAYS. docs/data-model.md
+-- §7.8 — "nor two streaming seats, from any combination of Organisations" — is a
+-- later founder decision covering exactly the case D3 was written for, and 0119's
+-- partial unique index enforces it. sponsor_stream_seat now refuses the second
+-- school, so two organisations can no longer both hold a seat against one parent
+-- and the survivor probe below can no longer find a second organisation's seat.
+-- A sibling hand-off is withdraw-then-sponsor, with a gap between — the same
+-- consequence §7.8 states for a photographer moving between schools.
+--
+-- WHAT THE PROBE IS STILL FOR, since "unreachable" is a claim that has to earn
+-- keeping the code. Three things, and none of them is sentiment:
+--   * MIGRATION 0119 ITSELF, which is a live caller and not a hypothetical one. Its
+--     repair releases the duplicate seats staging already carries, and it calls
+--     this function at the one moment those duplicates still exist — so the probe
+--     fires, finds the seat being kept, and RE-POINTS the entitlement at the
+--     organisation that still funds it. Delete the arm and that repair leaves the
+--     pointer naming an organisation it has just unfunded. 0119's own test asserts
+--     exactly this, and it is the assertion that tells the revoke path apart from
+--     a raw UPDATE.
+--   * the early return it guards. If the probe ever does find a seat, returning 0
+--     is what stops a live entitlement being torn down and a notice being sent to
+--     somebody whose access never changed.
+--   * the same defence-in-depth argument the paragraph above already makes for
+--     assign_licence's and propose_capture's calls into this function: if §7.8 is
+--     ever narrowed back to photographers — one predicate on the index and one
+--     guard in sponsor_stream_seat — this arm is what makes that a one-line
+--     change rather than a re-derivation.
+-- Deleting it as dead code is the trap the paragraph above already names.
 --
 -- IT RESTORES; IT DOES NOT ASSERT 'lapsed' (founder decision D2, 2026-07-28).
 -- 'lapsed' is strictly BELOW where an untouched parent sits, and there is no path
@@ -106,7 +157,7 @@
 -- correctly sees the other seat already unassigned, so exactly one of the two
 -- performs the restore and exactly one notice is enqueued. It is STREAM_ENTITLEMENT,
 -- the LAST level of the lock hierarchy, and every caller already holds the seat's
--- LICENCE lock before calling, so the order is never inverted. A seventh caller
+-- LICENCE lock before calling, so the order is never inverted. A SEVENTH CALLER
 -- added later must take the licence lock first; that is the one rule a reviewer has
 -- to enforce by reading, because nothing here can check it.
 --
@@ -159,6 +210,9 @@ begin
         for update;
 
     -- D3: does ANY other streaming seat, from ANY organisation, still fund them?
+    -- Since 2026-08-09 an account can hold only one paid streaming seat (§7.8,
+    -- 0119's index), so on a repaired database this matches nothing. See the header
+    -- for the three reasons it is kept rather than deleted.
     select l2.organisation_id into v_survivor
       from public.licence l2
      where l2.product = 'streaming'
@@ -238,6 +292,6 @@ end;
 $$;
 
 comment on function public._release_sponsored_receive(uuid, uuid) is
-    'ADR-0055 — internal helper: the single place a sponsored receive entitlement follows its seat. Called by withdraw_stream_sponsorship, revoke_licence, transfer_licence, assign_licence, propose_capture and remove_organisation_member — six paths, one implementation. Locks the account''s entitlement row before its survivor probe, so concurrent releases serialise instead of both re-pointing. Any surviving assigned streaming seat, from ANY organisation, keeps the entitlement active and re-points it at that organisation; only when none remains does it RESTORE the pre-sponsorship state from the snapshot — never a hard-coded ''lapsed'' — and enqueue the owed email notice.';
+    'ADR-0055 — internal helper: the single place a sponsored receive entitlement follows its seat. Called by withdraw_stream_sponsorship, revoke_licence, transfer_licence, assign_licence, propose_capture and remove_organisation_member — six paths, one implementation. Six callers, EIGHT writers of licence.assignee_id: sponsor_stream_seat and accept_organisation_invitation''s 0117 redemption bind do not call this, because neither can have a previous assignee to release — the first refuses an occupied seat, and the second moves a seat that was HELD for an invitation and by construction had no assignee. Locks the account''s entitlement row before its survivor probe, so concurrent releases serialise instead of both re-pointing. Any surviving assigned streaming seat, from ANY organisation, keeps the entitlement active and re-points it at that organisation — an arm founder decision D3 (2026-07-28) was written for and that the later rule of docs/data-model.md §7.8 (2026-08-09) makes unreachable on a repaired database, since an account can no longer hold two paid streaming seats; it is kept because migration 0119''s repair is a live caller that reaches it — the repair releases a duplicate seat while its twin is still assigned, and this arm is what re-points the pointer instead of stranding it — as well as for the early return it guards and so narrowing §7.8 back to photographers stays a one-line change. Only when no seat remains does it RESTORE the pre-sponsorship state from the snapshot — never a hard-coded ''lapsed'' — and enqueue the owed email notice.';
 
 revoke execute on function public._release_sponsored_receive(uuid, uuid) from public, anon, authenticated;

@@ -224,7 +224,7 @@ struct WhoIsInRig: View {
     }
 }
 
-/// A deterministic fake for the "who's in" rig: three members (one admin = self, one capturer, one
+/// A deterministic fake for the "who's in" rig: three members (one admin = self, one photographer, one
 /// plain with no decryptable name) and two recognised people, mirroring the shapes
 /// `list_click_members` / `list_click_recognised_people` emit (names as base64 "ciphertext").
 private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unchecked Sendable {

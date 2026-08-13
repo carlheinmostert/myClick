@@ -85,7 +85,8 @@ enum PillChromeBuilders {
         }
         let miscPrefix = "pill.surface.viewfinder.l1.misc"
         // AS6 — the microphone no longer lives under Misc (nor is it promoted to L1). Misc keeps only its
-        // Settings route; the mic now sits under Format's Audio section (built below), gated to video / live.
+        // Settings route; the mic now sits under Format's Audio section (built below). A40 removed that
+        // section's video / live visibility gate — it renders in every capture mode, Photo included.
         let misc = PillNode(
             id: miscPrefix,
             kind: .branch,
@@ -103,12 +104,25 @@ enum PillChromeBuilders {
             locked: formatLocked,
             onFormatChanged: onFormatChanged
         )
-        // AS6 — the microphone as a Format entry. It sits in its own one-entry "Audio" section (so the
-        // Format sheet renders it under a clean section header rather than an empty one), and carries a
-        // visibility gate: hidden by default, shown only in video / live. The Format render path
-        // (`FloatingToolPill.chromeL2` → `drilledChildren` → `visible`) applies that gate, so photo-mode
-        // Format shows only Aspect + Quality while video / live also show Audio. The Audio section renders
-        // the mic with its glyph + On/Muted state (see `PillL2Row.formatCloudsBody`), not a label-only chip.
+        // AS6 / A40 — the microphone as a Format entry. It sits in its own one-entry "Audio" section (so the
+        // Format sheet renders it under a clean section header rather than an empty one). The Audio section
+        // renders the mic with its glyph + On/Muted state (see `PillL2Row.formatCloudsBody`), not a
+        // label-only chip.
+        //
+        // A40 — THE VISIBILITY GATE IS GONE, AND THE COMMENT THAT ASSERTED IT AS INTENDED WENT WITH IT. AS6
+        // hid this section outside video / live (`PillVisibility(default: .hidden, when: [... mode: ["video",
+        // "live"]])`), which left the camera surface with NO microphone control at all in Photo mode — the
+        // only mic control on the surface is this one. The photographer could neither see the mic state nor
+        // change it before switching modes, and the state they could not see was the one deciding whether
+        // their music kept playing.
+        //
+        // WHAT THE TILE MEANS IN PHOTO MODE, since it is a fair question: exactly what it says. A40 Layer 2
+        // briefly made it mean something narrower — the claim was gated on the capture mode, so a tile reading
+        // "On" in Photo was a promise about the next video rather than about right now — and Layer 2 is
+        // reverted (build 2368; the evidence is in `CaptureModeRouting`). With it gone the mic is claimed
+        // whenever it reads On and the camera is open, in every mode, so the tile and the hardware agree
+        // again. Layer 1 — this section being visible in Photo at all — stands: it is the only mic control on
+        // the surface, and it is how the photographer gets their music back.
         let audioSection = PillNode(
             id: "pill.surface.viewfinder.l1.format.audio",
             kind: .branch,
@@ -116,10 +130,6 @@ enum PillChromeBuilders {
             glyph: .unset,
             statusKind: .none,
             l2Chrome: .formatClouds,
-            visibility: PillVisibility(
-                default: .hidden,
-                when: [PillEnvPredicate(surface: .viewfinder, mode: ["video", "live"])]
-            ),
             children: [
                 PillNode(
                     id: "pill.surface.viewfinder.l1.format.audio.mic",
@@ -262,6 +272,13 @@ enum PillChromeBuilders {
     // MARK: - Light Table shared L1
 
     struct LightTableInputs {
+        /// STILLS-ONLY GATE (founder decision 2026-07-27). The live media verdict for the photo the MANUAL BLUR
+        /// tool would act on, from the same place the Remove tool reads (`StillOnlyEditAvailability`). Anything
+        /// but `.available` DISABLES the Face blur toggle — dimmed and refusing to flip, with its refusal copy
+        /// floated in the pill's transient hint — rather than hiding it, so the user learns the limit instead of
+        /// hunting for a tool that vanished. Defaults to `.available` so tests and non-Light-Table callers that
+        /// do not model media keep their existing shape.
+        var manualBlurVerdict: () -> StillOnlyEditAvailability.Verdict = { .available }
         var manualObscureOn: () -> Bool
         var toggleManualObscure: () -> Void
         var markersOn: () -> Bool
@@ -271,6 +288,13 @@ enum PillChromeBuilders {
         var stylesSelected: () -> ObscureStyle
         var appDefaultStyle: () -> ObscureStyle
         var applyStyle: (ObscureStyle) -> Void
+        /// VIDEO-ONLY GATE (founder decision 2026-07-28). The live media verdict for the photo FOCUS would act
+        /// on. Read through `StillOnlyEditAvailability.Tool.focus`, which — unlike Remove and Face blur — still
+        /// ACCEPTS a Live Photo: Focus renders its still half exactly as it always has. Only a plain video is
+        /// refused, and for a reachability reason rather than a leak (a video has no still `original`, so
+        /// `setDepthOfField` used to die at the decrypt behind "Couldn't re-render that photo"). Disables, never
+        /// hides. Defaults to `.available` so tests and non-Light-Table callers keep their existing shape.
+        var focusVerdict: () -> StillOnlyEditAvailability.Verdict = { .available }
         var dofOn: () -> Bool
         var applyFocus: () -> Void
         var dofBrushOn: () -> Bool
@@ -278,11 +302,23 @@ enum PillChromeBuilders {
         var pendingFocusRefinements: () -> Bool = { false }
         var applyFocusRefinements: () -> Void = {}
         var discardFocusRefinements: () -> Void = {}
+        /// STILLS-ONLY GATE (founder decision 2026-07-26). The live media verdict for the photo the Remove
+        /// tool would act on, from the one place that decides it (`StillOnlyEditAvailability`). Anything but
+        /// `.available` DISABLES the Remove branch — dimmed and refusing to open, with its refusal copy floated
+        /// in the pill's transient hint — rather than hiding it, so the user learns the limit instead of
+        /// hunting for a tool that vanished. Defaults to `.available` so tests and non-Light-Table callers that
+        /// do not model media keep their existing shape. Same verdict as `manualBlurVerdict` above (one
+        /// predicate, one answer); only the refusal SENTENCE differs, and each tool asks for its own.
+        var removalVerdict: () -> StillOnlyEditAvailability.Verdict = { .available }
         var removeOn: () -> Bool
         var armRemovePerson: () -> Void
         var disarmRemovePerson: () -> Void
         var removeBrushOn: () -> Bool
         var toggleRemoveBrush: () -> Void
+        /// The recognised person's name under the pending removal, or nil for a stranger / an undetected trace.
+        /// Supplied by whichever surface owns the photo — the strip reads `stripPendingRemoval`, the loupe
+        /// publishes through `session.loupeRemovalTargetName`. One tile, one cue, either way.
+        var removalTargetName: () -> String? = { nil }
         var pendingRemoveBrush: () -> Bool = { false }
         var applyRemoveBrush: () -> Void = {}
         var discardRemoveBrush: () -> Void = {}
@@ -305,6 +341,17 @@ enum PillChromeBuilders {
         // variant sits one level deeper (Faces -> Styles -> family -> variant, drillPath depth 2). `styleBranch`
         // is built ahead of `faces` so it can be appended as the third Faces child.
         let styles = styleBranch(i)
+        // STILLS-ONLY MANUAL BLUR (founder decision 2026-07-27). Read ONCE here, from the same predicate the
+        // Remove sub-tree reads, and applied to the Face blur toggle only — Face markers and Styles are NOT
+        // gated (markers are a pure visibility toggle; style only ever changes HOW an already-obscured face is
+        // covered), so the parent Faces branch stays open. The tool is DISABLED, never hidden: the tile still
+        // renders (dimmed), still names itself, and a tap floats its plain-English reason. See
+        // `StillOnlyEditAvailability` for why motion media is refused — a hand-placed mask rewrites the still
+        // half while develop ships the untreated movie, and manual blur is precisely the fallback for a person
+        // the detector missed, so that person is fully visible in the delivered motion.
+        let blurVerdict = i.manualBlurVerdict()
+        let blurAllowed = { i.manualBlurVerdict().isAvailable }
+        let blurRefusal = { i.manualBlurVerdict().refusalHint(for: .manualBlur) ?? "" }
         let faces = PillNode(
             id: "pill.surface.lightTable.shared.l1.faces",
             kind: .branch,
@@ -319,7 +366,14 @@ enum PillChromeBuilders {
                     label: "Face blur",
                     glyph: .custom(.manualObscure),
                     statusKind: .onOff,
+                    // The tile's status line is `lineLimit(1)` in a grid cell, so a refused Face blur shows the
+                    // COMPACT reason here ("Photos only") and the full founder-voice sentence rides the
+                    // transient hint capsule on the refused tap. Both come from the same verdict, so they cannot
+                    // say different things. nil on an available frame, which leaves the plain On/Off line.
+                    statusExample: blurVerdict.statusWord(for: .manualBlur),
+                    disabledHintText: blurRefusal,
                     isOn: i.manualObscureOn,
+                    isEnabled: blurAllowed,
                     activate: i.toggleManualObscure
                 ),
                 PillNode(
@@ -336,6 +390,16 @@ enum PillChromeBuilders {
             ]
         )
 
+        // VIDEO-ONLY FOCUS GATE (founder decision 2026-07-28). Read HERE, once, for the whole Focus sub-tree —
+        // the branch, Apply Focus and Refine all gate on the same answer, so no child stays live behind a
+        // refused parent, the same shape the Remove tree uses below. Asked BY TOOL (`.focus`), which is what
+        // keeps a Live Photo AVAILABLE here while Remove and Face blur refuse it: Focus renders the still half
+        // fine and only ever adds obscuring. A plain video is refused BEFORE `setDepthOfField` runs, replacing
+        // the old late decrypt failure that blamed the photo ("Couldn't re-render that photo") instead of
+        // naming the rule. See `StillOnlyEditAvailability`.
+        let focusVerdict = i.focusVerdict()
+        let focusAllowed = { i.focusVerdict().isAvailable(for: .focus) }
+        let focusRefusal = { i.focusVerdict().refusalHint(for: .focus) ?? "" }
         // X25 — L1 Focus = branch opener only. L2: Apply Focus · Refine · Apply refinements.
         var focusChildren: [PillNode] = [
             PillNode(
@@ -344,9 +408,10 @@ enum PillChromeBuilders {
                 label: "Apply Focus",
                 glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
                 statusKind: .action,
-                statusExample: i.dofOn() ? "Applied" : "Tap",
+                statusExample: focusVerdict.statusWord(for: .focus) ?? (i.dofOn() ? "Applied" : "Tap"),
+                disabledHintText: focusRefusal,
                 isOn: i.dofOn,
-                isEnabled: { !i.dofOn() },
+                isEnabled: { focusAllowed() && !i.dofOn() },
                 activate: i.applyFocus
             ),
             PillNode(
@@ -356,8 +421,9 @@ enum PillChromeBuilders {
                 glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
                 statusKind: .onOff,
                 statusExample: "Preview",
+                disabledHintText: focusRefusal,
                 isOn: i.dofBrushOn,
-                isEnabled: i.dofOn,
+                isEnabled: { focusAllowed() && i.dofOn() },
                 activate: {
                     if i.dofBrushOn() {
                         i.discardFocusRefinements()
@@ -385,9 +451,15 @@ enum PillChromeBuilders {
             label: "Focus",
             glyph: .sfSymbol(on: ToggleSpec.depthOfField.onGlyph, off: ToggleSpec.depthOfField.offGlyph),
             statusKind: .branch,
-            statusExample: "Apply · Refine",
+            // The tile's status line is `lineLimit(1)` in a grid cell, so a refused Focus shows the COMPACT
+            // reason here ("Photos only") and the full founder-voice sentence rides the transient hint capsule
+            // on the refused tap. Both come from the same verdict, so they cannot say different things. A Live
+            // Photo yields nil and keeps the ordinary "Apply · Refine" line — it is not refused.
+            statusExample: focusVerdict.statusWord(for: .focus) ?? "Apply · Refine",
+            disabledHintText: focusRefusal,
             children: focusChildren,
             isOn: i.dofOn,
+            isEnabled: focusAllowed,
             onBranchClose: {
                 if i.dofBrushOn() {
                     i.discardFocusRefinements()
@@ -400,6 +472,17 @@ enum PillChromeBuilders {
 
         // X27 — L1 Remove = branch opener only. L2: Erase brush · Apply brush (Carl 1616 — drop Remove person;
         // erase brush is the only remove path).
+        //
+        // STILLS-ONLY (founder decision 2026-07-26). `removalVerdict` is read HERE, once, for the whole Remove
+        // sub-tree: the branch, the Erase brush toggle and the Apply brush action all gate on the same answer,
+        // so no child stays live behind a refused parent. The tools are DISABLED, never hidden — the branch
+        // still renders (dimmed), still names itself, and a tap floats its plain-English reason. See
+        // `StillOnlyEditAvailability` for why motion media is refused (an erase would rewrite the still half of
+        // a Live Photo while develop ships the untreated movie alongside it). The copy is asked for BY TOOL —
+        // removal's sentence is about erasing someone, blur's is about a mask not reaching the motion.
+        let removalVerdict = i.removalVerdict()
+        let removalAllowed = { i.removalVerdict().isAvailable }
+        let removalRefusal = { i.removalVerdict().refusalHint(for: .personRemoval) ?? "" }
         var removeChildren: [PillNode] = [
             PillNode(
                 id: "pill.surface.lightTable.shared.l1.remove.eraseBrush",
@@ -407,7 +490,9 @@ enum PillChromeBuilders {
                 label: "Erase brush",
                 glyph: .sfSymbol(on: "hand.draw.fill", off: "hand.draw"),
                 statusKind: .onOff,
+                disabledHintText: removalRefusal,
                 isOn: i.removeBrushOn,
+                isEnabled: removalAllowed,
                 activate: i.toggleRemoveBrush
             ),
         ]
@@ -428,9 +513,18 @@ enum PillChromeBuilders {
                     // reversible here: it lands on the photo's edit stack as an `EditOp.removal`, so the Undo
                     // control takes it back (ADR-0035). What Undo cannot reach is a copy already developed to
                     // Photos — that copy left the pocket and is gone from our hands. Say both, plainly.
+                    // C42 — NAMED, on both surfaces. The target is resolved on finger-lift now (the loupe always
+                    // did; the strip was changed to match), so by the time this cue is read we know WHO. The
+                    // loupe's named confirm was the one thing the strip's toolbar hosting could not carry, and
+                    // it was the reason for keeping a second confirm affordance alive on the glass.
                     confirmCueText: {
-                        "This paints them out of the photo. Undo puts them back here, but not in a copy you already developed."
+                        let who = i.removalTargetName()
+                        let lead = who.map { "This paints \($0) out of the photo." }
+                            ?? "This paints them out of the photo."
+                        return lead + " Undo puts them back here, but not in a copy you already developed."
                     },
+                    disabledHintText: removalRefusal,
+                    isEnabled: removalAllowed,
                     activate: i.applyRemoveBrush
                 )
             )
@@ -441,9 +535,14 @@ enum PillChromeBuilders {
             label: "Remove",
             glyph: .sfSymbol(on: ToggleSpec.remove.onGlyph, off: ToggleSpec.remove.offGlyph),
             statusKind: .branch,
-            statusExample: "Erase",
+            // The tile's status line is `lineLimit(1)` in a grid cell, so a refused Remove shows the COMPACT
+            // reason here ("Photos only") and the full founder-voice sentence rides the transient hint capsule
+            // on the refused tap. Both come from the same verdict, so they cannot say different things.
+            statusExample: removalVerdict.statusWord(for: .personRemoval) ?? "Erase",
+            disabledHintText: removalRefusal,
             children: removeChildren,
             isOn: { i.removeOn() || i.hasAppliedRemovals() },
+            isEnabled: removalAllowed,
             onBranchClose: {
                 i.discardRemoveBrush()
                 if i.removeOn() || i.removeBrushOn() {

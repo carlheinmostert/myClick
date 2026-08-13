@@ -167,4 +167,59 @@ final class StreamCryptoTests: XCTestCase {
         // Round-trips through JSON.
         XCTAssertEqual(try FaceRegionSidecar.decode(try sidecar.encoded()), sidecar)
     }
+
+    // MARK: - A71c: the sidecar's flags and the published PIXELS agree, face for face
+
+    /// THE INVARIANT the `blurred` doc comment always asserted and the code did not hold: for every face,
+    /// `blurred` matches `DestinationRender`'s verdict for that same face — the one decision function the
+    /// published pixels come from. It failed for every face with no resolvable person id (a stranger already
+    /// obscured at review, a manual blur, an editorial reveal, and the fail-closed `unresolvedPersonID`
+    /// re-blur): `blurredPersonIDs` can only ever carry REAL ids, so those faces reported `blurred: false`
+    /// while being blurred in the pixels. Safe in direction, dishonest in fact — and the two must agree.
+    func test_faceRegionSidecar_blurredFlagsMatchTheRenderVerdicts() {
+        let consented = UUID(), sharingOff = UUID(), nonMember = UUID(), hidden = UUID()
+        func face(_ n: Int, isMatch: Bool, isHidden: Bool = false,
+                  personID: UUID? = nil, editorialReveal: Bool? = nil) -> FaceRecord {
+            FaceRecord(id: UUID(), rect: .init(x: CGFloat(n), y: 0, width: 1, height: 1),
+                       isMatch: isMatch, isHidden: isHidden, source: "detected", shape: "rect",
+                       name: "", personID: personID, editorialReveal: editorialReveal)
+        }
+        // Every route a face can take through the fail-closed rule, in one photo.
+        let faces = [
+            face(0, isMatch: true, personID: consented),          // .member             -> KEEP
+            face(1, isMatch: true, personID: sharingOff),         // .sharingOff         -> obscure
+            face(2, isMatch: true, personID: nonMember),          // .absentFromMap      -> obscure
+            face(3, isMatch: true, personID: nil),                // .unresolvedPersonID -> obscure (no id)
+            face(4, isMatch: false),                              // .strangerAtReview   -> obscure (no id)
+            face(5, isMatch: true, isHidden: true, personID: hidden), // .hiddenAtReview  -> obscure
+            face(6, isMatch: true, editorialReveal: true),        // .editorialReveal    -> obscure (no id)
+        ]
+        let distribute: [UUID: Bool] = [consented: true, sharingOff: false]
+
+        // The pixels: exactly what the seal path hands the sidecar builder.
+        let (_, blurredPersonIDs) = DestinationRender.reblurRects(faces: faces, distributeByPerson: distribute)
+        let sidecar = FaceRegionSidecar.from(faces: faces, blurredPersonIDs: blurredPersonIDs)
+        let verdicts = DestinationRender.verdicts(faces: faces, distributeByPerson: distribute)
+
+        XCTAssertEqual(sidecar.regions.count, faces.count, "the COMPLETE set — one entry per face")
+        XCTAssertEqual(verdicts.count, faces.count)
+        // Guard against the vacuous pass: this photo must really contain both answers, and must really
+        // contain the id-less faces that are the whole point of the fix.
+        XCTAssertTrue(verdicts.contains { $0.decision == .keep }, "no KEEP face — the test would prove nothing")
+        XCTAssertTrue(verdicts.contains { $0.decision == .obscure })
+        XCTAssertEqual(faces.filter { $0.personID == nil }.count, 3,
+                       "the three id-less routes — unresolved id, stranger, editorial reveal — are present")
+        XCTAssertEqual(verdicts.filter { $0.personID == nil }.map(\.reason),
+                       [.unresolvedPersonID, .strangerAtReview, .editorialReveal],
+                       "and they really take the three different routes, not one route three times")
+
+        for verdict in verdicts {
+            let entry = sidecar.regions[verdict.faceIndex]
+            XCTAssertEqual(entry.blurred, verdict.decision == .obscure,
+                           "face \(verdict.faceIndex) (\(verdict.reason.rawValue)): sidecar says "
+                           + "blurred=\(entry.blurred), the pixels say \(verdict.decision.rawValue)")
+        }
+        // And specifically: the only clear face is the positively-confirmed consented member.
+        XCTAssertEqual(sidecar.regions.filter { !$0.blurred }.map(\.personID), [consented])
+    }
 }

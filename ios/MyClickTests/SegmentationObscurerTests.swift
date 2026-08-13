@@ -124,4 +124,95 @@ final class SegmentationObscurerTests: XCTestCase {
         XCTAssertEqual(pixel(out, 5, 5), pixel(img, 5, 5),
                        "a far-outside pixel must be untouched on the fallback path")
     }
+
+    // MARK: - A70 stage timings (instrumentation only)
+
+    /// A segmenter that takes a KNOWN, non-trivial amount of time. Asserting `> 0` on a timer proves almost
+    /// nothing — two consecutive clock reads are already `> 0` — so the sleep is what makes the assertion
+    /// mean "this timer wraps the segmenter call" rather than "some time passed somewhere".
+    private struct SlowSegmenter: PersonSegmenting {
+        static let delay: TimeInterval = 0.05
+        func silhouetteMask(for image: CGImage) -> CIImage? {
+            Thread.sleep(forTimeInterval: Self.delay)
+            return CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+    }
+
+    /// **THE ASSERTION THAT MATTERS FOR A70.** The split was added to the live obscure path on the condition
+    /// that it change nothing about what gets hidden. So: the same image, the same boxes, the same segmenter,
+    /// obscured once WITH a timing sink and once WITHOUT, must come back byte-identical.
+    ///
+    /// Any behaviour change breaks this — a reordered guard, a fallback taken on a different branch, a
+    /// different fill. That is the point.
+    func test_a70_obscureSplit_changesNoPixel() {
+        let img = stripes(100)
+        let boxes = [CGRect(x: 30, y: 30, width: 40, height: 40)]
+        let withSink = SegmentationObscurer(segmenter: AllWhiteSegmenter(),
+                                            stageTimings: ObscureStageTimings())
+            .obscure(img, blurring: boxes)!
+        let without = SegmentationObscurer(segmenter: AllWhiteSegmenter()).obscure(img, blurring: boxes)!
+
+        XCTAssertEqual(withSink.width, without.width)
+        XCTAssertEqual(withSink.height, without.height)
+        for (x, y) in [(5, 5), (50, 50), (31, 31), (69, 69), (95, 95)] {
+            XCTAssertEqual(pixel(withSink, x, y), pixel(without, x, y),
+                           "pixel (\(x),\(y)) differs with the A70 sink attached — the instrumentation "
+                           + "changed the render, which it was not allowed to do")
+        }
+    }
+
+    /// EVERY STAGE IS POPULATED, and the segmentation one is pinned to a known duration so the test cannot
+    /// pass on a timer that wraps the wrong call. `maskGraph` is asserted only as non-negative and BELOW
+    /// `rasterise`: CoreImage is lazy, so graph construction is near-free and the rasterise carries what the
+    /// graph looks like it should cost — that ordering IS the finding this split exists to record.
+    func test_a70_stageTimings_arePopulated_andSegmentationIsTheSegmenterCall() {
+        let sink = ObscureStageTimings()
+        let img = stripes(100)
+        let boxes = [CGRect(x: 30, y: 30, width: 40, height: 40)]
+        _ = SegmentationObscurer(segmenter: SlowSegmenter(), stageTimings: sink)
+            .obscure(img, blurring: boxes)
+
+        XCTAssertGreaterThanOrEqual(sink.segmentation, SlowSegmenter.delay,
+                                    "the segmentation timer must span the segmenter call itself; got "
+                                    + "\(sink.segmentation)s against a \(SlowSegmenter.delay)s sleep")
+        XCTAssertLessThan(sink.segmentation, SlowSegmenter.delay * 10,
+                          "the segmentation timer is spanning far more than the segmenter call")
+        XCTAssertGreaterThan(sink.rasterise, 0, "the rasterise stage never ran")
+        XCTAssertGreaterThanOrEqual(sink.maskGraph, 0)
+        XCTAssertLessThan(sink.maskGraph, sink.rasterise,
+                          "graph construction (\(sink.maskGraph)s) is not cheaper than the rasterise "
+                          + "(\(sink.rasterise)s) — CoreImage stopped being lazy, and the comments on "
+                          + "`ObscureStageTimings` are now wrong")
+    }
+
+    /// The sink must be RESETTABLE, and reset to zero — the video worker owns one obscurer across every clip
+    /// it renders, so without this a render would report the sum of every clip since launch.
+    func test_a70_stageTimings_reset_zeroesEveryStage() {
+        let sink = ObscureStageTimings()
+        _ = SegmentationObscurer(segmenter: AllWhiteSegmenter(), stageTimings: sink)
+            .obscure(stripes(100), blurring: [CGRect(x: 30, y: 30, width: 40, height: 40)])
+        XCTAssertGreaterThan(sink.segmentation + sink.maskGraph + sink.rasterise, 0,
+                             "nothing was accumulated, so the reset below would prove nothing")
+        sink.reset()
+        XCTAssertEqual(sink.segmentation, 0)
+        XCTAssertEqual(sink.maskGraph, 0)
+        XCTAssertEqual(sink.rasterise, 0)
+    }
+
+    /// The default sink is NIL for everything except the video render worker's own obscurer, and it reaches
+    /// the caller through the PROTOCOL (an existential) rather than a concrete type — which is the only
+    /// reason `VideoRenderWorker` can read it at all.
+    func test_a70_stageTimings_defaultIsNil_andIsVisibleThroughTheProtocol() {
+        let plain: ImageObscuring = SegmentationObscurer(segmenter: AllWhiteSegmenter())
+        XCTAssertNil(plain.stageTimings, "no sink unless one is asked for")
+        let ellipse: ImageObscuring = EllipseObscurer()
+        XCTAssertNil(ellipse.stageTimings, "an obscurer that keeps no timings inherits the nil default")
+
+        let sink = ObscureStageTimings()
+        let measured: ImageObscuring = SegmentationObscurer(segmenter: AllWhiteSegmenter(), stageTimings: sink)
+        XCTAssertTrue(measured.stageTimings === sink,
+                      "the sink must be reachable through the EXISTENTIAL — a property that dispatched "
+                      + "statically to the extension default would read nil forever and the render's "
+                      + "obscure split would silently measure nothing")
+    }
 }

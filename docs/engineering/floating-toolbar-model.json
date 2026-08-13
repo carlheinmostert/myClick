@@ -1,8 +1,8 @@
 {
-  "version": 15,
+  "version": 16,
   "title": "myClick floating toolbar model",
-  "updated": "2026-07-10",
-  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v15: collapsed affordance locked to Tools Capsule (frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand) — see collapsed-affordance-tools-capsule. v14: myClick + Settings move under Misc; trailing handle is collapse/expand only (no durable nav on L1); collapse memory per surface; collapse discards open L2. v13 carry-forward: Misc far left (slot 0). Styles effect previews. v12: L2 multi-select cloud; l2-no-widen. v11: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
+  "updated": "2026-07-27",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory. v16 (2026-07-27): the drag handle traces the toolbar's own trailing silhouette in every state (grip-traces-silhouette), and the collapsed Tools Capsule gets a handle back — an AMENDMENT on collapsed-affordance-tools-capsule, whose 2026-07-10 text is kept verbatim as history; whole-surface drag + tap-to-expand are unchanged. v15: collapsed affordance locked to Tools Capsule (frosted glass, no grip dots, full-surface drag, full-surface tap-to-expand) — see collapsed-affordance-tools-capsule. v14: myClick + Settings move under Misc; trailing handle is collapse/expand only (no durable nav on L1); collapse memory per surface; collapse discards open L2. v13 carry-forward: Misc far left (slot 0). Styles effect previews. v12: L2 multi-select cloud; l2-no-widen. v11: placement.promoteToL1When — Mic (#9); Capture mode #67–#70.",
   "lockedDecisions": [
     {
       "id": "tree-shape",
@@ -46,7 +46,21 @@
     },
     {
       "id": "collapsed-affordance-tools-capsule",
-      "decision": "Collapsed-state visual is Tools Capsule (Carl pick, refined 2026-07-10). Short frosted-glass capsule labeled Tools with expand chevron. No grip dots. Whole capsule surface is draggable. Whole capsule surface taps to expand (not an icon-only hit target). Glass/frost treatment so the affordance reads clearly over content without heavy chrome. Mock: floating-toolbar-collapse-mockup.html (other options retained in compare for history only)."
+      "decision": "Collapsed-state visual is Tools Capsule (Carl pick, refined 2026-07-10). Short frosted-glass capsule labeled Tools with expand chevron. No grip dots. Whole capsule surface is draggable. Whole capsule surface taps to expand (not an icon-only hit target). Glass/frost treatment so the affordance reads clearly over content without heavy chrome. Mock: floating-toolbar-collapse-mockup.html (other options retained in compare for history only).",
+      "amendments": [
+        {
+          "date": "2026-07-27",
+          "by": "Carl",
+          "reverses": "No grip dots.",
+          "change": "The collapsed pill gets a DRAG HANDLE back. It is the same handle every other toolbar state carries — not dots, but the two-line trace of the pill's own trailing silhouette (see grip-traces-silhouette) — so collapsed and expanded read as the same object with the same affordance.",
+          "unchanged": "Whole capsule surface stays draggable and whole capsule surface still taps to expand. The handle is ADDITIVE, never a replacement, and carries the identical gesture: a tap on it expands, a drag on it repositions.",
+          "consequence": "The collapsed pill grows ~14pt wider to reserve the handle's band. The 2026-07-10 decision above stands as written for everything else and is kept verbatim as history."
+        }
+      ]
+    },
+    {
+      "id": "grip-traces-silhouette",
+      "decision": "The drag handle is an OFFSET OUTLINE of the toolbar's own trailing silhouette at two fixed clearances — not a fixed pair of arcs about a bar row's right cap (2026-07-27). A lone capsule traces as the cap-hug it has always been; a capsule with an L2/L3 card butted below traces curve-over-the-cap then straight down the shared trailing edge then round the card's bottom outer corner; a card hung above traces the mirror. The seam corner is squared to match chromeL1Shape / the hung panel, so the handle can never curve back inward across the card. Every state that shows a handle reserves the handle's band in its own footprint width."
     },
     {
       "id": "no-duplication",

@@ -9,12 +9,11 @@
 // THREE RULES HOLD FOR EVERY ACTION HERE.
 //
 // 1. ALWAYS RE-READ. There is no optimistic patching anywhere in this console. No
-//    read is expensive enough to justify it, every write except the invitation
-//    mint returns void so there is nothing to patch FROM, and a page that paints
-//    what it hoped happened is exactly how an administrator ends up acting on a
-//    seat that moved. The re-read fires on the FAILURE path too: a refused write
-//    still means the screen is stale, and on the seat writes the fresh read is
-//    what tells us whether the row is gone or the refusal was real.
+//    read is expensive enough to justify it, most writes return void so there is
+//    nothing to patch FROM, and a page that paints what it hoped happened is
+//    exactly how an administrator ends up acting on a seat that moved. The re-read
+//    fires on the FAILURE path too: a refused write still means the screen is
+//    stale.
 //
 // 2. THE HEADER IS ALWAYS RE-READ. list_my_organisations carries the member,
 //    seat and assigned-seat counts, so any write that moves one of those moves
@@ -27,22 +26,71 @@ import { describeFailure } from "./errors.js";
 
 export const REGION = {
   HEADER: "header",
-  SEATS: "seats",
-  PEOPLE: "people",
-  INVITATIONS: "invitations",
+  DASHBOARD: "dashboard",
+  MEMBERS: "members",
+  LINKS: "links",
 };
 
 // What a cancelled confirmation returns. Distinct from a failure, because
 // nothing went wrong and the screen must say nothing.
 const CANCELLED = { ok: false, cancelled: true };
 
+// SPLITTING A PASTED ADDRESS LIST.
+//
+// This drops EMPTY segments and nothing else. It does not lower-case, it does not
+// remove duplicates, and it does not check whether an address looks like one --
+// all three are the server's job, and doing any of them here would break the
+// promise the panel makes.
+//
+//   * Deduplicating here would mean the second copy of an address never reaches
+//     invite_organisation_members_by_email, so it could never come back as
+//     `duplicate_in_request` -- the administrator would see one line where they
+//     pasted two, which is a silently dropped address.
+//   * Rejecting a malformed address here would lose `not_an_address` the same way.
+//   * Lower-casing here would make the echoed address differ from what was typed
+//     for no gain: the server normalises before every comparison anyway.
+//
+// IT SPLITS ON SEMICOLONS, COMMAS, TABS AND NEWLINES. Founder decision, 2026-08-09:
+// "A mail client's To: field and a spreadsheet row must both work."
+//
+// All four are what a real paste actually contains. A mail client hands you
+// semicolons or commas depending on which one; a spreadsheet column pastes as
+// newlines and a spreadsheet ROW pastes as tabs. Treating any of them as part of an
+// address turns a run of good addresses into ONE bad one: the server's shape check is
+// `^[^[:space:]@]+@[^[:space:]@]+$`, so "a@x.test,b@x.test" has two @ and comes back
+// as a single `not_an_address` row covering both, and a tab-joined run fails the same
+// way -- the client's .trim() only strips OUTER whitespace, so an internal tab
+// survives to the server. Both are exactly the silently-merged address the panel
+// exists to prevent.
+//
+// AN EXPLICIT CHARACTER CLASS, NEVER \s. This is the one detail that matters here.
+// `[;,\s]+` also splits on a SPACE, which breaks "also bad@" into "also" and "bad@"
+// and turns one honest `not_an_address` row into two -- silently multiplying an
+// address, which is the same promise broken from the other end. Verified both ways:
+// the explicit class keeps the malformed-address test intact, `\s` fails it.
+//
+// WHAT WIDENING ON COMMAS ACTUALLY COSTS, stated honestly because the obvious
+// justification is wrong. The server's rule rejects whitespace inside an address but
+// it ACCEPTS commas, so this is not a change that "cannot break a valid one": a
+// quoted local part like "a,b"@x.test is admitted by the server today and is now
+// split in two. It is done on RFC-frequency grounds instead -- a quoted local part
+// containing a comma is vanishingly rare and has never appeared in a school roster,
+// while comma-separated pastes are the common case this panel is for -- and not on
+// the false claim that nothing valid can be affected.
+export function parseAddressList(raw) {
+  return String(raw ?? "")
+    .split(/[;,\t\n\r]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
 // makeActions({ api, confirm, reload })
 //
 //   confirm({ title, body, confirmLabel }) -> Promise<boolean>
-//   reload(regions)                        -> Promise<{ seats?, members?, invitations?, organisations? }>
+//   reload(regions)                        -> Promise<{ dashboard?, rows?, invitations?, organisations? }>
 //
-// reload RETURNS the fresh data rather than only repainting, because the
-// stale-seat detection in errors.js needs to ask whether the row survived.
+// reload RETURNS the fresh data as well as painting it, because a caller may need
+// to ask what the world looks like after a write that failed.
 export function makeActions({ api, confirm, reload }) {
   // Re-read, and never let a failing re-read swallow the reason we are here. On
   // the failure path the original error is what the administrator needs; a
@@ -55,15 +103,23 @@ export function makeActions({ api, confirm, reload }) {
     }
   }
 
-  // undefined means "no row to check", which is NOT the same as absent and must
-  // never be rewritten as "that seat no longer exists".
-  function seatStillPresent(fresh, licenceId) {
+  // THE STALE-ROW REWRITE IS ARMED AND NO LONGER FIRED, deliberately.
+  //
+  // errors.js rewrites "caller does not own licence <id>" into "that seat no longer
+  // exists", but only when the caller supplied a row id AND the re-read came back
+  // without it. No action in this file supplies one any more: the console does not
+  // name a licence, it names a PERSON and a PRODUCT, and
+  // set_organisation_member_licence resolves the seat server-side and raises a
+  // legible sentence of its own when the member has gone. That sentence is a better
+  // answer than a client-side rewrite, so the rewrite stays armed rather than
+  // deleted -- and undefined must never collapse into "it is gone".
+  function rowStillPresent(fresh, licenceId) {
     if (!licenceId) return undefined;
-    if (!fresh || !Array.isArray(fresh.seats)) return undefined;
-    return fresh.seats.some((s) => s.licence_id === licenceId);
+    if (!fresh || !Array.isArray(fresh.rows)) return undefined;
+    return fresh.rows.some((r) => r.licence_id === licenceId);
   }
 
-  async function perform({ confirmWith, call, regions, action, licenceId }) {
+  async function perform({ confirmWith, call, regions, action, licenceId, subjectLabel }) {
     if (confirmWith) {
       const agreed = await confirm(confirmWith);
       if (!agreed) return CANCELLED;
@@ -80,7 +136,8 @@ export function makeActions({ api, confirm, reload }) {
         failure: describeFailure({
           error,
           action,
-          rowStillPresent: seatStillPresent(fresh, licenceId),
+          rowStillPresent: rowStillPresent(fresh, licenceId),
+          subjectLabel,
         }),
       };
     }
@@ -90,12 +147,207 @@ export function makeActions({ api, confirm, reload }) {
   }
 
   return {
-    // ---- Invitations -----------------------------------------------------
+    // ---- The licence column ----------------------------------------------
 
-    // A single-use invitation fires without a confirmation: it admits one person
-    // once and dies. A REUSABLE one does not -- it is a durable bearer
-    // credential, and the difference is worth a sentence before it exists rather
-    // than after it has been forwarded.
+    // ADDING a licence takes nothing away from anybody, so it fires straight away.
+    // REMOVING one, or moving a photographer down to streaming, ends something the
+    // person currently has -- and in the streaming case ends what it was funding
+    // for them -- so those stop and say what goes.
+    //
+    // The gate is written as "not adding" rather than "is None" so a product added
+    // server-side that turns out to be a reduction gets the careful path by default
+    // rather than the quiet one.
+    //
+    // BOTH SENTENCES BELOW WERE CORRECTED ON 2026-08-12, and both were the same class
+    // of error this console keeps finding in itself: a confident sentence about money
+    // whose premise the row cannot guarantee.
+    //
+    //   1. "Take the seat back" said the seat "returns to the Organisation for
+    //      somebody else" and stopped there. Under the seat rule (ADR-0055 section
+    //      2.3) a photographer licence funds 200 GB per calendar month IN TOTAL, so a
+    //      seat that has already funded this person comes back SPENT: whoever gets it
+    //      next is metered against nothing until the month turns. That is the founder-
+    //      decided cost -- "two photographers publishing in one month cost two seats"
+    //      -- and this dialog is the surface where an administrator decides to pay it.
+    //      _take_spare_seat now hands out an unspent seat in preference, so a school
+    //      with a spare one is unaffected; a school without one needs to be told.
+    //
+    //   2. The streaming sentence asserted "the 200 GB this month has already recorded
+    //      for them" without a condition. _flow_debit is the only inserter of
+    //      flow_usage_period, so somebody who has published NOTHING this month has no
+    //      row and no recorded allowance -- moving them to streaming takes an
+    //      allowance that was never granted, and this Organisation is charged nothing
+    //      further. The rest of that sentence is right and is subtle enough to keep
+    //      saying: the meter ticks on DELIVERY, not on publish, so a month that has
+    //      recorded an allowance goes on drawing this Organisation's pack until it
+    //      ends.
+    async setMemberLicence({ organisationId, accountId, memberLabel, from, to }) {
+      const losesSomething = to === null || (from === "photographer" && to === "streaming");
+      return perform({
+        confirmWith: losesSomething
+          ? {
+              title:
+                to === null
+                  ? `Take ${memberLabel}'s seat back?`
+                  : `Move ${memberLabel} down to a streaming seat?`,
+              body:
+                to === null
+                  ? `They lose the seat this Organisation was giving them, and the seat returns to the Organisation for somebody else. If that seat has already funded 200 GB for them this month it returns spent, so whoever gets it next is metered against nothing until the month turns. If it was funding their streaming, that ends unless they pay for themselves or are still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`
+                  : "They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
+              confirmLabel: to === null ? "Take the seat back" : "Move them to streaming",
+            }
+          : null,
+        call: () => api.setOrganisationMemberLicence(organisationId, accountId, to),
+        regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
+        action: "change that licence",
+        // For the second-seat refusal (data-model.md section 7.8). assign_licence and
+        // sponsor_stream_seat both raise naming the ACCOUNT ID; this is the name the
+        // administrator is already reading in the same row.
+        subjectLabel: memberLabel,
+      });
+    },
+
+    // THE SAME CONTROL ON A ROW FOR SOMEBODY WHO HAS NOT ARRIVED.
+    //
+    // A REDUCTION STILL STOPS, for the members control's reason: releasing a held
+    // seat when nothing is spare cannot be undone by pressing again, because a
+    // colleague can take it in between. But the SENTENCE is different, and it has to
+    // be -- every reassurance the member version gives would be false here. Nothing
+    // is taken away from the invitee, because a reservation lights no entitlement
+    // and confers no Flow bundle until it binds at redemption; and nobody is emailed,
+    // because they have not arrived and there is no email rail regardless.
+    //
+    // Writing the member copy on this path would be the exact failure this console
+    // keeps finding in itself: a sentence promising something the server does not do.
+    async setInvitationLicence({ organisationId, invitationId, inviteeLabel, from, to }) {
+      const losesSomething = to === null || (from === "photographer" && to === "streaming");
+      return perform({
+        confirmWith: losesSomething
+          ? {
+              title:
+                to === null
+                  ? `Give back the seat held for ${inviteeLabel}?`
+                  : `Hold a streaming seat for ${inviteeLabel} instead?`,
+              body:
+                to === null
+                  ? `Nothing is taken away from them - they have not arrived, so the seat has switched nothing on for them and they have not been told about it. It returns to the Organisation for somebody else, and if it is handed out before they join they will arrive with no seat. You can hold another one for them while one is spare.`
+                  : "The photographer seat returns to the Organisation. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
+              confirmLabel: to === null ? "Give the seat back" : "Hold a streaming seat",
+            }
+          : null,
+        call: () => api.setOrganisationInvitationLicence(organisationId, invitationId, to),
+        // The DASHBOARD is re-read for the same reason the members control re-reads
+        // it: a reservation moves the held count, and the held count is what every
+        // other seat control on the screen decides availability from.
+        regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
+        action: "change the seat held for them",
+        // set_organisation_invitation_licence's own second-seat refusal says "the
+        // person at that address", which is already human -- but the rewrite gives
+        // the same explanation of WHY the other seat is not named, and the invitee's
+        // address reads better than the phrase.
+        subjectLabel: inviteeLabel,
+      });
+    },
+
+    // ---- Addressed invitations -------------------------------------------
+
+    // NO CONFIRMATION. An administrator who has pasted a list of addresses and
+    // pressed the button has already decided, nothing is sent to anybody, and the
+    // whole outcome is reported back to them address by address.
+    //
+    // The outcome array is handed back from the write's OWN return value, the same
+    // way the minted token is: it is the one thing on this screen a failed re-read
+    // would lose for good, and it carries the link for every address that was
+    // actually invited.
+    async createInvitations({ organisationId, addresses, role, expiry }) {
+      const result = await perform({
+        call: () =>
+          api.inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry }),
+        regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
+        action: "create those invitations",
+      });
+      return result.ok ? { ...result, outcomes: result.value } : result;
+    },
+
+    // ALWAYS STOPS. The person may already be holding the link -- there is no email
+    // rail, so the administrator sent it themselves and cannot unsend it -- and
+    // cancelling it turns a live invitation into a dead one with no warning to them.
+    //
+    // IT NAMES THE SEAT, on removeMember's grounds: an administrator pressing this is
+    // moving a seat and must be told so before they press, not after. Cancelling
+    // takes the invitation out of _organisation_invitation_is_live, which drops it
+    // from the dashboard's `held` CTE and returns the seat to the pool in the same
+    // transaction -- so this press has exactly the property that made the removal
+    // dialog name its count.
+    //
+    // WHAT IT MUST NOT SAY is that anything is switched off for the invitee. A
+    // reservation lights no entitlement and confers no Flow bundle until it binds at
+    // redemption, so "they lose" copy would be false here in the same way it is false
+    // on setInvitationLicence. The register to match is that dialog's, not
+    // removeMember's.
+    async cancelInvitation({ invitationToken, addressLabel, heldProduct }) {
+      return perform({
+        confirmWith: {
+          title: `Cancel the invitation to ${addressLabel}?`,
+          body: `${heldSeatSentence(heldProduct)} Their link stops working immediately. You sent it to them yourself, so nothing tells them it is dead - if they try it they will be refused. You can invite the same address again afterwards.`,
+          confirmLabel: "Cancel the invitation",
+        },
+        call: () => api.revokeOrganisationInvitation(invitationToken),
+        // The DASHBOARD is re-read for the same reason setInvitationLicence re-reads
+        // it, and for the same reason removeMember does: cancelling moves the HELD
+        // count. _organisation_invitation_is_live goes false, so the dashboard's
+        // `held` CTE drops this invitation and the seat is spare again in the same
+        // transaction. Leaving it out left the card above the table still saying a
+        // seat was held for somebody whose row had just disappeared, and every seat
+        // control on the screen -- availability, the stepper floor, the down-stepper
+        // -- decides from that figure.
+        regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
+        action: "cancel that invitation",
+      });
+    },
+
+    // ---- Seat change requests --------------------------------------------
+
+    // ALWAYS STOPS, and the sentence it stops on is the whole point: there is no
+    // payment rail for an Organisation, so an administrator pressing a button that
+    // changes seat counts must be told in words that nothing is bought and nothing
+    // is charged before they press it.
+    async requestSeatChange({ organisationId, organisationName, targets, note }) {
+      return perform({
+        confirmWith: {
+          title: `Send this request for ${organisationName}?`,
+          body: `Nothing is charged and nothing is bought. There is no payment rail for an Organisation yet, so this records what you are asking for - ${targets.photographer} photographer seats, ${targets.streaming} streaming seats${targets.topupGb > 0 ? `, and ${targets.topupGb} GB added to the prepaid pack` : ""} - and we come back to you. Your seats do not change today.`,
+          confirmLabel: "Send the request",
+        },
+        call: () =>
+          api.requestOrganisationSeatChange({
+            organisationId,
+            photographerSeats: targets.photographer,
+            streamingSeats: targets.streaming,
+            packTopupGb: targets.topupGb,
+            note: note ?? null,
+          }),
+        regions: [REGION.DASHBOARD, REGION.HEADER],
+        action: "send that request",
+      });
+    },
+
+    // No confirmation: withdrawing something nobody has acted on takes nothing
+    // away, and it can be asked for again in one press.
+    async withdrawSeatChangeRequest({ requestId }) {
+      return perform({
+        call: () => api.withdrawOrganisationSeatChangeRequest(requestId),
+        regions: [REGION.DASHBOARD, REGION.HEADER],
+        action: "withdraw that request",
+      });
+    },
+
+    // ---- Cohort links ----------------------------------------------------
+
+    // A single-use link fires without a confirmation: it admits one person once and
+    // dies. A REUSABLE one does not -- it is a durable bearer credential, and the
+    // difference is worth a sentence before it exists rather than after it has been
+    // forwarded.
     async mintInvitation({ organisationId, organisationName, role, expiry, maxUses }) {
       const reusable = maxUses === null || maxUses === undefined;
       const result = await perform({
@@ -108,7 +360,7 @@ export function makeActions({ api, confirm, reload }) {
           : null,
         call: () =>
           api.createOrganisationInvitation({ organisationId, role, expiry, maxUses }),
-        regions: [REGION.INVITATIONS, REGION.HEADER],
+        regions: [REGION.LINKS, REGION.HEADER],
         action: "mint that invitation",
       });
       // The token is shown from the write's own return value as well as from the
@@ -120,88 +372,12 @@ export function makeActions({ api, confirm, reload }) {
     async revokeInvitation({ invitationToken }) {
       return perform({
         call: () => api.revokeOrganisationInvitation(invitationToken),
-        regions: [REGION.INVITATIONS, REGION.HEADER],
+        regions: [REGION.LINKS, REGION.HEADER],
         action: "revoke that invitation",
       });
     },
 
-    // ---- Seats -----------------------------------------------------------
-
-    // Assigning a SPARE seat is a plain act and fires straight away. Assigning
-    // over a seat somebody already holds is the one real last-writer-wins hazard
-    // in the whole console: the function does not refuse it, does not warn, and
-    // silently re-points the seat. So that path -- and only that path -- stops
-    // and names the current holder.
-    async assignSeat({ licenceId, seatLabel, assigneeAccountId, assigneeLabel, currentHolderLabel }) {
-      return perform({
-        confirmWith: currentHolderLabel
-          ? {
-              title: "Take this seat off its current holder?",
-              body: `${seatLabel} is held by ${currentHolderLabel}. Assigning it to ${assigneeLabel} takes it away from them immediately -- the database does not refuse this and does not ask twice, the last change simply wins.`,
-              confirmLabel: "Move the seat",
-            }
-          : null,
-        call: () => api.assignLicence(licenceId, assigneeAccountId),
-        regions: [REGION.SEATS, REGION.HEADER],
-        action: "assign that seat",
-        licenceId,
-      });
-    },
-
-    // Taking back a PHOTOGRAPHER seat costs the holder the right to photograph
-    // under the Organisation and nothing else, so it fires without a stop. Any
-    // other product -- streaming today, whatever is added later -- can be funding
-    // somebody's entitlement, so it stops. The gate is written as "not
-    // photographer" rather than "is streaming" so a product added server-side
-    // gets the careful path by default rather than the quiet one.
-    async revokeSeat({ licenceId, seatLabel, product, holderLabel }) {
-      const quiet = product === "photographer";
-      return perform({
-        confirmWith: quiet
-          ? null
-          : {
-              title: "Take this seat back?",
-              body: `${seatLabel} is held by ${holderLabel}. Freeing it ends the streaming access it funds unless that person pays for themselves or is still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`,
-              confirmLabel: "Take the seat back",
-            },
-        call: () => api.revokeLicence(licenceId),
-        regions: [REGION.SEATS, REGION.HEADER],
-        action: "take that seat back",
-        licenceId,
-      });
-    },
-
-    // Spends the Organisation's money and writes an entitlement onto somebody
-    // else's account. Both halves of that deserve a sentence.
-    async sponsorSeat({ licenceId, seatLabel, accountId, assigneeLabel, organisationName }) {
-      return perform({
-        confirmWith: {
-          title: "Sponsor streaming for this person?",
-          body: `${seatLabel} is billed to ${organisationName}, and confirming writes streaming access onto ${assigneeLabel}'s own account -- they can receive photos from the moment you press this. Ending it later is a separate act and it emails them.`,
-          confirmLabel: "Sponsor the seat",
-        },
-        call: () => api.sponsorStreamSeat(licenceId, accountId),
-        regions: [REGION.SEATS, REGION.HEADER],
-        action: "sponsor that seat",
-        licenceId,
-      });
-    },
-
-    async withdrawSponsorship({ licenceId, seatLabel, holderLabel }) {
-      return perform({
-        confirmWith: {
-          title: "Withdraw this sponsorship?",
-          body: `${seatLabel} is freed and ${holderLabel} drops back to whatever they had before you sponsored them -- for somebody who does not pay for themselves and whose signup trial has run out, that is no streaming at all. If their trial is still running, they keep receiving until it ends. They are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`,
-          confirmLabel: "Withdraw the sponsorship",
-        },
-        call: () => api.withdrawStreamSponsorship(licenceId),
-        regions: [REGION.SEATS, REGION.HEADER],
-        action: "withdraw that sponsorship",
-        licenceId,
-      });
-    },
-
-    // ---- People ----------------------------------------------------------
+    // ---- Members ---------------------------------------------------------
 
     // Terminal, and it cascades. The seat count is named because an administrator
     // removing one person can be lapsing several parents without being told.
@@ -213,22 +389,22 @@ export function makeActions({ api, confirm, reload }) {
           confirmLabel: "Remove them",
         },
         call: () => api.removeOrganisationMember(organisationId, accountId),
-        regions: [REGION.PEOPLE, REGION.SEATS, REGION.HEADER],
+        regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "remove that person",
       });
     },
 
     // Reinstatement is narrower than it sounds, and saying so here is cheaper
-    // than an administrator discovering it from an empty seat list.
+    // than an administrator discovering it from an empty licence column.
     async reinstateMember({ organisationId, accountId, memberLabel }) {
       return perform({
         confirmWith: {
           title: `Reinstate ${memberLabel}?`,
-          body: "They come back as a member, not an admin, whatever they were before. They do NOT get their seats back -- removal returned those to the Organisation and this does not hand them out again. Assign seats afterwards if they need them.",
+          body: "They come back as a member, not an admin, whatever they were before. They do NOT get their seats back -- removal returned those to the Organisation and this does not hand them out again. Set their licence afterwards if they need one.",
           confirmLabel: "Reinstate them",
         },
         call: () => api.reinstateOrganisationMember(organisationId, accountId),
-        regions: [REGION.PEOPLE, REGION.HEADER],
+        regions: [REGION.MEMBERS, REGION.HEADER],
         action: "reinstate that person",
       });
     },
@@ -242,16 +418,16 @@ export function makeActions({ api, confirm, reload }) {
         confirmWith: promoting
           ? {
               title: `Make ${memberLabel} an admin?`,
-              body: `An admin has full control of ${organisationName}. They can hand out and take back seats, spend the Organisation's money on sponsorships, invite people, remove people -- including you -- and make further admins. There is no lesser admin role.`,
+              body: `An admin has full control of ${organisationName}. They can hand out and take back seats, ask us to change what the Organisation owns, invite people, remove people -- including you -- and make further admins. There is no lesser admin role.`,
               confirmLabel: "Make them an admin",
             }
           : {
               title: `Take admin away from ${memberLabel}?`,
-              body: `They stay in ${organisationName} and keep any seats they hold, but lose every governance right: no invitations, no seat changes, no sponsorships, no People screen.`,
+              body: `They stay in ${organisationName} and keep any seat they hold, but lose every governance right: no invitations, no licence changes, no requests, no Members screen.`,
               confirmLabel: "Make them a member",
             },
         call: () => api.setOrganisationRole(organisationId, accountId, role),
-        regions: [REGION.PEOPLE, REGION.HEADER],
+        regions: [REGION.MEMBERS, REGION.HEADER],
         action: "change that role",
       });
     },
@@ -276,12 +452,42 @@ function roleWord(role) {
   return role === "admin" ? "a Seat Admin" : "a Member";
 }
 
+// WHAT CANCELLING AN INVITATION DOES TO THE SEAT HELD FOR IT.
+//
+// Same discipline as seatSentence directly below, and for the same reason: the
+// reassuring branch must never be reached by guessing. undefined means the row could
+// not be read at all -- main.js passes it when the invitation is not in the members
+// list it just painted -- and that is NOT "no seat is held", so it says what it does
+// not know. null is a row that was read and holds nothing.
+//
+// The verb is deliberately "returns to the Organisation" and never "they lose": a
+// held seat has switched nothing on for the invitee, so there is nothing of theirs
+// to end. The Cancel button only renders on a LIVE invitation (member_status
+// "invited"), which is also the only state whose licence_product the server's `held`
+// CTE populates -- so on every press that can actually reach here, this product is
+// the seat really out of the pool.
+function heldSeatSentence(heldProduct) {
+  if (heldProduct === undefined) {
+    return "We could not read their row, so we cannot tell you whether a seat is being held for them - if one is, it returns to the Organisation.";
+  }
+  if (heldProduct === null) return "No seat is being held for them, so none returns to the Organisation.";
+  if (heldProduct === "photographer") {
+    return "The photographer seat being held for them returns to the Organisation.";
+  }
+  if (heldProduct === "streaming") {
+    return "The streaming seat being held for them returns to the Organisation.";
+  }
+  // A product added server-side that this build has never heard of. Naming it is
+  // better than swallowing it, and better than claiming it is nothing.
+  return `The ${heldProduct} seat being held for them returns to the Organisation.`;
+}
+
 // A count we do not have must never be reported as zero. "They hold no seats" is
-// the most reassuring sentence on this dialog and it would be a lie if the seat
+// the most reassuring sentence on this dialog and it would be a lie if the members
 // read had failed, so an unknown count says so.
 function seatSentence(seatsHeld) {
   if (seatsHeld === null || seatsHeld === undefined) {
-    return "We could not read the seat list, so we cannot tell you how many seats they hold - but every one of them returns to the Organisation.";
+    return "We could not read the members list, so we cannot tell you how many seats they hold - but every one of them returns to the Organisation.";
   }
   const n = Number(seatsHeld) || 0;
   if (n === 0) return "They hold no seats, so none return to the Organisation.";
