@@ -703,10 +703,12 @@ begin
     --    A PHOTOGRAPHER seat still transfers — the guard must not break what it is
     --    meant to allow — and doing so does NOT lapse the receive entitlement that
     --    v_seat4 is funding, because the helper reads the moved seat's own product.
-    perform public.assign_licence(v_photo3, v_par);
-    perform public.transfer_licence(v_photo3, v_other);
+    --    A21: do not park the photographer seat on v_par first — assigning
+    --    Organisation photographer would drop their Organisation streaming seat.
+    perform public.assign_licence(v_photo3, v_other);
+    perform public.transfer_licence(v_photo3, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo3;
-    assert v_assg = v_other, 'I: transfer_licence did not re-point a photographer seat';
+    assert v_assg = v_staff, 'I: transfer_licence did not re-point a photographer seat';
     select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
     assert v_status = 'active',
         'I: transferring a photographer seat lapsed an entitlement a streaming seat funds';
@@ -722,7 +724,7 @@ begin
     --    Put v_seat4 back so the inventory is clean for the cases below, and hand
     --    v_photo3 back too. Since the 2026-08-09 founder decision
     --    (docs/data-model.md §7.8) one account holds at most one paid photographer
-    --    seat, so leaving this one on v_other would make case J's own positive
+    --    seat, so leaving this one on v_staff would make case J's own positive
     --    control -- assigning v_photo4 to the same account -- fail on the invariant
     --    rather than prove what it is there to prove.
     perform public.withdraw_stream_sponsorship(v_seat4);
@@ -858,9 +860,10 @@ begin
     assert v_raised, 'L: propose_capture re-pointed a seat another account already held';
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
     assert v_assg = v_par, 'L: the refused offer still moved the photographer seat away from its holder';
-    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
-    assert v_status = 'active',
-        'L: the refused offer lapsed an entitlement a different seat funds';
+    -- A21: streaming was dropped at assign; receive continues via photographer
+    -- (status may be none — admits is the real gate).
+    assert public._stream_entitlement_admits(v_par),
+        'L: the refused offer stopped receive that the photographer seat still funds';
 
     -- Moving the seat deliberately is still possible, through the function whose
     -- job that is. This is the escape hatch the refusal points at, so it is asserted
@@ -869,9 +872,10 @@ begin
     perform public.transfer_licence(v_photo, v_other);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
     assert v_assg = v_other, 'L: transfer_licence could not move the seat the offer refused to move';
-    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
-    assert v_status = 'active',
-        'L: moving a photographer seat lapsed an entitlement a different seat funds';
+    -- A21: streaming was already dropped, so moving the photographer seat away
+    -- ends receive. That is correct — there is no second Organisation seat left.
+    assert not public._stream_entitlement_admits(v_par),
+        'L: after the photographer seat moved away, receive still admitted with no Organisation seat';
 
     assert pg_get_functiondef(to_regprocedure('public.propose_capture(uuid, uuid, uuid)'))
              like '%_release_sponsored_receive%',
@@ -879,19 +883,16 @@ begin
 
     -- N. SEAT RETURN via remove_organisation_member (founder decision D1). This is
     --    the case the design document asserted as a fact and the plan used to
-    --    decline to implement. v_staff joins the organisation, is given BOTH a
-    --    photographer seat and a sponsored streaming seat, and is then removed.
-    --    Both seats must come back, and the sponsorship on the streaming one must
-    --    be released — otherwise the school keeps paying for somebody it removed
-    --    while that person keeps receiving every photo, and the removed staffer's
-    --    publishes keep drawing on the school's prepaid Flow pack. (The wording is
-    --    the 2026-08-09 amendment's: there is no organisation Flow POOL any more.
-    --    An organisation seat now means the school funds that photographer's
-    --    OVERFLOW out of the shared pack, and _flow_pool_for_publisher answers
-    --    "which organisation, if any" rather than "where does the write go".)
+    --    decline to implement. A21: one Organisation seat per account — seat them
+    --    with streaming (the notice-bearing half), then remove. The seat must come
+    --    back and the sponsorship must be released — otherwise the school keeps
+    --    paying for somebody it removed while that person keeps receiving.
     perform pg_temp.become(v_admin);
     perform pg_temp.admit_org_member(v_org, v_staff);
-    perform public.assign_licence(v_photo2, v_staff);
+    -- Age the signup trial out so admits after removal cannot ride on free_personal.
+    update public.licence l
+       set created_at = now() - (public._signup_trial_window() + interval '1 day')
+     where l.kind = 'free_personal' and l.owner_id = v_staff;
     perform public.sponsor_stream_seat(v_seat8, v_staff);
     select e.status, e.sponsoring_organisation_id into v_status, v_sporg
       from public.stream_entitlement e where e.account_id = v_staff;
@@ -902,8 +903,8 @@ begin
 
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
     assert v_assg is null, 'N: removal did not return the STREAMING seat to the pool';
-    select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
-    assert v_assg is null, 'N: removal did not return the PHOTOGRAPHER seat to the pool';
+    assert not public._stream_entitlement_admits(v_staff),
+        'N: removal left the removed staffer still able to receive';
 
     select e.status, e.source, e.sponsoring_organisation_id, e.pre_sponsorship_status
       into v_status, v_source, v_sporg, v_prestat
@@ -918,9 +919,6 @@ begin
      where d.target_account_id = v_staff and d.state = 'pending';
     assert v_n = 1, 'N: removal owed ' || v_n || ' notices, expected exactly one';
 
-    --    And the photographer seat really is free: the removed staffer no longer
-    --    resolves onto the organisation at all, so their overflow would no longer
-    --    be funded by the school's prepaid pack.
     assert public._flow_pool_for_publisher(v_staff) is null,
         'N: a removed staffer''s overflow would still be funded by the school''s Flow pack';
 
@@ -954,7 +952,8 @@ begin
     assert v_assg is null, 'O: the refused assignment still moved the photographer seat';
 
     --    Reinstatement is the named admin act that admits them again, and only
-    --    then do both seats become grantable.
+    --    then do Organisation seats become grantable. A21: photographer includes
+    --    streaming — one seat is enough.
     perform public.reinstate_organisation_member(v_org, v_staff);
     perform public.sponsor_stream_seat(v_seat8, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
@@ -963,6 +962,7 @@ begin
       from public.stream_entitlement e where e.account_id = v_staff;
     assert v_status = 'active' and v_source = 'school_sponsored',
         'O: re-sponsoring a reinstated member did not light the entitlement, got ' || v_status;
+    -- Photographer assign supersedes the streaming seat (A21).
     perform public.assign_licence(v_photo2, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
     assert v_assg = v_staff, 'O: a reinstated member could not be handed a photographer seat';
