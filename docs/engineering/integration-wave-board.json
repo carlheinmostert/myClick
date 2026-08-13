@@ -4127,7 +4127,8 @@
             {
               "id": "A-T23",
               "text": "Overview shows three cards (Licenses, Members, Audit log); each opens a room with Back; no cohort join-link UI; Create invitations is a modal inviting Members only; successes appear in the Members table [A23][A25]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build PR1155"
             },
             {
               "id": "A-T24",
@@ -4243,7 +4244,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f41b58c6",
+      "tip": "3809e1de",
       "deviceBuild": null
     }
   ],
