@@ -84,10 +84,16 @@ export async function resetTestOrganisation(organisationId) {
 /** Authenticated RPC using a user access token (not service role). */
 export async function userRpc(accessToken, fn, body, context = "") {
   const url = requireEnv("PORTAL_SUPABASE_URL").replace(/\/+$/, "");
-  const anon = process.env.PORTAL_SUPABASE_ANON_KEY?.trim();
+  // apikey must be a project API key (anon or service_role). A user JWT is not
+  // valid there — PostgREST returns 401 Invalid API key. Prefer anon when set;
+  // otherwise the service_role key already required for the harness is fine as
+  // the project key while Authorization stays the user JWT (RLS still applies).
+  const apikey =
+    process.env.PORTAL_SUPABASE_ANON_KEY?.trim() ||
+    requireEnv("PORTAL_SUPABASE_SERVICE_ROLE_KEY");
   const who = context ? ` (${context})` : "";
   const headers = {
-    apikey: anon || accessToken,
+    apikey,
     Authorization: `Bearer ${accessToken}`,
     "Content-Type": "application/json",
   };

@@ -48,10 +48,12 @@ npm run test:smoke   # harness / env.js checks only
 export PORTAL_SUPABASE_URL=https://….supabase.co
 export PORTAL_SUPABASE_SERVICE_ROLE_KEY=…
 export PORTAL_ADMIN_EMAIL=…          # is_test_rig account
+# optional: PORTAL_SUPABASE_ANON_KEY=…  (else service_role is used as apikey)
 # optional: PORTAL_BASE_URL=http://127.0.0.1:4177  (default; serves web/)
 # optional: PORTAL_TEST_ORG_NAME="A19 Portal E2E"
 npm test
 ```
+
 
 Migration `0126` + canonical `mark_test_organisation` / `reset_test_organisation` must be applied on the target before live cases pass.
 

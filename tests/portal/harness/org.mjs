@@ -46,6 +46,10 @@ export async function ensureTestOrganisation(page, accessToken) {
     return org && !org.hidden;
   });
   if (!onOrg) {
+    // Multi-org accounts land on the picker. The click handler fires
+    // openOrganisation without awaiting it on the page side, so we must wait
+    // for the overview paint — not merely admin-region unhidden (that flips
+    // before dashboard reload finishes).
     await page.evaluate((orgId) => {
       const btn = document.querySelector(`[data-organisation-id="${orgId}"]`);
       if (!btn) throw new Error(`portal-e2e: org list has no entry for ${orgId}`);
@@ -56,9 +60,10 @@ export async function ensureTestOrganisation(page, accessToken) {
   await page.waitForFunction(
     () => {
       const admin = document.getElementById("admin-region");
-      return admin && !admin.hidden;
+      const cards = document.querySelectorAll("#overview-region .nav-card");
+      return admin && !admin.hidden && cards.length >= 3;
     },
-    { timeout: 15_000 },
+    { timeout: 20_000 },
   );
 
   return row.organisation_id;
