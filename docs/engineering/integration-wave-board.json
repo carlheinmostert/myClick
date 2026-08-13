@@ -3384,7 +3384,8 @@
             {
               "id": "A-T93",
               "text": "Light Table - open the toolbar cascade on any clip and tap Render again. PASS: the tile shows the developing treatment, finishes, and the clip plays; doing it on an already-correct clip changes nothing visible. [A90]",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "build 2410 - the re-render RAN and COMPLETED (A87 demoted=306) but showed NOTHING: the developing chrome only mounts for first renders, ticks are dropped for developed frames, and the ask is volatile across a process death. Carl reasonably read it as a dead button."
             },
             {
               "id": "A-T94",
@@ -4197,7 +4198,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "acdeea65",
+      "tip": "c4ad02fb",
       "deviceBuild": null
     }
   ],
