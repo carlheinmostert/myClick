@@ -3374,7 +3374,8 @@
             {
               "id": "A-T91",
               "text": "Open the crossing clip (you hiding behind your wife, shot 12 Aug) on the Light Table after the fix re-renders it from its sealed original. Watch your wife the entire way through. PASS: she is blurred in essentially every frame - a brief flicker at the exact handoff instant is tolerated, anything longer is a FAIL. You stay clear wherever you are clearly seen. [A87]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2410 - Carl 2026-08-13: she stays blurred the whole way through, no drops. The verdict-integrity fix (A87+A88) verified on the clip that exposed the defect, via Render again over the sealed original."
             },
             {
               "id": "A-T92",
@@ -4189,7 +4190,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "cb8ac4a8",
+      "tip": "a393dc7e",
       "deviceBuild": null
     },
     {
@@ -4198,7 +4199,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c4ad02fb",
+      "tip": "817d9813",
       "deviceBuild": null
     }
   ],
