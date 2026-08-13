@@ -4,8 +4,8 @@
 #
 # WHY THIS EXISTS
 #
-# .github/workflows/supabase-sql-tests.yml builds a database from zero — 112 migrations in
-# filename order, then the 187-file ADR-0050 canonical function set on top — and then runs
+# .github/workflows/supabase-sql-tests.yml builds a database from zero — every migration in
+# filename order, then the full ADR-0050 canonical function set on top — and then runs
 # supabase/tests/. Building that chain costs 16-35s of SQL on a warm stack and 49-72s from a cold
 # `supabase start`. Running the whole suite against it costs a few seconds.
 #
@@ -54,8 +54,9 @@
 # ISOLATION IS A SIDE EFFECT, AND IT IS REAL
 #
 # CI runs all test files against ONE shared database. That is safe today only because every file
-# in supabase/tests/ happens to wrap itself in begin/rollback — audited 2026-08-12: 45 of 45
-# files, no COMMIT anywhere, no statement outside the envelope. Nothing enforces that. A test
+# in supabase/tests/ happens to wrap itself in begin/rollback — audited 2026-08-12, when the
+# suite had 45 files: every one of them clean, no COMMIT anywhere, no statement outside the
+# envelope. Nothing enforces that. A test
 # that forgets the envelope, or a future test that needs to commit, silently starts feeding
 # state to whatever runs next. Template-per-test removes the hazard rather than relying on it.
 #
@@ -236,10 +237,13 @@ TMPL=${MYCLICK_TEMPLATE_DB:-myclick_tmpl}
 BASE=${MYCLICK_BASE_DB:-myclick_base}
 PARK=${MYCLICK_PARK_DIR:-$RIGTMP/migrations-parked}
 
-# The chain has 112 migrations and has never had fewer than this. Both ends of the park/unpark
-# round trip are held to it: park_migrations refuses to empty a tree that is already too small,
-# and apply_chain refuses to build a template from a park directory that has gone short underneath
-# it. One constant so the two can never drift apart.
+# Both ends of the park/unpark round trip are guarded. park_migrations records how many files it
+# moved out of the tree, and apply_chain refuses to build a template unless it applied EXACTLY
+# that many — the park directory can go short underneath a run when a second invocation from this
+# checkout empties it. The floor below is a separate, cruder sanity check on both ends: the chain
+# has never had fewer than this many migrations (it sits deliberately far under the real count,
+# which grows), so a tree or park directory under the floor is not a smaller chain, it is a
+# broken checkout.
 RIG_MIN_MIGRATIONS=50
 
 # Two checkouts of this repo share a project_id, so they share a stack, so they share a database
@@ -312,6 +316,7 @@ fi
 # clean PASS. A signal is never a clean exit.
 RIG_DOOR_SHUT=0
 RIG_PARKED=0
+RIG_PARKED_COUNT=""
 RIG_CONFIG_SAVED=0
 rig_cleanup() {
   local rc=$? sig="${1:-}"
@@ -892,6 +897,7 @@ park_migrations() {
   local n; n="$(ls -1 supabase/migrations/*.sql 2>/dev/null | wc -l | tr -d ' ')"
   if [ "$n" -lt "$RIG_MIN_MIGRATIONS" ]; then say "supabase/migrations/ has only $n files. Refusing to run."; exit 1; fi
   mv supabase/migrations/*.sql "$PARK"/
+  RIG_PARKED_COUNT="$n"   # apply_chain holds the apply count to exactly this
   RIG_PARKED=1     # rig_cleanup puts them back on ANY exit from here on
 }
 unpark_migrations() { if compgen -G "$PARK/*.sql" > /dev/null; then mv "$PARK"/*.sql supabase/migrations/; fi; }
@@ -909,11 +915,19 @@ apply_chain() {
     fi
     count=$((count + 1))
   done
-  # park_migrations guards the count on the way OUT of the tree. This is the same guard on the way
-  # back IN, and it was missing: an empty $PARK made this loop apply nothing, return success, and
-  # let `up` snapshot a database with no chain in it as "Template ready". The park directory can go
-  # short underneath a run — a second invocation from this checkout empties it — and a template
-  # built from a partial chain is worse than no template, because every result off it looks green.
+  # park_migrations guards the count on the way OUT of the tree. These are the guards on the way
+  # back IN, and they were missing: an empty $PARK made this loop apply nothing, return success,
+  # and let `up` snapshot a database with no chain in it as "Template ready". The park directory
+  # can go short underneath a run — a second invocation from this checkout empties it — and a
+  # template built from a partial chain is worse than no template, because every result off it
+  # looks green. The real guard is EQUALITY with what park_migrations moved; the floor is the
+  # cruder backstop for the path where apply_chain is driven without park_migrations.
+  if [ -n "$RIG_PARKED_COUNT" ] && [ "$count" -ne "$RIG_PARKED_COUNT" ]; then
+    say "Applied $count migrations, but park_migrations moved $RIG_PARKED_COUNT out of this tree."
+    say "Refusing to build a template from a partial chain — every test result off it would be a lie."
+    say "If another invocation from this checkout is running, let it finish; otherwise check $PARK."
+    exit 1
+  fi
   if [ "$count" -lt "$RIG_MIN_MIGRATIONS" ]; then
     say "Applied only $count migrations from $PARK, and this chain has never had fewer than $RIG_MIN_MIGRATIONS."
     say "Refusing to build a template from a partial chain — every test result off it would be a lie."
@@ -957,8 +971,8 @@ stack_answers() {
 
 cmd_up() {
   local t0 ts; t0=$(now)
-  # If this project already has a stack up, ask it who owns the snapshots BEFORE moving 112
-  # git-tracked migrations out of the tree and editing config.toml. `up` from a non-owning
+  # If this project already has a stack up, ask it who owns the snapshots BEFORE moving every
+  # git-tracked migration out of the tree and editing config.toml. `up` from a non-owning
   # checkout used to park the tree, boot a stack and only then refuse; the cleanup handler put
   # everything back, but you paid a full boot to be told no, and the refusal came after the
   # riskiest thing `up` does to the working tree rather than before it.

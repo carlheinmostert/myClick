@@ -44,12 +44,12 @@ name: SQL tests
 #
 # THE COLD REBUILD IS NOT TRADED AWAY. READ THIS BEFORE CHANGING THE ORDER OF ANYTHING.
 #
-# This job used to apply the chain and then run all 45 test files against that ONE database. It
+# This job used to apply the chain and then run every test file against that ONE database. It
 # now applies the chain to that same database, snapshots it into a Postgres TEMPLATE, and gives
 # every test file its own database created from the template.
 #
 # The from-zero guarantee is AMORTISED, NOT ABANDONED. The template is built by exactly the steps
-# below, in exactly the order below: stack up empty, the three deviations, all 112 migrations
+# below, in exactly the order below: stack up empty, the three deviations, every migration
 # applied explicitly in filename order, then the canonical function set on top (ADR-0050). The
 # snapshot is taken AFTER all of that. Every run of this job still builds a database from nothing.
 #
@@ -62,13 +62,14 @@ name: SQL tests
 # WHY PER-TEST DATABASES, WHEN ROLLBACK ALREADY ISOLATED THEM
 #
 # The old arrangement was safe only because every test file happens to wrap itself in
-# begin/rollback. Audited 2026-08-12: 45 of 45 files, one BEGIN, one ROLLBACK, no COMMIT anywhere,
+# begin/rollback. Audited 2026-08-12, when the suite had 45 files: every one of them, one BEGIN,
+# one ROLLBACK, no COMMIT anywhere,
 # and no executable statement outside the envelope. Nothing enforces that, and nothing warns when
 # it stops being true — a test that forgets the envelope, or one that legitimately needs to
 # commit, would start feeding state to whatever ran next, and this repo has already found three
 # tests that passed while guarding nothing. Template-per-test removes the hazard instead of
-# depending on it. Verified 2026-08-12: all 45 still pass with real isolation, so no test was
-# leaning on another's leftovers.
+# depending on it. Verified 2026-08-12: the whole suite as it then stood still passed with real
+# isolation, so no test was leaning on another's leftovers.
 #
 # It costs this job nothing, and that is the honest claim — not that it is faster.
 # CREATE DATABASE ... TEMPLATE is a file copy of a 15 MB database, measured at 0.22-0.50s on a
@@ -505,7 +506,8 @@ jobs:
           psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c "alter database ${TEMPLATE_DB} with is_template true;"
 
           # A clone must be indistinguishable from what it was copied from, and it is NOT
-          # automatically so. Prove it on one throwaway clone before trusting 45 of them.
+          # automatically so. Prove it on one throwaway clone before trusting a suite's worth of
+          # them.
           psql "$CTL_URL" -v ON_ERROR_STOP=1 -q -c "create database tmpl_canary template ${TEMPLATE_DB} owner postgres;"
           can_create="$(psql "$OWNER_BASE/tmpl_canary" -t -A -c "select has_schema_privilege('postgres','public','CREATE');")"
           src_tables="$(psql "$DB_URL" -t -A -c "select count(*) from pg_tables where schemaname='public';")"

@@ -994,6 +994,21 @@ assert_eq "$RC" 0 "a full park directory applies"
 assert_contains "$OUT" "60 migrations from zero" "having applied all 60"
 rm -rf "$F"
 
+echo "== 35c. the count applied must EQUAL the count parked, not merely clear the floor =="
+# The floor alone let a park directory lose up to ten files (60 parked, floor 50) and still build
+# a "complete" template. park_migrations records what it moved; apply_chain holds the apply count
+# to exactly that. Driven through park_migrations itself, so the recorded count is the real one.
+F=$(make_fixture); stack_up "$F" '{}'
+RC=0
+OUT=$(cd "$F" && PATH="$F/bin:$PATH" RIG_TEST_STATE="$F/state.json" RIG_TEST_TRANSCRIPT="$F/transcript" \
+    MYCLICK_RIG_TMPDIR="$F/rigtmp" DB_URL="$LIVE_URL" \
+    bash -c '. scripts/sql-test-rig.sh; park_migrations; rm "$PARK"/0001_m.sql "$PARK"/0002_m.sql "$PARK"/0003_m.sql "$PARK"/0004_m.sql "$PARK"/0005_m.sql; apply_chain' 2>&1) || RC=$?
+assert_ne "$RC" 0 "apply_chain refuses when fewer migrations applied than were parked"
+assert_contains "$OUT" "park_migrations moved 60" "and says how many were parked"
+assert_contains "$OUT" "Applied 55 migrations" "against how many actually applied"
+assert_contains "$OUT" "partial chain" "and why that is refused"
+rm -rf "$F"
+
 echo "== 36. a healer that cannot read the stack says so instead of shrugging =="
 # `|| echo unknown` fell straight through to `return 0`, and the state the healer exists to repair
 # is the same state that makes the connection flaky: while `postgres` is missing the postmaster

@@ -25,7 +25,7 @@ minutes a rebuild from zero costs.
 ```
 scripts/sql-test-rig.sh up            # once: stack + chain from zero + template   (~50s)
 scripts/sql-test-rig.sh run 0097      # one test, its own fresh database           (~1s)
-scripts/sql-test-rig.sh run           # all 45, each isolated                      (~13s)
+scripts/sql-test-rig.sh run           # the whole suite, each test isolated        (~13s)
 scripts/sql-test-rig.sh run -j 4      # same, in parallel                          (~5s)
 ```
 
@@ -43,7 +43,7 @@ scripts/sql-test-rig.sh up
 ```
 
 That parks `supabase/migrations/`, starts the stack empty, applies the three documented deviations,
-replays all 112 migrations in filename order, applies the 187-file canonical function set on top
+replays every migration in filename order, applies the full canonical function set on top
 (ADR-0050), and snapshots the result into the template `myclick_tmpl`. It also keeps a second
 snapshot, `myclick_base`, of the freshly booted database — that is what makes `rebuild` fast.
 
@@ -280,7 +280,8 @@ the in-place trick does not work at all — costs `rebuild` rather than a cold b
 
 Per-test isolation is **not** free on the whole suite: sequentially it costs about 3–5x the shared
 database, and the earlier table understated the shared baseline (it claimed 5.6–9.6s; a bare psql
-loop over the same 45 files takes 2.6–4.2s). At `-j 4` the parallelism buys most of it back. In CI
+loop over the same suite — 45 files when this was measured — took 2.6–4.2s). At `-j 4` the
+parallelism buys most of it back. In CI
 it is a wash for a different reason: the real runner reports `nproc` = 2, so there is little
 parallelism to repay the clone cost, and the job went from a median of 132s to 135s. Isolation is
 the point; speed on the whole suite is not.
