@@ -7,6 +7,9 @@ name: Portal E2E
 # GitHub Actions to hold a staging secret (2026-08-13). Missing secrets is a
 # deliberate skip of the live half, not a silent green-wash of the cases.
 #
+# Do NOT put `secrets.*` in step `if:` — GitHub rejects the whole workflow at
+# parse time ("workflow file issue", 0 jobs). Map secrets to env, then gate on env.
+#
 # No production deploy. No iPhone. playwright-core is fenced under tests/portal/.
 
 on:
@@ -25,6 +28,10 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      PORTAL_SUPABASE_URL: ${{ secrets.PORTAL_SUPABASE_URL }}
+      PORTAL_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.PORTAL_SUPABASE_SERVICE_ROLE_KEY }}
+      PORTAL_ADMIN_EMAIL: ${{ secrets.PORTAL_ADMIN_EMAIL }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,17 +47,24 @@ jobs:
         working-directory: tests/portal
         run: npm run test:smoke
 
+      - name: Detect staging secrets
+        id: secrets
+        run: |
+          if [ -n "${PORTAL_SUPABASE_URL}" ] && \
+             [ -n "${PORTAL_SUPABASE_SERVICE_ROLE_KEY}" ] && \
+             [ -n "${PORTAL_ADMIN_EMAIL}" ]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Live portal cases (staging secrets)
-        if: ${{ secrets.PORTAL_SUPABASE_URL != '' && secrets.PORTAL_SUPABASE_SERVICE_ROLE_KEY != '' && secrets.PORTAL_ADMIN_EMAIL != '' }}
+        if: steps.secrets.outputs.live == 'true'
         working-directory: tests/portal
-        env:
-          PORTAL_SUPABASE_URL: ${{ secrets.PORTAL_SUPABASE_URL }}
-          PORTAL_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.PORTAL_SUPABASE_SERVICE_ROLE_KEY }}
-          PORTAL_ADMIN_EMAIL: ${{ secrets.PORTAL_ADMIN_EMAIL }}
         run: npm test
 
       - name: Note when live cases were skipped
-        if: ${{ secrets.PORTAL_SUPABASE_URL == '' || secrets.PORTAL_SUPABASE_SERVICE_ROLE_KEY == '' || secrets.PORTAL_ADMIN_EMAIL == '' }}
+        if: steps.secrets.outputs.live != 'true'
         run: |
           echo "Live portal cases skipped — set repository secrets PORTAL_SUPABASE_URL,"
           echo "PORTAL_SUPABASE_SERVICE_ROLE_KEY, and PORTAL_ADMIN_EMAIL to enable them."

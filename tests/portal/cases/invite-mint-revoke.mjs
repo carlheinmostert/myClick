@@ -2,8 +2,6 @@
 
 export const name = "invite-mint-revoke";
 
-const INVITEE = "a19-invitee-noreply@example.test";
-
 export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRpc }) {
   const session = await signIn(page, { email: adminEmail, baseUrl });
   const organisationId = await ensureOrg(page, session.accessToken);
@@ -23,29 +21,51 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     throw new Error(`${name}: invite modal must not contain a <select> (role picker)`);
   }
 
-  await page.locator("#invite-addresses").fill(INVITEE);
+  // Unique per run so a prior cancelled row for the same address cannot satisfy
+  // the wait (reset revokes live invites but leaves cancelled history visible).
+  const invitee = `a19-invitee-${Date.now()}@example.test`;
+
+  await page.locator("#invite-addresses").fill(invitee);
   await page.locator("#invite-button").click();
 
   await page.waitForFunction(
     (address) => {
-      const rows = document.getElementById("member-rows");
-      return rows && rows.innerText.toLowerCase().includes(address.toLowerCase());
+      const rows = [...document.querySelectorAll("#member-rows tr")];
+      return rows.some((r) => {
+        const text = (r.innerText || "").toLowerCase();
+        return text.includes(address.toLowerCase()) && /awaiting email verification/i.test(text);
+      });
     },
-    INVITEE,
+    invitee,
     { timeout: 20_000 },
   );
 
   const standing = await page.evaluate((address) => {
     const rows = [...document.querySelectorAll("#member-rows tr")];
-    const row = rows.find((r) => (r.innerText || "").toLowerCase().includes(address.toLowerCase()));
+    const row = rows.find((r) => {
+      const text = (r.innerText || "").toLowerCase();
+      return text.includes(address.toLowerCase()) && /awaiting email verification/i.test(text);
+    });
     return row ? row.innerText : "";
-  }, INVITEE);
+  }, invitee);
   if (!/awaiting email verification/i.test(standing)) {
     throw new Error(`${name}: invited row standing not "Awaiting email verification"; got: ${standing}`);
   }
 
-  // Cancel from the row.
-  await page.locator('#member-rows button[data-act="cancel-invitation"]').first().click();
+  // Mint leaves the invite dialog open; it intercepts clicks on the row Cancel.
+  await page.evaluate(() => {
+    const dialog = document.getElementById("invite-dialog");
+    if (dialog?.open) dialog.close();
+  });
+  await page.waitForFunction(() => !document.getElementById("invite-dialog")?.open);
+
+  // Cancel from the live invite row (not a leftover cancelled one).
+  await page
+    .locator("#member-rows tr")
+    .filter({ hasText: invitee })
+    .filter({ hasText: /awaiting email verification/i })
+    .locator('button[data-act="cancel-invitation"]')
+    .click();
   await page.locator('#confirm-dialog button[value="confirm"]').click();
 
   await page.waitForFunction(
@@ -54,7 +74,7 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
       const row = rows.find((r) => (r.innerText || "").toLowerCase().includes(address.toLowerCase()));
       return row && /cancelled/i.test(row.innerText);
     },
-    INVITEE,
+    invitee,
     { timeout: 20_000 },
   );
 
@@ -65,10 +85,10 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     "members",
   );
   const inviteRow = (memberRows || []).find(
-    (r) => r.address && String(r.address).toLowerCase() === INVITEE,
+    (r) => r.address && String(r.address).toLowerCase() === invitee.toLowerCase(),
   );
   if (!inviteRow) {
-    throw new Error(`${name}: DB has no member row for ${INVITEE}`);
+    throw new Error(`${name}: DB has no member row for ${invitee}`);
   }
   if (inviteRow.member_status !== "invitation_cancelled") {
     throw new Error(
@@ -76,5 +96,5 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     );
   }
 
-  return { organisationId, invitee: INVITEE };
+  return { organisationId, invitee };
 }
