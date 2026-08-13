@@ -321,7 +321,10 @@ implemented:
       there is no marker to tap, so no menu opens on either surface — the rest of the tap carries on as it
       normally would, so on a clip it plays or pauses, and with Blur mode on it still places a blur on a photo. A
       blur you have just placed stays outlined and stays tappable even with markers off, so the one you are
-      working on is never something you can see but cannot touch.
+      working on is never something you can see but cannot touch. Choosing to show or blur someone develops the
+      clip again in the background to apply it, and while that runs the clip wears the same developing treatment
+      as a fresh clip; if the app is quit before it finishes, the clip keeps its previous look until you next
+      change or re-develop it — your choice itself is saved either way.
     load_bearing: true
     roles:
     - photographer
@@ -334,11 +337,13 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       - ios/MyClick/Review/LightTable/LightTableView.swift
       - ios/MyClick/Review/LightTable/LightTableLayout.swift
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
       tests:
       - ios/MyClickTests/LightTable/StripFaceMenuOnClipsTests.swift
       - ios/MyClickTests/LightTable/TrackMarkerTapRouterTests.swift
       - ios/MyClickTests/LightTable/StripPlateTapTargetTests.swift
       - ios/MyClickTests/LightTable/LoupeMarkerHitSetTests.swift
+      - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
   - id: render-again-redevelops-a-clip
     statement: A finished clip or Live Photo on the Light Table has a Render again action in the toolbar, under
       Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's
@@ -361,6 +366,7 @@ implemented:
       code:
       - ios/MyClick/Review/LightTable/LightTableSession.swift
       - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       - ios/MyClick/Review/LightTable/Pill/PillChromeBuilders.swift
       - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
       - ios/MyClick/Camera/VideoRenderWorker.swift

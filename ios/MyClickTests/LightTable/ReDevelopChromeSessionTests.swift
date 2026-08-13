@@ -26,6 +26,12 @@ import CoreGraphics
 ///   5. DURABILITY: the accepted ask is journaled in the pocket (`reRenderOwed`), so a fresh session re-seeds
 ///      it (`reDevelopingIDs` + `reRendersOwedOnLaunch`, the launch drain's second set); the journal entry is
 ///      cleared by the landed render (`setVideoRender`) and by a recorded failure (`recordRenderFailure`).
+///   6. RELOAD IS NOT A PROCESS DEATH (the repair round): `applyLoadedFrames` runs on EVERY table open, and
+///      the Retry / #669 memberships are deliberately unjournaled — so a reload must PRESERVE a live
+///      in-flight membership and must NOT resurrect the sidecar's stale failure record over running work.
+///   7. THE #669 CORRECTION IS A RE-DEVELOPMENT TOO: `showAnywayTrack` / `obscureTrack` with a worker bound
+///      wear the treatment from the accept; headless (no worker) they mount nothing, and across a simulated
+///      kill only the persisted timeline edit survives — the documented honest limit.
 @MainActor
 final class ReDevelopChromeSessionTests: XCTestCase {
     private var dir: URL!
@@ -52,9 +58,10 @@ final class ReDevelopChromeSessionTests: XCTestCase {
     }
 
     /// A DEVELOPED clip — sealed original, sealed timeline, produced render — the only state "Render again"
-    /// serves and therefore the only state a re-development can be owed on.
-    private func renderedClip(in s: EncryptedPocketStore) throws -> UUID {
-        let track = VideoTrack(id: UUID(),
+    /// serves and therefore the only state a re-development can be owed on. `trackID` is accepted so the
+    /// #669 correction tests can address the sealed track; every other caller keeps the default.
+    private func renderedClip(in s: EncryptedPocketStore, trackID: UUID = UUID()) throws -> UUID {
+        let track = VideoTrack(id: trackID,
                                observations: [VideoTrackObservation(frameIndex: 0,
                                                                     rect: CGRect(x: 10, y: 10, width: 20, height: 20),
                                                                     isMatch: true, similarity: 0.5,
@@ -290,6 +297,108 @@ final class ReDevelopChromeSessionTests: XCTestCase {
         XCTAssertTrue(reopened.reDevelopingIDs.isEmpty,
                       "a landed render answers the ask — a relaunch must not re-run it")
         XCTAssertTrue(reopened.reRendersOwedOnLaunch.isEmpty)
+    }
+
+    // MARK: - Law 6: a table reload is not a process death
+
+    /// FAILED BEFORE THE REPAIR ROUND at `applyLoadedFrames`: the set was reassigned from the journal alone,
+    /// so reopening the table mid-retry wiped the (deliberately unjournaled) membership — chrome unmounted,
+    /// ticks refused again, and the sidecar's stale failure record raised a FAILED overlay with a Retry
+    /// button over a render that was actually running, whose tap would have enqueued a second identical pass.
+    func test_aTableReload_preservesARunningRetry_andDoesNotResurrectItsFailureOverlay() throws {
+        let (session, store) = try loadedSession()
+        let id = try renderedClip(in: store)
+        _ = try store.recordRenderFailure(id: id, reason: "boom", signature: "sig")
+        try session.load()
+        XCTAssertEqual(session.renderFailures[id], "boom", "the failure seeds from the sidecar")
+
+        session.requestReRender = { _ in }
+        XCTAssertTrue(session.retryRender(id: id))
+        XCTAssertTrue(session.reDevelopingIDs.contains(id))
+        XCTAssertNil(session.renderFailures[id])
+
+        // The table reopens while the retry still renders — `applyLoadedFrames` runs again over a sidecar
+        // that STILL holds the failure record (it clears only when a render succeeds).
+        try session.load()
+
+        XCTAssertTrue(session.reDevelopingIDs.contains(id),
+                      "a reload is not a process death — the running retry keeps its chrome")
+        XCTAssertNil(session.renderFailures[id],
+                     "the stale sidecar record must not raise a FAILED overlay over running work")
+        let frame = try XCTUnwrap(session.frames.first { $0.id == id })
+        XCTAssertTrue(session.showsDevelopingChrome(frame))
+        // And the ticks keep landing — the progress guard reads the set the reload used to wipe.
+        session.updateRenderProgress(id: id, phase: .obscuring, fraction: 0.5)
+        XCTAssertEqual(session.renderProgress[id], 0.5)
+    }
+
+    /// A membership whose clip is GONE from the loaded set does not survive the reload — the preservation is
+    /// an intersection, never a resurrection.
+    func test_aTableReload_dropsMembershipForAClipNoLongerOnTheTable() throws {
+        let (session, store) = try loadedSession()
+        let id = try renderedClip(in: store)
+        try session.load()
+        session.requestReRender = { _ in }
+        XCTAssertTrue(session.renderAgain(id: id))
+
+        session.requestShred(id)
+        try session.confirmShred(id)
+        try session.load()
+
+        XCTAssertTrue(session.reDevelopingIDs.isEmpty,
+                      "an id with no frame behind it must never survive a reload")
+    }
+
+    // MARK: - Law 7: the #669 correction re-render is a re-development too
+
+    /// FAILED BEFORE THE REPAIR ROUND: `setVideoTrackHidden` -> `obscureTrack` / `showAnywayTrack` re-enqueued
+    /// a full worker pass over the developed clip with NO membership insert — the A91 invisibility, wholesale,
+    /// on the show-anyway / re-blur path.
+    func test_aCorrectionReRender_wearsTheDevelopingTreatment_onlyWithAWorkerBound() throws {
+        let (session, store) = try loadedSession()
+        let trackID = UUID()
+        let id = try renderedClip(in: store, trackID: trackID)
+        try session.load()
+
+        // Headless (no worker route handed in): the edit persists, nothing renders, no chrome may mount.
+        XCTAssertTrue(session.showAnywayTrack(id: id, trackID: trackID))
+        XCTAssertTrue(session.reDevelopingIDs.isEmpty,
+                      "no worker means nothing runs — chrome mounted here would freeze a lie onto the tile")
+
+        // The production shape: `setVideoTrackHidden` hands `requestReRender` in.
+        var asked = [UUID]()
+        XCTAssertTrue(session.obscureTrack(id: id, trackID: trackID, reRender: { asked.append($0) }))
+        XCTAssertEqual(asked, [id], "the correction still re-enqueues exactly once")
+        let frame = try XCTUnwrap(session.frames.first { $0.id == id })
+        XCTAssertTrue(session.showsDevelopingChrome(frame),
+                      "the correction's re-render is visible from the accept, queue wait included")
+
+        // And it survives a table reload mid-render, exactly like the Retry shape.
+        try session.load()
+        XCTAssertTrue(session.reDevelopingIDs.contains(id))
+
+        // Across a simulated kill only the persisted timeline edit survives — the honest limit, unchanged.
+        let (reopened, _) = try loadedSession()
+        try reopened.load()
+        XCTAssertTrue(reopened.reDevelopingIDs.isEmpty,
+                      "a correction ask is deliberately unjournaled — the re-run is lost with the process")
+        XCTAssertTrue(reopened.reRendersOwedOnLaunch.isEmpty)
+    }
+
+    /// The destruction commit (`confirmShred`) leaves no unreachable id behind — the same A69/A13 rule the
+    /// failure sets follow, applied to the owed re-development.
+    func test_confirmShred_dropsTheOwedReDevelopmentWithTheClip() throws {
+        let (session, store) = try loadedSession()
+        let id = try renderedClip(in: store)
+        try session.load()
+        session.requestReRender = { _ in }
+        XCTAssertTrue(session.renderAgain(id: id))
+
+        session.requestShred(id)
+        try session.confirmShred(id)
+
+        XCTAssertTrue(session.reDevelopingIDs.isEmpty,
+                      "the ask dies with the clip — no unreachable id in a published set")
     }
 
     /// The A69/A13 rule holds across the journal: a recorded failure ends the ask, and the way back is the

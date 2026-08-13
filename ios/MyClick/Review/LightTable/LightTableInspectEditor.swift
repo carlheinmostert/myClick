@@ -568,6 +568,17 @@ struct LightTableInspectEditor: View {
     /// (`loupeRenderKey`), and the A66 diag rects.
     private var wearsDevelopingTreatment: Bool { session.showsDevelopingChrome(frame) }
 
+    /// X5 / X34 / A91 — may the loupe's LIVE-PHOTO motion surfaces (the press-and-hold preview, the
+    /// key-photo scrubber, and their transport row) run for this frame? ONE hoisted read, so every mount
+    /// gate, every loader guard, and the diagnostic transport read key on the SAME answer. Refuses for the
+    /// whole of the developing treatment — a first render or an A91 re-development — because the paired
+    /// movie those surfaces would play is the superseded render, and playing it in colour while the chrome
+    /// says work is happening is the invisible-re-render confusion A91 repaired.
+    private var livePlaybackAllowed: Bool {
+        LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
+                                                  isDeveloping: wearsDevelopingTreatment)
+    }
+
     /// THE ONE IMAGE THE LOUPE DRAWS, and the ONE honest size every piece of loupe math reads (issue #153
     /// item 22 — the horizontal-fit / face-fix-projection root cause). Until the original decrypts this is the
     /// persisted obscured render; once it does it is the live re-obscured `display`. EITHER WAY its pixel
@@ -616,8 +627,14 @@ struct LightTableInspectEditor: View {
     private var displayedImageSize: CGSize {
         CGSize(width: displayedImage.width, height: displayedImage.height)
     }
+    /// A91 — the embedded movie layer is the DEVELOPED clip's playback surface, so it stands down for the
+    /// whole of the developing treatment, never only a first render. A developed clip re-developing still
+    /// has a render movie on disk, but it is the SUPERSEDED one: keeping it playing (in colour, over a
+    /// still picture hidden at opacity 0) was the loupe half of the A91 invisibility — the re-render ran
+    /// for minutes with nothing on this surface saying so. While the treatment is worn, the still picture
+    /// (the worker's live frame, in grey) owns the aperture — the identical first-render posture.
     private var isEmbeddedVideo: Bool {
-        frame.isVideo && !frame.isLivePhoto && !frame.isRendering
+        frame.isVideo && !frame.isLivePhoto && !wearsDevelopingTreatment
     }
     /// X34 — the Live key-photo scrub surface is actively driving the aperture picture: PLAYING (press play →
     /// picture animates in sync with the bar), being DRAGGED (the scrubbed frame is WYSIWYG), or PARKED on the
@@ -853,7 +870,10 @@ struct LightTableInspectEditor: View {
                 // STAYS MOUNTED during playback (the `&& !liveAperture.isPlaying` gate is gone) so its bar can
                 // sweep the real play-head — the scrubber's own play button drives its AVPlayer, and the X5
                 // long-press motion preview coexists as a separate bottom-of-aperture overlay.
-                if frame.isLivePhoto && !frame.isRendering {
+                // A91 — gated on `livePlaybackAllowed`, never `!frame.isRendering` alone: a re-developing
+                // Live's paired movie is the superseded one, so the scrub row stands down with the rest of
+                // the motion surfaces while the developing treatment is worn.
+                if livePlaybackAllowed {
                     let stack = chromeStackPlacement(region: region)
                     // X34 — mount EXACTLY like the working video controls above: sibling of `trueGlass`, zIndex
                     // 19. The bar + its play button ride the real `EmbeddedRenderMovieController` (`liveScrubSurface`),
@@ -978,8 +998,8 @@ struct LightTableInspectEditor: View {
                 // A BODY-LEVEL SIBLING, exactly like the refusal banner below and the transport rows above,
                 // never inside `centreFrame`: it seats itself against `loupeRenderChromeRect`, which resolves
                 // through this view's own private aperture/picture methods, so it needs nothing from the
-                // aperture's local geometry. Self-gating on `frame.isRendering` — `EmptyView` otherwise, so a
-                // settled frame's view chain never churns.
+                // aperture's local geometry. Self-gating on `wearsDevelopingTreatment` (a first render OR an
+                // A91 re-development) — `EmptyView` otherwise, so a settled frame's view chain never churns.
                 loupeRenderChrome(screen: screen, region: region)
 
                 // THE REFUSAL BANNER — LOUPE-LEVEL, ALWAYS MOUNTED (C49). It used to be nested
@@ -1054,15 +1074,15 @@ struct LightTableInspectEditor: View {
             keyPhotoOffer = nil
             liveScrubParked = false
         }
-        // AN4 A19 — a NEWER obscured render landed for the frame under the loupe (a Retry, or the Show-anyway
-        // re-render the loupe itself just asked for). `frame.id` did not change, so nothing else here re-runs the
-        // load and both players would keep the superseded movie: on a mic-on clip that is silent playback under a
-        // sound control claiming the clip has no audio. Both loaders are safe to call — each is a no-op for the
-        // media kind it does not own, and each early-returns when it is already current.
-        .onChange(of: frameRenderRevision) { (_: Int, _: Int) in
-            loadEmbeddedVideoSurface()
-            loadLiveScrubSurface()
-            loadLiveAperture()
+        // AN4 A19 / A91 — the loupe's playback surfaces re-sync on ONE folded key: a NEWER obscured render
+        // landing for the frame under the loupe (a Retry, a Show-anyway re-render, a landed Render again —
+        // `frame.id` did not change, so nothing else re-runs the load and both players would keep the
+        // superseded movie), and the frame STARTING or STOPPING the developing treatment with the loupe open
+        // (Render again is offered on this surface, so this is the ordinary case, not an edge). One key, one
+        // handler, because this body is at the type-checker's ceiling — a second `.onChange` for the
+        // treatment failed the build outright, exactly as `LightTableView`'s revision note records.
+        .onChange(of: loupePlaybackSyncKey) { (_: Int, _: Int) in
+            syncLoupePlaybackSurfaces()
         }
         // THE HOST UNDO LANDED ON THIS PHOTO (ADR-0035). The toolbar's Undo calls `session.undoEdit` directly —
         // it never routes through the loupe — so the session rewrites this frame's faces + render UNDER a loupe
@@ -1273,8 +1293,7 @@ struct LightTableInspectEditor: View {
                 onTap: { local in handleCatcherTap(local, screen: screen, region: region) },
                 onDoubleTap: { local in handleCatcherDoubleTap(local, screen: screen, region: region) },
                 onLivePressChanged: { pressing in
-                    guard LivePhotoApertureChrome.loupePressEnabled(
-                        isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering) else { return }
+                    guard livePlaybackAllowed else { return }
                     // Don't steal Live press while a brush is painting. `removalAvailable` is false on this
                     // path by construction (it only runs for a Live Photo), so only a DoF refine brush can
                     // claim the press here — the removal arm is gated off (stills only, 2026-07-26).
@@ -1287,8 +1306,7 @@ struct LightTableInspectEditor: View {
                         removalAllowed: removalAvailable) { return }
                     liveAperture.setPressing(pressing)
                 },
-                livePressEnabled: LivePhotoApertureChrome.loupePressEnabled(
-                    isLivePhoto: frame.isLivePhoto, isRendering: frame.isRendering)
+                livePressEnabled: livePlaybackAllowed
             )
             // Fill the SAME true-glass container so a tap's overlay-local point IS loupe-space (item 22): the
             // catcher lays out against `screen`, centred in the phantom geo exactly like `trueGlass`.
@@ -1433,7 +1451,12 @@ struct LightTableInspectEditor: View {
                         // publishable photo; a grey one reads as work in progress, which is what it is. The
                         // instant the render lands the picture flips to the real thing, and that flip IS the
                         // developed moment.
-                        .grayscale(frame.isRendering ? 1 : 0)
+                        //
+                        // A91 — keyed on the SAME predicate `displayedImage` uses to hand the worker's live
+                        // frames to this picture, never `.rendering` alone. Keying them apart is exactly how a
+                        // re-developing clip's in-progress frames were drawn IN COLOUR — the colour law broken
+                        // by the surface built to state it.
+                        .grayscale(wearsDevelopingTreatment ? 1 : 0)
                         .opacity((isEmbeddedVideo && videoSurface.isReady)
                                  || liveAperture.isPlaying || liveScrubActive ? 0 : 1)
                     if isEmbeddedVideo, let player = videoSurface.player {
@@ -1456,8 +1479,7 @@ struct LightTableInspectEditor: View {
                     // Press is driven by LoupeTapCatcher (UIKit); this host is visual-only. Gated OFF while the
                     // scrub surface is playing so the two motion layers never draw at once (X34) — the
                     // press-and-hold PHLivePhotoView preview and the scrubber-play AVPlayer stay mutually exclusive.
-                    if LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
-                                                                isRendering: frame.isRendering),
+                    if livePlaybackAllowed,
                        !liveScrubSurface.isPlaying {
                         LivePhotoAperturePressHost(controller: liveAperture,
                                                    surface: .loupe,
@@ -1850,9 +1872,16 @@ struct LightTableInspectEditor: View {
     ///
     /// The information block is `allowsHitTesting(false)`; pause sits OUTSIDE it, because it is the only thing
     /// here a finger is aiming at. Same split as the strip, same reason.
+    ///
+    /// A91 — MOUNTED ON `wearsDevelopingTreatment`, NEVER `.rendering` ALONE. A developed clip re-developing
+    /// is `.undecided`, so a `.rendering` gate here left the loupe with no ring, no caption, no pause and no
+    /// dim for the whole of a re-render — the A91 invisibility, reproduced on the one surface Carl was
+    /// actually looking at when Render again is asked from the loupe. The same widening also keeps the A66
+    /// diag rects honest: they report chrome geometry off the same predicate, so what the dump describes is
+    /// what is on screen.
     @ViewBuilder
     private func loupeRenderChrome(screen: CGSize, region: CGRect) -> some View {
-        if frame.isRendering {
+        if wearsDevelopingTreatment {
             let picture = loupeRenderChromeRect(region: region)
             let clamped = RenderProgressChrome.drawableFraction(session.renderProgress[frame.id] ?? 0)
             let counts = session.renderFrameCounts[frame.id]
@@ -3209,7 +3238,7 @@ struct LightTableInspectEditor: View {
     private var hasBottomTransport: Bool {
         EmbeddedVideoPlayPauseChrome.loupeOverlayVisible(isEmbeddedVideo: isEmbeddedVideo,
                                                          surfaceReady: videoSurface.isReady)
-            || (frame.isLivePhoto && !frame.isRendering)
+            || livePlaybackAllowed
     }
 
     /// THE FITTED PICTURE, in true-glass screen space — the ONE rect every bottom-chrome seat reads.
@@ -4094,6 +4123,36 @@ struct LightTableInspectEditor: View {
         controller.setSoundOn(session.playbackSoundOn)
     }
 
+    /// AN4 A19 / A91 — the ONE change key the loupe's playback re-sync watches: the inspected frame's render
+    /// revision folded with its developing treatment. Folded rather than watched separately because the loupe
+    /// body is at the type-checker's ceiling (a second `.onChange` failed the build), and because folding
+    /// makes a landed re-render — which bumps the revision AND drops the treatment in the same turn — fire
+    /// the handler exactly once, so the movie is never decrypted twice for one landing.
+    private var loupePlaybackSyncKey: Int {
+        var h = Hasher()
+        h.combine(frameRenderRevision)
+        h.combine(wearsDevelopingTreatment)
+        return h.finalize()
+    }
+
+    /// A91 — re-sync the loupe's three playback surfaces to the frame's current truth. WEARING the developing
+    /// treatment: every surface tears down at once — a movie playing under the treatment is the superseded
+    /// render in colour, possibly with sound. NOT wearing it: all three loaders run; each is a no-op for the
+    /// media kind it does not own, each early-returns when already current, and each tears down when its own
+    /// gate now refuses. This is what restores playback after a FAILED re-development too (the clip keeps the
+    /// version it has, and nothing else fires — there is no revision bump on a failure).
+    private func syncLoupePlaybackSurfaces() {
+        if wearsDevelopingTreatment {
+            videoSurface.tearDown()
+            liveScrubSurface.tearDown()
+            liveAperture.tearDown()
+            return
+        }
+        loadEmbeddedVideoSurface()
+        loadLiveScrubSurface()
+        loadLiveAperture()
+    }
+
     private func loadEmbeddedVideoSurface() {
         guard isEmbeddedVideo else {
             videoSurface.tearDown()
@@ -4127,10 +4186,10 @@ struct LightTableInspectEditor: View {
         }
     }
 
-    /// Prefetch X5 Live long-press resources for the loupe aperture; tear down when not a Live item.
+    /// Prefetch X5 Live long-press resources for the loupe aperture; tear down when not a Live item —
+    /// or when the frame wears the developing treatment (A91): the pairing it would build is superseded.
     private func loadLiveAperture() {
-        guard LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
-                                                        isRendering: frame.isRendering) else {
+        guard livePlaybackAllowed else {
             liveAperture.tearDown()
             return
         }
@@ -4145,8 +4204,7 @@ struct LightTableInspectEditor: View {
     /// frame's current key time so the bar opens on the pick, then follows the real play-head as it sweeps. Loud
     /// on failure (no silent 1.0s fallback). The X5 press-and-hold preview loads separately in `loadLiveAperture`.
     private func loadLiveScrubSurface() {
-        guard LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: frame.isLivePhoto,
-                                                        isRendering: frame.isRendering) else {
+        guard livePlaybackAllowed else {
             liveScrubSurface.tearDown()
             return
         }
@@ -4162,7 +4220,7 @@ struct LightTableInspectEditor: View {
         Task { @MainActor in
             do {
                 let url = try await session.renderMovieTempFileURLOffMain(for: id)
-                guard frame.id == id, frame.isLivePhoto, !frame.isRendering else {
+                guard frame.id == id, livePlaybackAllowed else {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }

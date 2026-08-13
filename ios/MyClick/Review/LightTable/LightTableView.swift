@@ -1188,7 +1188,7 @@ var body: some View {
                                             roomLit: roomLit,
                                             inspecting: inspecting != nil,
                                             isLivePhoto: centredLivePhotoFrame != nil,
-                                            isRendering: centredLivePhotoFrame?.isRendering ?? false)
+                                            isDeveloping: centredLivePhotoIsDeveloping)
                                             && !overlayBlocksUnderlyingHits
                                             && !session.editToolArmed,
                                         onPlayOnce: {
@@ -1196,7 +1196,7 @@ var body: some View {
                                                 roomLit: roomLit,
                                                 inspecting: inspecting != nil,
                                                 isLivePhoto: centredLivePhotoFrame != nil,
-                                                isRendering: centredLivePhotoFrame?.isRendering ?? false),
+                                                isDeveloping: centredLivePhotoIsDeveloping),
                                                   !overlayBlocksUnderlyingHits,
                                                   !session.editToolArmed else { return }
                                             stripLiveAperture.playThroughOnce()
@@ -2721,24 +2721,38 @@ var body: some View {
 
     /// The centred negative when it is a PLAYABLE video (a rendered video, not a `.rendering` placeholder). Drives
     /// the centred play affordance. nil when the centred negative is a still or nothing is centred.
+    ///
+    /// A91 — "playable" excludes the whole DEVELOPING TREATMENT, not `.rendering` alone: a developed clip
+    /// re-developing is `.undecided`, so keying on the state kept its OLD render movie autoplaying — with
+    /// sound — UNDER the developing chrome. The strip surface tears down on the same
+    /// `stripPlaybackSyncKey` change that mounts the chrome, and comes back when the treatment ends.
     private var centredPlayableVideoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
-        // A53 — the PAGED set: `currentIndex` addresses it. The `!isRendering` test below is what keeps a
-        // still-developing clip out, and it is the honest place for that decision.
+        // A53 — the PAGED set: `currentIndex` addresses it. The developing-treatment test below is what
+        // keeps a still-developing clip out, and it is the honest place for that decision.
         let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
-        return (frame.isVideo && !frame.isLivePhoto && !frame.isRendering) ? frame : nil
+        return (frame.isVideo && !frame.isLivePhoto && !showsDevelopingTreatment(for: frame)) ? frame : nil
     }
 
-    /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not mid-render).
+    /// Centred Live Photo ready for X5 long-press in-aperture preview (not plain video, not developing —
+    /// the same A91 widening as the plain-video reader above; a re-developing Live's paired movie is the
+    /// superseded one).
     private var centredLivePhotoFrame: LightTableFrame? {
         guard localMotionPlaybackAllowed else { return nil }
         // A53 — the PAGED set, same reasoning as the plain-video reader above.
         let negs = session.pageableFrames
         guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
         let frame = negs[session.currentIndex]
-        return (frame.isLivePhoto && !frame.isRendering) ? frame : nil
+        return (frame.isLivePhoto && !showsDevelopingTreatment(for: frame)) ? frame : nil
+    }
+
+    /// A91 — the strip Live press gate's developing input, hoisted so the two `stripPressEnabled` callsites
+    /// read one answer. `centredLivePhotoFrame` already excludes a developing Live (returns nil), so this is
+    /// belt-and-braces defence in depth on the same predicate rather than a second opinion.
+    private var centredLivePhotoIsDeveloping: Bool {
+        centredLivePhotoFrame.map { showsDevelopingTreatment(for: $0) } ?? false
     }
 
     /// Local render movies are honest for your copy / My Photos only. A Click lens can apply stricter
@@ -2857,6 +2871,12 @@ var body: some View {
         var h = Hasher()
         h.combine(session.negativeFrames.map(\.id))
         h.combine(session.renderRevisions)
+        // A91 — a clip entering / leaving the re-developing set changes what the strip may play: accepting a
+        // re-render must tear the old movie's autoplay down (it is the superseded render, playing under the
+        // developing chrome), and a FAILED re-development must bring playback back (nothing else fires — the
+        // clip keeps its version, so there is no revision bump). Folded into this key for the same
+        // ceiling reason the revision was.
+        h.combine(session.reDevelopingIDs)
         return h.finalize()
     }
 
@@ -4066,6 +4086,16 @@ var body: some View {
         let ids = session.negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
         guard !ids.isEmpty else { return }
         for id in ids { session.requestShred(id) }
+        // A91 / A56 — a RE-DEVELOPING clip in the batch frees the worker NOW, same rule as the per-photo cut
+        // (`finishCut`). `.rendering` clips never appear here — `negativeFrames` is undecided-only — so the
+        // developing-treatment test reaches exactly the re-developing set. An undo leaves the ask parked; the
+        // journaled ones re-enqueue on the next launch, and the cut's shred deletes the journal with the sidecar.
+        for id in ids {
+            if let armed = session.frames.first(where: { $0.id == id }),
+               showsDevelopingTreatment(for: armed) {
+                session.stopRenderForCut(id: id)
+            }
+        }
         // The same sharp "film tear" cue the per-photo laser cut fires on commit (Haptics.cutTear) — this bulk
         // arm is itself a shred commit (behind the two-tap confirm gate) and had gone silent (regression: K20).
         Haptics.cutTear()
@@ -5267,7 +5297,14 @@ var body: some View {
         // than re-implemented. The one thing a rendering clip needs on top is that the work stops NOW, not when
         // the undo window closes — somebody destroying a clip wants the worker back for the next one. An undo
         // re-enqueues it, the same way `retryRender` does.
-        if session.frames.first(where: { $0.id == id })?.isRendering == true {
+        //
+        // A91 — keyed on the DEVELOPING TREATMENT (`showsDevelopingTreatment`), never `.isRendering` alone: a
+        // developed clip mid-RE-development is `.undecided`, so the old keying let the worker render a clip
+        // being destroyed to completion — the A56 rule broken for exactly the set `stopRenderForCut` clears
+        // (its `reDevelopingIDs` removal was unreachable from production for that shape). A re-developing
+        // clip's journaled ask needs no separate clear here: the cut's shred deletes the whole sidecar.
+        if let cutFrame = session.frames.first(where: { $0.id == id }),
+           showsDevelopingTreatment(for: cutFrame) {
             session.stopRenderForCut(id: id)
         }
         // ANIMATION-FREE MODEL SWAP (issue #153 item 1, the flying-plate fix). By now `tearHealBoost == 1`, so

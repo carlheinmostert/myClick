@@ -660,18 +660,34 @@ final class LightTableSession: ObservableObject {
         // Seed the per-photo edit op-list from the sidecar (ADR-0035 / PROTOCOL §8.9) so undo depth
         // survives relaunch. Checkpoints are runtime-only and stay empty until the next expensive Apply.
         editHistory.restoreAll(from: frames)
+        // A91 — a table reload is NOT a process death: a re-development accepted THIS run and still under way
+        // must survive `applyLoadedFrames` running again (the Light Table reloads on EVERY open). Two of the
+        // live memberships are deliberately unjournaled — a Retry of a failed re-development (the A69/A13
+        // manual-retry rule) and a #669 correction re-render — so reassigning the set from the journal alone
+        // wiped them mid-render: the chrome unmounted, the ticks were refused again, and the sidecar's stale
+        // failure record re-raised a FAILED overlay over a render that was actually running (whose Retry
+        // button would have enqueued a second identical pass). Membership is kept for every id still on the
+        // table; its lifecycle ends only where it always ends — `applyVideoRender`, `markRenderFailed`, or
+        // the cut.
+        let loadedIDs = Set(frames.map(\.id))
+        let liveReDeveloping = reDevelopingIDs.intersection(loadedIDs)
         // A69/A13 — seed the RENDER FAILURES from the sidecar, so a clip that failed stays failed across a
         // relaunch instead of being forgotten and silently re-run. Forgetting them is what let the launch drain
-        // burn a full Pass-1 sweep on the same doomed clip on every single cold start.
+        // burn a full Pass-1 sweep on the same doomed clip on every single cold start. MINUS the live
+        // re-developing set (A91): a retry under way already put its failure notice down in this run, and the
+        // sidecar keeps the record until a render SUCCEEDS — re-seeding it would raise the failed overlay over
+        // running work. The record itself is untouched on disk; it re-seeds honestly on a real relaunch.
         renderFailures = Dictionary(uniqueKeysWithValues:
             frames.compactMap { frame in frame.renderFailure.map { (frame.id, $0) } })
+        for id in liveReDeveloping { renderFailures[id] = nil }
         terminalRenderFailures = Set(
             frames.filter { $0.renderFailureRepeats >= VideoRenderWorker.terminalFailureRepeats }.map(\.id))
         // A91 — seed the OWED RE-DEVELOPMENT asks from the journal, so a "Render again" the process died on
         // remounts its developing chrome immediately and the launch drain (`reRendersOwedOnLaunch`) can
-        // re-enqueue it. An owed ask and a recorded failure cannot coexist on disk (`recordRenderFailure`
-        // clears the journal entry), so no failure filter is needed here.
-        reDevelopingIDs = Set(frames.filter { $0.reRenderOwed }.map(\.id))
+        // re-enqueue it — UNIONED with the live in-flight set above, so a reload cannot forget a running
+        // ask. An owed ask and a recorded failure cannot coexist on disk (`recordRenderFailure` clears the
+        // journal entry), so no failure filter is needed on the journaled half.
+        reDevelopingIDs = Set(frames.filter { $0.reRenderOwed }.map(\.id)).union(liveReDeveloping)
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
@@ -947,9 +963,10 @@ final class LightTableSession: ObservableObject {
     /// the decision and the app must not restart it behind them.
     @Published private(set) var backgroundPausedRenders: Set<UUID> = []
 
-    /// A91 — the DEVELOPED clips whose RE-development is currently owed: asked for ("Render again", a Retry of
-    /// a failed re-development) or parked mid-ask (an A72 background expiry), and not yet ended by
-    /// `applyVideoRender`, `markRenderFailed`, or the clip's own destruction (`stopRenderForCut`).
+    /// A91 — the DEVELOPED clips whose RE-development is currently owed: asked for ("Render again", a Retry
+    /// of a failed re-development, a #669 correction — show-anyway / re-blur — with a worker bound) or parked
+    /// mid-ask (an A72 background expiry), and not yet ended by `applyVideoRender`, `markRenderFailed`, or
+    /// the clip's own destruction (`stopRenderForCut`).
     ///
     /// THE SESSION TRUTH THE DEVELOPING CHROME KEYS ON for a developed frame. A first render's truth is the
     /// frame's own `.rendering` state; a re-development leaves the state `.undecided` (the clip keeps the
@@ -960,7 +977,10 @@ final class LightTableSession: ObservableObject {
     ///
     /// Membership SURVIVES a pause: a parked re-development is still owed, and the chrome keeps saying so
     /// with the play glyph exactly as a paused first render does. Seeded from the pocket's journaled
-    /// `reRenderOwed` asks on load, so a process death cannot silently forget one (the honest-limit repair).
+    /// `reRenderOwed` asks on load, so a process death cannot silently forget one (the honest-limit repair) —
+    /// and a RELOAD of the table (`applyLoadedFrames`, which runs on every open) preserves the live in-flight
+    /// ids too, because the Retry and #669 memberships are deliberately unjournaled and a reload is not a
+    /// process death.
     @Published private(set) var reDevelopingIDs: Set<UUID> = []
 
     /// A91 — does this frame wear the DEVELOPING treatment (the grey live picture, the dim, the progress
@@ -1029,6 +1049,9 @@ final class LightTableSession: ObservableObject {
     /// journaled asks exactly as it re-enqueues `.rendering` items (`reRendersOwedOnLaunch`). What REMAINS
     /// volatile across a kill is a #669 correction re-render: its timeline EDIT is persisted, only the
     /// automatic re-run is lost, so the clip keeps a consistent (if now stale) render until the next ask.
+    /// Its LIVE run is not the volatile part: a correction accepted while the app runs wears the developing
+    /// treatment like any other re-development (`showAnywayTrack` / `obscureTrack` insert into
+    /// `reDevelopingIDs` on accept), and that membership survives a pause, a park, and a table reload.
     func markRenderPausedForBackground(id: UUID) {
         guard frames.contains(where: { $0.id == id && $0.isVideo }) else { return }
         pausedRenders.insert(id)
@@ -1407,6 +1430,14 @@ final class LightTableSession: ObservableObject {
             frames[i].videoTracks = timeline
             // Update poster faces immediately so the strip + loupe reflect the editorial reveal.
             frames[i].faces = Self.refreshedPosterFaces(frames[i].faces, from: timeline)
+            // A91 — a #669 correction re-renders this DEVELOPED clip from its sealed original, so the ask
+            // must wear the developing treatment from this same accept (queue wait included), exactly as a
+            // "Render again" ask does — this was the path the A91 invisibility survived on. Only when a
+            // worker route is actually handed in: a headless call (tests, no worker) runs nothing, and
+            // chrome mounted for it would freeze a lie onto the tile. Deliberately NOT journaled: across a
+            // kill the timeline EDIT above is already persisted, only the automatic re-run is lost — the
+            // honest limit documented at `markRenderPausedForBackground`.
+            if reRender != nil { reDevelopingIDs.insert(id) }
             reRender?(id)
             return true
         } catch {
@@ -1436,6 +1467,10 @@ final class LightTableSession: ObservableObject {
             try store.setVideoTracks(id: id, timeline: timeline)
             frames[i].videoTracks = timeline
             frames[i].faces = Self.refreshedPosterFaces(frames[i].faces, from: timeline)
+            // A91 — same treatment mount as `showAnywayTrack`'s accept (see the comment there): the
+            // correction's re-render must be visible from this instant, and only a bound worker route earns
+            // the chrome. NOT journaled, same honest limit.
+            if reRender != nil { reDevelopingIDs.insert(id) }
             reRender?(id)
             return true
         } catch {
@@ -1751,6 +1786,10 @@ final class LightTableSession: ObservableObject {
         // would keep an unreachable id in two published sets for the life of the session.
         renderFailures[id] = nil
         terminalRenderFailures.remove(id)
+        // A91 — and the owed re-development with it, same rule: the ask dies with the clip. The cut paths
+        // already cleared this through `stopRenderForCut`; this is the destruction commit making sure no
+        // other route to a confirmed shred can leave an unreachable id in a published set.
+        reDevelopingIDs.remove(id)
         clampIndex()
     }
 
