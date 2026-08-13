@@ -82,8 +82,9 @@ begin
     v_org := public.create_organisation('Fernhill School', 'billing@fernhill.test');
     perform public.sync_organisation_subscription(v_org, 'req-001', 4, 3, 'org', null);
 
+    -- A22: cohort mint retired — admit members directly for basket-setup.
     perform pg_temp.admit_org_member(v_org, v_m1);
-    perform pg_temp.become(v_m2); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org, v_m2);
     perform pg_temp.become(v_admin);
 
     -- ONE photographer seat and TWO streaming seats handed out, out of four and

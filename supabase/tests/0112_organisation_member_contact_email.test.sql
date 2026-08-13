@@ -183,9 +183,16 @@ begin
 
     -- ---------------------------------------------------------------------
     -- D. An unconfirmed address records nothing; the member still joins.
+    --    A22: addressed invites refuse an unconfirmed caller. Hand-insert an
+    --    unaddressed invitation so this case still exercises the accept bind.
     -- ---------------------------------------------------------------------
+    perform pg_temp.become(v_admin);
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+    values (v_org, v_admin, 'member', now() + interval '7 days', 1, null)
+    returning id::text into v_token;
     perform pg_temp.become(v_unconf);
-    perform public.accept_organisation_invitation(v_token);
+    perform public.accept_organisation_invitation(v_token::text);
     select m.state, m.contact_email, m.contact_email_provenance, m.contact_email_recorded_at
       into v_state, v_email, v_prov, v_rec
       from public.organisation_membership m
@@ -214,7 +221,7 @@ begin
       into v_email, v_prov, v_rec, v_status
       from public.list_organisation_members(v_org) r where r.account_id = v_joiner;
     assert v_email = 'c-joiner@test.local', 'E: the read did not return the recorded address';
-    assert v_prov = 'snapshot',   'E: the read did not return the provenance';
+    assert v_prov = 'confirmed',   'E: the read did not return the provenance';
     assert v_rec is not null,     'E: the read did not return the recorded date';
     assert v_status = 'on_record',
         'E: a recorded address reads status ' || coalesce(v_status, '<null>') || ', not on_record';
@@ -238,8 +245,15 @@ begin
     --    re-read the address straight back off the account, so the erasure was one
     --    click deep against the only party it constrained.
     -- ---------------------------------------------------------------------
+    perform pg_temp.become(v_admin);
+    select i.invitation_id into v_token
+      from public.invite_organisation_members_by_email(
+          v_org, array['c-gone@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    assert v_token is not null, 'G: precondition — addressed invite for gone missing';
     perform pg_temp.become(v_gone);
-    perform public.accept_organisation_invitation(v_token);
+    perform public.accept_organisation_invitation(v_token::text);
 
     -- SAME TRICK AS B, FOR THE SAME REASON. Move the account's address before the
     -- removal, so a writer that erased and re-recorded is caught by the VALUE.
@@ -323,9 +337,22 @@ begin
     -- I. Closing an account erases the address in EVERY Organisation.
     --    The ONLY eraser there is.
     -- ---------------------------------------------------------------------
+    perform pg_temp.become(v_admin);
+    select i.invitation_id into v_token
+      from public.invite_organisation_members_by_email(
+          v_org, array['c-closer@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    select i.invitation_id into v_token2
+      from public.invite_organisation_members_by_email(
+          v_org2, array['c-closer@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    assert v_token is not null and v_token2 is not null,
+        'I: precondition — addressed invites for closer missing';
     perform pg_temp.become(v_closer);
-    perform public.accept_organisation_invitation(v_token);
-    perform public.accept_organisation_invitation(v_token2);
+    perform public.accept_organisation_invitation(v_token::text);
+    perform public.accept_organisation_invitation(v_token2::text);
     select count(*) into v_n
       from public.organisation_membership m
      where m.account_id = v_closer and m.contact_email is not null;
