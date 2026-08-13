@@ -232,7 +232,10 @@ test("a role arriving as markup is escaped, not rendered", () => {
 // ---------------------------------------------------------------------------
 
 test("the joining ladder renders as words, not as database values", () => {
-  assert.equal(memberStatusLabel({ member_status: "invited" }), "Invited");
+  assert.equal(
+    memberStatusLabel({ member_status: "awaiting_email_verification" }),
+    "Awaiting email verification",
+  );
   assert.equal(memberStatusLabel({ member_status: "invitation_expired" }), "Invitation expired");
   assert.equal(memberStatusLabel({ member_status: "invitation_cancelled" }), "Cancelled");
   assert.equal(memberStatusLabel({ member_status: "active" }), "Active");
@@ -339,9 +342,9 @@ test("an invitation row is not accused of having no device -- has_identity_key i
 
 test("an invitation row shows when it was sent, when it runs out, and its link", () => {
   const html = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
-  assert.ok(html.includes("Invited"));
+  assert.ok(html.includes("Awaiting email verification"));
   assert.ok(html.includes("Invited 2026-08-09, the invitation runs out 2026-08-23"));
-  assert.ok(html.includes("https://myclick.camera/console?invite=inv-1"));
+  assert.ok(html.includes("https://myclick.camera/org-invite?invite=inv-1"));
 });
 
 // ---------------------------------------------------------------------------
@@ -527,10 +530,10 @@ test("a LIVE invitation can be cancelled; a dead one offers nothing to press", (
   }
 });
 
-test("the invitation link is the console URL carrying the invitation id", () => {
+test("the invitation link is the org-invite URL carrying the invitation id", () => {
   assert.equal(
     invitationLink("11111111-1111-1111-1111-111111111111"),
-    "https://myclick.camera/console?invite=11111111-1111-1111-1111-111111111111",
+    "https://myclick.camera/org-invite?invite=11111111-1111-1111-1111-111111111111",
   );
 });
 
@@ -754,7 +757,7 @@ test("A25: Create invitations opens a modal; Invite sends; no role picker", () =
   assert.match(html, /id="invite-button"[^>]*>Invite</);
   assert.ok(!html.includes(`id="invite-role"`), "invite path must not offer a role");
   assert.ok(!/>\s*Send invitations\s*</.test(html), "the button promises to send again");
-  assert.match(html, /We do not send the email yet/);
+  assert.match(html, /We email each address a link to accept/);
   assert.match(html, /Everyone is invited as a Member/);
 });
 

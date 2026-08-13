@@ -177,6 +177,8 @@ struct MyClickApp: App {
     /// `presentHeldInvite()` is the one place it is populated. A signed-out tapper must not get a sheet
     /// stacked on the gate; they get the gate's invite variant instead.
     @State private var pendingJoin: JoinToken?
+    /// A20 — Organisation invitation sheet token (distinct from Click `pendingJoin`).
+    @State private var pendingOrganisationInvite: OrganisationInviteToken?
     /// The held invite, mirrored into view state so the GATE can name the inviter while the user is
     /// still signed out ("Kakak invited you"). Distinct from `pendingJoin`, which drives the join
     /// SHEET and is only ever set once the gate is down — a signed-out tapper must meet the gate's
@@ -210,6 +212,11 @@ struct MyClickApp: App {
         let value: String
         let clickName: String?
         let inviterName: String?
+    }
+
+    private struct OrganisationInviteToken: Identifiable {
+        let id = UUID()
+        let value: String
     }
 
     /// Construct the authority FIRST, then build the viewfinder over its owned store, so recognition and
@@ -352,6 +359,20 @@ struct MyClickApp: App {
         pendingJoin = JoinToken(value: invite.token,
                                 clickName: invite.clickName,
                                 inviterName: invite.inviterName)
+    }
+
+    /// A20 — capture an Organisation invitation link (custom scheme or universal link).
+    @MainActor
+    private func captureOrganisationInvite(token: String) {
+        PendingOrganisationInviteStore.store(token: token)
+        guard !session.isGateUp else { return }
+        presentHeldOrganisationInvite()
+    }
+
+    @MainActor
+    private func presentHeldOrganisationInvite() {
+        guard let invite = PendingOrganisationInviteStore.load() else { return }
+        pendingOrganisationInvite = OrganisationInviteToken(value: invite.token)
     }
 
     /// AN6 (PROTOCOL.md §2 / §2.1 / §11.2.1, ADR-0051): resolve + PIN this deployment's `world_id` once, so
@@ -503,9 +524,11 @@ struct MyClickApp: App {
                 .onChange(of: session.isGateUp, initial: true) { _, gateUp in
                     if gateUp {
                         pendingJoin = nil
+                        pendingOrganisationInvite = nil
                         heldInvite = PendingInviteStore.load()
                     } else {
                         presentHeldInvite()
+                        presentHeldOrganisationInvite()
                     }
                 }
                 // Catch the magic-link callback. The OS hands us `myclick://login-callback`
@@ -523,6 +546,11 @@ struct MyClickApp: App {
                         captureInvite(token: ctx.token,
                                       clickName: ctx.clickName,
                                       inviterName: ctx.inviterName)
+                        return
+                    }
+                    // A20 — Organisation invitation (must not fall through to magic-link exchange).
+                    if let org = OrganisationInviteLinks.context(from: url) {
+                        captureOrganisationInvite(token: org.token)
                         return
                     }
                     if let approvalRoute = ApprovalDeepLink.parse(url) {
@@ -607,10 +635,16 @@ struct MyClickApp: App {
                 // A device that had a build installed BEFORE the AASA went live can hold a stale negative
                 // result and keep opening the link in the browser — reinstall the app to force a refetch.
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                    guard let url = activity.webpageURL, let ctx = InviteLinks.context(from: url) else { return }
-                    captureInvite(token: ctx.token,
-                                  clickName: ctx.clickName,
-                                  inviterName: ctx.inviterName)
+                    guard let url = activity.webpageURL else { return }
+                    if let ctx = InviteLinks.context(from: url) {
+                        captureInvite(token: ctx.token,
+                                      clickName: ctx.clickName,
+                                      inviterName: ctx.inviterName)
+                        return
+                    }
+                    if let org = OrganisationInviteLinks.context(from: url) {
+                        captureOrganisationInvite(token: org.token)
+                    }
                 }
                 // Restore the persisted auth session AND bootstrap the crypto (identity + vault
                 // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
@@ -889,6 +923,14 @@ struct MyClickApp: App {
                             guard let accountID = session.accountID else { return AccountProvisioner.defaultDisplayName }
                             return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
                         }))
+                        .environmentObject(session)
+                }
+                .sheet(item: $pendingOrganisationInvite, onDismiss: {
+                    PendingOrganisationInviteStore.clear()
+                }) { org in
+                    OrganisationInviteView(model: OrganisationInviteViewModel(
+                        token: org.value,
+                        isSignedIn: { session.accountID != nil }))
                         .environmentObject(session)
                 }
                 .sheet(item: $pendingApprovalRoute) { route in

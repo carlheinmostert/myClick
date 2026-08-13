@@ -92,7 +92,11 @@ begin
         ident_args  text not null
     ) on commit drop;
 
-    -- (intentionally empty -- see above)
+    -- A20: org-invite landing page peeks the Organisation name before sign-in.
+    -- Token possession is the authorisation; organisation names are plaintext
+    -- outside the encryption boundary (ADR-0055). accept stays authenticated-only.
+    insert into allowed_public_exec (schema_name, func_name, ident_args) values
+        ('public', 'peek_organisation_invitation', 'p_invitation_token text');
 
     select count(*),
            string_agg(

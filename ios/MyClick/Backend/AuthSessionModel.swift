@@ -382,8 +382,9 @@ final class AuthSessionModel: ObservableObject {
         restoreWatchdog = nil
 
         // A pending invite is a per-ACCOUNT bearer capability, not per-device state. It must not
-        // outlive the session that captured it.
+        // outlive the session that captured it. A20: Organisation invitations too.
         PendingInviteStore.clear()
+        PendingOrganisationInviteStore.clear()
 
         // Before the flip, not after: offline mode is the one piece of state here that can UNDO the
         // gate, so dropping it first means there is no window in which the gate is up while offline

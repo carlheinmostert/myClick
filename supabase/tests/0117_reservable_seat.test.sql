@@ -143,8 +143,8 @@ begin
     select r.member_status, r.licence_product, r.licence_id
       into v_state, v_prod, v_seat
       from public.list_organisation_member_rows(v_org) r where r.invitation_id = v_inv_a;
-    assert v_state = 'invited',
-        'A: the reserved person is no longer shown as invited, got ' || coalesce(v_state, '<null>');
+    assert v_state = 'awaiting_email_verification',
+        'A: the reserved person is no longer shown as awaiting email verification, got ' || coalesce(v_state, '<null>');
     assert v_prod = 'photographer',
         'A: the invited row does not carry the seat held for them, got ' || coalesce(v_prod::text, '<null>');
     assert v_seat is not null, 'A: the invited row names no seat although one was reserved';

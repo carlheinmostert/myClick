@@ -170,7 +170,8 @@ export function contactNote(row) {
 // leaving the cell blank: a status nobody can read is a fault worth seeing.
 const MEMBER_STATUS_LABELS = {
   active: "Active",
-  invited: "Invited",
+  // A20: live addressed invitations await the email journey (was "Invited").
+  awaiting_email_verification: "Awaiting email verification",
   invitation_expired: "Invitation expired",
   invitation_cancelled: "Cancelled",
 };
@@ -292,7 +293,7 @@ export function licenceControl(row, dash) {
     // set_organisation_invitation_licence refuses a cancelled, expired or already
     // redeemed invitation, because holding a seat for somebody who can no longer
     // arrive is the pool leak the whole design exists to avoid. Those rows are
-    // exactly the ones whose member_status is not 'invited': the server's status CASE
+    // exactly the ones whose member_status is not 'awaiting_email_verification': the server's status CASE
     // and _organisation_invitation_is_live ask the same three questions of the same
     // row in the same transaction, and the list already filters used_count = 0.
     //
@@ -300,7 +301,7 @@ export function licenceControl(row, dash) {
     // CTE is gated on the same liveness predicate, so a cancelled invitation's seat
     // has already gone back to the pool and naming a product beside "Cancelled" would
     // promise a seat nobody holds.
-    if (row.member_status !== "invited") {
+    if (row.member_status !== "awaiting_email_verification") {
       return `<span class="muted">None - this invitation is no longer live</span>`;
     }
   } else if (row.member_status !== "active") {
@@ -520,9 +521,14 @@ export function flowStateNote(row) {
   }
 }
 
-// Address-invitation accept URL (still used for ?invite= deep links). There is no
-// email rail yet (A20) and this console does not invent one.
+// A20: the journey link is the org-invite landing page (email + app download).
+// Console ?invite= remains a working accept path for an existing console session
+// (see main.js) but is no longer what the Members row advertises.
 export function invitationLink(invitationId) {
+  return `https://myclick.camera/org-invite?invite=${encodeURIComponent(invitationId ?? "")}`;
+}
+
+export function consoleInvitationLink(invitationId) {
   return `https://myclick.camera/console?invite=${encodeURIComponent(invitationId ?? "")}`;
 }
 
@@ -595,7 +601,7 @@ function strandedInvitationNote(row, rows) {
   // Only a LIVE invitation strands anything. A cancelled or expired one is already
   // out of _organisation_invitation_is_live, so its seat is back in the pool and
   // there is nothing to tell anybody.
-  if (row.member_status !== "invited") return null;
+  if (row.member_status !== "awaiting_email_verification") return null;
   const address = normaliseAddress(row.address);
   if (!address) return null;
 
@@ -689,7 +695,7 @@ function memberActions(row, isYou) {
   if (row.row_kind === "invitation") {
     // A cancelled or expired invitation has nothing left to do to it. Re-inviting
     // is done from the panel above, which is also where the address is typed.
-    if (row.member_status !== "invited") return `<span class="muted">Nothing to do</span>`;
+    if (row.member_status !== "awaiting_email_verification") return `<span class="muted">Nothing to do</span>`;
     const token = escapeHtml(row.invitation_id);
     return `<button type="button" class="btn small quiet" data-act="cancel-invitation" data-token="${token}">Cancel</button>`;
   }
@@ -728,6 +734,8 @@ const OUTCOME_LABELS = {
   already_invited: "Already invited",
   duplicate_in_request: "Repeated in your list",
   not_an_address: "Not an address",
+  // A20 retired no_account_yet as a refusal; keep the label so a stale client
+  // word still renders rather than blanking.
   no_account_yet: "No myClick account yet",
 };
 

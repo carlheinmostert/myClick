@@ -9,6 +9,8 @@ import { test } from "node:test";
 
 import {
   buildAccountNoticeEmail,
+  buildOrganisationInvitationEmail,
+  buildOrganisationInvitationResendRequest,
   buildResendRequest,
   buildSponsorshipWithdrawnEmail,
   canonicalOccurredAt,
@@ -16,6 +18,7 @@ import {
   idempotencyKeyFor,
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
+  organisationInviteUrl,
   RESEND_ENDPOINT,
 } from "./email-core.mjs";
 
@@ -82,6 +85,62 @@ test("an unrecognised kind fails loud instead of sending something generic", () 
     () => buildAccountNoticeEmail({ ...delivery, kind: "something-else" }),
     /unsupported account notice kind something-else/,
   );
+});
+
+// ---------------------------------------------------------------------------
+// A20 — Organisation invitation email
+// ---------------------------------------------------------------------------
+
+const inviteDelivery = {
+  invitation_id: "77777777-7777-4777-8777-777777777777",
+  organisation_id: "55555555-5555-4555-8555-555555555555",
+  organisation_name: "Greenfield Preparatory",
+  recipient_email: "newparent@example.test",
+  occurred_at: "2026-08-13T09:00:00Z",
+  undeliverable_reason: null,
+};
+
+test("organisation invite subject names the organisation", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+  );
+  assert.equal(email.subject, "Greenfield Preparatory invited you to myClick");
+});
+
+test("organisation invite link is the org-invite page, not /join or console", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+  );
+  assert.match(email.text, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
+  assert.doesNotMatch(email.text, /\/join\?/);
+  assert.doesNotMatch(email.text, /\/console\?invite=/);
+  assert.equal(
+    organisationInviteUrl(inviteDelivery.invitation_id),
+    "https://myclick.camera/org-invite?invite=77777777-7777-4777-8777-777777777777",
+  );
+});
+
+test("organisation invite email carries no one-tap sign-in credential", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+  );
+  assert.doesNotMatch(email.text, /magic.?link|one-tap|sign-in link|password/i);
+  assert.doesNotMatch(email.text, /\p{Extended_Pictographic}/u);
+});
+
+test("organisation invite Resend request uses the invitation id for idempotency", () => {
+  const request = buildOrganisationInvitationResendRequest(inviteDelivery, "re_test");
+  assert.equal(request.url, RESEND_ENDPOINT);
+  assert.equal(request.init.headers["Idempotency-Key"], idempotencyKeyFor({
+    delivery_id: inviteDelivery.invitation_id,
+    occurred_at: inviteDelivery.occurred_at,
+  }));
+  const body = JSON.parse(request.init.body);
+  assert.equal(body.from, NOTICE_FROM_ADDRESS);
+  assert.deepEqual(body.to, ["newparent@example.test"]);
 });
 
 // ---------------------------------------------------------------------------
