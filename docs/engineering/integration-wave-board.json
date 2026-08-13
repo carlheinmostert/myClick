@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "fe5ee25b",
+      "tip": "cafae83c",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -4148,7 +4148,7 @@
               "branch": "fix/help-contract-corrections-post-2217",
               "role": "spawn",
               "mergeTarget": "feat/org-portal",
-              "status": "open",
+              "status": "merged",
               "stackId": "A1"
             }
           ],
@@ -4160,7 +4160,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "c4a6cf14",
+      "tip": "ac4bf5ee",
       "deviceBuild": null
     },
     {
@@ -4169,7 +4169,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c9837dc1",
+      "tip": "c18d6ff3",
       "deviceBuild": null
     }
   ],
