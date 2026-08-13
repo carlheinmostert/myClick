@@ -360,13 +360,32 @@ class ANamelessLedgerRowIsRefusedNotDropped(unittest.TestCase):
         # Exit 2, the same as the other two gates: a ledger a human has to look at, not a
         # connection that failed. Written through the real command entry point, because the
         # bug was in how the file was READ and a test of the matcher alone would miss it.
+        #
+        # THE MESSAGE IS ASSERTED, NOT ONLY THE EXIT CODE, and that is not belt and braces.
+        # This fixture's other rows do not match the real migrations directory either, so with
+        # the refusal deleted the command still returns 2 -- via the unaccounted-row gate, for
+        # a reason that has nothing to do with the nameless row. Mutation-tested: asserting the
+        # code alone left this test GREEN against the bug it exists for.
+        import contextlib
+        import io
         import tempfile
 
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
             fh.write("0001_a\n\n0003_c\n")
             path = fh.name
-        self.assertEqual(sql_functions.migration_plan_cmd(path), 2)
-        self.assertEqual(sql_functions.pending_migrations_cmd(path), 1)
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = sql_functions.migration_plan_cmd(path)
+        self.assertEqual(rc, 2)
+        self.assertIn("have an EMPTY name", err.getvalue())
+        self.assertIn("row 2 in version order", err.getvalue())
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = sql_functions.pending_migrations_cmd(path)
+        self.assertEqual(rc, 1)
+        self.assertIn("have an EMPTY name", out.getvalue())
 
 
 class MigrationsAreSafeAsOneTransaction(unittest.TestCase):
