@@ -39,7 +39,8 @@
 --
 -- Fails loud when there is no membership row at all. Reinstatement readmits
 -- somebody who was in; it is not a back door for minting a membership without an
--- invitation. Use create_organisation_invitation for that.
+-- invitation. Use invite_organisation_members_by_email for that (cohort mint is
+-- retired — A22).
 -- ---------------------------------------------------------------------------
 create or replace function public.reinstate_organisation_member(
     p_organisation_id uuid,
@@ -89,6 +90,11 @@ begin
     if v_prior_state = 'removed' then
         perform public._audit_append(
             null, 'organisation.member_reinstated', 'organisation', p_organisation_id,
+            jsonb_build_object('account_id', p_account_id, 'role', 'member')
+        );
+        perform public._organisation_audit_append(
+            p_organisation_id,
+            'organisation.member_reinstated',
             jsonb_build_object('account_id', p_account_id, 'role', 'member')
         );
     end if;

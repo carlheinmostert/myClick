@@ -57,6 +57,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 -- Case I runs the real migration file twice, at top level, so its fixture ids have
 -- to survive between blocks.
 create table pg_temp.opl_fixture (k text primary key, v uuid);
@@ -122,19 +131,16 @@ begin
     -- Everybody who needs seats joins both Organisations. D8 scopes the membership
     -- requirement to the organisation whose seat is being handed over.
     perform pg_temp.become(v_admin);
-    v_ctok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
-    perform pg_temp.become(v_staff); perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_other); perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_payer); perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_both);  perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_race);  perform public.accept_organisation_invitation(v_ctok);
+    -- A22: cohort mint retired — admit members directly for licence-setup.
+    perform pg_temp.admit_org_member(v_org, v_staff);
+    perform pg_temp.admit_org_member(v_org, v_other);
+    perform pg_temp.admit_org_member(v_org, v_payer);
+    perform pg_temp.admit_org_member(v_org, v_both);
+    perform pg_temp.admit_org_member(v_org, v_race);
 
     perform pg_temp.become(v_admin2);
-    v_tok := public.create_organisation_invitation(
-        v_org2, 'member'::public.organisation_role, now() + interval '7 days', null);
-    perform pg_temp.become(v_staff); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_race);  perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org2, v_staff);
+    perform pg_temp.admit_org_member(v_org2, v_race);
 
     -- ==================================================================
     -- A. A SECOND PAID PHOTOGRAPHER SEAT IS REFUSED, FROM A SECOND ORGANISATION,
@@ -400,10 +406,7 @@ begin
 
     --    The state changes: Alderley seats them while the invitation sits unredeemed.
     perform pg_temp.become(v_admin);
-    v_ctok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_held); perform public.accept_organisation_invitation(v_ctok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org, v_held);
     select l.id into v_lic3 from public.licence l
      where l.organisation_id = v_org and l.product = 'photographer' and l.assignee_id is null
      limit 1;

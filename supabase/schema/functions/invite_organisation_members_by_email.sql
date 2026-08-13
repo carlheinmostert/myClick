@@ -216,6 +216,15 @@ begin
                            'role', v_role)
     );
 
+    -- Organisation audit (A24): counts only — never addresses (ADR-0057).
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.members_invited',
+        jsonb_build_object('count', array_length(p_addresses, 1),
+                           'invited', v_invited,
+                           'role', v_role)
+    );
+
     return;
 end;
 $$;

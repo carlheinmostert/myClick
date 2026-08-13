@@ -28,7 +28,7 @@ export const REGION = {
   HEADER: "header",
   DASHBOARD: "dashboard",
   MEMBERS: "members",
-  LINKS: "links",
+  AUDIT: "audit",
 };
 
 // What a cancelled confirmation returns. Distinct from a failure, because
@@ -259,10 +259,16 @@ export function makeActions({ api, confirm, reload }) {
     // way the minted token is: it is the one thing on this screen a failed re-read
     // would lose for good, and it carries the link for every address that was
     // actually invited.
-    async createInvitations({ organisationId, addresses, role, expiry }) {
+    // A25: role is always member. The invite modal has no join-as picker.
+    async createInvitations({ organisationId, addresses, expiry }) {
       const result = await perform({
         call: () =>
-          api.inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry }),
+          api.inviteOrganisationMembersByEmail({
+            organisationId,
+            addresses,
+            role: "member",
+            expiry,
+          }),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "create those invitations",
       });
@@ -342,41 +348,6 @@ export function makeActions({ api, confirm, reload }) {
       });
     },
 
-    // ---- Cohort links ----------------------------------------------------
-
-    // A single-use link fires without a confirmation: it admits one person once and
-    // dies. A REUSABLE one does not -- it is a durable bearer credential, and the
-    // difference is worth a sentence before it exists rather than after it has been
-    // forwarded.
-    async mintInvitation({ organisationId, organisationName, role, expiry, maxUses }) {
-      const reusable = maxUses === null || maxUses === undefined;
-      const result = await perform({
-        confirmWith: reusable
-          ? {
-              title: "Mint a link that anyone can use?",
-              body: `A reusable link is a bearer credential. Anybody who holds it can join ${organisationName} as ${roleWord(role)} until it expires or you revoke it -- it names no invitee and it does not stop working after the first person uses it. Send it only to the group it is meant for, and revoke it when that group is in.`,
-              confirmLabel: "Mint the link",
-            }
-          : null,
-        call: () =>
-          api.createOrganisationInvitation({ organisationId, role, expiry, maxUses }),
-        regions: [REGION.LINKS, REGION.HEADER],
-        action: "mint that invitation",
-      });
-      // The token is shown from the write's own return value as well as from the
-      // re-read, because it is the one thing on this screen an administrator
-      // cannot get back by refreshing if the list read happens to fail.
-      return result.ok ? { ...result, token: result.value } : result;
-    },
-
-    async revokeInvitation({ invitationToken }) {
-      return perform({
-        call: () => api.revokeOrganisationInvitation(invitationToken),
-        regions: [REGION.LINKS, REGION.HEADER],
-        action: "revoke that invitation",
-      });
-    },
-
     // ---- Members ---------------------------------------------------------
 
     // Terminal, and it cascades. The seat count is named because an administrator
@@ -446,10 +417,6 @@ export function makeActions({ api, confirm, reload }) {
       return result.ok ? { ...result, organisationId: result.value } : result;
     },
   };
-}
-
-function roleWord(role) {
-  return role === "admin" ? "a Seat Admin" : "a Member";
 }
 
 // WHAT CANCELLING AN INVITATION DOES TO THE SEAT HELD FOR IT.

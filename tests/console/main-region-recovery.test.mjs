@@ -44,22 +44,20 @@ const client = makeClient({
       case "list_organisation_member_rows":
         membersReads.push(membersFail ? "fail" : "ok");
         return membersFail ? BOOM("Failed to fetch") : OK([MEMBER]);
-      case "list_organisation_invitations":
+      case "list_organisation_audit_log":
         linkReads.push(linksFail ? "fail" : "ok");
         return linksFail
           ? BOOM("Failed to fetch")
           : OK([
               {
-                invitation_id: "11111111-1111-1111-1111-111111111111",
-                offered_role: "member",
-                expiry: "2099-01-01T00:00:00Z",
-                max_uses: 1,
-                used_count: 0,
-                revoked_at: null,
+                id: "11111111-1111-1111-1111-111111111111",
+                created_at: "2026-08-13T10:00:00Z",
+                actor_id: "acc-me",
+                action: "organisation.licence_set",
+                detail: { to: "photographer" },
+                invoice_number: null,
               },
             ]);
-      case "create_organisation_invitation":
-        return OK("11111111-1111-1111-1111-111111111111");
       case "invite_organisation_members_by_email":
         return OK([{ address: "new@greenfield.test", outcome: "invited", invitation_id: "inv-9", detail: null }]);
       default:
@@ -76,14 +74,11 @@ const page = makePage({ client });
 test("the stub models the nesting this defect lives in, read off the shipped page", () => {
   const contains = parseContainment(INDEX_HTML);
   assert.ok(contains.get("members-region")?.has("member-rows"), "#member-rows is not seen inside #members-region");
-  assert.ok(
-    contains.get("invitations-region")?.has("invitation-rows"),
-    "#invitation-rows is not seen inside #invitations-region",
-  );
+  assert.ok(contains.get("audit-region")?.has("audit-rows"), "#audit-rows is not seen inside #audit-region");
   // The sibling notices are OUTSIDE the regions, which is what makes them a safe
   // place to write a failure into.
   assert.ok(!contains.get("members-region")?.has("members-notice"));
-  assert.ok(!contains.get("invitations-region")?.has("invitations-notice"));
+  assert.ok(!contains.get("audit-region")?.has("audit-notice"));
   assert.ok(contains.get("screen-org")?.has("org-state"));
 });
 
@@ -130,33 +125,3 @@ test("and it keeps working -- the failure is not merely deferred by one read", a
   assert.equal(page.get("members-notice").innerHTML, "");
 });
 
-// ---------------------------------------------------------------------------
-// THE SAME BUG, THE SAME SHAPE, IN THE JOIN-LINKS REGION.
-// ---------------------------------------------------------------------------
-
-// maxUses 1 so the mint fires without a confirmation: a reusable link is a bearer
-// credential and stops for one, which would need a real <dialog>.
-async function mintOnce() {
-  page.get("mint-uses").value = "1";
-  page.get("mint-expiry").value = "7";
-  page.get("mint-role").value = "member";
-  await page.fire("mint-button", "click");
-  await flush();
-}
-
-test("a failed join-links read leaves the tbody, and the next read brings the table back", async () => {
-  linksFail = true;
-  await mintOnce();
-  // The apostrophe arrives escaped, because renderNotice escapes its own copy.
-  assert.match(
-    page.get("invitations-notice").innerHTML,
-    /We could not read this Organisation&#39;s join links/,
-  );
-  assert.notEqual(page.get("invitation-rows"), null, "the failure path destroyed the tbody it needs");
-  assert.equal(page.get("invitations-region").innerHTML, "", "the failure path overwrote the container");
-
-  linksFail = false;
-  await mintOnce();
-  assert.match(page.get("invitation-rows").innerHTML, /11111111-1111-1111-1111-111111111111/);
-  assert.equal(page.get("invitations-notice").innerHTML, "");
-});

@@ -62,16 +62,31 @@ inert from a client's perspective** — which is exactly the intended end state 
 - **Region:** `eu-west-1`
 
 Migrations live in [`migrations/`](migrations/) as numbered, idempotent-where-
-sensible SQL files. They were applied to the remote project as **named
-migrations** via the Supabase MCP `apply_migration` tool (recorded in the
-project's migration history), each named after its file (e.g.
+sensible SQL files. The early history was applied to the remote project as
+**named migrations** via the Supabase MCP `apply_migration` tool (recorded in
+the project's migration history), each named after its file (e.g.
 `enums_and_core_entities`). The remote `public` schema was confirmed **empty**
-before the first apply.
+before the first apply. That hand-relay is what left the ledger with three
+different name forms and two different version forms, which is why the tooling
+below matches on `name` and never on `version`.
 
-To re-apply from scratch against a fresh project (e.g. local stack via
-`supabase db reset`, or a new remote), run the files in numeric order:
-`0001` → `0002` → `0003` → `0004`. Order matters — later files reference tables
-and types created by earlier ones.
+**Migrations are no longer relayed to STAGING by hand** (`gjwsgizrruxhviuffhqj`) — the
+deploy applies them, and [Applying SQL functions](#applying-sql-functions) below
+describes the pair of scripts and the order they run in. **Production
+(`wmfunnzchykqkkeuqmev`, the ref named at the top of this section) is not part of
+that.** `scripts/apply-migrations.sh` refuses a connection string naming production
+before it connects, always, with no flag that permits it; getting production caught
+up is a deliberate act that this tooling does not perform and that nobody has
+scheduled. The hand-relay described above is history for staging only.
+
+Still performed by a person, against a local stack or a brand-new project: to build
+the schema from scratch, run the files in numeric order, `0001` → `0002` → `0003` →
+`0004`. Order matters — later files reference tables and types created by earlier
+ones. `scripts/apply-migrations.sh --from-zero` does exactly this and refuses any
+host that is not local. Note that a from-zero replay also needs the three
+environment deviations `supabase-sql-tests.yml` applies (see its summary step): a
+stock `supabase start` stack dies at `0072_get_account_id_by_email.sql` with
+`must be owner of table users` without them.
 
 After applying, two advisor checks are run (`get_advisors` for `security` and
 `performance`); the security advisors must confirm RLS is enabled on every table
@@ -85,12 +100,100 @@ git diffs them like source and a deleted line shows up red in review instead of 
 inside the database at apply time.
 
 Migrations own tables, columns, types, indexes, policies and data backfills. Functions live in
-`schema/functions/`. Getting each of them onto a database is a **different act**, deliberately:
+`schema/functions/`. Both are applied by CI, in that order, inside one job:
 
 | | Who applies it | How |
 |---|---|---|
-| **Migrations** | A human, on purpose | Relayed by hand via the Supabase MCP |
-| **Functions** | CI, automatically | [`scripts/apply-schema-functions.sh`](../scripts/apply-schema-functions.sh) |
+| **Migrations** | CI, automatically, **first** | [`scripts/apply-migrations.sh`](../scripts/apply-migrations.sh) |
+| **Functions** | CI, automatically, **second** | [`scripts/apply-schema-functions.sh`](../scripts/apply-schema-functions.sh) |
+
+Migrations used to be a hand-relay via the Supabase MCP, on the reasoning that the ordering
+below is too important to automate. That had it backwards — ordering is the one thing a
+pipeline holds better than a person, because a person has to *remember* and a pipeline cannot
+forget. So the ordering requirement is kept as a **property of the pipeline** and the manual
+step is gone.
+
+### How the migration half applies
+
+[`scripts/apply-migrations.sh`](../scripts/apply-migrations.sh) applies exactly the migrations
+the target is missing, in filename order, **one transaction per file**, and records each in
+`supabase_migrations.schema_migrations` inside that same transaction. Re-running applies
+nothing and exits 0.
+
+- **Which are missing** is decided on the ledger's `name` column via the same two-pass matcher
+  the function apply uses (see [below](#never-run-supabase-db-push-or-supabase-link) for why
+  `version` cannot be used). Pass 1 matches the full file stem; pass 2 strips the ordinal off
+  both sides so a migration [ADR-0043](../docs/adr/) renumbered still finds its row.
+- **Every ledger row must be accounted for too**, and the match runs in both directions for one
+  specific reason: pass 2's leftovers are *donors*. Any row pass 1 could not place can vouch
+  for a future file whose descriptive part happens to match it — and `my_actionable_counts_rpc`
+  is a live RPC name, so `0123_my_actionable_counts_rpc.sql` would have been handed that row,
+  reported as applied, and skipped in silence. The eight rows with no git file (companions
+  ADR-0043 merged into their parents) are therefore **declared by name** in
+  `DECLARED_ORPHAN_LEDGER_ROWS`: accounted for, never donors. An *undeclared* leftover is
+  refused, which is also what catches a migration file renamed or deleted after it was applied.
+- **A missing set must be a contiguous tail** of the sorted files. A gap in the middle means
+  either an applied migration was renamed so its ledger row no longer matches it, or a later
+  migration was applied out of band — and applying is the wrong answer to both. Position alone
+  cannot catch a rename of the *newest* migration (the missing set is still a tail); the
+  unaccounted-row check above is what does. There is no override flag on either.
+- **Two appliers cannot double-apply.** Each migration takes a transaction-scoped advisory lock
+  and then re-checks the ledger *under that lock* before running, so a second run that was
+  waiting refuses by name instead of replaying a one-shot backfill. The schema job also has a
+  fixed concurrency group, so two deploy tags queue rather than race; the lock is the tooth
+  that does not depend on that staying configured.
+- **New ledger rows get a 14-digit UTC `version`** (one second per file, ascending) and the
+  **full file stem** as `name`. Not the filename ordinal: `version` is `text` and the primary
+  key, so `0113` would sort *before* every timestamped row back to June 2026, and `0065`
+  already exists as a version. `created_by` records `ci:ios-deploy:<tag>`, so a CI relay is
+  distinguishable from a hand-relayed row forever.
+- **A failure stops the ship.** The failing migration rolls back whole and is not recorded,
+  the migrations before it stay committed and recorded, the functions are never applied, and
+  no build is uploaded. The next run resumes at the file that failed. This holds only while
+  one file is one transaction, which psql cannot enforce — a `commit;` inside a migration would
+  end it early with no error at all — so `sql_functions.py lint-migrations` refuses transaction
+  control, psql meta-commands, and statements that cannot run in a transaction block
+  (`CREATE INDEX CONCURRENTLY`, `VACUUM`, `ALTER SYSTEM`). It runs on every PR and again inside
+  the applier.
+- **The two halves of a deploy run on different machines.** The schema job is `ubuntu-latest`;
+  the TestFlight upload is the self-hosted Mac mini. A tag pushed while the mini is asleep
+  therefore migrates staging and ships nothing. Recovery is just re-tagging once it is awake —
+  the applier is idempotent and will exit 0 having applied nothing — but between the two the
+  database is ahead of the app.
+
+**Six teeth keep it off production.** The first three gate what the pipeline *believes it is
+doing*; the last three gate what the connection string and the database *actually are*, which
+is the failure the first three cannot see.
+
+| | tooth | gates on |
+|---|---|---|
+| 1 | the schema job is tags-only | a push to `main` — the production path — never instantiates it |
+| 2 | the apply step's `deploy-staging-` prefix, re-asserted inside the step body | the tag, twice |
+| 3 | `environment: staging` | the connection string exists nowhere else |
+| 4 | `--require-staging` | the URL's **host** must name the staging project ref — or be the shared Supavisor pooler, in which case the **username** (`postgres.<ref>`) must route to it |
+| 5 | the production-ref denylist | **always on, no flag permits it**; refuses before connecting |
+| 6 | `STAGING_WORLD_ID` repository variable | `public.world.id` on the target must match |
+
+Teeth 4 and 5 are matched differently on purpose. The **denylist** tests the whole
+connection string, because over-refusing costs nothing. The **allowlist** tests the parsed
+host only, because over-accepting is the entire risk: `…/postgres?application_name=gjwsgi…`
+names the staging ref in a parameter that decides nothing while connecting elsewhere. The one
+deliberate exception is the shared **Supavisor pooler** (`*.pooler.supabase.com`) — the only
+IPv4 path to a Supabase branch, and GitHub-hosted runners are IPv4-only, so it is the path the
+deploy actually takes to staging. There the host names no project at all; the **username**
+carries the project ref (`postgres.<ref>`), and Supavisor routes the connection by that
+suffix. Unlike a query parameter, the username decides where the connection lands, so for
+that one host shape tooth 4 accepts iff the username ends with the staging ref — a pooler URL
+with a wrong username, or no userinfo at all, is still refused. For the
+same reason the script refuses a URL with **no host** (libpq would fill it in from `PGHOST`,
+so every text check would be reading a string while psql connected somewhere else) and a URL
+carrying **`hostaddr=`** (which redirects the connection away from the host it names).
+
+Tooth 6 is the one that catches a correctly-named staging URL sitting in front of restored
+production data — [`0091_world_singleton`](migrations/0091_world_singleton.sql) exists for
+exactly that case. **It is off until `vars.STAGING_WORLD_ID` is set**, which it is not yet, so
+five of the six are live today; the applier prints `world pin: NOT ARMED` rather than passing
+quietly.
 
 ### Why the function half refuses to get ahead
 
@@ -100,8 +203,12 @@ every existing account a fresh 30-day trial from 2026-09-01, and the functions
 functions reach a database before that migration does, every account already outside the
 window is cut off from sending a photo — silently, at the shutter.
 
-So the automated half **refuses to run** while any migration in git is missing from the target,
-and proves afterwards that nobody is locked out rather than assuming it. In order, the script:
+So the function half **refuses to run** while any migration in git is missing from the target,
+and proves afterwards that nobody is locked out rather than assuming it. That refusal is
+unchanged now that migrations apply automatically ahead of it — what changed is its job. It is
+no longer the mechanism holding the ordering; it is the **proof** that the migration applier
+did its work, re-read from the ledger independently rather than taken on the applier's word.
+In order, the script:
 
 1. refuses if `supabase/` has uncommitted changes;
 2. **lints** — no `DROP`, no transaction control, no psql meta-command in a canonical file. A
@@ -126,20 +233,29 @@ Both are pushed on request; nobody opens the Actions UI.
 
 | Tag | What happens |
 |---|---|
-| `schema-check-*` | **Plan only.** Shows what would change. Applies nothing, ships nothing. |
-| `deploy-staging-*` | **Applies** the functions, then ships the dev build to TestFlight. |
+| `schema-check-*` | **Plan only.** Lists the migrations that would be applied and, once none are pending, plans the functions. Applies nothing, ships nothing. |
+| `deploy-staging-*` | **Applies** the pending migrations, then the functions, then ships the dev build to TestFlight. |
+
+On a `schema-check-*` tag with migrations still pending, the *function* plan is skipped rather
+than run: the canonical functions must never be planned against a database that is behind them,
+and failing a "look" action for correctly reporting a state that a "ship" action would have
+fixed tells nobody anything. The migration plan above it has already named every pending file.
 
 They are separate prefixes because the deploy is coupled to the schema job: a failed apply
 blocks the ship. Without a plan-only prefix, "just checking what this would do" would archive,
 sign and upload a build as a side effect — and would ship an app enforcing a licence against a
 database that may not have had the migration applied yet.
 
-To run the script by hand against a database you hold a connection string for:
+To run either script by hand against a database you hold a connection string for:
 
 ```sh
+TARGET_DB_URL='postgres://…' DRY_RUN=1 scripts/apply-migrations.sh         # plan only
+TARGET_DB_URL='postgres://…'           scripts/apply-migrations.sh         # apply
 TARGET_DB_URL='postgres://…' DRY_RUN=1 scripts/apply-schema-functions.sh   # plan only
 TARGET_DB_URL='postgres://…'           scripts/apply-schema-functions.sh   # apply
 ```
+
+Neither has a default connection and neither will guess one.
 
 ## Never run `supabase db push` or `supabase link`
 
@@ -153,6 +269,15 @@ like `20260730070529`, and `name` sometimes carries an ordinal that disagrees wi
 (fourteen do, because [ADR-0043](../docs/adr/) renumbered the out-of-band streaming block into
 a reserved gap when homing it). The CLI would therefore see almost the entire history as
 unapplied and **replay ~99 migrations into a live database**.
+
+**[`scripts/apply-migrations.sh`](../scripts/apply-migrations.sh) is not a re-implementation of
+`db push`, and the difference is the whole reason it exists.** `db push` keys on `version`,
+which on these projects means comparing a filename ordinal against a hand-relay timestamp —
+that is the mismatch that would replay ~99 migrations. The applier keys on `name`, through the
+same two-pass matcher the function apply uses, which is the only column that survives the mixed
+history. It never rewrites, deletes or reconciles an existing ledger row, and it only ever
+compares in one direction (git → ledger), so the eight ledger rows with no git file are left
+exactly alone.
 
 `supabase link` is the step that points the CLI at a remote project in the first place, which is
 what makes the above a single keystroke away.

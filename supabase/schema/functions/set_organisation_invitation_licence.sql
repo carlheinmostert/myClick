@@ -195,6 +195,13 @@ begin
                                'licence_id', v_current.id,
                                'product', v_current.product)
         );
+        perform public._organisation_audit_append(
+            p_organisation_id,
+            'organisation.seat_reservation_released',
+            jsonb_build_object('invitation_id', p_invitation_id,
+                               'licence_id', v_current.id,
+                               'product', v_current.product)
+        );
     end if;
 
     if p_product is null then
@@ -215,6 +222,13 @@ begin
 
     perform public._audit_append(
         null, 'organisation.seat_reserved', 'organisation', p_organisation_id,
+        jsonb_build_object('invitation_id', p_invitation_id,
+                           'licence_id', v_spare,
+                           'product', p_product)
+    );
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.seat_reserved',
         jsonb_build_object('invitation_id', p_invitation_id,
                            'licence_id', v_spare,
                            'product', p_product)

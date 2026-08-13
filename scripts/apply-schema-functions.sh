@@ -5,8 +5,12 @@
 # It did not automate getting them onto a database -- that stayed a hand-relay, which is how
 # a function reaches a server at a moment nobody chose. This script is the automated half.
 #
-# The migration half stays a deliberate human act. That asymmetry is the point, and it is why
-# this script's most important behaviour is REFUSING TO RUN.
+# The migration half is automated too, by scripts/apply-migrations.sh, which the deploy runs
+# BEFORE this script. That changes what this script's refusal is FOR, and not what it does:
+# it used to be the mechanism holding the ordering (a human had to have relayed the migrations
+# first, or this stopped); it is now the PROOF that the applier ahead of it did its job. If
+# that applier ever misses a file, gate (c) below still refuses and the functions still do not
+# land. Nothing here was weakened to automate the other half.
 #
 # WHY ORDERING IS LOAD-BEARING
 #
@@ -70,6 +74,11 @@ python3 scripts/sql_functions.py lint || die "canonical set failed lint (see abo
 # ---------------------------------------------------------------------------------------
 # (c) ORDERING GUARD -- never get ahead of a migration
 # ---------------------------------------------------------------------------------------
+# In the deploy, scripts/apply-migrations.sh has already run and has already applied whatever
+# was missing. This is therefore expected to pass, every time -- and that is exactly why it is
+# still here. A guard that only ever fires when something is wrong is worth keeping precisely
+# because it should never fire. It re-reads the ledger itself, independently, so it cannot be
+# fooled by the applier's own account of what it did.
 step "c. ordering guard"
 LEDGER="$(mktemp)"
 psql_q "select name from supabase_migrations.schema_migrations order by version;" > "$LEDGER" \
@@ -85,8 +94,11 @@ if [ ! -s "$LEDGER" ]; then
 fi
 
 python3 scripts/sql_functions.py pending-migrations --ledger "$LEDGER" \
-  || die "migrations in git are missing from the target (listed above). Apply them FIRST --
-  a function that enforces a rule must never arrive before the migration that satisfies it."
+  || die "git and the target's ledger do not describe the same history (listed above). Either
+  migrations in git are missing from the target -- apply them FIRST, because a function that
+  enforces a rule must never arrive before the migration that satisfies it -- or the ledger
+  holds a row no migration file explains, which means a file was renamed or deleted after it
+  was applied. Neither is a state to apply functions through."
 
 # ---------------------------------------------------------------------------------------
 # (d) PLAN
