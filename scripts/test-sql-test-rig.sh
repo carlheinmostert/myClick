@@ -207,6 +207,23 @@ tdestructive() {
 }
 migcount() { ls -1 "$1"/supabase/migrations/*.sql 2>/dev/null | wc -l | tr -d ' '; }
 
+# make_nodocker_path <fixture> — echoes a directory that stands as the ENTIRE PATH: the psql and
+# supabase shims plus symlinks to the system utilities the rig needs, and no docker anywhere.
+# The usual "$F/bin:$PATH" cannot model a machine without docker — the real one sits behind the
+# shims on any box that has it — so `command -v docker` only genuinely fails when nothing else is
+# searched. A utility missing from this farm fails loud ("command not found" in OUT breaks the
+# refusal-text assertions), not silent.
+make_nodocker_path() {
+    _nd="$1/bin-nodocker"
+    mkdir -p "$_nd"
+    cp "$1/bin/psql" "$1/bin/supabase" "$_nd/"
+    for _u in bash sh env python3 basename cat cp cksum cut date dirname grep head ls mkdir mktemp mv rm sed sort tail tr uname wc; do
+        _p=$(command -v "$_u" 2>/dev/null) || continue
+        [ -e "$_nd/$_u" ] || ln -s "$_p" "$_nd/$_u"
+    done
+    echo "$_nd"
+}
+
 # =============================================================================================
 echo "== 1. no stack, nothing cached: refuse, and touch nothing =="
 F=$(make_fixture); set_state "$F" '{}'
@@ -497,11 +514,13 @@ run_rig "$F" rebuild
 assert_ne "$RC" 0 "rebuild against a sibling checkout's stack exits non-zero"
 assert_contains "$OUT" "this checkout did not build it" "it says whose stack it is not"
 assert_contains "$OUT" "/somewhere/else/worktree" "it names the checkout that did build it"
+assert_absent "$OUT" "MYCLICK_RIG_ASSUME_OWNED" "the override incantation is never offered for a stack another checkout stamped"
 assert_eq "$(tcount "$F" 'drop database postgres')" 0 "nothing was dropped"
 assert_eq "$(tcount "$F" 'allow_connections false')" 0 "the door was never shut"
 run_rig "$F" up
 assert_ne "$RC" 0 "up refuses to overwrite that checkout's snapshots too"
 assert_contains "$OUT" "another checkout's snapshots" "and says why"
+assert_absent "$OUT" "MYCLICK_RIG_ASSUME_OWNED" "and up's refusal never offers the override either"
 assert_eq "$(migcount "$F")" 60 "and puts this tree's migrations back"
 echo "== 21b. anti-vacuity: our own stamp is accepted, and an unstamped base is not =="
 stack_up "$F" '{}'
@@ -528,6 +547,8 @@ stack_up "$F" '{"comments": {"myclick_base": "myclick-rig checkout=/somewhere/el
 run_rig "$F" down
 assert_ne "$RC" 0 "down against a sibling checkout's stack exits non-zero"
 assert_contains "$OUT" "delete the volume of" "it says what it is refusing to do"
+# claim=1 only: the unstamped refusal below is claim=2, where the override advice is accepted.
+assert_absent "$OUT" "MYCLICK_RIG_ASSUME_OWNED" "down's claim=1 refusal never offers the override"
 assert_eq "$(ccount "$F" 'stop')" 0 "supabase stop was NEVER invoked"
 rm -rf "$F"
 F=$(make_fixture); stack_up "$F" '{"comments": {}}'
@@ -999,6 +1020,32 @@ stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_base"], "pub
 run_rig "$F" run 0097
 assert_ne "$RC" 0 "run with no template refuses on the unstamped stack too"
 assert_contains "$OUT" "MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh down" "but here the override advice IS printed"
+rm -rf "$F"
+
+echo "== 34g. docker off PATH: a sibling-stamped stack is refused without the override =="
+# With docker gone, assert_stack_is_ours cannot ask who owns the port, and the checkout stamp is
+# the only witness left. Stamped by ANOTHER checkout (claim=1) the refusal must name the owner
+# and never the override — the same rule as every claim=1 refusal above — and unstamped (claim=2)
+# the override advice survives, because a stack this rig cannot identify is then plausibly the
+# operator's own. The invocation completing at all is the no-hang half of the property: the stamp
+# probe runs before docker's absence is even worked around, and it must not wedge the refusal.
+F=$(make_fixture)
+NODOCKER=$(make_nodocker_path "$F")
+stack_up "$F" '{"comments": {"template1": "myclick-rig checkout=/somewhere/else/worktree"}}'
+RC=0
+OUT=$(cd "$F" && PATH="$NODOCKER" RIG_TEST_STATE="$F/state.json" RIG_TEST_TRANSCRIPT="$F/transcript" \
+      RIG_TEST_CLI="$F/clilog" MYCLICK_RIG_TMPDIR="$F/rigtmp" bash scripts/sql-test-rig.sh rebuild 2>&1) || RC=$?
+assert_ne "$RC" 0 "rebuild refuses when docker cannot vouch for the stack"
+assert_contains "$OUT" "docker is not on PATH" "and says docker is what it is missing"
+assert_contains "$OUT" "/somewhere/else/worktree" "the stamp still names the owning checkout"
+assert_absent "$OUT" "MYCLICK_RIG_ASSUME_OWNED" "and the override is never printed for a stack another checkout stamped"
+assert_eq "$(tcount "$F" 'drop database postgres')" 0 "nothing was dropped"
+stack_up "$F" '{"comments": {}}'
+RC=0
+OUT=$(cd "$F" && PATH="$NODOCKER" RIG_TEST_STATE="$F/state.json" RIG_TEST_TRANSCRIPT="$F/transcript" \
+      RIG_TEST_CLI="$F/clilog" MYCLICK_RIG_TMPDIR="$F/rigtmp" bash scripts/sql-test-rig.sh rebuild 2>&1) || RC=$?
+assert_ne "$RC" 0 "unstamped, the same refusal still fires"
+assert_contains "$OUT" "MYCLICK_RIG_ASSUME_OWNED=1" "but with no stamp anywhere the override IS the advice"
 rm -rf "$F"
 
 echo "== 35. a template is never built from a partial migration chain =="

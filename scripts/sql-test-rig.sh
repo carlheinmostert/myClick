@@ -434,8 +434,11 @@ assert_stack_is_ours() {
     # stamp naming ANOTHER checkout means the override advice would be an invitation to destroy
     # that checkout's work, and it is never printed for that case. stderr is silenced because
     # the stack may not answer at all here, and a psql connection error is not the message.
+    # PGCONNECT_TIMEOUT bounds the probe's connection attempt: a stack wedged badly enough that
+    # docker is gone may also sit on connect() forever, and a refusal that hangs before printing
+    # is no refusal at all. An operator's own setting wins.
     local claim=0
-    stack_claim 2>/dev/null || claim=$?
+    PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-5}" stack_claim 2>/dev/null || claim=$?
     if [ "$claim" = "1" ]; then
       case "$RIG_CLAIMED_BY" in
         "${RIG_STAMP_PREFIX}"*) say "Its checkout stamp names a DIFFERENT checkout: ${RIG_CLAIMED_BY#"$RIG_STAMP_PREFIX"}" ;;
