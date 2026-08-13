@@ -48,6 +48,33 @@ if [ -z "${TARGET_DB_URL:-}" ]; then
   die "TARGET_DB_URL is empty. This script has no default connection and will not guess one."
 fi
 
+# WHICH DATABASE THIS SCRIPT MAY CHANGE, and how it differs from its sibling.
+#
+# scripts/apply-migrations.sh carries a full target-identity gate: a production denylist, a
+# --require-staging allowlist over the parsed host (and the pooler username), refusals for
+# every libpq redirect that would send the connection somewhere the URL does not name, and an
+# optional in-database world pin. THIS script had none of it. In the DEPLOY that was covered
+# without anyone noticing -- the migration plan step runs first, with --require-staging, against
+# the same TARGET_DB_URL, and a refusal there fails the job before this script is reached -- but
+# a HAND-RUN (`TARGET_DB_URL=... scripts/apply-schema-functions.sh`) had nothing at all.
+#
+# The denylist is the one tooth that belongs here regardless, because it is the one with no
+# legitimate exception: production is HOLD, for functions exactly as for migrations, and
+# publish_stream_blob enforcing a trial against a database that never got 0111 is the same
+# harm from this half as from the other. The allowlist deliberately does NOT follow it: this
+# script is also the local tool for putting functions on a throwaway stack, and there is no
+# --require-staging to pass. So the honest statement of the posture is: production is
+# unreachable from here, and WHICH non-production database this is remains the caller's to
+# establish -- which the deploy does, one step earlier.
+#
+# The ref is an identifier, not a credential, and is already in plain text across this repo.
+PROD_REF="wmfunnzchykqkkeuqmev"
+case "$TARGET_DB_URL" in
+  *"$PROD_REF"*)
+    die "the connection string names the PRODUCTION project. Canonical functions go to staging
+  only; production is HOLD. There is no flag that permits this." ;;
+esac
+
 # -X ignores ~/.psqlrc so a developer's local settings cannot change what a deploy does.
 psql_q() { psql -X -q -t -A -v ON_ERROR_STOP=1 -c "$1" "$TARGET_DB_URL"; }
 

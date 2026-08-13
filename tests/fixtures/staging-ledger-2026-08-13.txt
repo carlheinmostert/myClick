@@ -1,0 +1,139 @@
+# supabase_migrations.schema_migrations.name on STAGING (gjwsgizrruxhviuffhqj), captured
+# read-only on 2026-08-13 and ordered by version -- i.e. in the order they were applied.
+#
+# WHAT THIS IS FOR
+#
+# DECLARED_LEDGER_ALIASES and DECLARED_ORPHAN_LEDGER_ROWS in scripts/sql_functions.py are a
+# record of ONE database's hand-relay history. A fixture invented to look like that history
+# would prove nothing about it, so this is the history: 120 rows, all three name forms, the
+# duplicated `premises`, the eight rows with no git file, and ADR-0043's renumbered streaming
+# block. tests/test_migration_plan.py asserts every row is accounted for and only the pending
+# tail is missing. Drop a declaration and that test fails, which is why this is kept here
+# rather than reconstructed by hand each time somebody wants to check.
+#
+# These are migration NAMES, every one of which is already a filename in git. Nothing here is
+# a credential and nothing identifies a person.
+#
+# It is a SNAPSHOT and is never updated to track staging. Every row this pipeline writes from
+# now on carries the full file stem and is matched by pass 1, so a fresher snapshot would test
+# nothing that this one does not.
+push_tokens_foundation
+approval_notification_delivery
+request_outcome_notifications
+stream_notification_delivery
+member_request_inviter_notifications
+inviter_pending_visibility
+live_activity_token_burst_hygiene
+home_private_schema_and_cron_dispatchers
+enums_and_core_entities
+crypto_artifact_storage
+premises
+commercial
+predicates
+accounts_persons
+clicks_membership_optin
+premises
+key_distribution
+licences_billing
+approvals_audit
+key_distribution_conflict_fix
+auth_wiring
+widen_embedding_template_index_cap
+create_person_idempotent
+store_embedding_base64_decode
+clicks_read_and_durable_invite
+membership_admit_and_pending
+0018_fix_identity_pubkey_base64_storage
+0018_my_people_click_exposure
+pii_name_ciphertext
+list_my_premises
+approval_name_ciphertext
+pii_click_name_ciphertext
+click_name_no_plaintext_to_nonmembers
+0025_pii_age_band_ciphertext
+capture_eligibility_by_acl
+member_display_names
+list_click_recognised_people
+fetch_my_person_vault_wrap
+guardian_proposal_two_sided_consent
+group_key_rotation_reseal_and_revoke
+privacy_review_acl_and_consent_csv
+remove_member_needs_rotation
+request_guardianship
+my_actionable_counts_rpc
+my_actionable_counts_rpc_revoke_anon
+update_event_window
+0032_streaming_consent_dials
+0033_distribution_revocation_and_epoch
+0034_stream_blob_core
+0035_stream_entitlement
+0036_stream_blobs_storage_bucket
+0037_stream_publish_and_delivery_gate
+0038_withdrawal_and_reblur_rpcs
+0038_withdrawal_and_reblur_rpcs_revoke_anon
+0039_retract_and_admin_shred
+0039a_shred_blob_object_storage_delete_bypass
+0040_receive_scope_and_subscription
+0041_republish_deletes_predecessor_object
+0042_rotation_reseal_stream_blobs
+0042a_drop_old_rotate_group_key_overload
+0043_ttl_shred_job
+0051_authorize_stream_upload
+webauthn_credentials
+streaming_click_settings
+webauthn_recovery
+immediate_optin_admin_remove
+list_my_published_stream
+fetch_stream_blob_ciphertext_allows_own
+group_key_vault_escrow
+receive_scope_category_default
+enrol_person
+delete_person
+0057_fetch_my_person_vault_wrap_tolerant_existence
+0058_capture_request_and_approve
+0059_list_my_clicks_recognised_counts
+0060_optin_recognised_count_covering_index
+0061_create_invite_member_gated
+0070_get_my_clicks_hub_revision
+0065_revoke_capture
+0068_live_activity_push_tokens
+0069_live_activity_push_session
+0072_get_account_id_by_email
+0073_deliver_stream_blob_sidecar
+stream_blob_r2_deletion_queue
+flow_delivery_meter
+publish_stream_blob_size_bytes
+shred_reroute_to_r2
+click_purpose_set
+structured_person_name
+biometric_verification_record
+admin_member_verified_emails
+optin_distribute_default_backfit
+0083_membership_admitted_at_join_window
+0087_fix_flow_meter_ambiguous_blob_id
+0083_self_capture_control
+0084_cancel_capture_request
+0088_join_click_receive_scope_default
+0089_revoke_public_anon_execute
+0090_restore_live_activity_token_burst_hygiene
+0085_identity_key_no_silent_clobber
+0091_world_singleton
+outbox_wrap_crypto_shred
+tombstone_distribution_revocations_on_delete_person
+correct_admitted_at_join_window_self_references
+stream_subscription_owner_immutable
+publish_stream_blob_streaming_enabled_gate
+optin_consent_marker_guard
+organisation_foundation
+organisation_invitation
+organisation_owned_seats
+organisation_flow_pool
+organisation_sponsored_receive
+salesperson_and_commission
+account_notice_drain_cron
+0099_membership_exit_clears_capture_request_state
+0100_test_rig_account_flag
+0101_membership_activation_only_by_admit_member
+0102_identity_key_liveness_stamp
+0111_signup_trial_reset_for_existing_accounts
+0112_organisation_member_contact_email

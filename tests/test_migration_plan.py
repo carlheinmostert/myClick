@@ -165,18 +165,42 @@ class TheContiguityGate(unittest.TestCase):
         self.assertEqual(gate["total"], 4)
 
 
-class ADeclaredOrphanNeverVouchesForAFile(unittest.TestCase):
+class NoLedgerRowVouchesForAFileItWasNotDeclaredAgainst(unittest.TestCase):
     """The one failure mode that ships a GREEN deploy against a database missing a migration.
 
-    Pass 2 strips the ordinal off both sides, so any ledger row pass 1 could not place becomes
-    a donor. The eight orphan rows on staging are live RPC names -- `my_actionable_counts_rpc`
-    is one -- so an ordinary next commit called 0123_my_actionable_counts_rpc.sql was handed
-    that row, reported as already applied, and skipped in silence while the applier printed
-    "nothing to apply ... this is a SUCCESS" and exited 0.
+    While pass 2 was a RULE that stripped the ordinal off both sides, ANY ledger row pass 1
+    could not place became a donor: it would vouch for a future file whose descriptive part
+    happened to match it. The file is reported as already applied, the plan comes back empty,
+    the applier prints "nothing to apply ... this is a SUCCESS" and exits 0, and the canonical
+    functions land on a database that never got the migration.
 
     Nothing else catches it. The contiguity gate does not fire (an empty missing set IS a
-    contiguous tail), and proof h1 calls this same matcher, so the proof agrees with the bug.
+    contiguous tail); the unaccounted-row refusal that should have caught the deletion is
+    HEALED by the new file instead of by a human; and proof h1 calls this same matcher, so the
+    proof agrees with the bug.
+
+    Pass 2 is now DECLARED_LEDGER_ALIASES -- a written-down table -- so a row vouches only for
+    the stem it was recorded against.
     """
+
+    def test_a_deleted_migrations_row_does_not_absorb_a_new_file(self):
+        # The general case, and the one that was live for 112 of staging's 120 rows: an applied
+        # 0004_delta.sql is deleted from git and a genuinely new 0066_delta.sql is committed.
+        # The row must NOT be handed to the new file -- and the deletion must still refuse.
+        missing, _, gate = migration_plan(
+            ["0001_a", "0004_delta"],
+            ["0001_a.sql", "0066_delta.sql"])
+        self.assertEqual(missing, ["0066_delta.sql"])
+        self.assertIsNotNone(gate)
+        self.assertEqual(gate["unaccounted"], ["0004_delta"])
+
+    def test_a_renamed_migrations_row_does_not_absorb_its_own_renumbering(self):
+        # Same shape, arrived at by rename rather than deletion: a bare-named row cannot be
+        # claimed by any file that is not declared against it, however plausible the match.
+        missing, _, gate = migration_plan(["0001_a", "widget"],
+                                          ["0001_a.sql", "0123_widget.sql"])
+        self.assertEqual(missing, ["0123_widget.sql"])
+        self.assertEqual(gate["unaccounted"], ["widget"])
 
     def test_an_orphan_row_does_not_absorb_a_new_file_with_the_same_bare_name(self):
         for row in sorted(sql_functions.DECLARED_ORPHAN_LEDGER_ROWS):
@@ -196,12 +220,60 @@ class ADeclaredOrphanNeverVouchesForAFile(unittest.TestCase):
         self.assertEqual(missing, [])
         self.assertIsNone(gate)
 
-    def test_an_undeclared_row_still_donates_to_a_renumbered_file(self):
-        # The fuzzy pass must keep doing its real job: git renumbered 0033 -> 0040.
+    def test_a_declared_alias_still_matches_its_renumbered_file(self):
+        # Pass 2 must keep doing its real job: ADR-0043 renumbered 0033 -> 0040, and the row
+        # says 0033 forever.
         missing, _, gate = migration_plan(
             ["0033_distribution_revocation_and_epoch"],
             ["0040_distribution_revocation_and_epoch.sql"])
         self.assertEqual(missing, [])
+        self.assertIsNone(gate)
+
+    def test_a_declared_alias_is_consumed_once_not_once_per_file(self):
+        # 0003_premises and 0008_premises are BOTH declared against the row `premises`, and the
+        # ledger genuinely carries two. One row must satisfy exactly one file.
+        missing, _, _ = migration_plan(["premises"], ["0003_premises.sql", "0008_premises.sql"])
+        self.assertEqual(missing, ["0008_premises.sql"])
+
+    def test_every_declared_pair_is_a_renumbering_of_itself(self):
+        # The table is data, and a typo in data is silent: pairing a stem with the WRONG row
+        # would report one migration as applied and strand another. Every legitimate entry has
+        # the same descriptive remainder on both sides.
+        self.assertEqual(sql_functions.malformed_ledger_aliases(), [])
+
+
+class TheDeclarationsResolveTheRealStagingLedger(unittest.TestCase):
+    """The whole table, against the ledger it was written from.
+
+    DECLARED_LEDGER_ALIASES and DECLARED_ORPHAN_LEDGER_ROWS are a record of one database's
+    history, so the only honest test of them is that database's actual row names -- captured
+    read-only on 2026-08-13, when the applier had not yet run against staging. Every row must
+    be accounted for and every file except the pending tail must be matched. Drop an entry and
+    this fails; that is the point.
+    """
+
+    LEDGER = (Path(__file__).resolve().parent / "fixtures"
+              / "staging-ledger-2026-08-13.txt")
+
+    def _names(self):
+        return [n for n in self.LEDGER.read_text(encoding="utf-8").split("\n")
+                if n.strip() and not n.startswith("#")]
+
+    def test_the_snapshot_is_the_shape_the_deploy_meets(self):
+        names = self._names()
+        self.assertEqual(len(names), 120)
+
+    def test_every_row_is_accounted_for_and_only_the_tail_is_pending(self):
+        import os
+
+        names = self._names()
+        files = [f for f in os.listdir(sql_functions.MIGRATIONS) if f.endswith(".sql")]
+        missing, unaccounted = sql_functions.match_ledger(names, files)
+        self.assertEqual(unaccounted, [])
+        # Whatever has landed in git since the snapshot is a contiguous tail of it, so the
+        # count is asserted as a relationship rather than as a number that rots.
+        self.assertEqual(missing, sorted(files)[len(sorted(files)) - len(missing):])
+        _, _, gate = migration_plan(names, files)
         self.assertIsNone(gate)
 
 
@@ -246,6 +318,76 @@ class EveryLedgerRowMustBeAccountedFor(unittest.TestCase):
         self.assertEqual(unaccounted, [])
 
 
+class ANamelessLedgerRowIsRefusedNotDropped(unittest.TestCase):
+    """The one malformation in the ledger that failed SILENTLY.
+
+    match_ledger builds its pool with `if n:`, so a row whose `name` is NULL or '' is dropped
+    before matching. Dropped means it can never be reported as UNACCOUNTED -- and unaccounted is
+    the only gate that catches a migration whose file was renamed or deleted, because the
+    contiguity gate structurally cannot see a rename of the newest file. So a nameless row
+    belonging to the newest migration leaves that file reading as a clean contiguous tail: it
+    re-applies, replaying whatever one-shot backfill it carries, with every gate passing and
+    every proof agreeing.
+
+    Nothing this pipeline writes can produce one, which is the reason to refuse rather than to
+    tolerate: it can only mean the ledger was edited by hand or damaged.
+    """
+
+    def test_the_terminating_newline_is_not_a_row(self):
+        # psql -t -A ends the last row with a newline. Counting that as a nameless row would
+        # refuse every healthy run there has ever been.
+        self.assertEqual(sql_functions.ledger_rows("0001_a\n0002_b\n"), ["0001_a", "0002_b"])
+        self.assertEqual(sql_functions.blank_ledger_rows(["0001_a", "0002_b"]), [])
+
+    def test_an_empty_result_set_is_no_rows_at_all(self):
+        self.assertEqual(sql_functions.ledger_rows(""), [])
+
+    def test_a_blank_line_between_rows_is_a_nameless_row(self):
+        rows = sql_functions.ledger_rows("0001_a\n\n0003_c\n")
+        self.assertEqual(rows, ["0001_a", "", "0003_c"])
+        self.assertEqual(sql_functions.blank_ledger_rows(rows), [2])
+
+    def test_a_nameless_last_row_is_a_row_too(self):
+        # The dangerous position: this is where the newest migration's row lives.
+        rows = sql_functions.ledger_rows("0001_a\n0002_b\n\n")
+        self.assertEqual(sql_functions.blank_ledger_rows(rows), [3])
+
+    def test_whitespace_is_not_a_name(self):
+        rows = sql_functions.ledger_rows("0001_a\n   \n")
+        self.assertEqual(sql_functions.blank_ledger_rows(rows), [2])
+
+    def test_the_plan_command_refuses_on_one(self):
+        # Exit 2, the same as the other two gates: a ledger a human has to look at, not a
+        # connection that failed. Written through the real command entry point, because the
+        # bug was in how the file was READ and a test of the matcher alone would miss it.
+        #
+        # THE MESSAGE IS ASSERTED, NOT ONLY THE EXIT CODE, and that is not belt and braces.
+        # This fixture's other rows do not match the real migrations directory either, so with
+        # the refusal deleted the command still returns 2 -- via the unaccounted-row gate, for
+        # a reason that has nothing to do with the nameless row. Mutation-tested: asserting the
+        # code alone left this test GREEN against the bug it exists for.
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+            fh.write("0001_a\n\n0003_c\n")
+            path = fh.name
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = sql_functions.migration_plan_cmd(path)
+        self.assertEqual(rc, 2)
+        self.assertIn("have an EMPTY name", err.getvalue())
+        self.assertIn("row 2 in version order", err.getvalue())
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = sql_functions.pending_migrations_cmd(path)
+        self.assertEqual(rc, 1)
+        self.assertIn("have an EMPTY name", out.getvalue())
+
+
 class MigrationsAreSafeAsOneTransaction(unittest.TestCase):
     """apply-migrations.sh runs each file with `psql -1`. Its whole failure contract depends
     on that, and psql cannot enforce it: an inner `commit;` ends the transaction with no error
@@ -273,8 +415,24 @@ class MigrationsAreSafeAsOneTransaction(unittest.TestCase):
             "0903_index.sql": "create index concurrently i on public.t (id);\n",
             "0904_vacuum.sql": "vacuum analyze public.t;\n",
             "0905_meta.sql": "\\set ON_ERROR_STOP off\n",
+            # ABORT is the standard's synonym for ROLLBACK and Postgres accepts it. It was NOT
+            # matched, and it is the worst member of this family: the DDL above it is thrown
+            # away, the ledger INSERT at the end of the bundle then commits on its own, and the
+            # file is recorded as applied while none of it landed -- permanently, because the
+            # next run sees the row. All three of the applier's proofs pass through it, because
+            # they interrogate the ledger and not the schema.
+            "0908_abort.sql": "create table t(id int);\nabort;\n",
+            # REINDEX DATABASE / SYSTEM cannot run inside a transaction block either, and only
+            # the CONCURRENTLY form was matched.
+            "0909_reindex_db.sql": "reindex database postgres;\n",
+            "0910_reindex_sys.sql": "reindex system postgres;\n",
         }.items():
             self.assertEqual(len(self._lint({name: body})), 1, name)
+
+    def test_it_does_not_fire_on_the_transaction_safe_reindex(self):
+        # REINDEX TABLE is transaction-safe. Reporting it would be a false positive on a
+        # statement a migration may legitimately carry.
+        self.assertEqual(self._lint({"0911_reindex_table.sql": "reindex table public.t;\n"}), [])
 
     def test_it_does_not_fire_on_prose_or_on_plpgsql(self):
         # 0060's header is a paragraph recommending CREATE INDEX CONCURRENTLY, and every

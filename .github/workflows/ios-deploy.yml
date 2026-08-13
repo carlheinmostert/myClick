@@ -69,8 +69,22 @@ jobs:
   # the runner, Linux minutes bill at 1x against macOS's 10x, and psql is already proven
   # present on the GitHub-hosted image by supabase-sql-tests.yml.
   #
-  # `environment: staging` holds the connection string, so adding production later means a
-  # production environment with required reviewers -- not a bespoke flag in this file.
+  # `environment: staging` holds the connection string. Adding production later is NOT just a
+  # second environment with required reviewers, and it is a bigger job than "one change in the
+  # script". Three things stand in the way, on purpose:
+  #
+  #   1. apply-migrations.sh refuses the production ref unconditionally and has no
+  #      `--require-production` counterpart. apply-schema-functions.sh now refuses it too.
+  #   2. The MATCHER is environment-specific. DECLARED_LEDGER_ALIASES and
+  #      DECLARED_ORPHAN_LEDGER_ROWS are 84 + 8 rows transcribed from STAGING's ledger, and
+  #      tests/fixtures/staging-ledger-2026-08-13.txt proves they resolve STAGING. Production's
+  #      ledger has never been read by this tooling and cannot be under the rules above, so
+  #      whether those declarations resolve it is unknown. It fails CLOSED -- an unmatched row
+  #      is an unaccounted refusal and an unmatched file is a mid-list contiguity refusal -- so
+  #      production would be refused wholesale rather than mis-applied. But it means production
+  #      needs its own declaration table and its own fixture before it could ever be planned.
+  #   3. Nothing here would need editing at all if the tag gate were the only thing standing in
+  #      the way, which is exactly why it is not the only thing.
   # ---------------------------------------------------------------------------------------
   schema:
     name: Apply migrations and schema functions
@@ -87,7 +101,14 @@ jobs:
       group: apply-schema-staging
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 when this job only applied the ~200 canonical functions, which is ONE psql invocation
+    # for the whole bundle. The migration half is O(number of pending files): one connection
+    # per file, and a pooler connection measures ~0.6s. Ten pending -- the steady state -- is
+    # seconds. A first-time catch-up of the whole 122-file chain is minutes, and there is no
+    # reason for a timeout to be the thing that decides whether that finishes. A kill mid-apply
+    # is safe (one transaction per file, and the next run resumes at the file that did not
+    # land) but it costs a ship, so give it room rather than rely on the safety.
+    timeout-minutes: 30
     environment: staging
     permissions:
       contents: read
@@ -162,13 +183,22 @@ jobs:
       # apply below. `--require-staging` is the third tooth and the only one that looks at the
       # connection string itself rather than at what this workflow believes it is doing.
       - name: Apply migrations
+        id: migapply
         if: startsWith(github.ref_name, 'deploy-staging-')
+        # THE TAG NAME COMES IN AS AN ENVIRONMENT VARIABLE, NEVER AS `${{ }}` INSIDE `run:`.
+        # A `${{ }}` expansion is pasted into the script BEFORE bash sees it, so its content
+        # becomes SHELL SOURCE. git accepts `$( )` and backticks in a tag name, so a tag called
+        # `deploy-staging-a$(...)` would execute inside this step -- with the staging
+        # connection string in scope, one `echo` away from the log. Passed through `env:` the
+        # value is data: bash expands "$REF" once and does not re-interpret the result.
+        env:
+          REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           # Re-assert the invariant where the action happens, not only in the `if:` above.
-          case "${{ github.ref_name }}" in
+          case "$REF" in
             deploy-staging-*) ;;
-            *) echo "::error::refusing to apply from tag '${{ github.ref_name }}'" >&2; exit 1 ;;
+            *) echo "::error::refusing to apply from tag '$REF'" >&2; exit 1 ;;
           esac
           scripts/apply-migrations.sh --require-staging
 
@@ -191,8 +221,10 @@ jobs:
 
       - name: Why the function plan did not run
         if: ${{ !startsWith(github.ref_name, 'deploy-staging-') && steps.migplan.outputs.pending != '0' }}
+        env:
+          PENDING: ${{ steps.migplan.outputs.pending }}
         run: |
-          echo "The function plan was skipped: ${{ steps.migplan.outputs.pending }} migration(s) are pending"
+          echo "The function plan was skipped: $PENDING migration(s) are pending"
           echo "on the target, and the canonical functions must never be planned -- let alone applied --"
           echo "against a database that is behind them. This tag is PLAN ONLY, so nothing was applied."
           echo "A deploy-staging-* tag applies those migrations first, then plans and applies the functions."
@@ -200,33 +232,72 @@ jobs:
       # THE FUNCTION APPLY. Gated on the TAG PREFIX, not on an input or a variable, so there is
       # no value anyone can pass that turns a `schema-check-*` run into an apply.
       - name: Apply
+        id: fnapply
         if: startsWith(github.ref_name, 'deploy-staging-')
+        # Through `env:`, not `${{ }}` in the body -- see the migration apply step above.
+        env:
+          REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           # Re-assert the invariant where the action happens, not only in the `if:` above.
-          case "${{ github.ref_name }}" in
+          case "$REF" in
             deploy-staging-*) ;;
-            *) echo "::error::refusing to apply from tag '${{ github.ref_name }}'" >&2; exit 1 ;;
+            *) echo "::error::refusing to apply from tag '$REF'" >&2; exit 1 ;;
           esac
           scripts/apply-schema-functions.sh
 
       - name: Say which mode this was
         if: always()
+        # Through `env:`, not `${{ }}` in the body -- see the migration apply step above. This
+        # step is `always()`, so it is the one that runs on a `schema-check-*` tag too: the
+        # widest trigger surface in the job, and it was interpolating the tag name into a
+        # shell script four times.
+        #
+        # IT REPORTS WHAT THE STEPS DID, NOT WHAT THE TAG INTENDED. It used to key on the tag
+        # prefix alone, so a run whose migration apply FAILED still wrote "Schema: APPLIED" and
+        # "canonical functions: applied" -- both false, and the second one doubly so, because a
+        # failed migration apply means the function step never ran at all. That is the same
+        # defect apply-migrations.sh fixed inside itself when it stopped asserting what
+        # happened to a failed file and started re-reading the ledger: a log that states a fact
+        # it did not check is how a human ends up fixing the wrong thing at the wrong hour.
+        # `outcome` is 'success' | 'failure' | 'cancelled' | 'skipped' -- and on a
+        # `schema-check-*` tag both apply steps are 'skipped', which is what PLAN ONLY means.
+        env:
+          REF: ${{ github.ref_name }}
+          PENDING: ${{ steps.migplan.outputs.pending }}
+          MIG: ${{ steps.migapply.outcome }}
+          FN: ${{ steps.fnapply.outcome }}
         run: |
-          if [ "${{ startsWith(github.ref_name, 'deploy-staging-') }}" = "true" ]; then
-            {
-              echo "### Schema: APPLIED (tag \`${{ github.ref_name }}\`)"
-              echo ""
-              echo "- migrations pending before the run: \`${{ steps.migplan.outputs.pending }}\`"
-              echo "- canonical functions: applied"
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            {
-              echo "### Schema: PLAN ONLY (tag \`${{ github.ref_name }}\`) — nothing was applied, nothing ships."
-              echo ""
-              echo "- migrations that a \`deploy-staging-*\` tag would apply: \`${{ steps.migplan.outputs.pending }}\`"
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          case "$REF" in
+            deploy-staging-*)
+              if [ "$MIG" = "success" ] && [ "$FN" = "success" ]; then
+                {
+                  echo "### Schema: APPLIED (tag \`$REF\`)"
+                  echo ""
+                  echo "- migrations pending before the run: \`$PENDING\`"
+                  echo "- migrations: applied"
+                  echo "- canonical functions: applied"
+                } >> "$GITHUB_STEP_SUMMARY"
+              else
+                {
+                  echo "### Schema: DID NOT COMPLETE (tag \`$REF\`) — the ship is blocked."
+                  echo ""
+                  echo "- migrations pending before the run: \`$PENDING\`"
+                  echo "- migration apply: \`${MIG:-did not run}\`"
+                  echo "- canonical function apply: \`${FN:-did not run}\`"
+                  echo ""
+                  echo "A migration that failed rolled back whole and was not recorded; the ones"
+                  echo "before it are committed. Read the failing step for the file and the reason."
+                  echo "Nothing was uploaded to TestFlight."
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi ;;
+            *)
+              {
+                echo "### Schema: PLAN ONLY (tag \`$REF\`) — nothing was applied, nothing ships."
+                echo ""
+                echo "- migrations that a \`deploy-staging-*\` tag would apply: \`$PENDING\`"
+              } >> "$GITHUB_STEP_SUMMARY" ;;
+          esac
 
   deploy:
     name: Deploy to TestFlight
@@ -281,19 +352,36 @@ jobs:
 
       - name: Decide lane (and whether to run)
         id: decide
+        # THROUGH `env:`, NEVER `${{ }}` INSIDE `run:` -- the same rule the schema job's steps
+        # follow, and it matters MORE here. A `${{ }}` expansion is pasted into the script
+        # before bash parses it, so the value becomes SHELL SOURCE. `git check-ref-format`
+        # accepts `$( )`, backticks, `;` and `|` in a tag name and only refuses spaces, which
+        # `${IFS}` supplies -- so a tag called `deploy-staging-a$(...)` executed here. And
+        # "here" is the self-hosted mac-mini (Carl's desktop), in the job that goes on to
+        # decrypt the Apple Distribution .p12 and the App Store Connect .p8. Pushing a tag is
+        # now the ROUTINE unattended ship action, which is exactly why the tag name must be
+        # data. `github.sha`/`github.event.before` are hex object names rather than anything a
+        # person types, but they go through `env:` too: the rule is easier to keep than the
+        # exception is to justify.
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "${{ github.ref_type }}" = "tag" ]; then
+          if [ "$REF_TYPE" = "tag" ]; then
             echo "lane=beta_dev" >> "$GITHUB_OUTPUT"
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Tag ${{ github.ref_name }} -> dev lane (beta_dev) -> myClick-dev TestFlight."
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "Tag $REF_NAME -> dev lane (beta_dev) -> myClick-dev TestFlight."
+          elif [ "$REF" = "refs/heads/main" ]; then
             # main also carries frequent docs-only commits -- only ship prod when ios/** changed.
-            base="${{ github.event.before }}"
+            base="$BEFORE_SHA"
             if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
               changed="ios/UNKNOWN_BASE"   # missing base (e.g. first push) -> fail safe, treat as changed
             else
-              changed="$(git diff --name-only "$base" "${{ github.sha }}")"
+              changed="$(git diff --name-only "$base" "$HEAD_SHA")"
             fi
             if echo "$changed" | grep -qE '^ios/'; then
               echo "lane=beta" >> "$GITHUB_OUTPUT"
@@ -305,7 +393,7 @@ jobs:
             fi
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Ref ${{ github.ref }} is neither a deploy-staging-* tag nor main -> skip."
+            echo "Ref $REF is neither a deploy-staging-* tag nor main -> skip."
           fi
 
       - name: Ensure XcodeGen
@@ -379,7 +467,13 @@ jobs:
       - name: fastlane ${{ steps.decide.outputs.lane }}
         if: steps.decide.outputs.run == 'true'
         working-directory: ios
-        run: fastlane ${{ steps.decide.outputs.lane }}
+        # `${{ }}` is safe in the step NAME (it is a label, not a script) and goes through
+        # `env:` in the BODY. The step above only ever writes `beta` or `beta_dev`, so nothing
+        # hostile can reach here today -- but "this value happens to be safe" is a claim that
+        # has to be re-checked every time the step above is edited, and `"$LANE"` is not.
+        env:
+          LANE: ${{ steps.decide.outputs.lane }}
+        run: fastlane "$LANE"
 
       - name: Clean up signing material
         if: ${{ always() && steps.decide.outputs.run == 'true' }}

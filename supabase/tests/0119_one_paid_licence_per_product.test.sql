@@ -662,8 +662,10 @@ begin
     -- I.6 THE SECOND RUN IS A NO-OP. The migration was applied twice above; if the
     --     second pass had released anything, or written a second set of audit rows,
     --     or disturbed the entitlement, these three comparisons would differ. This
-    --     is the property 0111 and 0112 were built for, and it matters here because
-    --     this repo hand-relays SQL to staging.
+    --     is the property 0111 and 0112 were built for. It used to matter because this
+    --     repo hand-relayed SQL to staging; CI applies migrations now, and it still
+    --     matters -- supabase-sql-tests.yml replays the WHOLE chain from zero on every
+    --     PR, and production is still a human at a psql prompt.
     -- ==================================================================
     select count(*) into v_n
       from (select id, assignee_id, held_for_invitation_id from public.licence

@@ -27,15 +27,25 @@ on:
       - "scripts/sql_functions.py"
       - "scripts/apply-migrations.sh"
       - "tests/test_migration_plan.py"
+      - "tests/fixtures/**"
+      - "tests/test_target_identity.sh"
       - ".github/workflows/migration-hygiene.yml"
   push:
-    branches: [main, staging, integ/light-table-wave-july]
+    # `integ/**`, not the current wave by name. The list carried
+    # `integ/light-table-wave-july` long after the active wave had moved on, which is what a
+    # branch name in a config file always does: integration branches are created per wave and
+    # this file is not edited per wave, so the entry is stale by construction. A glob is right
+    # for the same reason the applier keys on file stems rather than on a number -- it stops
+    # depending on somebody remembering.
+    branches: [main, staging, 'integ/**']
     paths:
       - "supabase/**"
       - "scripts/check-migration-ordinals.py"
       - "scripts/sql_functions.py"
       - "scripts/apply-migrations.sh"
       - "tests/test_migration_plan.py"
+      - "tests/fixtures/**"
+      - "tests/test_target_identity.sh"
       - ".github/workflows/migration-hygiene.yml"
 
 concurrency:
@@ -72,6 +82,16 @@ jobs:
       - name: Lint migrations for one-transaction-per-file safety
         run: python scripts/sql_functions.py lint-migrations
 
+      # Tooth (c) of the applier -- the one that decides WHICH DATABASE a deploy is allowed to
+      # change -- is pure string logic over TARGET_DB_URL, so it belongs in the no-database
+      # job with everything else that is. It runs the real script with fake URLs and asserts
+      # the verdict line; accepted URLs go on to fail at the connection, which is expected and
+      # not asserted. No secret is involved and nothing is applied. It is here because this
+      # tooth has now been wrong twice in opposite directions -- once refusing the real staging
+      # URL and stopping every ship, once accepting a URL that reached a different database.
+      - name: Target identity gate (no database, fake URLs)
+        run: bash tests/test_target_identity.sh
+
   # The deploy applies migrations unattended (scripts/apply-migrations.sh). Two decisions make
   # that safe and both are pure functions of two lists of strings: which migrations the ledger
   # is missing, and whether that set is a contiguous tail of the sorted files. They belong here
@@ -97,10 +117,23 @@ jobs:
         # this gate would be least able to notice, so the count is asserted rather than assumed.
         run: |
           set -euo pipefail
+          # The status is taken SEPARATELY from the output. `out="$(cmd)"` on its own carries
+          # cmd's exit status, so under errexit a FAILING suite kills the step at the
+          # assignment and the `echo "$out"` below never runs: a red gate with an empty log,
+          # which is the least diagnosable failure this job could produce -- the one case where
+          # somebody actually needs to read the output. Same shape apply-migrations.sh uses for
+          # `git status`, and for the same reason.
+          set +e
           out="$(python -m unittest tests.test_migration_plan -v 2>&1)"
+          rc=$?
+          set -e
           echo "$out"
           n="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) test.*/\1/p')"
           if [ -z "$n" ] || [ "$n" -lt 10 ]; then
             echo "::error::expected at least 10 tests, the run reported '${n:-none}'." >&2
             exit 1
+          fi
+          if [ "$rc" != "0" ]; then
+            echo "::error::the migration plan suite FAILED (exit $rc) -- see the output above." >&2
+            exit "$rc"
           fi
