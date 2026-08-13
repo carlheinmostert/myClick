@@ -95,6 +95,9 @@
 #     BEFORE it stamps the stack, so a refused `up` leaves no stamp behind — stamping first meant
 #     the refusal's own "down && up" advice passed `down`'s ownership check on a stack this rig
 #     never built.
+#     Known and accepted: heal_stack may still write (re-open the connection door, recreate
+#     `postgres`) on an UNCLAIMED stack — no stamp anywhere — because a fresh `up` starts from
+#     exactly that unstamped state.
 #   - Nothing is destroyed until its replacement EXISTS — not until a check says it should exist.
 #     `rebuild` creates the replacement `postgres` from the base snapshot first, under a rig_
 #     name, proves it is cold, and only then drops `postgres` and renames the replacement into
@@ -118,9 +121,15 @@
 #   - A template answers for its CONTENT, not just its existence. `up` and `rebuild` stamp it
 #     with a fingerprint of the chain that built it — the ordered migration files and their
 #     contents, the three deviations, and the canonical apply-order — and `run` recomputes that
-#     fingerprint from the working tree and refuses a mismatch, naming `rebuild`. A template
-#     built by another branch, or predating a migration edit, fails loud instead of silently
-#     testing the wrong schema.
+#     fingerprint from the working tree and refuses a mismatch, naming `rebuild`. That fails
+#     loud whenever the MIGRATIONS or the canonical file SET differ: a template predating a
+#     migration edit, or built by a branch whose chain differs. Canonical function BODIES are
+#     deliberately outside the fingerprint (rationale at chain_fingerprint), so a branch switch
+#     that changes only canonical bodies fingerprints IDENTICAL — a plain `run` would silently
+#     test the other branch's bodies. That case needs an explicit `rebuild`, or `--with-changed`
+#     to lay this tree's files over each clone.
+#     Known and accepted: the fingerprint is CRC-32 (cksum) — accident-proof, not
+#     adversary-proof, which matches this rig's threat model (mistakes, not attackers).
 #   - `drop` only takes bare rig_ identifiers, and one carrying a DIFFERENT checkout's key only
 #     with an explicit --force-foreign (or MYCLICK_RIG_ASSUME_OWNED=1) — another checkout's
 #     staged replacement is its recovery artifact, not your rubbish. `drop --all` never crosses
@@ -491,8 +500,13 @@ read_stack_stamp() {
 # only trustworthy for the tree it was built from, so `up` and `rebuild` stamp it with a digest
 # of those inputs — the same comment mechanism as the ownership stamps — and cmd_run recomputes
 # the digest from the working tree and REFUSES on a mismatch, naming `rebuild`. Canonical file
-# CONTENT is deliberately not part of the digest: a canonical edit is proven by applying the
-# edited file to the clone (--with / --with-changed), so it must not force a rebuild.
+# CONTENT is deliberately not part of the digest: a canonical edit — uncommitted in the tree OR
+# committed on a branch — is proven by applying the edited file to the clone (--with /
+# --with-changed), and folding content in would force a rebuild on every canonical edit, the
+# rig's headline case. The accepted cost: two branches whose canonical BODIES differ but whose
+# migrations and canonical file SET match fingerprint identical, so after a branch switch a
+# plain `run` tests the template's bodies, not this tree's — that switch needs an explicit
+# `rebuild`, or `--with-changed`.
 RIG_CHAIN_PREFIX='myclick-rig chain='
 chain_fingerprint() {
   {

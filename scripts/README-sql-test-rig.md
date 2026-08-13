@@ -58,10 +58,14 @@ immediately rather than after a day of results from the wrong database.
 The template also carries a fingerprint of the chain that built it: the ordered migration files
 and their contents, the three deviations, and the canonical apply-order. Every `run` recomputes
 that fingerprint from the working tree and refuses a template that does not match, naming
-`rebuild`. Edit a migration and forget to rebuild, or point `run` at a template some other branch
-built, and it fails loud instead of quietly testing the wrong schema. (Canonical file *content* is
-deliberately not fingerprinted: a canonical edit is proven by applying the edited file to the
-clone with `--with-changed`, so it must not force a rebuild.)
+`rebuild`. That fails loud whenever the *migrations* or the canonical file *set* differ — a
+forgotten rebuild after a migration edit, a template built by a branch whose chain differs.
+Canonical file *content* is deliberately not fingerprinted, and the exclusion covers committed
+edits as well as uncommitted ones: a branch switch that changes only canonical function bodies
+fingerprints identical, so a plain `run` would quietly test the other branch's bodies. That case
+needs an explicit `rebuild`, or `--with-changed` to apply the edited files to each clone.
+(Folding content into the fingerprint would force a rebuild on every canonical edit, which is
+the rig's headline case.)
 
 One thing is deliberately reported rather than asserted. `CREATE DATABASE ... TEMPLATE` does not
 copy the DATABASE-level ACL, and unlike the settings it cannot be promoted to cluster scope, so a
