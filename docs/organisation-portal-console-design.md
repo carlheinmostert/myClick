@@ -92,9 +92,9 @@ a non-admin.
 |---|---|
 | `list_organisation_members(uuid)` | `account_id`, `role`, `state`, `joined_at`, `removed_at` |
 | `list_organisation_seats(uuid)` | `licence_id`, `product`, `assignee_id` |
-| `list_organisation_invitations(uuid)` | invitation id (which is the token), role, expiry, max uses, used count, revoked, created |
+| `list_organisation_invitations(uuid)` | **Retired A22 (2026-08-13)** — always raises fail-loud. Organisation cohort join links are gone; addressed invitations are on `list_organisation_member_rows`. Signature kept so a stale client gets a sentence, not an empty list. See [ADR-0058 §2.2](adr/0058-addressed-invitations-and-per-photographer-flow.md#22-organisation-cohort-join-links-are-retired). |
 | `get_organisation_flow_pool(uuid)` | 12 columns — period, bundled, consumed, pack balance, allowance, remaining, utilisation, state, exhaustion, grace |
-| `peek_organisation_invitation(text)` | Organisation id and **name**, offered role, member count |
+| `peek_organisation_invitation(text)` | Organisation id and **name**, offered role, member count (addressed tokens only in practice after A22) |
 | `is_organisation_admin(uuid)` | boolean |
 
 **Reads that do not exist:**

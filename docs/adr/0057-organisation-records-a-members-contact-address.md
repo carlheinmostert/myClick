@@ -322,7 +322,9 @@ therefore a deliberate act that starts by reading this.
   is new is that an Organisation's admins can now see it on their own members. Like every disclosure
   in this system it is forward-only.
 - **Invite-by-email lands on this, with no migration.** An addressed invitation writes the same three
-  columns with provenance `confirmed`; the unaddressed cohort link remains for the forwarding case.
+  columns with provenance `confirmed`. **Amended 2026-08-13 (A22/A23):** the unaddressed Organisation
+  cohort join link does **not** remain — it is retired ([ADR-0058 §2.2](0058-addressed-invitations-and-per-photographer-flow.md#22-organisation-cohort-join-links-are-retired));
+  mint/list raise fail-loud and migration `0123` revokes live unaddressed invitations.
 - **A staleness surface now exists and will eventually matter.** Once an email-change path ships, a
   recorded address can be wrong. The console prints the date so an admin can judge; nothing yet warns
   them.

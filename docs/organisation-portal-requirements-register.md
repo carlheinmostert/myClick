@@ -369,7 +369,13 @@ Two findings from the scoping pass are worth carrying:
 
 - **An addressed invitation stops being a bearer token.** Accepting requires proving control of the
   address it was sent to. The cost is real and accepted: forwarding to a colleague no longer works,
-  and a typo burns the invitation. The **unaddressed cohort link remains** for the forwarding case.
+  and a typo burns the invitation.
+  **Amendment (2026-08-13, A22 folded into A23/A24):** the companion clause that *"the unaddressed
+  cohort link remains for the forwarding case"* is **withdrawn**. Organisation cohort join links are
+  retired. `create_organisation_invitation` and `list_organisation_invitations` raise fail-loud;
+  migration `0123` revokes every live unaddressed invitation. Invite by address via
+  `invite_organisation_members_by_email`. Addressed-invitation design stays. Recorded in
+  [ADR-0058 §2.2](adr/0058-addressed-invitations-and-per-photographer-flow.md#22-organisation-cohort-join-links-are-retired).
 - **The invitation email carries no one-tap sign-in credential.** Otherwise any admin, by typing an
   address, could cause a working sign-in link for a stranger's existing account to be mailed to
   them. That is an account-takeover primitive dressed as a convenience.

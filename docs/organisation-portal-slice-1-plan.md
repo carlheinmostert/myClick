@@ -471,6 +471,8 @@ git commit -m "feat(org): organisation and membership tables, admin predicate, c
 
 ### Task 2: Organisation invitations and membership RPCs
 
+> **Amendment (2026-08-13, A22 folded into A23/A24):** Organisation **cohort (unaddressed) join links are retired**. The historical steps below still describe how slice 1 minted bearer invitations (including reusable `max_uses = null` cohort links). That path is no longer product truth: `create_organisation_invitation` and `list_organisation_invitations` raise fail-loud; migration `0123` revoked live unaddressed invitations; invite by address via `invite_organisation_members_by_email`. Addressed-invitation accept/peek remain. Do not re-implement cohort minting from this plan. Normative record: [ADR-0058 §2.2](adr/0058-addressed-invitations-and-per-photographer-flow.md#22-organisation-cohort-join-links-are-retired).
+
 **Files:**
 - Create: `supabase/migrations/0105_organisation_invitation.sql`
 - Create: `supabase/schema/functions/create_organisation_invitation.sql`
