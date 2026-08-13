@@ -635,11 +635,18 @@ while IFS= read -r f; do
   # This is the one place a FILENAME reaches SQL, and it used to arrive inside hand-written
   # single quotes -- fine for every name the ordinal gate permits, and a broken query for the
   # first one that ever carries an apostrophe. Quote it properly rather than rely on a gate
-  # somewhere else staying strict. </dev/null for the same reason the apply loop has it: this
-  # loop is reading the plan on stdin.
+  # somewhere else staying strict.
+  #
+  # Fed on STDIN rather than with -c, because psql does NOT interpolate :variables into a -c
+  # string -- it sends it to the server as-is, and the server sees a syntax error at ":".
+  # Found by running it. The heredoc also solves what the apply loop needs </dev/null for:
+  # this loop is reading the plan on stdin, and giving psql its own stdin stops it eating it.
   got="$(psql -X -q -t -A -v ON_ERROR_STOP=1 -v v="$v" -v nm="${f%.sql}" \
-           -c "select count(*) from supabase_migrations.schema_migrations
-               where version = :'v' and name = :'nm';" "$TARGET_DB_URL" </dev/null)"
+           -f - "$TARGET_DB_URL" <<'SQL'
+select count(*) from supabase_migrations.schema_migrations
+where version = :'v' and name = :'nm';
+SQL
+)"
   [ "$got" = "1" ] || { say "   MISSING version=$v name=${f%.sql} (found $got)"; BAD=$((BAD + 1)); }
 done < "$PLAN"
 say "   $((i - BAD))/$i present"
