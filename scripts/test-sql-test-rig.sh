@@ -307,16 +307,34 @@ assert_contains "$OUT" "1 before, 0 after" "it counts this project's containers 
 rm -rf "$F"
 
 echo "== 9. drop takes a bare rig_ name, or nothing =="
-F=$(make_fixture); stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_base","myclick_tmpl","rig_ok"]}'
+F=$(make_fixture); P=$(rigprefix "$F")
+stack_up "$F" "$(printf '{"dbs": ["postgres","template0","template1","myclick_base","myclick_tmpl","rig_ok","rig_999999_newpg_7","%smine"]}' "$P")"
 run_rig "$F" drop 'rig_x; drop database postgres'
 assert_ne "$RC" 0 "an argument carrying a second statement is refused"
 assert_eq "$(tdestructive "$F")" 0 "no SQL was built from it"
 run_rig "$F" drop myclick_base
 assert_ne "$RC" 0 "a database that is not a rig_ clone is refused"
 assert_eq "$(tdestructive "$F")" 0 "still no destructive SQL"
-run_rig "$F" drop rig_ok
-assert_eq "$RC" 0 "a real rig_ clone drops"
-assert_eq "$(tcount "$F" 'drop database rig_ok')" 1 "exactly one drop, of the clone that was named"
+run_rig "$F" drop "${P}mine"
+assert_eq "$RC" 0 "this checkout's own clone drops on a bare name"
+assert_eq "$(tcount "$F" "drop database ${P}mine")" 1 "exactly one drop, of the clone that was named"
+echo "== 9b. a rig_ name carrying another checkout's key needs --force-foreign =="
+# rig_999999_newpg_7 is exactly the shape of another checkout's recovery artifact — the staged
+# replacement its interrupted rebuild is waiting to rename into place. A bare `drop` used to
+# accept any rig_ identifier and could destroy that checkout's only way back.
+run_rig "$F" drop rig_999999_newpg_7
+assert_ne "$RC" 0 "a rig_ name carrying a different checkout key is refused on a bare name"
+assert_contains "$OUT" "force-foreign" "and the refusal names the override that would do it"
+assert_eq "$(tcount "$F" 'drop database rig_999999_newpg_7')" 0 "nothing was dropped"
+run_rig "$F" drop rig_999999_newpg_7 --force-foreign
+assert_eq "$RC" 0 "--force-foreign drops it deliberately"
+assert_eq "$(tcount "$F" 'drop database rig_999999_newpg_7')" 1 "exactly once"
+RC=0
+OUT=$(cd "$F" && PATH="$F/bin:$PATH" RIG_TEST_STATE="$F/state.json" RIG_TEST_TRANSCRIPT="$F/transcript" \
+      RIG_TEST_CLI="$F/clilog" MYCLICK_RIG_TMPDIR="$F/rigtmp" \
+      MYCLICK_RIG_ASSUME_OWNED=1 bash scripts/sql-test-rig.sh drop rig_ok 2>&1) || RC=$?
+assert_eq "$RC" 0 "the existing assume-owned override also lets a foreign name through"
+assert_eq "$(tcount "$F" 'drop database rig_ok')" 1 "and drops exactly the named clone"
 rm -rf "$F"
 
 echo "== 10. drop --all only ever names THIS checkout's rig_ clones =="

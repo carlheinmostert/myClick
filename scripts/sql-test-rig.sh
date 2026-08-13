@@ -120,7 +120,10 @@
 #     fingerprint from the working tree and refuses a mismatch, naming `rebuild`. A template
 #     built by another branch, or predating a migration edit, fails loud instead of silently
 #     testing the wrong schema.
-#   - `drop` only removes databases named rig_<this checkout>_*, and only bare identifiers.
+#   - `drop` only takes bare rig_ identifiers, and one carrying a DIFFERENT checkout's key only
+#     with an explicit --force-foreign (or MYCLICK_RIG_ASSUME_OWNED=1) — another checkout's
+#     staged replacement is its recovery artifact, not your rubbish. `drop --all` never crosses
+#     the checkout boundary at all.
 #   - Everything the rig keeps in /tmp — the parked migrations, the config backup, the logs, the
 #     URL cache — is namespaced per checkout, so two worktrees running at once cannot swap each
 #     other's git-tracked files.
@@ -133,7 +136,8 @@
 #                                              (use after editing a MIGRATION)
 #   scripts/sql-test-rig.sh run [opts] [name…] run tests, each in its own fresh clone
 #   scripts/sql-test-rig.sh clone [tag]        mint a throwaway clone and print its URL
-#   scripts/sql-test-rig.sh drop <rig_db>|--all  drop a throwaway clone
+#   scripts/sql-test-rig.sh drop <rig_db>|--all  drop a throwaway clone (one named with another
+#                                              checkout's key needs --force-foreign)
 #   scripts/sql-test-rig.sh status
 #   scripts/sql-test-rig.sh down               stop AND DELETE this checkout's stack volume
 #                                              (`supabase stop --no-backup`). That destroys the
@@ -1335,7 +1339,15 @@ cmd_clone() {
 cmd_drop() {
   resolve_urls
   heal_stack
-  if [ "${1:-}" = "--all" ]; then
+  local force_foreign=0 all=0 d="" a
+  for a in "$@"; do
+    case "$a" in
+      --all) all=1 ;;
+      --force-foreign) force_foreign=1 ;;
+      *) d="$a" ;;
+    esac
+  done
+  if [ "$all" = "1" ]; then
     # Scoped to THIS checkout's clones. It used to match every rig_ database on the stack, and a
     # sibling worktree's clones are rig_ databases too — one checkout's tidy-up would drop the
     # database another checkout's test was running inside. Postgres refuses to drop a database
@@ -1347,10 +1359,10 @@ cmd_drop() {
     n_foreign="$(qt "$CTL_URL" "select count(*) from pg_database where starts_with(datname,'rig_') and not starts_with(datname,'${RIGPREFIX}');")"
     if [ "${n_foreign:-0}" != "0" ]; then
       say "$n_foreign other rig_ clone(s) on this stack belong to a different checkout. Left alone."
-      say "Name one explicitly if you really mean it: scripts/sql-test-rig.sh drop <name>"
+      say "Name one explicitly if you really mean it: scripts/sql-test-rig.sh drop <name> --force-foreign"
     fi
   else
-    local d="${1:?db name}"
+    if [ -z "$d" ]; then say "drop needs a database name, or --all."; exit 1; fi
     # `drop` bins throwaway clones. It is not a general database-deleting tool, and its argument
     # is interpolated straight into SQL, so it takes a bare rig_ identifier or nothing.
     case "$d" in
@@ -1360,6 +1372,23 @@ cmd_drop() {
     esac
     case "$d" in
       *[!A-Za-z0-9_]* ) say "'$d' is not a bare database name, and this argument is interpolated into SQL. Refusing."; exit 1 ;;
+    esac
+    # A rig_ name carrying a DIFFERENT checkout's key is not this checkout's rubbish. It may be
+    # another worktree's live clone — or its recovery artifact: a staged replacement
+    # (rig_*_newpg_*) or a set-aside template (rig_*_staletmpl_*) is the one thing that can
+    # finish that checkout's interrupted swap, and a bare `drop` here used to accept it.
+    case "$d" in
+      "${RIGPREFIX}"*) ;;
+      *)
+        if [ "$force_foreign" != "1" ] && [ "${MYCLICK_RIG_ASSUME_OWNED:-0}" != "1" ]; then
+          say "'$d' is a rig_ database, but not this checkout's — its name carries a different"
+          say "checkout key (this checkout's are named ${RIGPREFIX}*)."
+          say "It may be another worktree's live clone, or the staged artifact its interrupted"
+          say "swap needs to recover. Refusing on a bare name."
+          say "If you really mean it: scripts/sql-test-rig.sh drop $d --force-foreign"
+          exit 1
+        fi
+        say "Dropping another checkout's rig_ database because you told this rig to: $d" ;;
     esac
     q "$CTL_URL" "drop database ${d};"
     say "dropped $d"
