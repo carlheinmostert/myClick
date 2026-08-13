@@ -352,8 +352,10 @@ say "$(count_lines "$LEDGER") ledger row(s) read."
 # (e) PLAN -- which files, in what order, and is the set safe to apply unattended
 # ---------------------------------------------------------------------------------------
 # stdout of migration-plan is bare filenames; the narrative goes to stderr and straight into
-# the deploy log. Exit 2 is the contiguity gate, which is the check that makes this safe to
-# run with nobody watching -- see the long comment above migration_plan() in sql_functions.py.
+# the deploy log. Exit 2 is either of the two gates that make this safe to run with nobody
+# watching -- the missing set must be a contiguous TAIL, and every LEDGER ROW must be explained
+# by a file or an explicit declaration. See the long comment above migration_plan() in
+# sql_functions.py for why position alone is not enough.
 step "e. plan"
 PLAN="$(mktemp)"
 if [ "$FROM_ZERO" = "1" ] && [ ! -s "$LEDGER" ]; then
@@ -366,8 +368,9 @@ else
   set -e
   case "$PLAN_RC" in
     0) ;;
-    2) die "the plan is not safe to apply unattended (contiguity gate, above). Nothing was
-  applied. This needs a human to look, which is the whole point of the gate." ;;
+    2) die "the plan is not safe to apply unattended (the refusal above says which gate --
+  contiguity, or a ledger row no migration file explains). Nothing was applied. This needs a
+  human to look, which is the whole point of the gate." ;;
     *) die "could not build the migration plan (exit $PLAN_RC)." ;;
   esac
 fi
