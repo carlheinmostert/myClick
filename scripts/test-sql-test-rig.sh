@@ -556,13 +556,18 @@ if [ -n "$I_NEW" ] && [ -n "$I_OLD" ] && [ "$I_NEW" -lt "$I_OLD" ]; then
     pass "the new copy exists before the snapshot it replaces is dropped"
 else fail "the snapshot is dropped before its replacement exists (new=$I_NEW old=$I_OLD)"; fi
 assert_eq "$(tcount "$F" "rename to myclick_base")" 1 "and is renamed into place"
-# The same property, asserted structurally so it holds for every caller of the helper.
-SNAP=$(sed -n '/^snapshot_from_postgres()/,/^}/p' "$RIG")
-I_C=$(printf '%s\n' "$SNAP" | grep -n 'create database ${staged} template postgres' | head -1 | cut -d: -f1)
-I_D=$(printf '%s\n' "$SNAP" | grep -n 'drop database if exists ${target}' | head -1 | cut -d: -f1)
-if [ -n "$I_C" ] && [ -n "$I_D" ] && [ "$I_C" -lt "$I_D" ]; then
-    pass "snapshot_from_postgres creates the replacement before dropping the target"
-else fail "snapshot_from_postgres drops before it creates (create=$I_C drop=$I_D)"; fi
+# The same property, asserted structurally so it holds for every caller of the helpers: the
+# staging helper CREATES the copy and never touches the target, and the promoting helper never
+# creates, so a drop-first rewrite cannot hide in either half.
+STAGE=$(sed -n '/^stage_snapshot_of_postgres()/,/^}/p' "$RIG")
+PROMOTE=$(sed -n '/^promote_snapshot()/,/^}/p' "$RIG")
+if printf '%s\n' "$STAGE" | grep -q 'create database ${staged} template postgres' \
+   && ! printf '%s\n' "$STAGE" | grep -q '{target}'; then
+    pass "stage_snapshot_of_postgres creates the copy and never touches the target"
+else fail "the staging helper is missing its create, or reaches for the target"; fi
+if [ -n "$PROMOTE" ] && ! printf '%s\n' "$PROMOTE" | grep -q 'create database'; then
+    pass "promote_snapshot only renames and drops — the replacement must already exist"
+else fail "promote_snapshot creates a database, so a replacement need not pre-exist"; fi
 rm -rf "$F"
 
 echo "== 25. rebuild replays the database settings and ACL it cannot copy =="
@@ -839,6 +844,38 @@ I_CHAIN=$(tindex "$F" 'FILE ')
 if [ -n "$I_ASIDE" ] && [ -n "$I_CHAIN" ] && [ "$I_ASIDE" -lt "$I_CHAIN" ]; then
     pass "and it stops being 'myclick_tmpl' before the chain replays, so a concurrent run finds none"
 else fail "the stale template is still resolvable while the chain replays (aside=$I_ASIDE chain=$I_CHAIN)"; fi
+# The canary clones the CANDIDATE, under its staging name, before anything takes the live name.
+I_CANARY=$(tindex "$F" "template ${P}snap_")
+I_LIVE=$(tlast "$F" 'rename to myclick_tmpl')
+if [ -n "$I_CANARY" ] && [ -n "$I_LIVE" ] && [ "$I_CANARY" -lt "$I_LIVE" ]; then
+    pass "the canary interrogates the candidate BEFORE it takes the live template name"
+else fail "the canary runs after the candidate is already live (canary=$I_CANARY live=$I_LIVE)"; fi
+rm -rf "$F"
+
+echo "== 33b. a rejected candidate never takes the live template name (rebuild path) =="
+# verify_template used to run AFTER snapshot_from_postgres had renamed the candidate into
+# 'myclick_tmpl': a failed canary exited 1 with the judged-wrong template installed under the
+# live name, and every subsequent `run` happily cloned it.
+F=$(make_fixture); P=$(rigprefix "$F"); stack_up "$F" '{"canary_fails": true}'
+run_rig "$F" rebuild
+assert_ne "$RC" 0 "a rebuild whose canary fails exits non-zero"
+assert_contains "$OUT" "CANARY FAILED" "and shows the canary's finding"
+assert_contains "$OUT" "put back" "and says the set-aside template went back"
+assert_eq "$(tcount "$F" "snap_.* rename to myclick_tmpl")" 0 "the rejected candidate never became 'myclick_tmpl'"
+assert_eq "$(tcount "$F" "staletmpl_.* rename to myclick_tmpl")" 1 "the set-aside template was renamed back into place"
+DBS=$(python3 -c 'import json,sys;print(" ".join(json.load(open(sys.argv[1]))["dbs"]))' "$F/state.json")
+assert_contains "$DBS" "myclick_tmpl" "so a live 'myclick_tmpl' is still on the stack"
+assert_absent "$DBS" "snap_" "the rejected candidate is gone"
+assert_absent "$DBS" "staletmpl_" "and nothing is left parked under the stale name"
+echo "== 33c. the same failure on the up path installs nothing =="
+stack_up "$F" '{"status_url": null, "alive_ports": [], "containers": [], "dbs": ["postgres","template0","template1"], "comments": {}, "canary_fails": true}'
+run_rig "$F" up
+assert_ne "$RC" 0 "an up whose canary fails exits non-zero"
+assert_contains "$OUT" "dropped rather than installed" "and says the candidate was dropped, not installed"
+DBS=$(python3 -c 'import json,sys;print(" ".join(json.load(open(sys.argv[1]))["dbs"]))' "$F/state.json")
+assert_absent "$DBS" "myclick_tmpl" "no 'myclick_tmpl' exists — run refuses rather than cloning a judged-wrong template"
+assert_absent "$DBS" "snap_" "and the rejected candidate is gone"
+assert_eq "$(migcount "$F")" 60 "the migrations are back in the tree"
 rm -rf "$F"
 
 echo "== 34. every refusal names a command that will actually work =="

@@ -178,6 +178,11 @@ def answer(st, url, sql):
     if "count(*) from pg_proc" in low:
         return "187", 0
     if "has_schema_privilege" in low:
+        # `canary_fails` makes the template canary's probe clone answer wrongly, which is the only
+        # way to test what survives a rejected candidate: the candidate must be dropped, never
+        # promoted to the live template name, and (on rebuild) the set-aside template restored.
+        if st.get("canary_fails") and "canary_" in db:
+            return "f", 0
         return "t", 0
     if "pg_terminate_backend" in low:
         return "", 0

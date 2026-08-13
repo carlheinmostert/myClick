@@ -47,11 +47,13 @@ replays all 112 migrations in filename order, applies the 187-file canonical fun
 (ADR-0050), and snapshots the result into the template `myclick_tmpl`. It also keeps a second
 snapshot, `myclick_base`, of the freshly booted database — that is what makes `rebuild` fast.
 
-The last thing `up` does is mint a throwaway clone and check it against the source: that `postgres`
-can still CREATE in `public`, that the table and function counts match, and that every custom
-setting (`app.settings.jwt_secret` and friends) reads back the same value on the clone as on the
-source. If any of those stops matching you are told immediately rather than after a day of results
-from the wrong database.
+Before the snapshot is allowed to take the live template name, `up` mints a throwaway clone of the
+candidate and checks it against the source: that `postgres` can still CREATE in `public`, that the
+table and function counts match, and that every custom setting (`app.settings.jwt_secret` and
+friends) reads back the same value on the clone as on the source. If any of those stops matching,
+the candidate is dropped rather than installed — a template the canary judged wrong is never
+something `run` can clone — and on `rebuild` the previous template is put back. You are told
+immediately rather than after a day of results from the wrong database.
 
 One thing is deliberately reported rather than asserted. `CREATE DATABASE ... TEMPLATE` does not
 copy the DATABASE-level ACL, and unlike the settings it cannot be promoted to cluster scope, so a

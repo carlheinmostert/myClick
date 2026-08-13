@@ -101,8 +101,10 @@
 #     Signals are blocked across the swap, and if the process is killed anyway the staged
 #     database is still on disk, so the next command finds it and finishes the swap. The stale
 #     TEMPLATE is the same: `rebuild` renames it aside under a rig_ name so a concurrent run
-#     cannot clone a stale one, and drops it only after the new template is built and its canary
-#     has passed. There is no exception to this rule left in the file.
+#     cannot clone a stale one, and drops it only after the new template has passed its canary
+#     and taken the live name. A candidate the canary rejects never takes the live name at all —
+#     it is dropped, and `rebuild` puts the set-aside template back, so `run` can never clone a
+#     template the rig itself judged wrong. There is no exception to this rule left in the file.
 #   - `down` deletes a data volume, which is the most destructive thing here, so it is held to
 #     the same proof as everything else rather than trusting config.toml alone.
 #   - A refusal names a command that will actually work. Every dead end used to say "run up", and
@@ -687,14 +689,18 @@ heal_stack() {
 }
 
 # --- snapshot ----------------------------------------------------------------------------
-# Copy `postgres` into $1, having first shut the door on the stack's reconnecting clients.
-#
-# The copy is made under a staging name and renamed over the old snapshot at the end, so the
-# existing snapshot survives until its replacement is on disk. Dropping first and copying second
-# meant an interrupted snapshot left no template at all; it also held the stack's door shut for
-# the whole copy instead of just the copy.
-snapshot_from_postgres() {
-  local target="$1" staged="${RIGPREFIX}snap_$$"
+# Copy `postgres` into a staging name, having first shut the door on the stack's reconnecting
+# clients. The staged copy is NOT the live snapshot yet — promote_snapshot renames it into place —
+# so the existing snapshot survives until its replacement is on disk, and the template's canary
+# gets to interrogate the candidate while a rejection still means "drop the candidate" rather
+# than "the live template is one the rig judged wrong". Dropping first and copying second meant
+# an interrupted snapshot left no template at all; it also held the stack's door shut for the
+# whole copy instead of just the copy. The name comes back in RIG_SNAP_STAGED, not on stdout,
+# for the same reason as stage_replacement_from_base: a captured `say` is a refusal nobody sees.
+RIG_SNAP_STAGED=""
+stage_snapshot_of_postgres() {
+  local staged="${RIGPREFIX}snap_$$"
+  RIG_SNAP_STAGED=""
   q "$CTL_URL" "drop database if exists ${staged};"
   q "$CTL_URL" "alter database postgres with allow_connections false;"
   RIG_DOOR_SHUT=1          # rig_cleanup re-opens it on any exit, including Ctrl-C
@@ -702,11 +708,26 @@ snapshot_from_postgres() {
   q "$CTL_URL" "create database ${staged} template postgres owner postgres;"
   q "$CTL_URL" "alter database postgres with allow_connections true;"
   RIG_DOOR_SHUT=0
-  # The replacement exists. Only now is the old snapshot touched.
+  RIG_SNAP_STAGED="$staged"
+}
+
+# Rename a staged copy over the target snapshot. By the time this runs the replacement already
+# exists — and, when the target is the template, has passed its canary — so the old snapshot is
+# only ever destroyed in favour of a proven replacement. This helper renames and drops; it never
+# creates, so a drop-first rewrite cannot hide inside it.
+promote_snapshot() {
+  local staged="$1" target="$2"
   q "$CTL_URL" "alter database ${target} with is_template false;" 2>/dev/null || true
   q "$CTL_URL" "drop database if exists ${target};"
   q "$CTL_URL" "alter database ${staged} rename to ${target};"
   q "$CTL_URL" "alter database ${target} with is_template true;"
+}
+
+# The base snapshot has no canary — it is a copy of the freshly booted database, and there is
+# nothing built yet to compare a clone against — so staging and promotion happen in one move.
+snapshot_from_postgres() {
+  stage_snapshot_of_postgres
+  promote_snapshot "$RIG_SNAP_STAGED" "$1"
 }
 
 # CREATE DATABASE ... TEMPLATE does not copy pg_db_role_setting. The local stack sets
@@ -730,10 +751,14 @@ promote_db_settings_cluster_wide() {
 # which resolves to the owner of the current database, so a clone created under the wrong owner
 # has a different effective ACL while every catalogue row still looks identical; and CREATE
 # DATABASE copies neither database-level settings nor the database ACL. Mint one throwaway clone
-# and check the things that would otherwise fail silently or, worse, pass for the wrong reason.
+# of the CANDIDATE — $1, still under its staging name, because a candidate the canary rejects
+# must never be reachable under the live template name — and check the things that would
+# otherwise fail silently or, worse, pass for the wrong reason. Returns non-zero on failure; the
+# CALLER decides what survives (`up` drops the candidate, `rebuild` also puts back the template
+# it set aside), because what is safe to keep differs by caller.
 verify_template() {
-  local probe="${RIGPREFIX}canary_$$" bad=0 a b ta fa k sv cv nset=0 sacl cacl
-  q "$CTL_URL" "create database ${probe} template ${TMPL} owner postgres;"
+  local cand="$1" probe="${RIGPREFIX}canary_$$" bad=0 a b ta fa k sv cv nset=0 sacl cacl
+  q "$CTL_URL" "create database ${probe} template ${cand} owner postgres;"
   if [ "$(qt "${OWNER_BASE}/${probe}" "select has_schema_privilege('postgres','public','CREATE');")" != "t" ]; then
     say "CANARY FAILED: postgres cannot CREATE in public on a clone (check OWNER on CREATE DATABASE)."; bad=1
   fi
@@ -759,7 +784,7 @@ verify_template() {
   sacl="$(qt "$DB_URL" "select coalesce(datacl::text,'(default)') from pg_database where datname=current_database();")"
   cacl="$(qt "${OWNER_BASE}/${probe}" "select coalesce(datacl::text,'(default)') from pg_database where datname=current_database();")"
   q "$CTL_URL" "drop database ${probe};"
-  [ "$bad" = "0" ] || exit 1
+  [ "$bad" = "0" ] || return 1
   say "  canary: a clone matches the source (public-schema ACL, ${fa} functions, ${ta} public tables, ${nset} settings)"
   if [ "$sacl" != "$cacl" ]; then
     say "  canary: the DATABASE-level ACL is not copied by CREATE DATABASE and is not the same on a clone."
@@ -929,8 +954,17 @@ cmd_up() {
   promote_db_settings_cluster_wide
   ts=$(now); snapshot_from_postgres "$BASE"; stamp_base_with_checkout; mark "snapshot $BASE (cold)" "$ts"
   apply_chain
-  ts=$(now); snapshot_from_postgres "$TMPL"; mark "snapshot $TMPL (built)" "$ts"
-  verify_template
+  # The candidate is canaried under its staging name and only takes the live name once it has
+  # passed. A candidate the canary judged wrong must never be something `run` can clone.
+  ts=$(now); stage_snapshot_of_postgres
+  if ! verify_template "$RIG_SNAP_STAGED"; then
+    q "$CTL_URL" "drop database if exists ${RIG_SNAP_STAGED};"
+    say "The canary rejected the template candidate, so it was dropped rather than installed as"
+    say "'${TMPL}'. Whatever the canary printed above is the fault to chase."
+    exit 1
+  fi
+  promote_snapshot "$RIG_SNAP_STAGED" "$TMPL"
+  mark "snapshot $TMPL (built, canary passed)" "$ts"
   mark "TOTAL" "$t0"
   say "Template ready. scripts/sql-test-rig.sh run"
 }
@@ -1024,9 +1058,9 @@ cmd_rebuild() {
   # It must not be DESTROYED here, though — nothing in this file is, until its replacement exists,
   # and this one statement used to be the exception that made the header's promise false. A
   # rebuild interrupted after it left a stack with no template at all. So the old template is
-  # renamed aside under this checkout's own rig_ prefix and dropped at the very END, once
-  # snapshot_from_postgres has put the new one in place and the canary has passed. Killed in
-  # between, the bytes are still on disk as a rig_ clone, which `drop --all` bins.
+  # renamed aside under this checkout's own rig_ prefix and dropped at the very END, once the
+  # candidate has passed its canary and been promoted into place. Killed in between, the bytes
+  # are still on disk as a rig_ clone, which `drop --all` bins.
   local stale=""
   if [ "$(qt "$CTL_URL" "select count(*) from pg_database where datname='${TMPL}';")" = "1" ]; then
     stale="${RIGPREFIX}staletmpl_$$"
@@ -1056,10 +1090,30 @@ cmd_rebuild() {
   assert_cold rebuild
   park_migrations
   apply_chain
-  ts=$(now); snapshot_from_postgres "$TMPL"; mark "snapshot $TMPL" "$ts"
-  verify_template
-  # The new template is on disk AND a clone of it has been checked against the source. Only now is
-  # the one it replaced destroyed.
+  ts=$(now); stage_snapshot_of_postgres
+  if ! verify_template "$RIG_SNAP_STAGED"; then
+    # A candidate the canary judged wrong must never be something `run` can clone, so it is
+    # dropped — and the template this rebuild set aside goes back under the live name. That
+    # template is exactly the one the stack had before this command ran; the moment the chain
+    # differs from it, `run`'s freshness check refuses it out loud.
+    q "$CTL_URL" "drop database if exists ${RIG_SNAP_STAGED};"
+    if [ -n "$stale" ]; then
+      q "$CTL_URL" "alter database ${stale} rename to ${TMPL};"
+      q "$CTL_URL" "alter database ${TMPL} with is_template true;"
+      say "The canary rejected the rebuilt template. The candidate was dropped, and the template"
+      say "this rebuild set aside was put back as '${TMPL}' — the same template the stack had"
+      say "before this command ran. Whatever the canary printed above is the fault to chase."
+    else
+      say "The canary rejected the rebuilt template, and there was no previous template to put"
+      say "back. The candidate was dropped; this stack has no '${TMPL}' until a rebuild passes."
+      say "Whatever the canary printed above is the fault to chase."
+    fi
+    exit 1
+  fi
+  promote_snapshot "$RIG_SNAP_STAGED" "$TMPL"
+  mark "snapshot $TMPL (built, canary passed)" "$ts"
+  # The new template passed its canary BEFORE taking the live name. Only now is the one it
+  # replaced destroyed.
   if [ -n "$stale" ]; then q "$CTL_URL" "drop database if exists ${stale};"; fi
   mark "TOTAL" "$t0"
 }
