@@ -131,7 +131,7 @@ PY
 # stack, with a base snapshot this checkout built and stamped.
 stack_up() {
     _sf="$1"; _extra="$2"
-    PORT="$PORT" PROJECT="$PROJECT" LIVE_URL="$LIVE_URL" FIX="$_sf" python3 - "$_extra" > "$_sf/.ov.json" <<'PY'
+    PORT="$PORT" PROJECT="$PROJECT" LIVE_URL="$LIVE_URL" FIX="$_sf" FP="$(fp_of "$_sf")" python3 - "$_extra" > "$_sf/.ov.json" <<'PY'
 import json, os, sys
 base = {
     "status_url": os.environ["LIVE_URL"],
@@ -151,7 +151,11 @@ INITDB = {
     "postgres": "default administrative connection database",
 }
 extra = json.loads(sys.argv[1])
-stamps = extra.pop("comments", {"myclick_base": "myclick-rig checkout=" + os.environ["FIX"]})
+# The healthy default carries BOTH stamps a real `up` writes: the base's checkout stamp and the
+# template's chain fingerprint. A fixture template without its fingerprint models a stack an
+# older rig built, which `run` refuses — most tests want the ordinary world instead.
+stamps = extra.pop("comments", {"myclick_base": "myclick-rig checkout=" + os.environ["FIX"],
+                                "myclick_tmpl": "myclick-rig chain=" + os.environ["FP"]})
 base["comments"] = dict(INITDB)
 base["comments"].update(stamps)
 base.update(extra)
@@ -163,6 +167,16 @@ PY
 # The per-checkout key the rig derives from its own path, and the clone-name prefix built from it.
 rigkey() { printf '%s' "$1" | cksum | cut -d' ' -f1; }
 rigprefix() { echo "rig_$(rigkey "$1")_"; }
+
+# The chain fingerprint the rig would compute for a fixture's tree — obtained by asking the rig
+# itself (sourced in a throwaway subshell, which the dispatch guard makes safe), NOT by
+# re-implementing the digest here: a second implementation would have to be kept in lockstep and
+# a drift between the two would read as a rig bug.
+fp_of() {
+    (cd "$1" && PATH="$1/bin:$PATH" MYCLICK_RIG_TMPDIR="$1/rigtmp" \
+        RIG_TEST_STATE="$1/state.json" RIG_TEST_TRANSCRIPT="$1/transcript.fp" \
+        bash -c '. scripts/sql-test-rig.sh; chain_fingerprint')
+}
 
 # run_rig <fixture> <args...> — sets OUT and RC.
 run_rig() {
@@ -876,6 +890,30 @@ DBS=$(python3 -c 'import json,sys;print(" ".join(json.load(open(sys.argv[1]))["d
 assert_absent "$DBS" "myclick_tmpl" "no 'myclick_tmpl' exists — run refuses rather than cloning a judged-wrong template"
 assert_absent "$DBS" "snap_" "and the rejected candidate is gone"
 assert_eq "$(migcount "$F")" 60 "the migrations are back in the tree"
+rm -rf "$F"
+
+echo "== 33d. run refuses a template that was not built from this tree's chain =="
+# Templates used to carry no freshness or provenance at all: one built by another checkout or
+# branch, or predating a migration edit, was cloned without a murmur and every verdict off it was
+# about the wrong schema. The template now carries a fingerprint of the chain that built it, and
+# run recomputes the fingerprint from the working tree and refuses a mismatch, naming rebuild.
+F=$(make_fixture); P=$(rigprefix "$F"); set_state "$F" '{}'
+run_rig "$F" up
+assert_eq "$RC" 0 "up builds the template"
+assert_eq "$(tcount "$F" "comment on database ${P}snap_")" 1 "and stamps the chain fingerprint on the CANDIDATE, before promotion"
+run_rig "$F" run 0097
+assert_eq "$RC" 0 "anti-vacuity: run accepts the template it just built"
+C_BEFORE=$(tcount "$F" "create database ${P}")
+printf 'select 2; -- edited\n' >> "$F/supabase/migrations/0001_m.sql"
+run_rig "$F" run 0097
+assert_ne "$RC" 0 "after a migration edit, run refuses the now-stale template"
+assert_contains "$OUT" "not built from this working tree's chain" "and says why"
+assert_contains "$OUT" "sql-test-rig.sh rebuild" "naming rebuild as the remedy"
+assert_eq "$(tcount "$F" "create database ${P}")" "$C_BEFORE" "and minted no clone off the stale template"
+run_rig "$F" rebuild
+assert_eq "$RC" 0 "rebuild rebuilds the template from the edited chain"
+run_rig "$F" run 0097
+assert_eq "$RC" 0 "and run accepts it again"
 rm -rf "$F"
 
 echo "== 34. every refusal names a command that will actually work =="

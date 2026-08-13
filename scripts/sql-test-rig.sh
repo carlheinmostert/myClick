@@ -114,6 +114,12 @@
 #     command, which after cmd_run's AND-OR list is an assignment — status 0 — so Ctrl-C used to
 #     print a clean exit 0 for a suite that had run five files of sixty, and a green
 #     --expect-fail for a mutation proof nobody finished. Signals now exit 128+signo.
+#   - A template answers for its CONTENT, not just its existence. `up` and `rebuild` stamp it
+#     with a fingerprint of the chain that built it — the ordered migration files and their
+#     contents, the three deviations, and the canonical apply-order — and `run` recomputes that
+#     fingerprint from the working tree and refuses a mismatch, naming `rebuild`. A template
+#     built by another branch, or predating a migration edit, fails loud instead of silently
+#     testing the wrong schema.
 #   - `drop` only removes databases named rig_<this checkout>_*, and only bare identifiers.
 #   - Everything the rig keeps in /tmp — the parked migrations, the config backup, the logs, the
 #     URL cache — is namespaced per checkout, so two worktrees running at once cannot swap each
@@ -177,7 +183,8 @@
 #     scripts/sql-test-rig.sh run 0097                              # must report PASS
 #
 # A MIGRATION edit changes the chain itself, so the template has to be rebuilt — `rebuild`,
-# 22s idle-ish and 46s loaded, measured, with no stack restart.
+# 22s idle-ish and 46s loaded, measured, with no stack restart. Forgetting is not a hazard:
+# `run` checks the template's chain fingerprint against the working tree and refuses a stale one.
 #
 # ---------------------------------------------------------------------------------------------
 # WHAT THE STACK IMPOSES, AND WHY THE STEPS ARE IN THIS ORDER
@@ -245,6 +252,13 @@ RIG_STAMP_PREFIX='myclick-rig checkout='
 RIG_STAMP="${RIG_STAMP_PREFIX}${REPO}"
 RIG_SQ="'"
 RIG_STAMP_SQL="${RIG_STAMP//$RIG_SQ/$RIG_SQ$RIG_SQ}"
+
+# The three deviations from a bare `supabase start` that CI applies around the chain (see
+# supabase-sql-tests.yml for why each exists). Named ONCE so that apply_chain, cmd_up and the
+# chain fingerprint can never drift apart: what is applied is exactly what is fingerprinted.
+RIG_DEV_A='create schema if not exists private;'
+RIG_DEV_B='grant supabase_auth_admin to postgres;'
+RIG_DEV_C='create or replace function private.dispatch_stream_notifications_from_cron() returns bigint language sql as $stub$ select 0::bigint $stub$;'
 
 say() { printf '%s\n' "$*"; }
 
@@ -460,6 +474,43 @@ read_stack_stamp() {
   local c
   c="$(qt "$CTL_URL" "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='template1';")"
   case "$c" in "${RIG_STAMP_PREFIX}"*) printf '%s' "$c" ;; esac
+}
+
+# --- template freshness --------------------------------------------------------------------
+# What the template CONTAINS is decided by exactly three inputs: the migration chain (files and
+# their contents, in order), the three deviations, and the canonical apply-order. A template is
+# only trustworthy for the tree it was built from, so `up` and `rebuild` stamp it with a digest
+# of those inputs — the same comment mechanism as the ownership stamps — and cmd_run recomputes
+# the digest from the working tree and REFUSES on a mismatch, naming `rebuild`. Canonical file
+# CONTENT is deliberately not part of the digest: a canonical edit is proven by applying the
+# edited file to the clone (--with / --with-changed), so it must not force a rebuild.
+RIG_CHAIN_PREFIX='myclick-rig chain='
+chain_fingerprint() {
+  {
+    printf 'deviation-a:%s\n' "$RIG_DEV_A"
+    printf 'deviation-b:%s\n' "$RIG_DEV_B"
+    printf 'deviation-c:%s\n' "$RIG_DEV_C"
+    local m
+    for m in $(ls -1 supabase/migrations/*.sql 2>/dev/null | sort); do
+      printf 'migration:%s:%s\n' "$(basename "$m")" "$(cksum < "$m" | tr -d ' ')"
+    done
+    python3 scripts/sql_functions.py apply-order | sed 's/^/canonical:/'
+  } | cksum | cut -d' ' -f1
+}
+
+# Stamped onto the CANDIDATE, under its staging name, before promotion — a comment belongs to the
+# database and travels with the rename, so there is no window in which a live template exists
+# without its fingerprint.
+stamp_template_chain() {
+  q "$CTL_URL" "comment on database $1 is '${RIG_CHAIN_PREFIX}$(chain_fingerprint)';"
+}
+
+# Empty when the template carries no chain stamp at all (an older rig built it, or a hand-made
+# database squats on the name) — which cmd_run treats exactly like a mismatch: refuse.
+read_template_chain() {
+  local c
+  c="$(qt "$CTL_URL" "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='${TMPL}';")"
+  case "$c" in "${RIG_CHAIN_PREFIX}"*) printf '%s' "${c#"$RIG_CHAIN_PREFIX"}" ;; esac
 }
 
 # `up` is the command that MINTS the stamps, so it cannot demand one. It only refuses when a stamp
@@ -844,8 +895,8 @@ unpark_migrations() { if compgen -G "$PARK/*.sql" > /dev/null; then mv "$PARK"/*
 apply_chain() {
   # Deviations A and C, then the chain, then the ADR-0050 canonical set — the same three things
   # in the same order as supabase-sql-tests.yml, for the same reasons (see that file's header).
-  q "$DB_URL" 'create schema if not exists private;'
-  q "$DB_URL" 'create or replace function private.dispatch_stream_notifications_from_cron() returns bigint language sql as $stub$ select 0::bigint $stub$;'
+  q "$DB_URL" "$RIG_DEV_A"
+  q "$DB_URL" "$RIG_DEV_C"
   local ts count f n
   ts=$(now); count=0
   for m in $(ls -1 "$PARK"/*.sql | sort); do
@@ -950,7 +1001,7 @@ cmd_up() {
   # before the first snapshot — a build that dies after this line remains stoppable.
   stamp_stack_with_checkout
   # Deviation B is a CLUSTER-level role grant, so it covers `postgres` and every clone at once.
-  q "$SUPER_URL" 'grant supabase_auth_admin to postgres;'
+  q "$SUPER_URL" "$RIG_DEV_B"
   promote_db_settings_cluster_wide
   ts=$(now); snapshot_from_postgres "$BASE"; stamp_base_with_checkout; mark "snapshot $BASE (cold)" "$ts"
   apply_chain
@@ -963,6 +1014,7 @@ cmd_up() {
     say "'${TMPL}'. Whatever the canary printed above is the fault to chase."
     exit 1
   fi
+  stamp_template_chain "$RIG_SNAP_STAGED"
   promote_snapshot "$RIG_SNAP_STAGED" "$TMPL"
   mark "snapshot $TMPL (built, canary passed)" "$ts"
   mark "TOTAL" "$t0"
@@ -1110,6 +1162,7 @@ cmd_rebuild() {
     fi
     exit 1
   fi
+  stamp_template_chain "$RIG_SNAP_STAGED"
   promote_snapshot "$RIG_SNAP_STAGED" "$TMPL"
   mark "snapshot $TMPL (built, canary passed)" "$ts"
   # The new template passed its canary BEFORE taking the live name. Only now is the one it
@@ -1158,8 +1211,9 @@ cmd_run() {
     esac
   done
   resolve_urls
-  # One round trip answers both questions: is the template there, and did some earlier run die
-  # with `postgres` shut. Folding them together keeps the single-test path at one extra query.
+  # One round trip answers two of the questions: is the template there, and did some earlier run
+  # die with `postgres` shut. The chain fingerprint is a separate read further down, because it is
+  # only worth asking about a template that is known to exist.
   local probe tmpl_n allowconn
   probe="$(qt "$CTL_URL" "select (select count(*) from pg_database where datname='${TMPL}')::text || ' ' || coalesce((select datallowconn::text from pg_database where datname='postgres'),'absent');")"
   tmpl_n="${probe%% *}"; allowconn="${probe##* }"
@@ -1175,6 +1229,27 @@ cmd_run() {
   if [ "$tmpl_n" != "1" ]; then
     say "No template '${TMPL}' on ${HOSTPORT}."
     say_next_step
+    exit 1
+  fi
+  # A template is only as good as the chain it was built from. `run` has no ownership check — a
+  # sibling's stack is fine, because clones stay under this checkout's prefix — but it does demand
+  # that the template MATCH this working tree: same migration files and contents, same deviations,
+  # same canonical apply-order. Anything else would hand out green verdicts about somebody else's
+  # schema, silently.
+  local want have
+  want="$(chain_fingerprint)"
+  have="$(read_template_chain)"
+  if [ "$have" != "$want" ]; then
+    say "The template '${TMPL}' on ${HOSTPORT} was not built from this working tree's chain."
+    if [ -z "$have" ]; then
+      say "  template  : carries no chain fingerprint (an older rig built it, or something else did)"
+    else
+      say "  template  : chain ${have}"
+    fi
+    say "  this tree : chain ${want}"
+    say "A migration edit, a different branch, or another checkout's build sits between them, and"
+    say "every verdict off this template would be about a chain that is not yours. Nothing was run."
+    say "Rebuild it: scripts/sql-test-rig.sh rebuild"
     exit 1
   fi
   local -a files=()
