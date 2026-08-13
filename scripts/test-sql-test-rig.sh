@@ -967,6 +967,38 @@ echo "== 34b. anti-vacuity: on a stack with nothing built, the answer really is 
 stack_up "$F" '{"dbs": ["postgres","template0","template1"], "public_tables": 0, "comments": {}}'
 run_rig "$F" status
 assert_contains "$OUT" "will work from here:  scripts/sql-test-rig.sh up" "an unbuilt stack is told to run up"
+echo "== 34d. advice on a stack ANOTHER checkout stamped never names the override (run path) =="
+# Checkout B's `run` lands mid-flight in checkout A's rebuild: the template is moved aside,
+# postgres is populated, and A's stamp is on template1 and the base. The advice here used to be
+# the override incantation — MYCLICK_RIG_ASSUME_OWNED=1 down — and following it ran
+# `supabase stop --no-backup` underneath A's rebuild. A stamped stack must get the owner's name
+# and the wait-or-separate-stack advice instead; the override line is reserved for the UNSTAMPED
+# case, where the half-built stack is plausibly the operator's own.
+stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_base"], "public_tables": 48, "comments": {"template1": "myclick-rig checkout=/somewhere/else/worktree", "myclick_base": "myclick-rig checkout=/somewhere/else/worktree"}}'
+run_rig "$F" run 0097
+assert_ne "$RC" 0 "run with no template still refuses on a sibling's stack"
+assert_absent "$OUT" "MYCLICK_RIG_ASSUME_OWNED" "the override incantation is NOT offered on a stack another checkout stamped"
+assert_contains "$OUT" "/somewhere/else/worktree" "the advice names the checkout that owns the stack"
+assert_contains "$OUT" "let that checkout finish" "and says to wait, or take a separate stack"
+assert_eq "$(ccount "$F" 'stop')" 0 "supabase stop was never invoked"
+echo "== 34e. the same distinction on the rebuild path (base lost, stack stamped by A) =="
+# assert_base_present fires BEFORE the ownership check in cmd_rebuild, so its advice is the one
+# checkout B actually reads on a stamped-by-A stack that lost its base snapshot.
+stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_tmpl"], "public_tables": 48, "comments": {"template1": "myclick-rig checkout=/somewhere/else/worktree"}}'
+run_rig "$F" rebuild
+assert_ne "$RC" 0 "rebuild with no base on a sibling's stack refuses"
+assert_absent "$OUT" "MYCLICK_RIG_ASSUME_OWNED" "and its advice never names the override either"
+assert_contains "$OUT" "/somewhere/else/worktree" "it names the owning checkout"
+assert_eq "$(ccount "$F" 'stop')" 0 "supabase stop was never invoked"
+assert_eq "$(tcount "$F" 'drop database postgres')" 0 "and nothing was dropped"
+echo "== 34f. anti-vacuity: the same two states UNSTAMPED still offer the override =="
+# The claim=2 half of the distinction, on the run path (test 34 covers the rebuild path). With no
+# stamp anywhere the populated stack is plausibly the operator's own half-built one, and the
+# override advice must survive — deleting it entirely would leave claim=2 with no printed exit.
+stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_base"], "public_tables": 48, "comments": {}}'
+run_rig "$F" run 0097
+assert_ne "$RC" 0 "run with no template refuses on the unstamped stack too"
+assert_contains "$OUT" "MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh down" "but here the override advice IS printed"
 rm -rf "$F"
 
 echo "== 35. a template is never built from a partial migration chain =="

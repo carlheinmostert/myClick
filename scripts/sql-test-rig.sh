@@ -430,7 +430,22 @@ assert_stack_is_ours() {
   if ! command -v docker > /dev/null 2>&1; then
     say "docker is not on PATH, so ownership of ${HOSTPORT} cannot be proven."
     say "Refusing to act on a stack this rig cannot identify."
-    say "If you are certain it is this checkout's: MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh ..."
+    # The checkout stamp does not need docker, so consult it before offering the override: a
+    # stamp naming ANOTHER checkout means the override advice would be an invitation to destroy
+    # that checkout's work, and it is never printed for that case. stderr is silenced because
+    # the stack may not answer at all here, and a psql connection error is not the message.
+    local claim=0
+    stack_claim 2>/dev/null || claim=$?
+    if [ "$claim" = "1" ]; then
+      case "$RIG_CLAIMED_BY" in
+        "${RIG_STAMP_PREFIX}"*) say "Its checkout stamp names a DIFFERENT checkout: ${RIG_CLAIMED_BY#"$RIG_STAMP_PREFIX"}" ;;
+        *)                      say "It is stamped, but not by this rig: '$RIG_CLAIMED_BY'" ;;
+      esac
+      say "Let that checkout finish, or give this checkout its own stack by setting a unique"
+      say "project_id (and ports) in supabase/config.toml."
+    else
+      say "If you are certain it is this checkout's: MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh ..."
+    fi
     exit 1
   fi
   mine="$(docker ps --filter "publish=${port}" --filter "label=com.supabase.cli.project=${proj}" --format '{{.Names}}' 2>/dev/null | head -1)"
@@ -561,8 +576,10 @@ assert_up_may_overwrite_snapshots() {
   say "project_id is committed to git, so building here would destroy that checkout's template"
   say "underneath a run that may be in progress."
   say ""
+  # This refusal only fires when a stamp names ANOTHER checkout, so the override incantation is
+  # deliberately not offered here — same rule as every other claim=1 refusal in this file.
   say "Give this checkout its own stack by setting a unique project_id (and ports) in"
-  say "supabase/config.toml, or take this one over with MYCLICK_RIG_ASSUME_OWNED=1."
+  say "supabase/config.toml, or let that checkout finish."
   exit 1
 }
 
@@ -605,6 +622,24 @@ say_next_step() {
   tables="$(qt "$DB_URL" "select count(*) from pg_tables where schemaname='public';" 2>/dev/null || echo unknown)"
   stack_claim || claim=$?
   say ""
+  # claim=1 first, unconditionally: the stamp names ANOTHER checkout, so every destructive next
+  # step this function could name would land on that checkout's live work. This state is
+  # reachable mid-flight — checkout B's `run` while A's rebuild has the template moved aside, or
+  # B's `rebuild` on a stamped stack whose base was lost — and the advice here used to be the
+  # override incantation, which turned "wait a minute" into `supabase stop --no-backup` against
+  # A's rebuild. The override is NEVER printed for claim=1; only the same pair of exits
+  # assert_built_by_this_checkout names: wait, or take a separate stack.
+  if [ "$claim" = "1" ]; then
+    case "$RIG_CLAIMED_BY" in
+      "${RIG_STAMP_PREFIX}"*) say "This stack was built by a DIFFERENT checkout: ${RIG_CLAIMED_BY#"$RIG_STAMP_PREFIX"}" ;;
+      *)                      say "This stack is stamped, but not by this rig: '$RIG_CLAIMED_BY'" ;;
+    esac
+    say "  this checkout : $REPO"
+    say "What will work from here: let that checkout finish, or give this checkout its own stack"
+    say "by setting a unique project_id (and ports) in supabase/config.toml. Destroying this one"
+    say "would take out work that is not yours."
+    return 0
+  fi
   if [ "$n_base" = "1" ] && [ "$claim" = "0" ]; then
     say "What will work from here:  scripts/sql-test-rig.sh rebuild"
     say "  '${BASE}' is on this stack and this checkout built it, so 'rebuild' can restore"
@@ -618,8 +653,10 @@ say_next_step() {
     say "  can rebuild from, so 'up' on its own would refuse to build a template from state it did"
     say "  not apply. 'down' deletes the volume, which is what makes the next 'up' genuinely cold."
     if [ "$claim" != "0" ]; then
-      say "  This stack is not provably this checkout's, so 'down' will itself refuse until you"
-      say "  take it over deliberately: MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh down"
+      # Only claim=2 reaches here — no stamp anywhere, plausibly the operator's own half-built
+      # stack. That is the one claim state where offering the override is defensible.
+      say "  This stack carries no checkout stamp, so 'down' will itself refuse until you take it"
+      say "  over deliberately: MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh down"
     fi
     return 0
   fi
@@ -642,7 +679,14 @@ assert_built_by_this_checkout() {
     say "this stack. With no stamp there is nothing to distinguish your work from someone else's,"
     say "and this command destroys data."
     say_next_step
+    say ""
+    say "If you are certain you should take this stack over:"
+    say "  MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh ..."
   else
+    # claim=1: the stamp NAMES the owner, so the override incantation is deliberately not
+    # printed — an unstamped stack is plausibly your own half-built one, a stamped one is
+    # provably somebody else's, and printing the takeover line here is how a mid-flight
+    # sibling gets its stack stopped under it.
     case "$RIG_CLAIMED_BY" in
       "${RIG_STAMP_PREFIX}"*) say "  built by      : ${RIG_CLAIMED_BY#"$RIG_STAMP_PREFIX"}" ;;
       *)                      say "  this stack is stamped, but not by this rig: '$RIG_CLAIMED_BY'" ;;
@@ -654,9 +698,6 @@ assert_built_by_this_checkout() {
     say "Give this checkout its own stack by setting a unique project_id (and ports) in"
     say "supabase/config.toml, or let that checkout finish."
   fi
-  say ""
-  say "If you are certain you should take this stack over:"
-  say "  MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh ..."
   exit 1
 }
 
