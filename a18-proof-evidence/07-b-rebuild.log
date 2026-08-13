@@ -1,0 +1,10 @@
+Refusing to rebuild the stack on 127.0.0.1:55422: this checkout did not build it.
+  this checkout : /Users/chm/dev/myclick-a18-rig-proof-b
+  built by      : /Users/chm/dev/myclick-a18-rig-proof
+
+That is a different checkout of this repo. It shares this stack because project_id is
+committed to git. Destroying it would take out work that is not yours.
+
+Give this checkout its own stack by setting a unique project_id (and ports) in
+supabase/config.toml, or let that checkout finish.
+EXIT:1

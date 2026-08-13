@@ -1,0 +1,389 @@
+== 1. no stack, nothing cached: refuse, and touch nothing ==
+  PASS: status with no resolvable stack exits non-zero
+  PASS: it says it is refusing to guess
+  PASS: it names this checkout's project_id
+  PASS: PORT PROVENANCE: nothing was sent anywhere — the transcript is empty
+  PASS: and specifically, nothing was sent to the old fallback port
+  PASS: the message names the port it is refusing to guess, and says why
+== 2. anti-vacuity control: a resolvable, owned stack IS used ==
+  PASS: status against this checkout's own stack succeeds
+  PASS: statements were actually issued
+== 3. port provenance: every URL carries the fixture's host:port ==
+  PASS: every emitted URL is on the fixture's port
+== 4. resolution order: explicit DB_URL, and a stale cache is discarded ==
+  PASS: an explicitly exported DB_URL is used even when supabase status is silent
+  PASS: a cache whose URL no longer answers is discarded and re-derived
+  PASS: the cache now holds the URL supabase status reported
+  PASS: the dead port saw exactly one statement: the liveness probe
+== 5. GUARD BEFORE ACTION: rebuild with no base snapshot drops nothing ==
+  PASS: rebuild without a base snapshot exits non-zero
+  PASS: it says what it is refusing to do
+  PASS: and why
+  PASS: 'drop database postgres' was never issued
+  PASS: the connection door was never shut
+== 6. anti-vacuity control: with a base present, rebuild proceeds, replacement built first ==
+  PASS: rebuild succeeds when the base snapshot is there
+  PASS: it does drop postgres
+  PASS: the replacement is BUILT from the base before postgres is dropped
+  PASS: and is renamed into place after it
+  PASS: postgres is never created from scratch mid-swap — it is renamed in
+  PASS: the migrations are back in the tree afterwards
+== 6b. the swap window ignores INT/TERM, so Ctrl-C cannot land between drop and rename ==
+  PASS: INT/TERM are ignored across the drop+rename pair and restored after it
+== 7. down then rebuild: refuses cleanly, never half-destroys ==
+  PASS: down succeeds
+  PASS: down says the snapshots go with the volume
+  PASS: rebuild after down exits non-zero
+  PASS: nothing was dropped anywhere
+  PASS: no destructive statement was issued at all
+== 8. down reports what it actually stopped ==
+  PASS: it counts this project's containers before and after
+== 9. drop takes a bare rig_ name, or nothing ==
+  PASS: an argument carrying a second statement is refused
+  PASS: no SQL was built from it
+  PASS: a database that is not a rig_ clone is refused
+  PASS: still no destructive SQL
+  PASS: this checkout's own clone drops on a bare name
+  PASS: exactly one drop, of the clone that was named
+== 9b. a rig_ name carrying another checkout's key needs --force-foreign ==
+  PASS: a rig_ name carrying a different checkout key is refused on a bare name
+  PASS: and the refusal names the override that would do it
+  PASS: nothing was dropped
+  PASS: --force-foreign drops it deliberately
+  PASS: exactly once
+  PASS: the existing assume-owned override also lets a foreign name through
+  PASS: and drops exactly the named clone
+== 10. drop --all only ever names THIS checkout's rig_ clones ==
+  PASS: drop --all succeeds
+  PASS: it dropped this checkout's two clones
+  PASS: another checkout's clone is LEFT ALONE
+  PASS: and it says one was left alone
+  PASS: it did not touch the snapshots
+  PASS: it did not touch postgres
+== 10b. two checkouts get different clone namespaces ==
+  PASS: two checkouts derive different rig_ prefixes
+  PASS: a run succeeds
+  PASS: the clone it minted carries this checkout's key
+== 11. the snapshot names come from the environment and are validated ==
+  PASS: MYCLICK_TEMPLATE_DB=postgres is refused
+  PASS: it refused before issuing anything
+  PASS: a base name carrying a second statement is refused
+  PASS: again, before issuing anything
+== 12. a park directory belonging to another checkout is refused, not adopted ==
+  PASS: up refuses a park directory owned by another checkout
+  PASS: it says why
+  PASS: this tree still has its migrations
+  PASS: their file was not pulled into this tree
+  PASS: their park directory is untouched
+== 13. anti-vacuity control: our own leftovers ARE taken back ==
+  PASS: a park directory this checkout owns is not refused
+  PASS: the leftover came back into this tree
+== 14. every exit from up puts the working tree back ==
+  PASS: up refuses when the database it started is not empty
+  PASS: the refusal is the cold assert
+  PASS: supabase/migrations/ is NOT left gutted
+  PASS: and the message says where the migrations went
+  PASS: supabase/config.toml is put back
+== 15. a stack that answers but is not this checkout's is refused ==
+  PASS: rebuild against a foreign stack exits non-zero
+  PASS: it says whose stack it is not
+  PASS: it names what is actually on that port
+  PASS: no destructive statement was issued
+== 16. a stack shut mid-snapshot is re-opened rather than left unbootable ==
+  PASS: status still works when postgres was left closed
+  PASS: it says it repaired the stack
+  PASS: it re-opened the door
+  PASS: anti-vacuity: a healthy stack is not 'repaired'
+== 17. test selection is an anchored prefix, and never runs a file twice ==
+  PASS: an unknown test name is refused
+  PASS: it says why
+  PASS: a regex metacharacter no longer matches 0097 by accident
+  PASS: naming the same file two ways still runs
+  PASS: it ran exactly one clone, not two
+== 18. --with-changed covers untracked files and applies each file once ==
+  PASS: run --with-changed succeeds
+  PASS: a staged-and-modified file is applied once, not twice
+  PASS: a brand-new untracked function is applied, not silently skipped
+== 19. --expect-fail: the verdict inversion, in all four directions ==
+  PASS: a genuinely failing test turns a plain run RED
+  PASS: and reports FAIL
+  PASS: the same failing test under --expect-fail turns the run GREEN
+  PASS: and says the mutation bit
+  PASS: anti-vacuity: a passing test passes a plain run
+  PASS: anti-vacuity: a test that STILL PASSES fails under --expect-fail
+  PASS: and says the mutation did not bite
+== 20. a mutation that never reached the database is never 'the expected failure' ==
+  PASS: a --with file that will not apply stays FAIL even under --expect-fail
+  PASS: and is reported as WITH-FAIL, not as a passing proof
+  PASS: a missing template is refused rather than counted as the expected failure
+== 21. a stack another CHECKOUT built is refused, even though the project matches ==
+  PASS: rebuild against a sibling checkout's stack exits non-zero
+  PASS: it says whose stack it is not
+  PASS: it names the checkout that did build it
+  PASS: the override incantation is never offered for a stack another checkout stamped
+  PASS: nothing was dropped
+  PASS: the door was never shut
+  PASS: up refuses to overwrite that checkout's snapshots too
+  PASS: and says why
+  PASS: and up's refusal never offers the override either
+  PASS: and puts this tree's migrations back
+== 21b. anti-vacuity: our own stamp is accepted, and an unstamped base is not ==
+  PASS: a base stamped by THIS checkout rebuilds normally
+  PASS: an unstamped base is refused rather than assumed to be ours
+  PASS: and says the stamp is missing
+  PASS: still nothing dropped
+  PASS: MYCLICK_RIG_ASSUME_OWNED=1 takes it over deliberately
+  PASS: and announces itself
+== 22. down proves ownership before it deletes a volume ==
+  PASS: down against a sibling checkout's stack exits non-zero
+  PASS: it says what it is refusing to do
+  PASS: down's claim=1 refusal never offers the override
+  PASS: supabase stop was NEVER invoked
+  PASS: down on an unstamped stack is refused too
+  PASS: and again, nothing was stopped
+== 22b. anti-vacuity: our own stack stops, and a stopped one is a clean no-op ==
+  PASS: down succeeds against the stack this checkout built
+  PASS: it names the project explicitly rather than re-deriving it
+  PASS: a second down is a clean no-op
+  PASS: and says there was nothing to stop
+  PASS: it did not call stop again
+== 23. a stack wrecked mid-swap is repaired, not left dead ==
+  PASS: status against a stack with no postgres still works
+  PASS: it recognises the interrupted swap
+  PASS: it renames the staged database into place
+  PASS: status against a stack with no postgres and no staged copy still works
+  PASS: it rebuilds postgres from the base
+  PASS: from the base snapshot
+  PASS: with nothing to restore from, it says so plainly
+  PASS: and names the only way out
+== 23b. anti-vacuity: a healthy stack is not 'repaired' ==
+  PASS: a healthy stack triggers no repair
+== 24. snapshots build the replacement before dropping the old one ==
+  PASS: up succeeds over snapshots this checkout already owns
+  PASS: the new copy exists before the snapshot it replaces is dropped
+  PASS: and is renamed into place
+  PASS: stage_snapshot_of_postgres creates the copy and never touches the target
+  PASS: promote_snapshot only renames and drops — the replacement must already exist
+== 25. rebuild replays the database settings and ACL it cannot copy ==
+  PASS: rebuild succeeds
+  PASS: the captured settings are replayed onto the recreated postgres, after the swap
+  PASS: and so is the database ACL it captured
+  PASS: the cluster-wide promotion still happens too
+== 25b. a base that is not COLD is refused, out loud ==
+  PASS: rebuild refuses a base that is not a cold snapshot
+  PASS: and SAYS so, rather than exiting silently
+  PASS: naming what it found
+  PASS: postgres is untouched
+  PASS: and the staged database is cleaned up
+== 25c. a checkout path containing a quote does not break the stamp SQL ==
+  PASS: up succeeds from a checkout whose path contains a single quote
+  PASS: the quote is DOUBLED for SQL in both stamps, not backslash-escaped
+  PASS: and both string literals are still closed properly
+== 26. --with-changed applies .sql files and nothing else ==
+  PASS: run --with-changed succeeds
+  PASS: the new .sql function is applied
+  PASS: a non-SQL file in that directory is NOT handed to psql
+  PASS: and neither is a .bak
+== 27. the scratch directory outside the checkout is per-checkout BY DEFAULT ==
+  PASS: status works with MYCLICK_RIG_TMPDIR unset
+  PASS: checkout A derives its scratch directory from its own path
+  PASS: checkout B derives a different one from its own path
+  PASS: the two default scratch directories are not the same directory
+  PASS: B cannot see A's park directory at all
+  PASS: and never pulls A's parked migration into its tree
+  PASS: A's park directory is untouched
+== 27b. anti-vacuity: the same marker in B's OWN default park directory IS refused ==
+  PASS: a foreign owner in the directory B actually uses stops it
+  PASS: so the isolation above is real, not a dead check
+== 28. a foreign stack on the CLI default port is never reached, override or no override ==
+  PASS: rebuild refuses when this checkout has nothing to resolve, even with the override on
+  PASS: PORT PROVENANCE: not one statement reached the stack on 54322
+  PASS: it says it is refusing to guess
+  PASS: down finds no container for THIS project and says so
+  PASS: rather than stopping the stack that is there
+  PASS: supabase stop was never invoked
+== 28b. anti-vacuity: with a resolvable stack the override does proceed ==
+  PASS: the same override on a resolvable stack rebuilds
+  PASS: and issues the statements it is supposed to
+== 29. clone mints one throwaway database and validates its tag ==
+  PASS: a clone tag carrying a second statement is refused
+  PASS: no SQL was built from it
+  PASS: a plain tag clones
+  PASS: exactly one clone, carrying this checkout's key
+  PASS: and it prints the URL of the database it made
+  PASS: clone destroys nothing
+== 30. -j N runs every file and still collates every verdict ==
+  PASS: a parallel run of the whole suite succeeds
+  PASS: one clone per test file
+  PASS: and every clone is dropped again
+  PASS: three verdicts reported
+  PASS: one failing file turns a parallel run RED
+  PASS: and it names the file that failed
+== 31. an interrupted run does not report success ==
+  PASS: the SIGINT was actually delivered while the run was in flight
+  PASS: and it did stop the run short of all 60 files
+  PASS: a run interrupted by Ctrl-C does NOT exit 0
+  PASS: it exits 130 — what a shell reports for SIGINT
+  PASS: and 143 for SIGTERM
+== 31b. anti-vacuity: the same suite, uninterrupted, still exits 0 ==
+  PASS: an uninterrupted run of the same 60 files exits 0
+  PASS: having asked for all 60
+== 32. the healer never writes to a stack another checkout built ==
+  PASS: rebuild against a sibling's wrecked stack exits non-zero
+  PASS: and never created 'postgres' on it
+  PASS: it refuses before the healer is even reached
+  PASS: down against the same stack exits non-zero
+  PASS: and it too created nothing
+  PASS: status does not repair a stack it does not own either
+  PASS: the healer says it is leaving the repair alone
+  PASS: and names the checkout it belongs to
+  PASS: a door another checkout's snapshot is holding shut is left shut
+== 32b. anti-vacuity: on our OWN stack the healer still repairs ==
+  PASS: our own missing postgres IS recreated
+  PASS: and our own shut door IS re-opened
+== 32c. a replacement staged by another checkout is not overwritten ==
+  PASS: status still works
+  PASS: the postgres name is NOT taken while another checkout's swap is unfinished
+  PASS: and it names the staged database it is protecting
+== 33. rebuild does not destroy the old template before the new one exists ==
+  PASS: rebuild succeeds
+  PASS: the old template is moved aside, the new one renamed in, and only THEN is the old one dropped
+  PASS: and it stops being 'myclick_tmpl' before the chain replays, so a concurrent run finds none
+  PASS: the canary interrogates the candidate BEFORE it takes the live template name
+== 33b. a rejected candidate never takes the live template name (rebuild path) ==
+  PASS: a rebuild whose canary fails exits non-zero
+  PASS: and shows the canary's finding
+  PASS: and says the set-aside template went back
+  PASS: the rejected candidate never became 'myclick_tmpl'
+  PASS: the set-aside template was renamed back into place
+  PASS: so a live 'myclick_tmpl' is still on the stack
+  PASS: the rejected candidate is gone
+  PASS: and nothing is left parked under the stale name
+== 33c. the same failure on the up path installs nothing ==
+  PASS: an up whose canary fails exits non-zero
+  PASS: and says the candidate was dropped, not installed
+  PASS: no 'myclick_tmpl' exists — run refuses rather than cloning a judged-wrong template
+  PASS: and the rejected candidate is gone
+  PASS: the migrations are back in the tree
+== 33d. run refuses a template that was not built from this tree's chain ==
+  PASS: up builds the template
+  PASS: and stamps the chain fingerprint on the CANDIDATE, before promotion
+  PASS: anti-vacuity: run accepts the template it just built
+  PASS: after a migration edit, run refuses the now-stale template
+  PASS: and says why
+  PASS: naming rebuild as the remedy
+  PASS: and minted no clone off the stale template
+  PASS: rebuild rebuilds the template from the edited chain
+  PASS: and run accepts it again
+== 34. every refusal names a command that will actually work ==
+  PASS: run with no template refuses
+  PASS: and points at rebuild, which is what works from here
+  PASS: not at up, which would refuse on this stack
+  PASS: rebuild with no base snapshot refuses
+  PASS: and says the volume has to go first
+  PASS: and, unstamped, says down will need the ownership assertion
+== 34c. a refused up never arms down (the incident class) ==
+  PASS: up refuses a populated stack nobody has stamped
+  PASS: the advice still names down as the only way to a cold volume
+  PASS: and says down will refuse without the ownership assertion
+  PASS: the refused up left template1 UNSTAMPED
+  PASS: so the advised down still refuses — the refusal never armed it
+  PASS: and supabase stop was never invoked
+== 34b. anti-vacuity: on a stack with nothing built, the answer really is 'up' ==
+  PASS: an unbuilt stack is told to run up
+== 34d. advice on a stack ANOTHER checkout stamped never names the override (run path) ==
+  PASS: run with no template still refuses on a sibling's stack
+  PASS: the override incantation is NOT offered on a stack another checkout stamped
+  PASS: the advice names the checkout that owns the stack
+  PASS: and says to wait, or take a separate stack
+  PASS: supabase stop was never invoked
+== 34e. the same distinction on the rebuild path (base lost, stack stamped by A) ==
+  PASS: rebuild with no base on a sibling's stack refuses
+  PASS: and its advice never names the override either
+  PASS: it names the owning checkout
+  PASS: supabase stop was never invoked
+  PASS: and nothing was dropped
+== 34f. anti-vacuity: the same two states UNSTAMPED still offer the override ==
+  PASS: run with no template refuses on the unstamped stack too
+  PASS: but here the override advice IS printed
+== 34g. docker off PATH: a sibling-stamped stack is refused without the override ==
+  PASS: rebuild refuses when docker cannot vouch for the stack
+  PASS: and says docker is what it is missing
+  PASS: the stamp still names the owning checkout
+  PASS: and the override is never printed for a stack another checkout stamped
+  PASS: nothing was dropped
+  PASS: unstamped, the same refusal still fires
+  PASS: but with no stamp anywhere the override IS the advice
+== 35. a template is never built from a partial migration chain ==
+  PASS: apply_chain refuses a park directory that has gone empty
+  PASS: and says how few it found
+  PASS: and why that is refused
+== 35b. anti-vacuity: the same call over a full park directory succeeds ==
+  PASS: a full park directory applies
+  PASS: having applied all 60
+== 35c. the count applied must EQUAL the count parked, not merely clear the floor ==
+  PASS: apply_chain refuses when fewer migrations applied than were parked
+  PASS: and says how many were parked
+  PASS: against how many actually applied
+  PASS: and why that is refused
+== 36. a healer that cannot read the stack says so instead of shrugging ==
+  PASS: it reports that it could not read the state of 'postgres'
+  PASS: and repairs nothing on a guess
+== 36b. anti-vacuity: a stack that answers is not reported unreadable ==
+  PASS: a healthy stack produces no such report
+== 37. up proves ownership BEFORE it touches the working tree ==
+  PASS: up against a sibling checkout's stack refuses
+  PASS: and never booted a stack to find that out
+  PASS: the migrations were never moved out of the tree
+  PASS: and config.toml was never edited
+== 37b. anti-vacuity: with nothing running, up still boots a stack ==
+  PASS: up from nothing succeeds
+  PASS: and did boot the stack
+== 37c. and a HALF-started stack is finished, not refused ==
+  PASS: up finishes starting a stack whose containers are up but which answers nothing
+  PASS: it called supabase start
+  PASS: and never refused for want of a URL it was about to create
+== 38. losing the base snapshot does not strip the stack of its owner ==
+  PASS: rebuild still refuses — there is genuinely no base to rebuild from
+  PASS: and it names down as the way out
+  PASS: and down WORKS, because the stack's stamp did not live on the snapshot
+  PASS: it stopped this project explicitly
+== 38b. anti-vacuity: a template1 stamp naming another checkout is still refused ==
+  PASS: down refuses a stack another checkout stamped on template1
+  PASS: and names it
+  PASS: and stops nothing
+== 38c. a foreign stamp on EITHER object refuses, and up claims the stack before it builds ==
+  PASS: our own base stamp does not override another checkout's stack stamp
+  PASS: and nothing was dropped
+  PASS: and up refuses to build over it too
+  PASS: saying whose it is
+  PASS: up succeeds
+  PASS: the stack is claimed BEFORE the first snapshot, so a failed build still leaves a stack that can be stopped
+  PASS: and only AFTER the database is proven cold, so a refusal leaves no claim behind
+== 38d. a stock template1 comment is not somebody's claim ==
+  PASS: with no rig stamp anywhere, rebuild refuses — nobody has claimed the stack
+  PASS: and says the stamp is ABSENT, not that somebody else holds it
+  PASS: initdb's own comment is never quoted back as an owner
+  PASS: and nothing was dropped either way
+  PASS: anti-vacuity: a real rig stamp on template1 IS accepted
+== 39. static checks ==
+  PASS: bash -n is clean
+  PASS: no connection string in the file hardcodes a port
+  PASS: every default path this rig keeps under /tmp is keyed to the checkout
+  PASS: snapshot_from_postgres installs no EXIT handler of its own
+  PASS: cmd_rebuild never touches the EXIT handler
+  PASS: the only place EXIT is cleared is inside the cleanup handler itself
+  PASS: one handler, installed at the top for EXIT and for each signal
+  PASS: and nothing else installs a top-level handler
+  PASS: the signal handlers name their own signal, so an interrupted run can exit non-zero
+  PASS: reading or sourcing the file runs no command
+== 40. the CI runner's own collation never lets a missing verdict read as a pass ==
+  PASS: the 'Run supabase/tests' step was located in the workflow and extracted
+  PASS: with every test passing, the CI runner reports success
+  PASS: and counts all three
+  PASS: no worker went missing
+  PASS: a worker killed before it can record a verdict turns the job RED
+  PASS: and the summary says the verdict was missing
+  PASS: it is never counted as a pass
+
+ALL PASS

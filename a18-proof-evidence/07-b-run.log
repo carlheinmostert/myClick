@@ -1,0 +1,8 @@
+No template 'myclick_tmpl' on 127.0.0.1:55422.
+
+This stack was built by a DIFFERENT checkout: /Users/chm/dev/myclick-a18-rig-proof
+  this checkout : /Users/chm/dev/myclick-a18-rig-proof-b
+What will work from here: let that checkout finish, or give this checkout its own stack
+by setting a unique project_id (and ports) in supabase/config.toml. Destroying this one
+would take out work that is not yours.
+EXIT:1

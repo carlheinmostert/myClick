@@ -1,0 +1,4 @@
+NOTICE:  database "rig_1831088491_snap_22040" does not exist, skipping
+STAGED=rig_1831088491_snap_22040
+held_pid=22011
+exit=2

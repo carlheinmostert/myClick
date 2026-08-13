@@ -1,0 +1,1 @@
+mid-rebuild detected at i=6 tmpl=1 stale=1

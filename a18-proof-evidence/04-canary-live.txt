@@ -1,0 +1,6 @@
+-- settings on source vs clone --
+app.settings.jwt_secret source='super-secret-jwt-token-with-at-least-32-characters-long' clone='super-secret-jwt-token-with-at-least-32-characters-long'
+app.settings.jwt_exp source='3600' clone='3600'
+-- ACL --
+source=(default)
+clone=(default)

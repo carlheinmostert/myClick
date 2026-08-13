@@ -243,7 +243,10 @@ default port 54322 belongs to whichever stack booted first. The rig drops databa
   manual `create database` the script never mentioned. `down` deliberately does **not** repair —
   it is about to delete the volume, so the repair would buy nothing and used to mean `down` wrote
   to a stack it then refused to touch. Neither of its two proofs needs a healthy `postgres`; both
-  read `template1`, which is never closed.
+  read `template1`, which is never closed. The door probe must normalise the boolean to `t`/`f`
+  in SQL: Postgres's `datallowconn::text` returns `true`/`false`, and an earlier version that
+  compared `::text` to `f` silently never healed a live closed door (the shim fixtures return
+  `t`/`f`, so the suite stayed green — caught by the A18 sacrificial-stack proof).
 - **When it cannot read the stack, it says so.** The probe that reads `postgres`'s state used to
   swallow a connection error as "nothing to do", which is the worst possible reading — the state
   the healer exists to repair is the same state that makes the connection flaky. It now retries
