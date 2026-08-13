@@ -122,16 +122,25 @@ nothing and exits 0.
 
 - **Which are missing** is decided on the ledger's `name` column via the same two-pass matcher
   the function apply uses (see [below](#never-run-supabase-db-push-or-supabase-link) for why
-  `version` cannot be used). Pass 1 matches the full file stem; pass 2 strips the ordinal off
-  both sides so a migration [ADR-0043](../docs/adr/) renumbered still finds its row.
-- **Every ledger row must be accounted for too**, and the match runs in both directions for one
-  specific reason: pass 2's leftovers are *donors*. Any row pass 1 could not place can vouch
-  for a future file whose descriptive part happens to match it — and `my_actionable_counts_rpc`
-  is a live RPC name, so `0123_my_actionable_counts_rpc.sql` would have been handed that row,
-  reported as applied, and skipped in silence. The eight rows with no git file (companions
-  ADR-0043 merged into their parents) are therefore **declared by name** in
-  `DECLARED_ORPHAN_LEDGER_ROWS`: accounted for, never donors. An *undeclared* leftover is
-  refused, which is also what catches a migration file renamed or deleted after it was applied.
+  `version` cannot be used). Pass 1 matches the full file stem. Pass 2 matches the
+  **declared aliases** in `DECLARED_LEDGER_ALIASES` — the 84 hand-relayed rows whose name is
+  not the file stem, each written down against the exact file it belongs to, so a migration
+  [ADR-0043](../docs/adr/) renumbered still finds its row.
+- **Pass 2 is a written record and not a rule**, and that is the difference between a refusal
+  and a silent skip. It used to strip the ordinal off both sides and match what was left, which
+  makes any unplaced row a *donor*: delete an applied `0004_delta.sql`, commit a genuinely new
+  `0066_delta.sql`, and the new migration is handed that row, reported as applied, and skipped
+  in silence — exit 0, functions land, and nothing catches it, because contiguity sees an empty
+  missing set and proof h1 calls this same matcher. A declared table cannot do that: a row
+  vouches only for the stem it was recorded against, and a *missing* declaration strands an
+  applied file (a refusal somebody reads) rather than blessing a new one.
+- **Every ledger row must be accounted for too.** The eight rows with no git file at all
+  (companions ADR-0043 merged into their parents) are **declared by name** in
+  `DECLARED_ORPHAN_LEDGER_ROWS`. An *undeclared* leftover is refused, which is what catches a
+  migration file renamed or deleted after it was applied. Both declarations record **staging's**
+  history — the only hosted ledger this tooling may touch — and
+  `tests/fixtures/staging-ledger-2026-08-13.txt` holds that ledger's 120 row names so the unit
+  suite proves the declarations still resolve it.
 - **A missing set must be a contiguous tail** of the sorted files. A gap in the middle means
   either an applied migration was renamed so its ledger row no longer matches it, or a later
   migration was applied out of band — and applying is the wrong answer to both. Position alone
@@ -184,10 +193,27 @@ deploy actually takes to staging. There the host names no project at all; the **
 carries the project ref (`postgres.<ref>`), and Supavisor routes the connection by that
 suffix. Unlike a query parameter, the username decides where the connection lands, so for
 that one host shape tooth 4 accepts iff the username ends with the staging ref — a pooler URL
-with a wrong username, or no userinfo at all, is still refused. For the
-same reason the script refuses a URL with **no host** (libpq would fill it in from `PGHOST`,
-so every text check would be reading a string while psql connected somewhere else) and a URL
-carrying **`hostaddr=`** (which redirects the connection away from the host it names).
+with a wrong username, or no userinfo at all, is still refused.
+
+Both teeth read the URL's **authority**, and libpq reads more than that. Anything that sends
+the connection somewhere the authority does not name is **refused outright** rather than
+modelled, because a check that has to emulate libpq's parser is a check that is wrong the
+first time libpq changes — and each of these was demonstrated printing *"host names the
+staging project ref"* while transacting with a different database:
+
+| refused | why it is not just decoration |
+|---|---|
+| a URL with **no host** | libpq fills it in from `PGHOST`, so every text check reads a string while psql connects elsewhere |
+| **`hostaddr=`** in the URL | redirects the TCP connection while leaving `host` in place for TLS/SNI |
+| **`PGHOSTADDR`** in the environment | the same thing, from outside the string, and it applies even when the URL names a host |
+| **`?host=`** / **`?port=`** | in a libpq URI a query parameter of that name *overrides* the authority — and it defeats `--from-zero`'s local-host gate in the direction that replays the entire chain |
+| **`host-a,host-b`** | libpq tries each in turn; the parse sees the first, the connection may land on the second |
+| a **percent-encoded** query | libpq decodes the keyword before matching it, so `%68ost=` is `host=` |
+
+A parameter that decides nothing — `sslmode`, `application_name` — is still accepted.
+`tests/test_target_identity.sh` runs the real script against every one of these shapes with a
+fake URL, on every PR, and asserts both that the refusal fires and that the acceptance line is
+absent.
 
 Tooth 6 is the one that catches a correctly-named staging URL sitting in front of restored
 production data — [`0091_world_singleton`](migrations/0091_world_singleton.sql) exists for
@@ -204,10 +230,17 @@ functions reach a database before that migration does, every account already out
 window is cut off from sending a photo — silently, at the shutter.
 
 So the function half **refuses to run** while any migration in git is missing from the target,
-and proves afterwards that nobody is locked out rather than assuming it. That refusal is
-unchanged now that migrations apply automatically ahead of it — what changed is its job. It is
-no longer the mechanism holding the ordering; it is the **proof** that the migration applier
-did its work, re-read from the ledger independently rather than taken on the applier's word.
+and proves afterwards that nobody is locked out rather than assuming it. What changed when
+migrations started applying automatically ahead of it is its **job**: it is no longer the
+mechanism holding the ordering; it is the **proof** that the migration applier did its work,
+re-read from the ledger independently rather than taken on the applier's word.
+
+The refusal itself was **widened**, not left alone, and it is worth knowing because it can now
+stop a ship for a reason it never used to. It calls the same matcher, so it also refuses on an
+**undeclared leftover ledger row** — a migration file renamed or deleted after it was applied.
+That state used to pass here silently. It now blocks the canonical functions and the TestFlight
+upload, and the fix is a human one: restore the filename, or record the row in
+`DECLARED_ORPHAN_LEDGER_ROWS`.
 In order, the script:
 
 1. refuses if `supabase/` has uncommitted changes;

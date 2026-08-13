@@ -794,7 +794,16 @@ def plan(live_path, require_clean=False, canary=False, quiet=False):
 # lint -- what may never appear in a canonical file
 # --------------------------------------------------------------------------------------
 
-RE_TXN = re.compile(r"^\s*(begin|commit|rollback|start\s+transaction|end)\s*(;|\s|$)", re.I)
+# EVERY spelling of transaction control, not the four that come to mind. `ABORT` is the SQL
+# standard's synonym for ROLLBACK and Postgres accepts it, and leaving it out was not a
+# cosmetic gap: a migration containing `abort;` ends the applier's `psql -1` transaction, so
+# the DDL above it is DISCARDED, the statements after it run in autocommit, and the ledger
+# INSERT at the end of the bundle then commits ON ITS OWN. The file is recorded as applied
+# while none of it landed, permanently -- the next run sees the row and applies nothing. That
+# is the precise outcome the one-transaction-per-file promise exists to make impossible, and
+# all three proofs pass through it because h1/h2/h3 interrogate the LEDGER, not the schema.
+RE_TXN = re.compile(
+    r"^\s*(begin|start\s+transaction|commit|end|rollback|abort)\s*(;|\s|$)", re.I)
 
 
 def lint_canonical():
@@ -909,10 +918,17 @@ def strip_sql_comments(sql):
 
 # Statements that CANNOT run inside a transaction block. Anchored at the start of the
 # comment-stripped statement, so a header that talks about them is not a finding.
+#
+# REINDEX is the one with a shape rather than a keyword. `REINDEX TABLE t` is transaction-safe
+# and must not be reported; `REINDEX DATABASE` and `REINDEX SYSTEM` cannot run in a transaction
+# block at all (they touch more than one database object set), and `... CONCURRENTLY` cannot
+# either. Only the concurrent form was matched, so two statements the comment above claims to
+# cover would have reached a live database mid-deploy and aborted there.
 RE_MIG_OUTSIDE_TXN = re.compile(
     r"^(?:"
     r"(?:create|drop)\s+(?:unique\s+)?index\s+concurrently\b"
     r"|reindex\s+(?:\w+\s+)?concurrently\b"
+    r"|reindex\s+(?:database|system)\b"
     r"|vacuum\b"
     r"|alter\s+system\b"
     r"|(?:create|drop)\s+(?:database|tablespace)\b"
@@ -1007,9 +1023,165 @@ def lint_migrations():
 # way, including the whole 0039-0051 streaming block. Comparing ordinals in either direction
 # therefore manufactures false "missing" rows for migrations that are demonstrably applied,
 # and a guard that cries wolf on fourteen healthy migrations is a guard someone switches off.
-# Only the descriptive remainder is stable, so the ordinal is stripped from BOTH sides.
+#
+# WHY THAT SECOND PASS IS A DECLARED TABLE AND NO LONGER A RULE
+#
+# The original pass 2 stripped the ordinal off BOTH sides and matched what was left. It fits
+# the three forms above, and it has one failure that is worse than anything it fixes: the
+# ordinal-stripped remainder is not an identity. A ledger row whose file was renamed or
+# deleted becomes a DONOR, and it will vouch for ANY future file whose descriptive part
+# happens to match -- so delete an applied `0004_delta.sql`, commit a genuinely new
+# `0066_delta.sql`, and the new migration is reported as already applied. Exit 0, "nothing to
+# apply ... this is a SUCCESS", functions land, and the migration never ran. Nothing catches
+# it: contiguity sees an empty missing set, which is contiguous; the unaccounted-row refusal
+# that should have caught the DELETION is HEALED by the new file rather than by a human; and
+# proof h1 calls this same matcher, so it agrees with the bug.
+#
+# DECLARED_ORPHAN_LEDGER_ROWS already names that hazard and closes it for eight rows. The
+# other 112 had it open. So the rule becomes a record: every ledger row that needs pass 2 is
+# LISTED against the exact file stem it belongs to, below. History is finite and it stopped
+# growing the day this pipeline started writing full stems -- there is nothing to infer.
+#
+# The failure direction is what makes this the right shape. A missing declaration cannot make
+# a new file look applied; it makes an applied file look missing, which is a refusal a person
+# reads. Guessing had the opposite bias.
+#
+# SCOPE, stated because a shared constant tempts nobody to check: this table (and
+# DECLARED_ORPHAN_LEDGER_ROWS above it) records STAGING's hand-relay history, which is the
+# only hosted ledger this tooling may touch -- production is refused unconditionally by
+# scripts/apply-migrations.sh and migrations there remain a human act. A ledger built from
+# zero locally needs no entry at all: every row carries the full file stem and pass 1 takes it.
 
 RE_ORDINAL = re.compile(r"^\d+[a-z]?_")
+
+
+# --------------------------------------------------------------------------------------
+# The hand-relayed ledger rows whose NAME is not the file stem, and which file each one is
+# --------------------------------------------------------------------------------------
+#
+# (file stem in git, name in supabase_migrations.schema_migrations on staging)
+#
+# Two shapes, both from the era before ADR-0050 and before this pipeline existed:
+#
+#   the ordinal was never written    `premises` for 0003_premises.sql. The MCP relay recorded
+#                                    the descriptive part only.
+#   the ordinal disagrees with git   `0033_distribution_revocation_and_epoch` for
+#                                    0040_distribution_revocation_and_epoch.sql -- ADR-0043's
+#                                    renumbering of the out-of-band streaming block.
+#
+# `premises` appears TWICE because two files reduce to it (0003 and 0008) and the ledger
+# genuinely carries two rows. Both are declared; the match is a multiset, so one row is
+# consumed per file and a half-applied pair still reports as half-applied.
+#
+# NOTHING IS EVER ADDED HERE. A new migration is matched by its full stem on pass 1. An entry
+# is removed only when its migration is removed from git, and the row it names then becomes an
+# undeclared leftover -- which is a refusal, and correctly so.
+DECLARED_LEDGER_ALIASES = (
+    ("0001_enums_and_core_entities",                             "enums_and_core_entities"),
+    ("0002_crypto_artifact_storage",                             "crypto_artifact_storage"),
+    ("0003_premises",                                            "premises"),
+    ("0004_commercial",                                          "commercial"),
+    ("0005_predicates",                                          "predicates"),
+    ("0006_accounts_persons",                                    "accounts_persons"),
+    ("0007_clicks_membership_optin",                             "clicks_membership_optin"),
+    ("0008_premises",                                            "premises"),
+    ("0009_key_distribution",                                    "key_distribution"),
+    ("0010_licences_billing",                                    "licences_billing"),
+    ("0011_approvals_audit",                                     "approvals_audit"),
+    ("0012_auth_wiring",                                         "auth_wiring"),
+    ("0013_create_person_idempotent",                            "create_person_idempotent"),
+    ("0014_widen_embedding_template_index_cap",                  "widen_embedding_template_index_cap"),
+    ("0015_store_embedding_base64_decode",                       "store_embedding_base64_decode"),
+    ("0016_clicks_read_and_durable_invite",                      "clicks_read_and_durable_invite"),
+    ("0017_membership_admit_and_pending",                        "membership_admit_and_pending"),
+    ("0019_my_people_click_exposure",                            "0018_my_people_click_exposure"),
+    ("0020_pii_name_ciphertext",                                 "pii_name_ciphertext"),
+    ("0021_list_my_premises",                                    "list_my_premises"),
+    ("0022_approval_name_ciphertext",                            "approval_name_ciphertext"),
+    ("0023_pii_click_name_ciphertext",                           "pii_click_name_ciphertext"),
+    ("0024_click_name_no_plaintext_to_nonmembers",               "click_name_no_plaintext_to_nonmembers"),
+    ("0026_capture_eligibility_by_acl",                          "capture_eligibility_by_acl"),
+    ("0027_member_display_names",                                "member_display_names"),
+    ("0028_list_click_recognised_people",                        "list_click_recognised_people"),
+    ("0029_fetch_my_person_vault_wrap",                          "fetch_my_person_vault_wrap"),
+    ("0030_guardian_proposal_two_sided_consent",                 "guardian_proposal_two_sided_consent"),
+    ("0031_group_key_rotation_reseal_and_revoke",                "group_key_rotation_reseal_and_revoke"),
+    ("0032_privacy_review_acl_and_consent_csv",                  "privacy_review_acl_and_consent_csv"),
+    ("0033_remove_member_needs_rotation",                        "remove_member_needs_rotation"),
+    ("0034_request_guardianship",                                "request_guardianship"),
+    ("0035_update_event_window",                                 "update_event_window"),
+    ("0036_enrol_person",                                        "enrol_person"),
+    ("0037_webauthn_credentials",                                "webauthn_credentials"),
+    ("0038_webauthn_recovery",                                   "webauthn_recovery"),
+    ("0039_streaming_consent_dials",                             "0032_streaming_consent_dials"),
+    ("0040_distribution_revocation_and_epoch",                   "0033_distribution_revocation_and_epoch"),
+    ("0041_stream_blob_core",                                    "0034_stream_blob_core"),
+    ("0042_stream_entitlement",                                  "0035_stream_entitlement"),
+    ("0043_stream_blobs_storage_bucket",                         "0036_stream_blobs_storage_bucket"),
+    ("0044_stream_publish_and_delivery_gate",                    "0037_stream_publish_and_delivery_gate"),
+    ("0045_withdrawal_and_reblur_rpcs",                          "0038_withdrawal_and_reblur_rpcs"),
+    ("0046_retract_and_admin_shred",                             "0039_retract_and_admin_shred"),
+    ("0047_receive_scope_and_subscription",                      "0040_receive_scope_and_subscription"),
+    ("0048_republish_deletes_predecessor_object",                "0041_republish_deletes_predecessor_object"),
+    ("0049_rotation_reseal_stream_blobs",                        "0042_rotation_reseal_stream_blobs"),
+    ("0050_ttl_shred_job",                                       "0043_ttl_shred_job"),
+    ("0052_streaming_click_settings",                            "streaming_click_settings"),
+    ("0053_immediate_optin_admin_remove",                        "immediate_optin_admin_remove"),
+    ("0054_group_key_vault_escrow",                              "group_key_vault_escrow"),
+    ("0055_receive_scope_category_default",                      "receive_scope_category_default"),
+    ("0056_delete_person",                                       "delete_person"),
+    ("0062_push_tokens_foundation",                              "push_tokens_foundation"),
+    ("0063_approval_notification_delivery",                      "approval_notification_delivery"),
+    ("0064_request_outcome_notifications",                       "request_outcome_notifications"),
+    ("0065_stream_notification_delivery",                        "stream_notification_delivery"),
+    ("0066_member_request_inviter_notifications",                "member_request_inviter_notifications"),
+    ("0067_inviter_pending_visibility",                          "inviter_pending_visibility"),
+    ("0071_live_activity_token_burst_hygiene",                   "live_activity_token_burst_hygiene"),
+    ("0074_stream_blob_r2_deletion_queue",                       "stream_blob_r2_deletion_queue"),
+    ("0075_shred_reroute_to_r2",                                 "shred_reroute_to_r2"),
+    ("0076_flow_delivery_meter",                                 "flow_delivery_meter"),
+    ("0077_publish_stream_blob_size_bytes",                      "publish_stream_blob_size_bytes"),
+    ("0078_click_purpose_set",                                   "click_purpose_set"),
+    ("0079_structured_person_name",                              "structured_person_name"),
+    ("0080_biometric_verification_record",                       "biometric_verification_record"),
+    ("0081_admin_member_verified_emails",                        "admin_member_verified_emails"),
+    ("0082_optin_distribute_default_backfit",                    "optin_distribute_default_backfit"),
+    ("0086_membership_admitted_at_join_window",                  "0083_membership_admitted_at_join_window"),
+    ("0092_home_private_schema_and_cron_dispatchers",            "home_private_schema_and_cron_dispatchers"),
+    ("0093_outbox_wrap_crypto_shred",                            "outbox_wrap_crypto_shred"),
+    ("0094_tombstone_distribution_revocations_on_delete_person", "tombstone_distribution_revocations_on_delete_person"),
+    ("0095_correct_admitted_at_join_window_self_references",     "correct_admitted_at_join_window_self_references"),
+    ("0096_stream_subscription_owner_immutable",                 "stream_subscription_owner_immutable"),
+    ("0097_publish_stream_blob_streaming_enabled_gate",          "publish_stream_blob_streaming_enabled_gate"),
+    ("0098_optin_consent_marker_guard",                          "optin_consent_marker_guard"),
+    ("0104_organisation_foundation",                             "organisation_foundation"),
+    ("0105_organisation_invitation",                             "organisation_invitation"),
+    ("0106_organisation_owned_seats",                            "organisation_owned_seats"),
+    ("0107_organisation_flow_pool",                              "organisation_flow_pool"),
+    ("0108_organisation_sponsored_receive",                      "organisation_sponsored_receive"),
+    ("0109_salesperson_and_commission",                          "salesperson_and_commission"),
+    ("0110_account_notice_drain_cron",                           "account_notice_drain_cron"),
+)
+
+# stem -> the ledger names declared for it, in declaration order.
+LEDGER_ALIASES_BY_STEM = {}
+for _stem, _row in DECLARED_LEDGER_ALIASES:
+    LEDGER_ALIASES_BY_STEM.setdefault(_stem, []).append(_row)
+
+
+def malformed_ledger_aliases():
+    """Declared pairs that are not a renumbering or an ordinal-stripping of one another.
+
+    The table is data, and data is where a typo lands silently -- pairing a stem with the
+    WRONG row would make one migration look applied and strand another. Every legitimate entry
+    has the same descriptive remainder on both sides, so that is asserted rather than trusted.
+    Returned rather than raised, so the caller (a unit test) decides how loud to be.
+    """
+    bad = []
+    for stem, row in DECLARED_LEDGER_ALIASES:
+        if RE_ORDINAL.sub("", stem) != RE_ORDINAL.sub("", row):
+            bad.append((stem, row))
+    return bad
 
 
 # --------------------------------------------------------------------------------------
@@ -1023,24 +1195,25 @@ RE_ORDINAL = re.compile(r"^\d+[a-z]?_")
 #
 # WHY THEY HAVE TO BE NAMED HERE RATHER THAN LEFT TO SIT
 #
-# A leftover row does not merely sit there. Pass 2 strips the ordinal off BOTH sides, so any
-# row pass 1 could not place becomes a DONOR that can vouch for a future file whose
-# descriptive part happens to match it. `my_actionable_counts_rpc` is a live RPC name: the
-# day somebody commits 0123_my_actionable_counts_rpc.sql, pass 2 hands it this row, the plan
-# comes back empty, the applier prints "nothing to apply ... this is a SUCCESS" and exits 0,
-# and the canonical functions then land on a database that never got the migration. Silent,
-# green, and the exact failure this pipeline exists to prevent. The contiguity gate does not
-# catch it -- an empty missing set is contiguous -- and neither does proof h1, because h1
-# calls this same matcher and therefore agrees with the bug.
+# Two reasons, and the first one used to be the dangerous one. While pass 2 was a RULE that
+# stripped the ordinal off both sides, any row pass 1 could not place became a DONOR that
+# would vouch for a future file whose descriptive part happened to match it --
+# `my_actionable_counts_rpc` is a live RPC name, so the day somebody committed
+# 0123_my_actionable_counts_rpc.sql the plan would have come back empty and the migration
+# would have been skipped in silence. Pass 2 is now a DECLARED TABLE
+# (DECLARED_LEDGER_ALIASES), so no row donates to anything it was not written down against,
+# and that hazard is closed for every row rather than for these eight.
 #
-# Declaring them fixes it in the direction that fails safe. A declared row is ACCOUNTED FOR
-# but is never a donor, so it can vouch for nothing. Everything else must be explained by a
-# file: see `unaccounted` in match_ledger below, which is what turns "a ledger row lost its
-# file" from an invisible state into a refusal.
+# What remains is the second reason, and it is why this list still exists: match_ledger
+# reports every leftover row as UNACCOUNTED and the plan REFUSES on it, because a row whose
+# file vanished is how a rename or a deletion shows itself. These eight are real applied
+# migrations whose files legitimately no longer exist, so without a declaration they would
+# refuse every run forever. Declared means ACCOUNTED FOR, and nothing more than that.
 #
 # This list is not an allowlist that grows. It is a closed record of history that predates
 # the applier -- every row this pipeline writes carries the FULL FILE STEM and is therefore
 # matched on pass 1 forever. A NEW undeclared row appearing is a fact worth stopping for.
+# It records STAGING's history; see the SCOPE note above DECLARED_LEDGER_ALIASES.
 DECLARED_ORPHAN_LEDGER_ROWS = frozenset({
     "0038_withdrawal_and_reblur_rpcs_revoke_anon",   # folded into 0038's parent
     "0039a_shred_blob_object_storage_delete_bypass",  # folded into the 0039 retract/shred work
@@ -1063,15 +1236,17 @@ def match_ledger(ledger_names, migration_files):
                                historical event git can no longer explain.
 
     Consumption is a two-pass MULTISET match, not a set-membership test, and the distinction
-    is load-bearing. Two migrations reduce to the same bare name (0003_premises and
+    is load-bearing. Two migrations carry the same descriptive name (0003_premises and
     0008_premises; the ledger indeed carries `premises` twice). A set test would let ONE
     ledger row vouch for BOTH files, so a half-applied pair would report as fully applied --
     the exact false all-clear this guard exists to prevent.
 
-    Pass 1 consumes exact full-stem matches, which are unambiguous. Pass 2 then matches on the
-    ordinal-stripped remainder, so a renumbered migration still finds its ledger row but only
-    among what pass 1 genuinely left over. Residual limitation, stated rather than hidden: two
-    migrations sharing a descriptive name are told apart only by count, not by identity.
+    Pass 1 consumes exact full-stem matches, which are unambiguous, and covers every row this
+    pipeline has ever written. Pass 2 consumes the DECLARED aliases in
+    DECLARED_LEDGER_ALIASES, which is a closed record of the hand-relay era: a stem is matched
+    to a differently-named row only where somebody wrote that pairing down. It is deliberately
+    not a rule about ordinals -- see the comment above the table for the silent skip that a
+    rule produces and a declaration cannot.
 
     The SECOND return value is what makes the match honest in both directions. Reporting only
     `missing` cannot tell a new file from an applied file somebody renamed -- and when the
@@ -1086,43 +1261,35 @@ def match_ledger(ledger_names, migration_files):
         if n:
             pool[n] = pool.get(n, 0) + 1
 
-    stems = []
-    for f in sorted(migration_files):
-        stem = f[:-4] if f.endswith(".sql") else f
-        stems.append((f, stem, RE_ORDINAL.sub("", stem)))
+    stems = [(f, f[:-4] if f.endswith(".sql") else f) for f in sorted(migration_files)]
 
     unmatched = []
-    for f, stem, bare in stems:                       # pass 1: exact full-stem
+    for f, stem in stems:                             # pass 1: exact full-stem
         if pool.get(stem, 0) > 0:
             pool[stem] -= 1
         else:
-            unmatched.append((f, bare))
+            unmatched.append((f, stem))
 
     # Declared orphans are struck AFTER pass 1 and BEFORE pass 2. That order matters both
     # ways: an exact full-stem match still wins, so a declaration can never make a real file
-    # look missing; and what remains can no longer donate to the fuzzy pass.
+    # look missing; and what remains can no longer be consumed by the second pass.
     for n in list(pool):
         if n in DECLARED_ORPHAN_LEDGER_ROWS:
             del pool[n]
 
-    # Pass 2 works against a pool re-keyed with the ordinal stripped off the LEDGER side too,
-    # so 0040_distribution_revocation_and_epoch.sql matches its ledger row
-    # 0033_distribution_revocation_and_epoch. The rows are kept by name, not merely counted,
-    # so whatever is left over can be reported as itself.
-    bare_pool = {}
-    for n, c in pool.items():
-        if c > 0:
-            bare_pool.setdefault(RE_ORDINAL.sub("", n), []).extend([n] * c)
-
+    # Pass 2: the declared aliases, and nothing else. A file with no declaration and no exact
+    # row is MISSING -- which is the safe answer, because it ends in an apply or a refusal
+    # rather than in a silent skip.
     missing = []
-    for f, bare in unmatched:
-        rows = bare_pool.get(bare)
-        if rows:
-            rows.pop()
+    for f, stem in unmatched:
+        for alias in LEDGER_ALIASES_BY_STEM.get(stem, ()):
+            if pool.get(alias, 0) > 0:
+                pool[alias] -= 1
+                break
         else:
             missing.append(f)
 
-    unaccounted = sorted(n for rows in bare_pool.values() for n in rows)
+    unaccounted = sorted(n for n, c in pool.items() for _ in range(c))
     return missing, unaccounted
 
 
@@ -1190,7 +1357,7 @@ def pending_migrations_cmd(ledger_path):
 #           list, after everything already on the target.
 #   unsafe  the file WAS applied, but under a name the matcher can no longer recognise --
 #           somebody renamed its descriptive part (0113_foo -> 0113_bar), so neither the
-#           full-stem pass nor the ordinal-stripped pass finds its row. Re-applying it
+#           full-stem pass nor the declared-alias pass finds its row. Re-applying it
 #           replays a data backfill that ADR-0050 says must never be re-run blindly.
 #
 # The two are told apart by POSITION. New work only ever appends, so a healthy missing set is
