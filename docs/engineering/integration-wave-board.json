@@ -4164,6 +4164,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A13"
+            },
+            {
+              "branch": "chore/automated-migration-apply",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A14"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md",
@@ -4183,7 +4190,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a89eb051",
+      "tip": "77d7d06a",
       "deviceBuild": null
     }
   ],
