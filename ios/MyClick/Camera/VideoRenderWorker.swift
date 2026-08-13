@@ -1393,7 +1393,9 @@ final class VideoRenderWorker: @unchecked Sendable {
         // are the thing that decides whether that is coherent. Read here, at load, because a render that throws
         // mid-Pass-2 must still leave both ranges in the diag line. NON-THROWING on purpose: a measurement is
         // never allowed to become a new way for a render to fail (an unreadable range prints `none`).
-        if let (range, scale) = loadTrackTiming(track) {
+        // The A39 movie-truth seal below reads the same result, so it is held in a local rather than re-loaded.
+        let trackTiming = loadTrackTiming(track)
+        if let (range, scale) = trackTiming {
             diag.videoTimeRange = range
             diag.videoTimeScale = scale
         }
@@ -1458,8 +1460,13 @@ final class VideoRenderWorker: @unchecked Sendable {
             measuredEngine.stageTimings = recogTimings
             var analyser = VideoTrackAnalyser(engine: measuredEngine)
             let _p1s = CFAbsoluteTimeGetCurrent()
+            // A39 PART B — the decoded-frame count the movie-truth seal below writes. The last frame's
+            // 0-based decode index + 1, which is also the render movie's frame count: Pass 2 re-runs the
+            // same decode and appends exactly one output frame per frame here, carrying the source PTS.
+            var decodedFrames = 0
             try streamFrames(asset: asset, track: track, geometry: captureGeometry,
                              pauseGate: pauseGate, cancelledRenderID: cancelledRenderID) { frame, _ in
+                decodedFrames = frame.frameIndex + 1
                 // A70 — the render's pixel size, from the first frame that reaches either pass. Two ints off
                 // a CGImage that is already in hand; nothing is decoded to read them.
                 if diag.frameWidth == 0 {
@@ -1511,7 +1518,30 @@ final class VideoRenderWorker: @unchecked Sendable {
             // clock says. Without this a clip whose Pass 1 ends mid-interval shows a stale sub-50% figure for
             // however long Pass 2's first frames take, which reads as a stall at exactly the moment it is not.
             emitProgress(pass: .findingFaces, frameIndex: estimatedFrames - 1, force: true)
-            timeline = analyser.finalize()
+            var sealed = analyser.finalize()
+            // A39 PART B — SEAL THE MOVIE TRUTH so future time -> frame mapping is exact instead of
+            // estimated: the total decoded frame count and the measured frame rate (that count over the
+            // source VIDEO track's duration — actual, not nominal; and the TRACK's duration, not the
+            // asset's, because the audio tail outlives the video on a mic-on clip). Both fields are
+            // optional-with-default on the persisted `VideoTrackTimeline`, so legacy sidecars keep
+            // decoding (PocketJournal decode is fail-loud); a legacy timeline maps by the surface's
+            // measured movie truth instead. Written BEFORE `onPass1Complete` persists the timeline, so a
+            // render paused during Pass 2 already carries the truth.
+            let videoSeconds = trackTiming.map { CMTimeGetSeconds($0.0.duration) } ?? .nan
+            if decodedFrames > 0, videoSeconds.isFinite, videoSeconds > 0 {
+                sealed.sealedFrameCount = decodedFrames
+                sealed.sealedFrameRate = Double(decodedFrames) / videoSeconds
+            } else {
+                // FAIL LOUD, DEGRADE HONESTLY: a measurement must not fail the render, but an unsealable
+                // truth is said on the record — this clip's markers will map by the measured movie truth.
+                Self.log.error("""
+                    video render A39: could not seal the movie truth \
+                    (decodedFrames=\(decodedFrames, privacy: .public) \
+                    videoSeconds=\(videoSeconds, privacy: .public)) — \
+                    markers on this clip map by the surface-measured movie truth instead
+                    """)
+            }
+            timeline = sealed
             // A67 sizing. Counted once, off the sealed timeline, so the next real render says on the record
             // how often the detector dropped a track it was mid-way through following. `missed` is the size
             // of the defect (frames that used to ship a face in the clear); `held` is the blast radius of

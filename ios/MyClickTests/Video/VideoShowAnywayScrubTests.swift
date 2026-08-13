@@ -41,9 +41,11 @@ final class VideoShowAnywayScrubTests: XCTestCase {
                               personID: nil, personName: nil, verdict: .obscure)
         let timeline = VideoTrackTimeline(tracks: [late])
         XCTAssertEqual(timeline.maxFrameIndex, 89)
-        XCTAssertEqual(timeline.nearestFrameIndex(timeSeconds: 0, durationSeconds: 3), 0)
-        XCTAssertEqual(timeline.nearestFrameIndex(timeSeconds: 2, durationSeconds: 3), 60)
-        XCTAssertEqual(timeline.nearestFrameIndex(timeSeconds: 3, durationSeconds: 3), 89)
+        // `movie: nil` — this fixture's observed frames span the whole movie, so the documented
+        // proportional fallback is exact here. The truth arms live in `VideoMarkerMovieTruthTests`.
+        XCTAssertEqual(timeline.nearestFrameIndex(timeSeconds: 0, durationSeconds: 3, movie: nil), 0)
+        XCTAssertEqual(timeline.nearestFrameIndex(timeSeconds: 2, durationSeconds: 3, movie: nil), 60)
+        XCTAssertEqual(timeline.nearestFrameIndex(timeSeconds: 3, durationSeconds: 3, movie: nil), 89)
     }
 
     func test_facesOnFrame_emptyAtPoster_presentAtMidClip() {
@@ -86,6 +88,10 @@ final class VideoShowAnywayScrubTests: XCTestCase {
     func test_nearestFrameIndex_emptyTimeline_isNil() {
         let timeline = VideoTrackTimeline(tracks: [])
         XCTAssertNil(timeline.maxFrameIndex)
-        XCTAssertNil(timeline.nearestFrameIndex(timeSeconds: 1, durationSeconds: 2))
+        XCTAssertNil(timeline.nearestFrameIndex(timeSeconds: 1, durationSeconds: 2, movie: nil))
+        // The nil gate outranks every arm — a movie truth cannot conjure a frame from no observations.
+        XCTAssertNil(timeline.nearestFrameIndex(
+            timeSeconds: 1, durationSeconds: 2,
+            movie: .init(videoDurationSeconds: 2, frameCount: 60)))
     }
 }

@@ -2966,7 +2966,8 @@ var body: some View {
                 StripTrackMarkers.Surface(nativeVideoSize: $0.nativeVideoSize,
                                           preferredTransform: $0.preferredTransform,
                                           currentSeconds: $0.currentSeconds,
-                                          durationSeconds: $0.durationSeconds)
+                                          durationSeconds: $0.durationSeconds,
+                                          movieTiming: $0.movieTiming)
             },
             posterPixelSize: CGSize(width: frame.displayRender.width, height: frame.displayRender.height))
     }
