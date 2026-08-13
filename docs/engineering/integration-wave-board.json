@@ -3385,6 +3385,11 @@
               "id": "A-T93",
               "text": "Light Table - open the toolbar cascade on any clip and tap Render again. PASS: the tile shows the developing treatment, finishes, and the clip plays; doing it on an already-correct clip changes nothing visible. [A90]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T94",
+              "text": "Play the crossing clip on the Light Table and watch the markers against the faces all the way through. PASS: markers sit on the faces at the START and are STILL on the faces near the END of the clip - before this fix they trailed by about two seconds at the end and snapped back when the loop restarted. Also check: when the picture freezes on the last frame while sound finishes, the markers freeze WITH it. [A39]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4164,7 +4169,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1fa342f9",
+      "tip": "c9837dc1",
       "deviceBuild": null
     }
   ],
