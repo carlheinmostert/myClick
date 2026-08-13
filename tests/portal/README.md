@@ -39,6 +39,14 @@ Do not point `PORTAL_ADMIN_EMAIL` at a real school admin.
 
 ## 4. Local run
 
+One command once deps and secrets are set:
+
+```bash
+cd tests/portal && npm test
+```
+
+First time / CI-shaped setup:
+
 ```bash
 cd tests/portal
 npm install          # installs playwright-core + Chromium
@@ -63,10 +71,12 @@ Email: edge `RESEND_ENDPOINT` may point at a fake on staging; production default
 
 `.github/workflows/portal-e2e.yml`:
 
+- Triggers on every `pull_request` and on `push` to `staging` (and `main`, same pattern as other repo gates).
+- The workflow file must exist **on the `staging` branch** for `push` to `staging` to run it — landing only on an integ branch is not enough.
 - Always runs harness smoke.
 - Runs live cases when repository secrets `PORTAL_SUPABASE_URL`, `PORTAL_SUPABASE_SERVICE_ROLE_KEY`, and `PORTAL_ADMIN_EMAIL` are set (Carl allowed GHA to hold a staging secret).
 
-No production deploy from this workflow.
+No production deploy from this workflow. Add new cases under `tests/portal/cases/` and register them in `run.mjs` — do not invent a second harness.
 
 ## 6. Adding a case
 
