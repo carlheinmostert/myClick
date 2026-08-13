@@ -69,6 +69,11 @@ begin
             null, 'organisation.invitation_revoked', 'organisation', v_org,
             jsonb_build_object('role', v_role, 'used_count', v_used)
         );
+        perform public._organisation_audit_append(
+            v_org,
+            'organisation.invitation_revoked',
+            jsonb_build_object('role', v_role, 'used_count', v_used)
+        );
     end if;
 end;
 $$;

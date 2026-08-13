@@ -6,17 +6,9 @@
 // is issued and before any region is re-read. So the slot was cleared, nothing
 // replaced it, and the screen was left with a failure erased and no explanation.
 //
-// Reachable in one sitting, with no failure of any kind by the administrator:
-//
-//   1. the join-links read fails, and the notice explains why the table is empty
-//   2. they open "Mint a code", choose "Anyone who has it" -- a reusable link is a
-//      bearer credential, so it stops for a confirmation
-//   3. they press Escape
-//   4. the table is empty and NOTHING says why
-//
-// runSelectAction had the identical shape and is worse, because it also repaints the
-// members table: a still-true write failure is erased by somebody opening a licence
-// menu and changing their mind.
+// Reachable in one sitting via runSelectAction: a still-true write failure is
+// erased by somebody opening a licence menu and pressing Escape, if the standing
+// notice is not restored. That is the shape this file pins.
 //
 // THIS FILE DRIVES THE REAL main.js. The page stub's <dialog> now closes with
 // page.confirmAnswer -- "" is Escape, which confirmWrite reads as a refusal -- which
@@ -64,15 +56,13 @@ const client = makeClient({
         return OK([MEMBER, HELD_INVITATION, INVITATION]);
       // The read that fails all the way through this file. Its notice is the one a
       // cancelled confirmation must not erase.
-      case "list_organisation_invitations":
+      case "list_organisation_audit_log":
         return BOOM("Failed to fetch");
       case "set_organisation_role":
         return roleFails ? BOOM("permission denied for function") : OK(null);
       case "set_organisation_member_licence":
       case "set_organisation_invitation_licence":
         return OK(null);
-      case "create_organisation_invitation":
-        return OK("11111111-1111-1111-1111-111111111111");
       default:
         return BOOM(`unstubbed rpc ${name}`);
     }
@@ -150,59 +140,11 @@ function actionButton(act, dataset = {}) {
   return button;
 }
 
-test("the page boots with a join-links read failure explaining the empty table", async () => {
+test("the page boots into the admin overview", async () => {
   await bootMain(page);
-  assert.match(
-    page.get("invitations-notice").innerHTML,
-    /We could not read this Organisation&#39;s join links/,
-    "the premise of every test below is missing",
-  );
-});
-
-// ---------------------------------------------------------------------------
-// runAction -- the "Mint a code" half
-// ---------------------------------------------------------------------------
-
-test("ESCAPING THE MINT CONFIRMATION LEAVES THE JOIN-LINKS FAILURE ON SCREEN", async () => {
-  page.confirmAnswer = "";
-  page.get("mint-uses").value = ""; // "Anyone who has it" -> reusable -> confirms
-  page.get("mint-expiry").value = "7";
-  page.get("mint-role").value = "member";
-
-  const before = issued.length;
-  await page.fire("mint-button", "click");
-  await flush();
-
-  assert.deepEqual(
-    issued.slice(before),
-    [],
-    "a refused confirmation still reached the server",
-  );
-  assert.match(
-    page.get("invitations-notice").innerHTML,
-    /We could not read this Organisation&#39;s join links/,
-    "the cancelled confirmation erased a failure that is still true, and put nothing " +
-      "in its place -- the table is empty with nothing saying why",
-  );
-});
-
-test("and the mint button is usable again, so a refusal does not strand the control", async () => {
-  assert.equal(page.get("mint-button").disabled, false);
-});
-
-test("CONFIRMING the same mint does reach the server, so the refusal above meant something", async () => {
-  // Without this, a stub that simply never fired the dialog would pass the test
-  // above for entirely the wrong reason.
-  page.confirmAnswer = "confirm";
-  const before = issued.length;
-  await page.fire("mint-button", "click");
-  await flush();
-
-  assert.ok(
-    issued.slice(before).includes("create_organisation_invitation"),
-    "the confirming path never issued the write",
-  );
-  assert.match(page.get("minted-region").innerHTML, /11111111-1111-1111-1111-111111111111/);
+  assert.match(page.get("overview-region").innerHTML, /Licenses/);
+  assert.match(page.get("overview-region").innerHTML, /Members/);
+  assert.match(page.get("overview-region").innerHTML, /Audit log/);
 });
 
 // ---------------------------------------------------------------------------

@@ -53,6 +53,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin  uuid := gen_random_uuid();
@@ -118,11 +127,7 @@ begin
 
     -- One ACTIVE member, admitted on a cohort link, so case B can try to hand the
     -- held seat to a real person through the members table's own control.
-    v_cohort := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
-    perform pg_temp.become(v_mem); perform public.accept_organisation_invitation(v_cohort);
-    perform pg_temp.become(v_admin);
-
+    perform pg_temp.admit_org_member(v_org, v_mem);
     -- ==================================================================
     -- A. A SEAT CAN BE HELD FOR SOMEBODY WHO HAS ONLY BEEN INVITED, and it leaves
     --    the pool immediately.

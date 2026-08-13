@@ -61,6 +61,11 @@ begin
             null, 'organisation.seat_change_fulfilled', 'organisation', v_org,
             jsonb_build_object('request_id', p_request_id)
         );
+        perform public._organisation_audit_append(
+            v_org,
+            'organisation.seat_change_fulfilled',
+            jsonb_build_object('request_id', p_request_id)
+        );
     end if;
 end;
 $$;

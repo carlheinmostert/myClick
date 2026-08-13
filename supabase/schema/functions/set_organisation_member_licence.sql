@@ -69,7 +69,9 @@ declare
     v_state    public.organisation_member_state;
     v_seat     record;
     v_holds    boolean := false;
+    v_changed  boolean := false;
     v_spare    uuid;
+    v_from     public.licence_product;
 begin
     if not public.is_organisation_admin(p_organisation_id) then
         raise exception 'set_organisation_member_licence: caller is not an admin of %', p_organisation_id
@@ -90,6 +92,16 @@ begin
         raise exception 'set_organisation_member_licence: that person is not an active member of this Organisation, so a seat cannot be given to them'
             using errcode = 'insufficient_privilege';
     end if;
+
+    -- What they held before this press (photographer preferred when both somehow
+    -- exist). Used only for the Organisation audit row below.
+    select l.product into v_from
+      from public.licence l
+     where l.organisation_id = p_organisation_id
+       and l.assignee_id     = p_account_id
+     order by case l.product when 'photographer' then 0 else 1 end,
+              l.created_at, l.id
+     limit 1;
 
     -- LOCK ORDER STEP 2 — LICENCE. Every seat this member holds from this
     -- Organisation, in a stable order so two concurrent multi-row lock steps can
@@ -113,10 +125,24 @@ begin
             else
                 perform public.revoke_licence(v_seat.id);
             end if;
+            v_changed := true;
         end if;
     end loop;
 
     if p_product is null or v_holds then
+        -- A24: unallocate (or drop extra seats while keeping the wanted product).
+        -- A pure re-select of the current product writes nothing and audits nothing.
+        if v_changed then
+            perform public._organisation_audit_append(
+                p_organisation_id,
+                'organisation.licence_set',
+                jsonb_build_object(
+                    'account_id', p_account_id,
+                    'from', v_from,
+                    'to', case when v_holds then p_product else null end
+                )
+            );
+        end if;
         return;
     end if;
 
@@ -137,6 +163,19 @@ begin
     else
         perform public.assign_licence(v_spare, p_account_id);
     end if;
+
+    -- A24: allocate / reallocate. Fail-loud with the write — if this raises, the
+    -- seat change rolls back with it.
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.licence_set',
+        jsonb_build_object(
+            'account_id', p_account_id,
+            'from', v_from,
+            'to', p_product,
+            'licence_id', v_spare
+        )
+    );
 end;
 $$;
 

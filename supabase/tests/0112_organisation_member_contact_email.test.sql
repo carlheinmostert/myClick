@@ -113,17 +113,26 @@ begin
     assert v_prov = 'snapshot', 'C: the founder''s address is not a snapshot';
     assert v_rec is not null, 'C: the founder''s address has no recorded_at';
 
-    -- Unlimited-use cohort links: the shipped join path, and the only one there is.
-    v_token  := public.create_organisation_invitation(
-        v_org,  'member'::public.organisation_role, now() + interval '7 days', null);
-    v_token2 := public.create_organisation_invitation(
-        v_org2, 'member'::public.organisation_role, now() + interval '7 days', null);
+    -- A22: cohort links are retired. Case A uses an addressed invitation; accept
+    -- records provenance confirmed (ADR-0058), not snapshot.
+    perform pg_temp.become(v_admin);
+    select i.invitation_id into v_token
+      from public.invite_organisation_members_by_email(
+          v_org, array['c-joiner@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    select i.invitation_id into v_token2
+      from public.invite_organisation_members_by_email(
+          v_org2, array['c-joiner@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    assert v_token is not null and v_token2 is not null, 'A: precondition — addressed invites missing';
 
     -- ---------------------------------------------------------------------
-    -- A. Accepting records a confirmed address as a SNAPSHOT.
+    -- A. Accepting an addressed invitation records a CONFIRMED address.
     -- ---------------------------------------------------------------------
     perform pg_temp.become(v_joiner);
-    perform public.accept_organisation_invitation(v_token);
+    perform public.accept_organisation_invitation(v_token::text);
 
     select m.contact_email, m.contact_email_provenance, m.contact_email_recorded_at
       into v_email, v_prov, v_rec
@@ -131,8 +140,8 @@ begin
      where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email = 'c-joiner@test.local',
         'A: accept did not record the address, got ' || coalesce(v_email, '<null>');
-    assert v_prov = 'snapshot',
-        'A: accept recorded provenance ' || coalesce(v_prov::text, '<null>') || ', not snapshot';
+    assert v_prov = 'confirmed',
+        'A: accept recorded provenance ' || coalesce(v_prov::text, '<null>') || ', not confirmed';
     assert v_rec is not null, 'A: accept recorded no date';
 
     -- ---------------------------------------------------------------------

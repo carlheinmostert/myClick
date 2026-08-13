@@ -77,6 +77,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin  uuid := gen_random_uuid();
@@ -141,12 +150,8 @@ begin
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
-    v_tok1 := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    v_tok2 := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_p1); perform public.accept_organisation_invitation(v_tok1);
-    perform pg_temp.become(v_p2); perform public.accept_organisation_invitation(v_tok2);
+    perform pg_temp.admit_org_member(v_org, v_p1);
+    perform pg_temp.admit_org_member(v_org, v_p2);
 
     perform pg_temp.become(v_admin);
     perform public.sync_organisation_subscription(v_org, 'web-flow-001', 2, 1, 'org', null);
@@ -517,10 +522,7 @@ begin
     perform pg_temp.become(v_admin);
     v_org2 := public.create_organisation('Riverside School', 'billing@riverside.test');
     perform public.sync_organisation_subscription(v_org2, 'web-flow-002', 1, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(
-        v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ph2); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org2, v_ph2);
     select l.id into v_lic from public.licence l
       where l.organisation_id = v_org2 and l.product = 'photographer' and l.assignee_id is null limit 1;
     perform public.assign_licence(v_lic, v_ph2);
@@ -649,10 +651,7 @@ begin
     perform pg_temp.become(v_admin);
     v_org3 := public.create_organisation('Hillcrest School', 'billing@hillcrest.test');
     perform public.sync_organisation_subscription(v_org3, 'web-flow-003', 1, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(
-        v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ph3); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org3, v_ph3);
     select l.id into v_lic from public.licence l
       where l.organisation_id = v_org3 and l.product = 'photographer' and l.assignee_id is null limit 1;
     perform public.assign_licence(v_lic, v_ph3);

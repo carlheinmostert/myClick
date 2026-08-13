@@ -108,6 +108,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin uuid := gen_random_uuid();
@@ -283,16 +292,9 @@ begin
     v_org := public.create_organisation('Northwood School', 'billing@northwood.test');
     perform public.sync_organisation_subscription(v_org, 'ppf-001', 3, 0, 'org', null);
 
-    v_tok := public.create_organisation_invitation(v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_a); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_b); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_c); perform public.accept_organisation_invitation(v_tok);
-
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org, v_a);
+    perform pg_temp.admit_org_member(v_org, v_b);
+    perform pg_temp.admit_org_member(v_org, v_c);
     select l.id into v_lic from public.licence l
      where l.organisation_id = v_org and l.product = 'photographer' and l.assignee_id is null limit 1;
     perform public.assign_licence(v_lic, v_a);
@@ -451,13 +453,8 @@ begin
     perform pg_temp.become(v_admin);
     v_org2 := public.create_organisation('Eastvale School', 'billing@eastvale.test');
     perform public.sync_organisation_subscription(v_org2, 'ppf-002', 3, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_e); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_f); perform public.accept_organisation_invitation(v_tok);
-
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org2, v_e);
+    perform pg_temp.admit_org_member(v_org2, v_f);
     select l.id into v_lic from public.licence l
      where l.organisation_id = v_org2 and l.product = 'photographer' and l.assignee_id is null limit 1;
     perform public.assign_licence(v_lic, v_e);
@@ -596,10 +593,7 @@ begin
     --    reason this case does. Case 9 is the same shape through the delivery path.
     -- ==================================================================
     perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_n); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-
+    perform pg_temp.admit_org_member(v_org2, v_n);
     --    THE SIGNUP TRIAL IS LAPSED ON PURPOSE. With it open the bundle is 200 with or
     --    without a seat -- a spent seat must never leave somebody worse off than no
     --    seat, which is case 17 -- and nothing here could tell a spent seat from a
@@ -718,16 +712,9 @@ begin
     perform pg_temp.become(v_admin);
     v_org3 := public.create_organisation('Eastgate School', 'billing@eastgate.test');
     perform public.sync_organisation_subscription(v_org3, 'ppf-003', 3, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_g); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_h); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org3, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_o); perform public.accept_organisation_invitation(v_tok);
-
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org3, v_g);
+    perform pg_temp.admit_org_member(v_org3, v_h);
+    perform pg_temp.admit_org_member(v_org3, v_o);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id = v_o and kind = 'free_personal' and product = 'photographer';
 
@@ -912,9 +899,7 @@ begin
     perform pg_temp.become(v_admin);
     v_org4 := public.create_organisation('Foxdale School', 'billing@foxdale.test');
     perform public.sync_organisation_subscription(v_org4, 'ppf-004', 1, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org4, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_i); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org4, v_i);
     select l.id into v_lic from public.licence l
      where l.organisation_id = v_org4 and l.product = 'photographer' and l.assignee_id is null limit 1;
     assert v_lic is not null, '11: precondition -- the Organisation should hold its one seat spare';
@@ -1030,10 +1015,7 @@ begin
     v_org5 := public.create_organisation('Larkmead School', 'billing@larkmead.test');
     perform public.sync_organisation_subscription(v_org5, 'ppf-005', 1, 0, 'org', null);
     perform public.credit_organisation_flow_pack(v_org5, 100, now() + interval '365 days');
-    v_tok := public.create_organisation_invitation(v_org5, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_j); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-
+    perform pg_temp.admit_org_member(v_org5, v_j);
     --     One delivery BEFORE the seat lands. The row is created unattributed, and
     --     that is correct: at this instant nobody is funding them.
     perform public._flow_debit(v_j, 1 * c_gb);
@@ -1126,9 +1108,7 @@ begin
     perform pg_temp.become(v_admin);
     v_org8 := public.create_organisation('Wexley School', 'billing@wexley.test');
     perform public.sync_organisation_subscription(v_org8, 'ppf-008', 1, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org8, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_j); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org8, v_j);
     select l.id into v_lic from public.licence l
      where l.organisation_id = v_org8 and l.product = 'photographer' and l.assignee_id is null limit 1;
     assert v_lic is not null, '12: precondition -- the second Organisation should hold its one seat spare';
@@ -1178,10 +1158,7 @@ begin
     v_org6 := public.create_organisation('Marlow School', 'billing@marlow.test');
     perform public.sync_organisation_subscription(v_org6, 'ppf-006', 1, 0, 'org', null);
     perform public.credit_organisation_flow_pack(v_org6, 500, now() + interval '365 days');
-    v_tok := public.create_organisation_invitation(v_org6, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_k); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-
+    perform pg_temp.admit_org_member(v_org6, v_k);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id = v_k and kind = 'free_personal' and product = 'photographer';
     assert public._flow_bundled_gb(v_k, c_period) = 0,
@@ -1278,12 +1255,8 @@ begin
     v_org7 := public.create_organisation('Denby School', 'billing@denby.test');
     perform public.sync_organisation_subscription(v_org7, 'ppf-007', 2, 0, 'org', null);
     perform public.credit_organisation_flow_pack(v_org7, 500, now() + interval '365 days');
-    v_tok := public.create_organisation_invitation(v_org7, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_l); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org7, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_m); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org7, v_l);
+    perform pg_temp.admit_org_member(v_org7, v_m);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_l, v_m) and kind = 'free_personal' and product = 'photographer';
 
@@ -1369,15 +1342,9 @@ begin
     v_org9 := public.create_organisation('Padstow School', 'billing@padstow.test');
     perform public.sync_organisation_subscription(v_org9, 'ppf-009', 1, 0, 'org', null);
     perform public.credit_organisation_flow_pack(v_org9, 500, now() + interval '365 days');
-    v_tok := public.create_organisation_invitation(v_org9, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_p); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org9, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_q); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org9, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_r); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org9, v_p);
+    perform pg_temp.admit_org_member(v_org9, v_q);
+    perform pg_temp.admit_org_member(v_org9, v_r);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_p, v_q, v_r) and kind = 'free_personal' and product = 'photographer';
 
@@ -1487,12 +1454,8 @@ begin
     perform pg_temp.become(v_admin);
     v_org10 := public.create_organisation('Quarry Hill School', 'billing@quarryhill.test');
     perform public.sync_organisation_subscription(v_org10, 'ppf-010', 1, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org10, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_s); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org10, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_t); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org10, v_s);
+    perform pg_temp.admit_org_member(v_org10, v_t);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_s, v_t) and kind = 'free_personal' and product = 'photographer';
 
@@ -1554,19 +1517,10 @@ begin
     perform pg_temp.become(v_admin);
     v_org11 := public.create_organisation('Ravensworth School', 'billing@ravensworth.test');
     perform public.sync_organisation_subscription(v_org11, 'ppf-011', 2, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_u); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_v); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_w); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org11, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_x); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-
+    perform pg_temp.admit_org_member(v_org11, v_u);
+    perform pg_temp.admit_org_member(v_org11, v_v);
+    perform pg_temp.admit_org_member(v_org11, v_w);
+    perform pg_temp.admit_org_member(v_org11, v_x);
     --     u and x have lapsed trials; v and w keep theirs OPEN, which is the whole case.
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_u, v_x) and kind = 'free_personal' and product = 'photographer';
@@ -1641,15 +1595,9 @@ begin
     v_org12 := public.create_organisation('Selbourne School', 'billing@selbourne.test');
     perform public.sync_organisation_subscription(v_org12, 'ppf-012', 2, 0, 'org', null);
     perform public.credit_organisation_flow_pack(v_org12, 100, now() + interval '365 days');
-    v_tok := public.create_organisation_invitation(v_org12, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_y); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org12, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_z); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org12, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_aa); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org12, v_y);
+    perform pg_temp.admit_org_member(v_org12, v_z);
+    perform pg_temp.admit_org_member(v_org12, v_aa);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_y, v_z, v_aa) and kind = 'free_personal' and product = 'photographer';
 
@@ -1733,12 +1681,8 @@ begin
     perform pg_temp.become(v_admin);
     v_org13 := public.create_organisation('Thornleigh School', 'billing@thornleigh.test');
     perform public.sync_organisation_subscription(v_org13, 'ppf-013', 2, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org13, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ab); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org13, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ac); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org13, v_ab);
+    perform pg_temp.admit_org_member(v_org13, v_ac);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_ab, v_ac) and kind = 'free_personal' and product = 'photographer';
 
@@ -1818,15 +1762,9 @@ begin
     perform pg_temp.become(v_admin);
     v_org14 := public.create_organisation('Wexford School', 'billing@wexford.test');
     perform public.sync_organisation_subscription(v_org14, 'ppf-014', 2, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org14, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ad); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org14, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ae); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org14, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_af); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org14, v_ad);
+    perform pg_temp.admit_org_member(v_org14, v_ae);
+    perform pg_temp.admit_org_member(v_org14, v_af);
     --     Every signup trial lapsed, so the seat is the only thing that can fund
     --     anybody and the numbers below are the seat's alone.
     update public.licence set created_at = now() - interval '400 days'
@@ -2020,12 +1958,8 @@ begin
     perform pg_temp.become(v_admin);
     v_org15 := public.create_organisation('Ravensmoor School', 'billing@ravensmoor.test');
     perform public.sync_organisation_subscription(v_org15, 'ppf-015', 2, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org15, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ai); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org15, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_aj); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org15, v_ai);
+    perform pg_temp.admit_org_member(v_org15, v_aj);
     --     Both signup trials lapsed, so the SEATS are the only thing funding anybody
     --     and the totals below are seat money rather than trial money.
     update public.licence set created_at = now() - interval '400 days'
@@ -2091,12 +2025,8 @@ begin
     perform pg_temp.become(v_admin);
     v_org16 := public.create_organisation('Halloway School', 'billing@halloway.test');
     perform public.sync_organisation_subscription(v_org16, 'ppf-016', 1, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org16, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ak); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org16, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_al); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org16, v_ak);
+    perform pg_temp.admit_org_member(v_org16, v_al);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_ak, v_al) and kind = 'free_personal' and product = 'photographer';
 
@@ -2150,15 +2080,9 @@ begin
     perform pg_temp.become(v_admin);
     v_org17 := public.create_organisation('Windermere School', 'billing@windermere.test');
     perform public.sync_organisation_subscription(v_org17, 'ppf-017', 1, 0, 'org', null);
-    v_tok := public.create_organisation_invitation(v_org17, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_am); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org17, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_an); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(v_org17, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_ao); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org17, v_am);
+    perform pg_temp.admit_org_member(v_org17, v_an);
+    perform pg_temp.admit_org_member(v_org17, v_ao);
     update public.licence set created_at = now() - interval '400 days'
      where owner_id in (v_am, v_an, v_ao) and kind = 'free_personal' and product = 'photographer';
 

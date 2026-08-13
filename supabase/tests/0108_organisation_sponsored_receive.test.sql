@@ -75,6 +75,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin  uuid := gen_random_uuid();
@@ -153,9 +162,7 @@ begin
     -- in through an invitation before any seat can reach them. One REUSABLE cohort
     -- invitation (max_uses null) carries the whole group, which is the flow the
     -- design describes for a school inviting four hundred parents.
-    v_tok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
-    perform pg_temp.become(v_par);   perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org, v_par);
     perform pg_temp.become(v_payer); perform public.accept_organisation_invitation(v_tok);
     perform pg_temp.become(v_trial); perform public.accept_organisation_invitation(v_tok);
     perform pg_temp.become(v_stale); perform public.accept_organisation_invitation(v_tok);
@@ -534,9 +541,7 @@ begin
     --     The sibling joins Riverside too: D8 scopes the membership requirement to
     --     the organisation whose seat is being handed over, so being a Greenfield
     --     parent does not admit them to a Riverside seat.
-    v_tok := public.create_organisation_invitation(
-        v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_sib); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org2, v_sib);
     perform pg_temp.become(v_other);
     --     Only ONE Riverside seat is ever taken, so a single ordered pick is
     --     unambiguous here in a way that repeated picks from Greenfield were not.
@@ -880,12 +885,7 @@ begin
     --    OVERFLOW out of the shared pack, and _flow_pool_for_publisher answers
     --    "which organisation, if any" rather than "where does the write go".)
     perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_staff);
-    perform public.accept_organisation_invitation(v_tok);
-
-    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org, v_staff);
     perform public.assign_licence(v_photo2, v_staff);
     perform public.sponsor_stream_seat(v_seat8, v_staff);
     select e.status, e.sponsoring_organisation_id into v_status, v_sporg
@@ -1002,8 +1002,12 @@ begin
     --    carries its OWN state guard, and a live token in an outsider's hands is the
     --    one way new membership could still reach a suspended school. v_out is a
     --    member of nothing, so nothing but that guard can refuse them.
-    v_tok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    select i.invitation_id into v_tok
+      from public.invite_organisation_members_by_email(
+          v_org, array['sp-outsider@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    assert v_tok is not null, 'Q: precondition — addressed invitation for v_out was not minted';
 
     update public.organisation set state = 'suspended' where id = v_org;
 
@@ -1044,11 +1048,12 @@ begin
 
     v_raised := false;
     begin
-        perform public.create_organisation_invitation(
-            v_org, 'member'::public.organisation_role, now() + interval '1 day', 1);
+        perform public.invite_organisation_members_by_email(
+            v_org, array['sp-outsider@test.local'], 'member'::public.organisation_role,
+            now() + interval '1 day');
     exception when others then v_raised := true;
     end;
-    assert v_raised, 'Q: a suspended organisation still minted an invitation';
+    assert v_raised, 'Q: a suspended organisation still invited by address';
 
     v_raised := false;
     begin
@@ -1077,8 +1082,13 @@ begin
     assert v_n = 0, 'Q: a suspended organisation still returned its seat inventory, got ' || v_n;
     select count(*) into v_n from public.list_organisation_members(v_org);
     assert v_n = 0, 'Q: a suspended organisation still returned its roster, got ' || v_n;
-    select count(*) into v_n from public.list_organisation_invitations(v_org);
-    assert v_n = 0, 'Q: a suspended organisation still returned its invitations, got ' || v_n;
+    -- A22: list_organisation_invitations is retired and raises for every caller.
+    v_raised := false;
+    begin
+        perform 1 from public.list_organisation_invitations(v_org);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: list_organisation_invitations should raise (cohort list retired)';
     --    The two reads that replaced the Flow gauge in the 2026-08-09 wave carry
     --    the same posture, and they are the console's WHOLE read surface now, so a
     --    suspended organisation going quiet depends entirely on them.

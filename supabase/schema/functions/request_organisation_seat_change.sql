@@ -118,7 +118,19 @@ begin
         null, 'organisation.seat_change_requested', 'organisation', p_organisation_id,
         jsonb_build_object('photographer_seats', p_photographer_seats,
                            'streaming_seats', p_streaming_seats,
-                           'flow_pack_topup_gb', v_topup)
+                           'flow_pack_topup_gb', v_topup,
+                           'request_id', v_id)
+    );
+
+    -- A24: basket request = Order; invoice_number empty until billing.
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.seat_change_requested',
+        jsonb_build_object('photographer_seats', p_photographer_seats,
+                           'streaming_seats', p_streaming_seats,
+                           'flow_pack_topup_gb', v_topup,
+                           'request_id', v_id),
+        null
     );
 
     return v_id;
