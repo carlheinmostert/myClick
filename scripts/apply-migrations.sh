@@ -316,10 +316,23 @@ fi
 # and 0065_stream_notification_delivery.sql would derive it. The timestamp form is indifferent
 # to that duplicate; the two files get two distinct seconds and are told apart by stem.
 #
-# The base is greatest(the target's clock, the newest 14-digit version + 1s). Reading the
-# clock off the DATABASE rather than the runner removes runner skew entirely, and the
-# greatest() against the ledger's own maximum means even a backdated database cannot mint a
-# version that sorts into the middle of its own history.
+# The clock is read off the DATABASE rather than the runner, which removes runner skew
+# entirely. The result must still sort strictly after everything already in the ledger, and
+# that is checked as a SEPARATE, EXPLICIT assertion rather than folded into the query with a
+# greatest().
+#
+# It was folded in at first, and running it found why that is wrong. `greatest(now,
+# max(to_timestamp(version)) + 1s)` has to PARSE every 14-digit version, and a 14-digit string
+# is not necessarily a timestamp: a ledger holding '20260618179532' aborts the whole query with
+# "date/time field value out of range", from a row that has nothing to do with the migration
+# being applied. Worse, the parse-and-take-the-max shape SILENTLY ABSORBS a bad row -- a
+# version far in the future would just shift the base forward and nobody would ever be told.
+#
+# Comparing as TEXT cannot fail on malformed data, and is exactly as correct for ordering
+# because the width is fixed at 14. So: mint from the clock, then refuse out loud if the first
+# minted version does not sort after the ledger's own maximum, naming the row that blocked it.
+# A ledger that already contains something sorting after "now" is a fact worth stopping for --
+# a skewed database clock, or a version that is not a real timestamp -- and not one to absorb.
 #
 # `name` is the FULL FILE STEM. That matters beyond tidiness: it is what pass 1 of the
 # matcher -- the exact, unambiguous pass -- consumes. Every row this script writes is
@@ -329,23 +342,25 @@ step "f. versions"
 VERSIONS="$(mktemp)"
 psql -X -q -t -A -v ON_ERROR_STOP=1 -v n="$N" -f - "$TARGET_DB_URL" > "$VERSIONS" <<'SQL' \
   || die "could not allocate migration versions from the target."
-select to_char(b + make_interval(secs => g), 'YYYYMMDDHH24MISS')
-from (
-  select greatest(
-           date_trunc('second', (now() at time zone 'utc')),
-           coalesce((select max(to_timestamp(version, 'YYYYMMDDHH24MISS')::timestamp)
-                       from (select version
-                               from supabase_migrations.schema_migrations
-                              where version ~ '^[0-9]{14}$') t),
-                    '-infinity'::timestamp) + interval '1 second'
-         ) as b
-) s
-cross join generate_series(0, (:'n')::int - 1) as g
+select to_char(date_trunc('second', (now() at time zone 'utc')) + make_interval(secs => g),
+               'YYYYMMDDHH24MISS')
+from generate_series(0, (:'n')::int - 1) as g
 order by g;
 SQL
 
 [ "$(count_lines "$VERSIONS")" = "$N" ] \
   || die "version allocation returned $(count_lines "$VERSIONS") value(s) for $N file(s)."
+
+MAX14="$(psql_q "select coalesce(max(version), '')
+                 from supabase_migrations.schema_migrations
+                 where version ~ '^[0-9]{14}\$';")"
+FIRST_V="$(head -1 "$VERSIONS")"
+if [ -n "$MAX14" ] && [ ! "$FIRST_V" \> "$MAX14" ]; then
+  die "the first version this run would mint ($FIRST_V) does not sort after the newest version
+  already in the ledger ($MAX14). Every new row must sort at the END of the history, so this
+  will not write one that does not. Either the target's clock is behind, or that ledger row
+  holds a 14-digit value that is not a real timestamp. Both need a human."
+fi
 
 # Strictly increasing, and none of them already taken. The INSERT carries no ON CONFLICT, so a
 # collision would abort the run anyway -- this just names the problem before any write, rather
