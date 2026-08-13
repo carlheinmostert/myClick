@@ -98,21 +98,42 @@ test("a cancellation is not a failure, so nothing is reported to the administrat
 // The licence column
 // ---------------------------------------------------------------------------
 
-test("GIVING somebody a licence fires straight away -- it takes nothing away from anybody", async () => {
-  for (const [from, to] of [
-    [null, "streaming"],
-    [null, "photographer"],
-    ["streaming", "photographer"],
-  ]) {
+test("GIVING a streaming seat fires straight away -- it takes nothing away from anybody", async () => {
+  const h = harness();
+  await h.actions.setMemberLicence({
+    organisationId: "org-1",
+    accountId: "acc-2",
+    memberLabel: "parent@x.test",
+    from: null,
+    to: "streaming",
+  });
+  assert.deepEqual(h.confirms, []);
+  assert.equal(h.calls[0].name, "setOrganisationMemberLicence");
+});
+
+// A21: Photographer includes streaming and may drop an Organisation streaming
+// seat; Apple streaming is manual-cancel-only with a family-member WARN. That is
+// enough that the press stops, rather than firing quiet.
+test("GIVING a photographer seat stops with the A21 Apple / overlap copy", async () => {
+  for (const from of [null, "streaming"]) {
     const h = harness();
     await h.actions.setMemberLicence({
       organisationId: "org-1",
       accountId: "acc-2",
       memberLabel: "parent@x.test",
       from,
-      to,
+      to: "photographer",
     });
-    assert.deepEqual(h.confirms, [], `${from} -> ${to} stopped for a confirmation it does not need`);
+    assert.equal(h.confirms.length, 1, `${from} -> photographer did not stop`);
+    assert.match(h.confirms[0].title, /Give parent@x.test a photographer seat\?/);
+    assert.match(h.confirms[0].body, /receiving is included/i);
+    assert.match(h.confirms[0].body, /Apple/);
+    assert.match(h.confirms[0].body, /WARN/i);
+    assert.match(h.confirms[0].body, /family members/i);
+    assert.match(h.confirms[0].body, /should NOT cancel/i);
+    if (from === "streaming") {
+      assert.match(h.confirms[0].body, /Organisation streaming seat is released/i);
+    }
     assert.equal(h.calls[0].name, "setOrganisationMemberLicence");
   }
 });

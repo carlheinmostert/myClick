@@ -286,10 +286,13 @@ begin
         'what dropping the index''s kind leg would enforce';
 
     -- ==================================================================
-    -- F. TWO PAID LICENCES ON ONE ACCOUNT, DIFFERENT PRODUCTS, STILL ALLOWED.
-    --    ADR-0055 §2.4's protected case, in both of its forms.
+    -- F. CROSS-PRODUCT ON ONE ACCOUNT.
+    --    F1 was REVERSED by A21 (2026-08-13): two paid Organisation seats of
+    --    different products on one account are FORBIDDEN — photographer includes
+    --    streaming. F2 (self-funded Streaming + Organisation photographer) is
+    --    still ADR-0055 §2.4's protected case and must survive.
     -- ==================================================================
-    --    F1 — a paid photographer seat AND a paid streaming seat on one account.
+    --    F1 — Organisation photographer then Organisation streaming is refused.
     select l.id into v_lic3 from public.licence l
      where l.organisation_id = v_org and l.product = 'photographer' and l.assignee_id is null
      limit 1;
@@ -297,11 +300,20 @@ begin
     select l.id into v_seat from public.licence l
      where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null
      limit 1;
-    perform public.sponsor_stream_seat(v_seat, v_both);
-    select count(*) into v_n from public.licence l
-     where l.assignee_id = v_both and l.kind = 'paid';
-    assert v_n = 2,
-        'F1: an account may hold one paid seat of EACH product, found ' || v_n;
+    v_raised := false;
+    v_msg := null;
+    begin
+        perform public.sponsor_stream_seat(v_seat, v_both);
+    exception when others then
+        v_raised := true;
+        v_msg := sqlerrm;
+    end;
+    assert v_raised,
+        'F1: an Organisation streaming seat was assigned to somebody who already holds an Organisation photographer seat';
+    assert v_msg ~* 'sending and receiving rights',
+        'F1: the refusal did not name sending and receiving rights: ' || coalesce(v_msg, '<null>');
+    assert v_msg !~* 'organisation',
+        'F1: the refusal named an Organisation: ' || v_msg;
 
     --    F2 — the self-funded subscriber. They pay for Streaming themselves; the
     --    school then seats them as a photographer. The invariant must not touch
@@ -469,9 +481,11 @@ begin
     perform pg_temp.become(v_dupe); perform public.create_account('opl-dupe@test.local');
     perform pg_temp.become(v_tie);  perform public.create_account('opl-tie@test.local');
 
-    -- The index has to go before the violating rows can exist. It is recreated by
-    -- the migration itself, which is one of the things case I proves.
+    -- The indexes have to go before the violating rows can exist. 0119 recreates
+    -- the per-product index; A21's 0124 one-Organisation-seat index is recreated
+    -- after the 0119 passes below. Case I is about 0119's repair, not 0124's.
     drop index public.licence_one_paid_seat_per_assignee_product;
+    drop index if exists public.licence_one_paid_organisation_seat_per_assignee;
 
     select l.subscription_id into v_sub from public.licence l
      where l.organisation_id = v_org and l.product = 'photographer' limit 1;
@@ -562,6 +576,14 @@ select e.account_id, e.status, e.source, e.sponsoring_organisation_id from publi
 
 -- ---- PASS 2: the same file again, unmodified. A second run must release nothing. ----
 \i supabase/migrations/0119_one_paid_licence_per_account_per_product.sql
+
+-- Restore A21's Organisation-wide index (dropped above so the 0119 fixture could
+-- seed multi-seat violations). Idempotent; the repaired rows already satisfy it.
+create unique index if not exists licence_one_paid_organisation_seat_per_assignee
+    on public.licence (assignee_id)
+    where kind = 'paid'
+      and organisation_id is not null
+      and assignee_id is not null;
 
 do $$
 declare

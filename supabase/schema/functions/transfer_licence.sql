@@ -120,6 +120,14 @@ begin
             using errcode = 'insufficient_privilege';
     end if;
 
+    -- A21: moving an Organisation photographer seat onto somebody who still holds
+    -- an Organisation streaming seat would hit 0124's index. Drop streaming first.
+    -- transfer_licence already refuses Organisation streaming seats outright, so
+    -- the converse (streaming onto a photographer) cannot reach here for org seats.
+    if v_org is not null and v_product = 'photographer' then
+        perform public._drop_organisation_streaming_for_photographer(p_new_assignee);
+    end if;
+
     update public.licence
        set assignee_id            = p_new_assignee,
            held_for_invitation_id = null

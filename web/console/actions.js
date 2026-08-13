@@ -183,6 +183,17 @@ export function makeActions({ api, confirm, reload }) {
     //      ends.
     async setMemberLicence({ organisationId, accountId, memberLabel, from, to }) {
       const losesSomething = to === null || (from === "photographer" && to === "streaming");
+      // A21: assigning Photographer drops any Organisation streaming seat immediately
+      // (photographer includes streaming). Apple / personal streaming is untouched —
+      // tell them they may cancel that themselves, and WARN about family members on
+      // that Apple bill (Organisation licence does not cover those people).
+      const gainingPhotographer = to === "photographer" && from !== "photographer";
+      const appleStreamingNote =
+        " If they also pay Apple for streaming themselves, they may cancel that Apple subscription in their own Apple account settings — this console cannot cancel it for them. WARN them first: if family members are on that same Apple bill, they should NOT cancel it. This Organisation licence covers them alone, not those family members.";
+      const orgStreamingDropNote =
+        from === "streaming"
+          ? " Their Organisation streaming seat is released straight away, because a photographer seat already includes streaming."
+          : " Any Organisation streaming seat they still hold (here or elsewhere) is released straight away, because a photographer seat already includes streaming.";
       return perform({
         confirmWith: losesSomething
           ? {
@@ -196,7 +207,14 @@ export function makeActions({ api, confirm, reload }) {
                   : "They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
               confirmLabel: to === null ? "Take the seat back" : "Move them to streaming",
             }
-          : null,
+          : gainingPhotographer
+            ? {
+                title: `Give ${memberLabel} a photographer seat?`,
+                body:
+                  `They will be able to publish under this Organisation, and receiving is included — a photographer seat covers streaming too.${orgStreamingDropNote}${appleStreamingNote}`,
+                confirmLabel: "Give them photographer",
+              }
+            : null,
         call: () => api.setOrganisationMemberLicence(organisationId, accountId, to),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "change that licence",
