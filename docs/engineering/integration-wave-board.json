@@ -4133,7 +4133,8 @@
             {
               "id": "A-T24",
               "text": "Seat Admin Audit log lists monetary-impact rows (allocate/unallocate, basket order, invite, role, remove/reinstate) with when/who/what/changed; forward-only; invoice empty until billing [A24]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build PR1155"
             }
           ],
           "stack": {
@@ -4244,7 +4245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3809e1de",
+      "tip": "11fc5ada",
       "deviceBuild": null
     }
   ],
