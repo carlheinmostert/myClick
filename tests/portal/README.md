@@ -1,0 +1,74 @@
+# Portal E2E (A19)
+
+Playwright-core automation for the Organisation console, fenced under `tests/portal/` so the dependency never rides the iOS app or the repo root.
+
+## Table of contents
+
+1. [What it covers](#1-what-it-covers)
+2. [Auth](#2-auth)
+3. [Safe writes](#3-safe-writes)
+4. [Local run](#4-local-run)
+5. [CI](#5-ci)
+6. [Adding a case](#6-adding-a-case)
+
+---
+
+## 1. What it covers
+
+Cases under `cases/`:
+
+- **signin-overview** — test-door sign-in, open the test Organisation, assert three cards (Licenses / Members / Audit log), no cohort UI, dashboard RPC returns one row.
+- **invite-mint-revoke** — Members → Create invitations modal → mint bare address → standing awaiting email verification → cancel → DB `invitation_cancelled`.
+- **licence-allocate-return** — allocate Photographer to self and take it back (skips loud with `SKIP_NO_SEATS` until the test org has spare seats).
+
+Against the A23 three-card IA (invite modal Members-only, audit log, no cohort UI, A20 no-account invite standing).
+
+## 2. Auth
+
+Default: **test door** — `scripts`-style `generate_link` token_hash + `web/console/env.js` hook → `verifyOtp` (same ticket exchange as `passkey-login-finish`).
+
+Virtual authenticator is not the default: server RP ID / origin is locked to `myclick.camera`. Set `PORTAL_WEBAUTHN=1` only once a seeded credential path exists; today that path fails loud on purpose.
+
+## 3. Safe writes
+
+- Own Organisation named `PORTAL_TEST_ORG_NAME` (default `A19 Portal E2E`).
+- Flagged via `mark_test_organisation` (founder must be `account.is_test_rig`).
+- Reset via `reset_test_organisation` (fail-closed unless `organisation.is_test_rig`).
+
+Do not point `PORTAL_ADMIN_EMAIL` at a real school admin.
+
+## 4. Local run
+
+```bash
+cd tests/portal
+npm install          # installs playwright-core + Chromium
+npm run test:smoke   # harness / env.js checks only
+
+# Live against staging (admin must be is_test_rig):
+export PORTAL_SUPABASE_URL=https://….supabase.co
+export PORTAL_SUPABASE_SERVICE_ROLE_KEY=…
+export PORTAL_ADMIN_EMAIL=…          # is_test_rig account
+# optional: PORTAL_BASE_URL=http://127.0.0.1:4177  (default; serves web/)
+# optional: PORTAL_TEST_ORG_NAME="A19 Portal E2E"
+npm test
+```
+
+Migration `0126` + canonical `mark_test_organisation` / `reset_test_organisation` must be applied on the target before live cases pass.
+
+Email: edge `RESEND_ENDPOINT` may point at a fake on staging; production default stays real Resend.
+
+## 5. CI
+
+`.github/workflows/portal-e2e.yml`:
+
+- Always runs harness smoke.
+- Runs live cases when repository secrets `PORTAL_SUPABASE_URL`, `PORTAL_SUPABASE_SERVICE_ROLE_KEY`, and `PORTAL_ADMIN_EMAIL` are set (Carl allowed GHA to hold a staging secret).
+
+No production deploy from this workflow.
+
+## 6. Adding a case
+
+1. Add `cases/<name>.mjs` exporting `{ name, run }`.
+2. Register it in `run.mjs` `CASES`.
+3. Reset at the start of `run` via `ensureOrg` (already resets).
+4. Assert screen and at least one RPC/DB fact. Fail loud; no silent skip except the documented `SKIP_NO_SEATS` seat-mint gap.

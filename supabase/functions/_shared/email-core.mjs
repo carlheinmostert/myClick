@@ -11,7 +11,19 @@
 // The one place the sender's identity is written down.
 export const NOTICE_FROM_ADDRESS = "support@myclick.camera";
 
-export const RESEND_ENDPOINT = "https://api.resend.com/emails";
+// Production default. Staging / portal E2E may override via RESEND_ENDPOINT so
+// a test run can point at a local fake and never mail real parents. The override
+// is read at request-build time (see resolveResendEndpoint); this constant stays
+// the documented default and the value every unit test that does not opt in sees.
+export const DEFAULT_RESEND_ENDPOINT = "https://api.resend.com/emails";
+export const RESEND_ENDPOINT = DEFAULT_RESEND_ENDPOINT;
+
+/** Resolve the Resend HTTP endpoint. Empty / missing env -> production default. */
+export function resolveResendEndpoint(getEnv) {
+  const raw = typeof getEnv === "function" ? getEnv("RESEND_ENDPOINT") : undefined;
+  if (typeof raw === "string" && raw.trim().length > 0) return raw.trim();
+  return DEFAULT_RESEND_ENDPOINT;
+}
 
 // ---------------------------------------------------------------------------
 // THE COPY. One place, so changing what a parent reads is a one-file edit.
@@ -106,7 +118,7 @@ export function buildOrganisationInvitationEmail(organisationName, invitationId,
   };
 }
 
-export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin) {
+export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, opts = {}) {
   if (!delivery?.invitation_id) {
     throw new Error("email: organisation invitation requires an invitation id");
   }
@@ -125,7 +137,7 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
     occurred_at: delivery.occurred_at,
   };
   return {
-    url: RESEND_ENDPOINT,
+    url: resolveResendEndpoint(opts.getEnv),
     init: {
       method: "POST",
       headers: {
@@ -256,13 +268,13 @@ export function idempotencyKeyFor(delivery) {
   return `${delivery.delivery_id}:${canonicalOccurredAt(delivery.occurred_at)}`;
 }
 
-export function buildResendRequest(delivery, apiKey) {
+export function buildResendRequest(delivery, apiKey, opts = {}) {
   const email = buildAccountNoticeEmail(delivery);
   if (!delivery.recipient_email) {
     throw new Error("email: refusing to send an account notice with no recipient address");
   }
   return {
-    url: RESEND_ENDPOINT,
+    url: resolveResendEndpoint(opts.getEnv),
     init: {
       method: "POST",
       headers: {

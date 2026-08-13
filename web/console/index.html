@@ -195,6 +195,9 @@
   <!-- Generated at deploy time and git-ignored. Absent locally, which is why the
        stamp falls back to "dev" rather than assuming it is there. -->
   <script src="/console/version.js"></script>
+  <!-- A19: classic script so Playwright can set __MYCLICK_PORTAL_E2E__ before it
+       runs (addInitScript). No-op unless that marker is present. -->
+  <script src="/console/env.js"></script>
   <script src="/vendor/supabase-js/supabase.js"></script>
   <script type="module" src="/console/main.js"></script>
 </body>
