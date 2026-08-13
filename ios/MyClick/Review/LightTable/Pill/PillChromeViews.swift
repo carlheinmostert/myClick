@@ -213,11 +213,14 @@ struct PillL2Tile: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
-        // A disabled ACTION stays SwiftUI-`disabled` (it is inert — `ActionGate` ignores it anyway). A disabled
-        // BRANCH or TOGGLE keeps its button live on purpose: the tap is refused in `FloatingToolPill`, which
-        // then floats the node's `disabledHint` — a control that swallows the touch silently could not teach
-        // the user why it is off. Both dim, so "off" reads before the finger lands.
-        .disabled(!node.isEnabled() && node.kind == .action)
+        // A disabled ACTION with NO reason stays SwiftUI-`disabled` (inert — `ActionGate` ignores it anyway).
+        // One that CARRIES a reason keeps its button live, exactly like a disabled BRANCH or TOGGLE: the tap
+        // is refused in `FloatingToolPill`, which floats the node's `disabledHint` — a control that swallows
+        // the touch silently could not teach the user why it is off. (The old rule exempted every action,
+        // which made each action's disabled-reason copy unreachable: the media-gated Apply tools and A-T91's
+        // "Render again" all wrote hints nothing could float.) All dim, so "off" reads before the finger
+        // lands. The split is `PillComposition.disabledActionStaysInert` — pure, so the law is tested.
+        .disabled(!node.isEnabled() && PillComposition.disabledActionStaysInert(node))
         .opacity(node.isEnabled() ? 1 : 0.4)
         .accessibilityIdentifier("toolbar.l2.\(node.id)")
         .accessibilityLabel(accessibilityLabel)

@@ -1197,6 +1197,10 @@ struct FloatingToolPill: View {
             node.activate()
             showBarTransientText(node.statusLine())
         case .action:
+            // Same refusal as the toggle arm above, checked BEFORE `collapseChromeBranch()` so a refused tap
+            // does not also shut an open menu. Only hint-carrying disabled actions can reach here at all —
+            // a hint-less one's button is SwiftUI-`disabled` (`PillComposition.disabledActionStaysInert`).
+            guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             collapseChromeBranch()
             handleChromeAction(node, collapseOnFire: false)
         case .navigate:
@@ -1281,7 +1285,10 @@ struct FloatingToolPill: View {
 
     private func handleChromeAction(_ node: PillNode, collapseOnFire: Bool) {
         if !node.requiresConfirm {
-            guard node.isEnabled() else { return }
+            // A disabled action refuses and EXPLAINS, exactly as a disabled branch or toggle does. Only
+            // hint-carrying disabled actions get this far — a hint-less one's button is SwiftUI-`disabled`
+            // at the tile (`PillComposition.disabledActionStaysInert`), so the silent kind stays silent.
+            guard node.isEnabled() else { return refuseDisabledChromeNode(node) }
             disarm()
             Haptics.tap()
             node.activate()
@@ -1291,6 +1298,9 @@ struct FloatingToolPill: View {
         let isThisArmed = (armedActionID == node.id)
         switch ActionGate.tap(isArmed: isThisArmed, isEnabled: node.isEnabled()) {
         case .ignore:
+            // `.ignore` means DISABLED (the gate's only silent verdict) — same refusal float as above, so a
+            // confirm-gated action's disabled reason (Apply brush on motion media) is reachable too.
+            refuseDisabledChromeNode(node)
             return
         case .arm:
             armID(node.id)
@@ -1317,11 +1327,14 @@ struct FloatingToolPill: View {
         }
     }
 
-    /// A tap on a DISABLED chrome node (branch or toggle). Nothing opens, nothing flips — instead the node's
-    /// `disabledHint` floats in the SAME transient capsule a toggle's flip-time explanation uses (K38), so a
-    /// refused tool teaches its limit rather than reading as a broken control. No haptic: nothing happened, and
-    /// a confirming buzz on a refusal would say otherwise. A node with no hint refuses silently, which is what
-    /// the pre-existing disabled ACTIONS have always done (`ActionGate.tap` -> `.ignore`).
+    /// A tap on a DISABLED chrome node — branch, toggle, or a hint-carrying ACTION. Nothing opens, nothing
+    /// flips, nothing fires — instead the node's `disabledHint` floats in the SAME transient capsule a
+    /// toggle's flip-time explanation uses (K38), so a refused tool teaches its limit rather than reading as a
+    /// broken control. No haptic: nothing happened, and a confirming buzz on a refusal would say otherwise.
+    /// A node with no hint refuses silently — in practice only a hint-less disabled action, whose button is
+    /// SwiftUI-`disabled` at the tile anyway (`PillComposition.disabledActionStaysInert`); hint-carrying
+    /// actions reach here through both `handleChromeAction` arms since the A-T91 repair, which is what finally
+    /// made an action's disabled-reason copy reachable rather than written-and-dead.
     private func refuseDisabledChromeNode(_ node: PillNode) {
         guard let hint = node.disabledHint else { return }
         showBarTransientText(hint)

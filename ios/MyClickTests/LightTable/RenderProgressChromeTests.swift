@@ -284,4 +284,55 @@ final class RenderProgressChromeTests: XCTestCase {
         XCTAssertEqual(RenderProgressChrome.accessibilityLabel(fraction: 0, counts: nil, caption: nil),
                        "Finishing video, 0 percent")
     }
+
+    // MARK: - RenderFailureCopy (A13 + A-T91): the two failure shapes say two honest things
+
+    /// The FIRST-render shape is the classic A13 tile, byte-for-byte: nothing reached Photos, Retry unless
+    /// terminal, and NEVER a "keep" — there is no version to keep, and putting the notice down would leave a
+    /// `.rendering` frame with no state at all.
+    func test_failureCopy_firstRenderShape_isTheA13TileVerbatim() {
+        let first = RenderFailureCopy.resolve(isFirstRender: true, terminal: false)
+        XCTAssertEqual(first.title, "Couldn't finish this video")
+        XCTAssertEqual(first.body, "Nothing was saved to Photos. Your clip is still here.")
+        XCTAssertTrue(first.showsRetry)
+        XCTAssertFalse(first.showsKeepCurrent, "a first render has no version to keep")
+
+        let terminal = RenderFailureCopy.resolve(isFirstRender: true, terminal: true)
+        XCTAssertEqual(terminal.title, "This video can't be finished")
+        XCTAssertEqual(terminal.body,
+                       "It failed the same way twice. Nothing was saved to Photos. Swipe up to cut it.")
+        XCTAssertFalse(terminal.showsRetry, "a button that cannot work is the app pretending it has an answer")
+        XCTAssertFalse(terminal.showsKeepCurrent)
+    }
+
+    /// The RE-development shape (A-T91 Render again / a #669 correction re-render) must NOT claim "nothing was
+    /// saved to Photos" — the clip has a perfectly good render and kept it. It says so, and it ALWAYS offers
+    /// keeping that version, because a terminal re-development failure with no button would cover a healthy
+    /// clip forever.
+    func test_failureCopy_reDevelopmentShape_keepsTheCurrentVersionReachable() {
+        let again = RenderFailureCopy.resolve(isFirstRender: false, terminal: false)
+        XCTAssertEqual(again.title, "Couldn't develop this clip again")
+        XCTAssertEqual(again.body, "Your clip is unchanged — the version you have is still here.")
+        XCTAssertTrue(again.showsRetry)
+        XCTAssertTrue(again.showsKeepCurrent)
+
+        let terminal = RenderFailureCopy.resolve(isFirstRender: false, terminal: true)
+        XCTAssertEqual(terminal.title, "This clip can't be developed again")
+        XCTAssertEqual(terminal.body,
+                       "It failed the same way twice. Your clip is unchanged — the version you have is still here.")
+        XCTAssertFalse(terminal.showsRetry)
+        XCTAssertTrue(terminal.showsKeepCurrent,
+                      "the way out must survive the terminal verdict — this is the button that ends the overlay")
+        XCTAssertFalse(terminal.body.contains("Photos"),
+                       "the re-development shape must never read as the clip being lost")
+    }
+
+    /// The spoken label is the drawn sentences plus the worker's raw reason — a device tester can name the
+    /// failure they saw without the tile shouting AVFoundation at a parent.
+    func test_failureCopy_accessibilityLabel_carriesTheReason() {
+        let copy = RenderFailureCopy.resolve(isFirstRender: false, terminal: false)
+        XCTAssertEqual(copy.accessibilityLabel(reason: "boom"),
+                       "Couldn't develop this clip again. Your clip is unchanged — the version you have is "
+                       + "still here. Reason: boom")
+    }
 }

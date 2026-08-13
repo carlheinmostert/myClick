@@ -579,6 +579,18 @@
           "statement": "Where a refusal message on the Light Table carries a reading time of its own, that time is settled once — at the moment the message goes up, from the surface you were on then. On the film strip that is four seconds; in the loupe it is six, because there you are looking at a single photo. Opening the loupe while a message is up does not restart its time. Clearing a message retires its reading time along with it. The same sentence put up a second time goes up again at a later instant than the first. Closing the Light Table takes a message that is still up down with it. A message that is blank, or only spaces, is not put up at all, and asking for one clears whatever was already there."
         },
         {
+          "hash": "86753891dfceb68772eacfb8039494df802363f51a39f1a200b5ee190f20b7a1",
+          "id": "render-again-redevelops-a-clip",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "A finished clip or Live Photo on the Light Table has a Render again action in the toolbar, under Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's current obscuring rules to the people it already found — useful when an update has improved those rules, because a clip developed earlier keeps its old treatment until you ask. Asking changes none of your decisions; anyone you chose to show or blur stays exactly as you chose, and the photographer's clip stays on the table while the new version develops behind it. While the clip is already developing the action waits and says so; if developing again fails, the clip says so and keeps the version you have, with a choice to try again or keep that version. It is not offered on a photo — a photo is corrected in place, there is nothing to develop again — nor on a clip so old it predates the development record it would need."
+        },
+        {
           "hash": "de2f01aea0b8432f0c449b9c480fd0e845a8acfc8f02e99d79597b71ae49e5ed",
           "id": "sound-control-on-the-film-strip",
           "load_bearing": false,

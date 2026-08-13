@@ -349,6 +349,32 @@ implemented:
       - ios/MyClickTests/LightTable/TrackMarkerTapRouterTests.swift
       - ios/MyClickTests/LightTable/StripPlateTapTargetTests.swift
       - ios/MyClickTests/LightTable/LoupeMarkerHitSetTests.swift
+  - id: render-again-redevelops-a-clip
+    statement: A finished clip or Live Photo on the Light Table has a Render again action in the toolbar, under
+      Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's
+      current obscuring rules to the people it already found — useful when an update has improved those rules,
+      because a clip developed earlier keeps its old treatment until you ask. Asking changes none of your
+      decisions; anyone you chose to show or blur stays exactly as you chose, and the photographer's clip stays
+      on the table while the new version develops behind it. While the clip is already developing the action
+      waits and says so; if developing again fails, the clip says so and keeps the version you have, with a
+      choice to try again or keep that version. It is not offered on a photo — a photo is corrected in place,
+      there is nothing to develop again — nor on a clip so old it predates the development record it would
+      need.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Review/LightTable/Pill/PillChromeBuilders.swift
+      - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/LightTable/RenderAgainSessionTests.swift
+      - ios/MyClickTests/Pill/RenderAgainPillTests.swift
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
   honest_limits:
   - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
     included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame

@@ -246,6 +246,18 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// `.legacyPreBaked`, so after the first launch this is unreachable in normal operation: it is an
         /// assertion, and it fires BEFORE any cleartext original is staged to disk.
         case captureGeometryMissing(UUID)
+        /// A RE-RENDER was asked of a clip that is already developed (`hasProducedVideoRender`) but whose sealed
+        /// Pass-1 timeline cannot be produced — nil on a legacy pre-#665 record, or an unreadable sidecar.
+        ///
+        /// REFUSED RATHER THAN RE-ANALYSED, and that is the whole point of the case. A developed clip's verdicts
+        /// are SEALED facts: a #669 correction re-render carries editorial Show-anyway reveals, and an A-T91
+        /// "Render again" promises the photographer it re-applies the current rules to the record UNCHANGED.
+        /// The old `try?` fallback silently re-ran Pass 1 here and then overwrote the sealed timeline via
+        /// `onPass1Complete` → `setVideoTracks` — wiping editorial calls and re-deriving verdicts behind a
+        /// control whose contract is "mutates nothing". No silent fallbacks: the throw rides the ordinary
+        /// failure path (`recordRenderFailure` → the session's failure surface), and the clip keeps the render
+        /// it already has.
+        case sealedTimelineMissing(UUID)
         /// A72 — the OS took our background execution time back while this clip was rendering, so the render
         /// stopped at its next frame boundary rather than being suspended mid-frame.
         ///
@@ -290,6 +302,9 @@ final class VideoRenderWorker: @unchecked Sendable {
                     + "it in the clear"
             case .captureGeometryMissing(let id):
                 return "video item \(id) carries no capture geometry — refusing to render rather than guess its framing"
+            case .sealedTimelineMissing(let id):
+                return "video item \(id) is already developed but its sealed timeline is missing or unreadable — "
+                    + "refusing to re-render rather than re-run recognition over sealed verdicts"
             case .backgroundTimeExpired(let id):
                 return "video item \(id) render stopped — iOS took its background execution time back before the "
                     + "clip finished"
@@ -318,6 +333,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .pixelBufferUnavailable:    return "VideoRenderError.pixelBufferUnavailable"
             case .obscureFailed:             return "VideoRenderError.obscureFailed"
             case .captureGeometryMissing:    return "VideoRenderError.captureGeometryMissing"
+            case .sealedTimelineMissing:     return "VideoRenderError.sealedTimelineMissing"
             case .backgroundTimeExpired:     return "VideoRenderError.backgroundTimeExpired"
             case .cancelled:                 return "VideoRenderError.cancelled"
             }
@@ -598,10 +614,10 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// catch, where the outcome is decided.
     private var backgroundExpiredID: UUID?
     /// Clips whose Pass-1 timeline was persisted before a stop, so a resume can skip re-recognising the whole
-    /// clip. Kept EXPLICITLY rather than inferred: `kick()`'s existing override branch also demands a decryptable
-    /// RENDER movie, which is how it tells a re-render-after-correction from a first-ever render — and a paused
-    /// clip has a timeline but no render. Loosening that check would let any clip with a stray timeline skip
-    /// recognition; naming the resumable ones cannot.
+    /// clip. Kept EXPLICITLY rather than inferred: `pass1Override`'s other branch demands a PRODUCED render on
+    /// the record (`hasProducedVideoRender`), which is how it tells a re-render (a #669 correction, an A-T91
+    /// Render again) from a first-ever render — and a paused clip has a timeline but no render. Loosening that
+    /// check would let any clip with a stray timeline skip recognition; naming the resumable ones cannot.
     private var resumableFromPass1: Set<UUID> = []
     private var recordingInProgress = false
     /// Closes while a clip is recording, so a render ALREADY in flight parks at its next frame boundary instead
@@ -913,6 +929,21 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// reads it — `waitWhilePaused()` is the only correct observation there.
     var isRenderPaused: Bool { pauseGate.isPaused }
 
+    /// IS A RENDER FOR `id` OUTSTANDING RIGHT NOW — the one in flight (parked included), or waiting its turn
+    /// in `pending`? Answered under the worker's own lock, so it is the queue's truth at the instant of the
+    /// ask — not the session's `renderInFlightID` mirror, which is published a main-actor hop behind the
+    /// queue and can miss a render that has just turned over.
+    ///
+    /// WHY THIS EXISTS (A-T91 "Render again"). `enqueue` de-duplicates against `pending` but deliberately NOT
+    /// against the render in flight — a Resume must be able to re-enqueue the very clip the worker is still
+    /// unwinding from a cancel. That leaves a hole for a repeat-the-same-work action: asked for twice during
+    /// one render, the second ask would queue a second, identical pass behind the first. The session's
+    /// `renderAgain` reads this before enqueueing so a second tap stays a no-op.
+    func isOutstanding(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return renderingID == id || pending.contains(id)
+    }
+
     func enqueue(_ id: UUID) {
         lock.lock()
         if !pending.contains(id) { pending.append(id) }
@@ -973,21 +1004,22 @@ final class VideoRenderWorker: @unchecked Sendable {
             // still honoured — it is read from the field, not from the gate.
             self.pauseGate.resetCancellation()
             do {
-                // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
-                // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
-                // editorial calls. First-time `.rendering` items have no usable override → Pass 1 as usual.
+                // THE PASS-1 SKIP DECISION. Three callers legitimately reach this branch with a sealed timeline
+                // to hand back, and none of them may fall back to a fresh Pass 1:
+                //   * a RE-RENDER after a Show-anyway / loupe correction (#669) — the sidecar holds the
+                //     corrected timeline (editorialReveal, etc.), and re-running Pass 1 would wipe those
+                //     editorial calls;
+                //   * a RE-RENDER from the Light Table's "Render again" (A-T91) — the timeline is deliberately
+                //     UNTOUCHED; the whole point is re-applying the CURRENT verdict-application rules to the
+                //     sealed record, and re-running Pass 1 would re-derive the verdicts it promises not to move;
+                //   * a RESUME after a pause (A72) — no render movie exists yet, but the Pass-1 analysis was
+                //     persisted before the stop and is exactly as valid; that head start is the entire reason
+                //     pausing beats discarding.
+                // First-time `.rendering` items have no usable override → Pass 1 as usual. `pass1Override`
+                // carries the fail-loud law: a developed clip whose sealed timeline cannot be read THROWS into
+                // the ordinary catch below, never degrades into a silent re-analysis.
                 self.lock.lock(); let isResume = self.resumableFromPass1.contains(next); self.lock.unlock()
-                let timelineOverride: VideoTrackTimeline?
-                if let tracks = try? self.store.videoTracks(for: next),
-                   isResume || (try? self.store.decryptRenderVideo(next)) != nil {
-                    // Two ways to legitimately skip Pass 1. A RE-RENDER after a correction has a sealed render
-                    // movie and a corrected timeline that re-running Pass 1 would wipe. A RESUME after a pause has
-                    // no render movie at all, but its Pass-1 analysis was persisted before the stop and is exactly
-                    // as valid — that head start is the entire reason pausing beats discarding.
-                    timelineOverride = tracks
-                } else {
-                    timelineOverride = nil
-                }
+                let timelineOverride = try self.pass1Override(for: next, isResume: isResume)
                 let rendered = try self.renderOne(id: next, timelineOverride: timelineOverride)
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
@@ -1064,10 +1096,37 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
     }
 
+    /// The Pass-1 skip decision for one pump turn — see the three-way enumeration at the call site in `kick()`.
+    /// Split out and internal so the FAIL-LOUD law is pinned by a test without scheduling a render.
+    ///
+    /// THE GUARD IS THE POINT. A clip that already holds a produced render (`hasProducedVideoRender` — the
+    /// journal record, O(1), no decrypt; it replaces the old probe that decrypted the whole render movie just to
+    /// see whether it exists) has SEALED verdicts, so for such a clip an absent or unreadable sealed timeline
+    /// THROWS (`sealedTimelineMissing`, or the store's own read error) instead of degrading to a fresh Pass 1.
+    /// The old `try?` fallback silently re-ran recognition and then OVERWROTE the sealed timeline via
+    /// `onPass1Complete` → `setVideoTracks`, wiping editorial Show-anyway reveals and re-deriving verdicts
+    /// behind "Render again"'s mutates-nothing contract. The throw rides `kick()`'s ordinary catch →
+    /// `recordRenderFailure` → the session's failure surface, and the clip keeps the render it already has.
+    ///
+    /// A RESUME reads its checkpointed timeline loudly too — a torn sidecar throws rather than silently
+    /// re-analysing. nil is NOT an error there: paused during Pass 1 means no checkpoint yet, and re-running
+    /// Pass 1 for a FIRST render loses only the head start; it wipes nothing.
+    func pass1Override(for id: UUID, isResume: Bool) throws -> VideoTrackTimeline? {
+        if try store.hasProducedVideoRender(id) {
+            guard let tracks = try store.videoTracks(for: id) else {
+                throw VideoRenderError.sealedTimelineMissing(id)
+            }
+            return tracks
+        }
+        guard isResume else { return nil }
+        return try store.videoTracks(for: id)
+    }
+
     // MARK: - The render (exposed for the simulator test — synchronous, no scheduling)
 
     /// Render ONE `.rendering` item: Pass 1 timeline → Pass 2 obscured movie + poster → seal.
-    /// Optional `timelineOverride` skips Pass 1 (re-render after Show-anyway / correction — #669).
+    /// Optional `timelineOverride` skips Pass 1 — a re-render (a #669 Show-anyway / loupe correction, or an
+    /// A-T91 "Render again" with the timeline untouched), or an A72 resume riding its checkpointed analysis.
     @discardableResult
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
         // THE GEOMETRY IS RESOLVED FIRST, AND BEFORE ANY CLEARTEXT IS STAGED (A24). Capture no longer bakes the
