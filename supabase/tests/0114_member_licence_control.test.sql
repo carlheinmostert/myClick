@@ -104,10 +104,11 @@ begin
     -- pass every assertion below.
     perform public.sync_organisation_subscription(v_org, 'lic-001', 2, 1, 'org', null);
 
+    -- A22: cohort mint retired — admit members directly for seat-control setup.
     perform pg_temp.admit_org_member(v_org, v_m1);
-    perform pg_temp.become(v_m2);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_m3);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_gone); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org, v_m2);
+    perform pg_temp.admit_org_member(v_org, v_m3);
+    perform pg_temp.admit_org_member(v_org, v_gone);
     perform pg_temp.become(v_admin);
     perform public.remove_organisation_member(v_org, v_gone);
 

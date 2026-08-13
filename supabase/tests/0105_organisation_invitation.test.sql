@@ -78,6 +78,8 @@ declare
     v_staff   uuid := gen_random_uuid();
     v_late    uuid := gen_random_uuid();
     v_other   uuid := gen_random_uuid();
+    -- Never joins; used by J/N non-member governance refusals (v_other joins in H).
+    v_never   uuid := gen_random_uuid();
     v_org     uuid;
     v_token   text;
     v_token2  text;
@@ -96,13 +98,15 @@ declare
     v_raised  boolean;
     v_msg     text;
 begin
-    insert into auth.users (id, email) values
-        (v_admin, 'i-admin@test.local'),
-        (v_staff, 'i-staff@test.local'),
-        (v_other, 'i-other@test.local');
+    insert into auth.users (id, email, email_confirmed_at) values
+        (v_admin, 'i-admin@test.local', now()),
+        (v_staff, 'i-staff@test.local', now()),
+        (v_other, 'i-other@test.local', now()),
+        (v_never, 'i-never@test.local', now());
     perform pg_temp.become(v_admin); perform public.create_account('i-admin@test.local');
     perform pg_temp.become(v_staff); perform public.create_account('i-staff@test.local');
     perform pg_temp.become(v_other); perform public.create_account('i-other@test.local');
+    perform pg_temp.become(v_never); perform public.create_account('i-never@test.local');
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
@@ -399,12 +403,12 @@ begin
     -- It fails loud on somebody who was never a member, rather than minting one.
     v_raised := false;
     begin
-        perform public.reinstate_organisation_member(v_org, v_other);
+        perform public.reinstate_organisation_member(v_org, v_never);
     exception when others then v_raised := true;
     end;
     assert v_raised, 'J: reinstatement minted a membership for a non-member';
     select count(*) into v_n from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_other;
+      where m.organisation_id = v_org and m.account_id = v_never;
     assert v_n = 0, 'J: reinstatement created a membership row out of nothing';
 
     -- K. A removed ADMIN comes back as a plain MEMBER. Removal deliberately does
@@ -474,7 +478,7 @@ begin
     assert v_raised, 'M: the last active admin was removed';
 
     -- N. No governance write reports success for a write that did not happen.
-    --    v_other has an account but has never joined this organisation.
+    --    v_never has an account but has never joined this organisation (v_other joined in H).
     perform pg_temp.become(v_admin);
     select count(*) into v_audit from public.audit_log a
      where a.action in ('organisation.role_set', 'organisation.member_removed')
@@ -482,17 +486,17 @@ begin
 
     v_raised := false;
     begin
-        perform public.set_organisation_role(v_org, v_other, 'admin'::public.organisation_role);
+        perform public.set_organisation_role(v_org, v_never, 'admin'::public.organisation_role);
     exception when others then v_raised := true;
     end;
     assert v_raised, 'N: set_organisation_role succeeded against a non-member';
     select count(*) into v_n from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_other;
+      where m.organisation_id = v_org and m.account_id = v_never;
     assert v_n = 0, 'N: set_organisation_role minted a membership row out of nothing';
 
     v_raised := false;
     begin
-        perform public.remove_organisation_member(v_org, v_other);
+        perform public.remove_organisation_member(v_org, v_never);
     exception when others then v_raised := true;
     end;
     assert v_raised, 'N: remove_organisation_member succeeded against a non-member';
