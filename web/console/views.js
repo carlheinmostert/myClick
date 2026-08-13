@@ -330,10 +330,19 @@ export function licenceControl(row, dash) {
     )}</option></select><span class="sub">We could not read your seat totals, so this cannot be changed until that read works.</span>${heldWhenUnknown}`;
   }
 
+  // A21: photographer includes streaming (ADR-0042). Grey Streaming when this
+  // row already holds Photographer — choosing it would only be refused after the
+  // press. The reason names the inclusion, not another Organisation.
+  const photographerBlocksStreaming = current === "photographer";
+
   const option = (value, spareCount) => {
     const selected = current === value ? " selected" : "";
-    const available = current === value || value === null || spareCount > 0;
-    const suffix = available ? "" : " - none spare";
+    let available = current === value || value === null || spareCount > 0;
+    let suffix = available ? "" : " - none spare";
+    if (value === "streaming" && photographerBlocksStreaming) {
+      available = false;
+      suffix = " - already included in Photographer";
+    }
     return `<option value="${escapeHtml(value ?? "")}"${selected}${
       available ? "" : " disabled"
     }>${escapeHtml(productLabel(value))}${suffix}</option>`;

@@ -81,9 +81,11 @@
 -- THE LICENCE COLUMN, AND WHY extra_licence_count EXISTS
 -- ===========================================================================
 -- One seat is reported per member, chosen photographer-before-streaming and then by
--- (created_at, id). Nothing in the schema forbids a member holding two organisation
--- seats, so extra_licence_count says how many were not shown rather than letting the
--- surplus vanish. A hidden seat is a billed seat nobody can find.
+-- (created_at, id). A21 (2026-08-13) forbids holding two paid Organisation seats at
+-- once (photographer includes streaming), enforced by 0124's index — so
+-- extra_licence_count is defence-in-depth for pre-repair residue and for any path
+-- that somehow still wrote a second seat, rather than a normal state. A hidden seat
+-- is a billed seat nobody can find.
 --
 -- ===========================================================================
 -- THE FLOW COLUMNS ARE PER PHOTOGRAPHER (ADR-0055 §2.3, amended 2026-08-09,

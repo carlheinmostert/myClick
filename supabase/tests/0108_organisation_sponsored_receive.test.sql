@@ -820,8 +820,14 @@ begin
     perform public.propose_capture(v_click, v_par, v_photo);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
     assert v_assg = v_par, 'L: propose_capture did not assign the photographer seat';
-    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
-    assert v_status = 'active', 'L: assigning a photographer seat lapsed a streaming sponsorship';
+    -- A21: assigning Organisation photographer DROPS the Organisation streaming
+    -- seat immediately (photographer includes streaming). Receive still admits via
+    -- the photographer seat; the school_sponsored entitlement row is restored.
+    assert not exists (select 1 from public.licence l
+                        where l.id = v_seat and l.assignee_id = v_par),
+        'L: assigning a photographer seat left the Organisation streaming seat assigned';
+    assert public._stream_entitlement_admits(v_par),
+        'L: after photographer assign, receive no longer admits (photographer should include streaming)';
 
     -- Offering the SAME seat again to the SAME member stays an idempotent no-op.
     -- accept_capture's two-sided flow and every retrying client depend on that, so

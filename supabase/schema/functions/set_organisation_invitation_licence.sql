@@ -181,6 +181,19 @@ begin
             using errcode = 'insufficient_privilege';
     end if;
 
+    -- A21: a paid photographer seat already includes streaming. Holding a streaming
+    -- seat for them could never bind usefully (0124 + sponsor_stream_seat refuse),
+    -- so refuse at reservation time with the same A12 wording — sending and
+    -- receiving rights, never naming the other Organisation.
+    if p_product = 'streaming'
+       and exists (select 1 from public.licence l
+                    where l.assignee_id = public._organisation_account_for_address(v_invitation.addressee_email)
+                      and l.kind        = 'paid'
+                      and l.product     = 'photographer') then
+        raise exception 'set_organisation_invitation_licence: the person at that address already holds sending and receiving rights, so a streaming seat cannot be held for them'
+            using errcode = 'insufficient_privilege';
+    end if;
+
     -- Hand back whatever is held, whether this is a release (no product) or a change
     -- of product. A plain UPDATE: see the header on why revoke_licence is wrong here
     -- and why no entitlement release is owed.

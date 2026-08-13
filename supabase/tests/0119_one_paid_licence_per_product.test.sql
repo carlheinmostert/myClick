@@ -285,10 +285,13 @@ begin
         'what dropping the index''s kind leg would enforce';
 
     -- ==================================================================
-    -- F. TWO PAID LICENCES ON ONE ACCOUNT, DIFFERENT PRODUCTS, STILL ALLOWED.
-    --    ADR-0055 §2.4's protected case, in both of its forms.
+    -- F. CROSS-PRODUCT ON ONE ACCOUNT.
+    --    F1 was REVERSED by A21 (2026-08-13): two paid Organisation seats of
+    --    different products on one account are FORBIDDEN — photographer includes
+    --    streaming. F2 (self-funded Streaming + Organisation photographer) is
+    --    still ADR-0055 §2.4's protected case and must survive.
     -- ==================================================================
-    --    F1 — a paid photographer seat AND a paid streaming seat on one account.
+    --    F1 — Organisation photographer then Organisation streaming is refused.
     select l.id into v_lic3 from public.licence l
      where l.organisation_id = v_org and l.product = 'photographer' and l.assignee_id is null
      limit 1;
@@ -296,11 +299,20 @@ begin
     select l.id into v_seat from public.licence l
      where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null
      limit 1;
-    perform public.sponsor_stream_seat(v_seat, v_both);
-    select count(*) into v_n from public.licence l
-     where l.assignee_id = v_both and l.kind = 'paid';
-    assert v_n = 2,
-        'F1: an account may hold one paid seat of EACH product, found ' || v_n;
+    v_raised := false;
+    v_msg := null;
+    begin
+        perform public.sponsor_stream_seat(v_seat, v_both);
+    exception when others then
+        v_raised := true;
+        v_msg := sqlerrm;
+    end;
+    assert v_raised,
+        'F1: an Organisation streaming seat was assigned to somebody who already holds an Organisation photographer seat';
+    assert v_msg ~* 'sending and receiving rights',
+        'F1: the refusal did not name sending and receiving rights: ' || coalesce(v_msg, '<null>');
+    assert v_msg !~* 'organisation',
+        'F1: the refusal named an Organisation: ' || v_msg;
 
     --    F2 — the self-funded subscriber. They pay for Streaming themselves; the
     --    school then seats them as a photographer. The invariant must not touch

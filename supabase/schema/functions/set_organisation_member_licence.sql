@@ -103,6 +103,17 @@ begin
               l.created_at, l.id
      limit 1;
 
+    -- A21: settling on photographer drops every Organisation streaming seat on
+    -- this account (this org and any other), with notice suppressed — photographer
+    -- includes streaming. Done BEFORE the per-seat loop so a re-select of
+    -- Photographer still cleans a stranded streaming seat, and so the loop does
+    -- not withdraw-with-notice a seat the helper is about to supersede.
+    if p_product = 'photographer' then
+        if public._drop_organisation_streaming_for_photographer(p_account_id) > 0 then
+            v_changed := true;
+        end if;
+    end if;
+
     -- LOCK ORDER STEP 2 — LICENCE. Every seat this member holds from this
     -- Organisation, in a stable order so two concurrent multi-row lock steps can
     -- never take their rows in opposite orders.
@@ -120,6 +131,7 @@ begin
             -- Hand it back through the function that owns that product's release
             -- path, so the entitlement follows the seat and the audit row still
             -- fires. LOCK ORDER STEP 3 (STREAM_ENTITLEMENT) happens inside these.
+            -- Streaming seats were already cleared above when targeting photographer.
             if v_seat.product = 'streaming' then
                 perform public.withdraw_stream_sponsorship(v_seat.id);
             else
@@ -158,9 +170,11 @@ begin
     if p_product = 'streaming' then
         -- Assigns the seat AND lights the receive entitlement in one call. It is
         -- the ONLY path that may assign an organisation streaming seat, and
-        -- assign_licence refuses one outright for exactly that reason.
+        -- assign_licence refuses one outright for exactly that reason. A21's
+        -- photographer-includes-streaming refusal lives inside sponsor_stream_seat.
         perform public.sponsor_stream_seat(v_spare, p_account_id);
     else
+        -- assign_licence drops any Organisation streaming seat first (A21).
         perform public.assign_licence(v_spare, p_account_id);
     end if;
 

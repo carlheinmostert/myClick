@@ -326,7 +326,27 @@ begin
             update public.licence
                set held_for_invitation_id = null
              where id = v_seat.id;
+          -- A21: a reserved STREAMING seat cannot bind to somebody who already
+          -- holds a paid photographer seat (photographer includes streaming).
+          -- Hand the reservation back and join seatless — same outcome as the
+          -- same-product case above, and never abort the join on 0124's index.
+          elsif v_seat.kind = 'paid'
+             and v_seat.product = 'streaming'
+             and exists (select 1 from public.licence l
+                          where l.assignee_id = v_account
+                            and l.kind        = 'paid'
+                            and l.product     = 'photographer') then
+            update public.licence
+               set held_for_invitation_id = null
+             where id = v_seat.id;
           else
+            -- A21: a reserved PHOTOGRAPHER seat supersedes any Organisation
+            -- streaming seat the arriver already holds. Drop first or 0124's
+            -- index aborts the whole join.
+            if v_seat.product = 'photographer' then
+                perform public._drop_organisation_streaming_for_photographer(v_account);
+            end if;
+
             -- assignee_id and held_for_invitation_id move in ONE statement:
             -- licence_assignee_or_reservation forbids both being set at once, so a
             -- two-step bind would fail on the constraint halfway through.
