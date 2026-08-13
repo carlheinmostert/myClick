@@ -4150,6 +4150,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "merged",
               "stackId": "A1"
+            },
+            {
+              "branch": "feat/org-console-portal-rebuild",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A2"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md",
@@ -4169,7 +4176,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c18d6ff3",
+      "tip": "9b376e47",
       "deviceBuild": null
     }
   ],
