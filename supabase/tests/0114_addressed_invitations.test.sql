@@ -365,6 +365,9 @@ begin
         'H: the unprovisioned refusal is a raw constraint violation rather than a sentence: ' || v_msg;
     assert not exists (select 1 from public.account a where a.id = v_ghost),
         'H: accept provisioned the account itself, which would mint a signup trial behind create_account''s back';
+    -- The hand-minted ghost token must not linger for case J's pinned status list.
+    perform pg_temp.become(v_admin);
+    delete from public.organisation_invitation where id = v_cohort::uuid;
 
     -- ==================================================================
     -- I. A22: list_organisation_invitations is RETIRED and raises fail-loud.
