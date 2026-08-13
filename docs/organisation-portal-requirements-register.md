@@ -397,17 +397,20 @@ table, no roster"), in [ADR-0046](adr/0046-school-admin-verified-email-exception
 the separate `myclick-protocol` repo, which the original scoping missed entirely. All four are
 amended in the same wave, per the house rule.
 
-**What shipped is the storage half only.** Migration `0112` records the address as a dated snapshot
-and the console renders it; the addressed invitation of the first decision above is still owed, and
-so is the **member-facing erasure right** that a stored address incurs — recorded as an open
-obligation in [ADR-0057 §8](adr/0057-organisation-records-a-members-contact-address.md#8-what-is-owed-the-members-own-erasure-right)
-rather than declined. An implementation of that right was written and cut: its restore path refused
-exactly the caller it existed to serve. Read §8 before building it again.
+**What shipped (storage half, then A20).** Migration `0112` records the address as a dated snapshot
+and the console renders it. **A20 (2026-08-13)** completes the invite journey: bare addresses mint;
+Members standing is `awaiting_email_verification`; invitation email hangs on the invitation row and
+goes out through Resend; the landing page is `/org-invite` (app download + accept); accept also
+works in iOS; `console?invite=` remains for existing console sessions. Decision 4 (no one-tap
+sign-in credential in the email) stands. The **member-facing erasure right** is still owed —
+[ADR-0057 §8](adr/0057-organisation-records-a-members-contact-address.md#8-what-is-owed-the-members-own-erasure-right).
 
-**Nothing in this item touches iOS.**
+**A20 does touch iOS** — Organisation invitation deep-link / universal-link accept. The earlier
+"Nothing in this item touches iOS" line is withdrawn for the accept path.
 
 **Size.** Medium — a week or so for the web path, the email, the redemption proof and the account
-bootstrap. The ADR is a day. The cron URL fix was an hour and has landed.
+bootstrap. The ADR is a day. The cron URL fix was an hour and has landed. A20 is the email + landing
++ accept slice.
 
 ### 6.2 The honest refusal message
 
