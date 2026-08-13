@@ -61,6 +61,88 @@ export function buildAccountNoticeEmail(delivery) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// A20 — Organisation invitation email.
+//
+// Hung on organisation_invitation, not account_notice_delivery. Names the
+// Organisation only (ADR-0056). Carries NO one-tap sign-in credential (register
+// decision 4). The link is the org-invite landing page, not Click /join and not
+// the console ?invite= path (that path stays for existing console sessions).
+// ---------------------------------------------------------------------------
+export const ORGANISATION_INVITE_PATH = "/org-invite";
+
+export function organisationInviteUrl(invitationId, baseOrigin = "https://myclick.camera") {
+  if (!invitationId || typeof invitationId !== "string") {
+    throw new Error("email: organisation invitation requires an invitation id");
+  }
+  const origin = typeof baseOrigin === "string" && baseOrigin.trim().length > 0
+    ? baseOrigin.replace(/\/$/, "")
+    : "https://myclick.camera";
+  return `${origin}${ORGANISATION_INVITE_PATH}?invite=${encodeURIComponent(invitationId)}`;
+}
+
+export function buildOrganisationInvitationEmail(organisationName, invitationId, baseOrigin) {
+  const org = requireOrganisationName(organisationName);
+  const link = organisationInviteUrl(invitationId, baseOrigin);
+  return {
+    subject: `${org} invited you to myClick`,
+    text: [
+      "Hi,",
+      "",
+      `${org} has invited you to join them on myClick.`,
+      "",
+      "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
+      "",
+      `Open this link to continue: ${link}`,
+      "",
+      "If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address. Your licence, if they held one for you, becomes active when you accept.",
+      "",
+      "If this looks wrong, just reply. This address reaches a person.",
+      "",
+      "myClick",
+      "support@myclick.camera",
+      "",
+    ].join("\n"),
+  };
+}
+
+export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin) {
+  if (!delivery?.invitation_id) {
+    throw new Error("email: organisation invitation requires an invitation id");
+  }
+  if (!delivery.recipient_email) {
+    throw new Error("email: refusing to send an organisation invitation with no recipient address");
+  }
+  const email = buildOrganisationInvitationEmail(
+    delivery.organisation_name,
+    delivery.invitation_id,
+    baseOrigin,
+  );
+  // Same idempotency shape as account notices: id + occurred_at, so a crash
+  // reclaim collapses and a genuinely new invite (new row / new occurred_at) sends.
+  const keyBody = {
+    delivery_id: delivery.invitation_id,
+    occurred_at: delivery.occurred_at,
+  };
+  return {
+    url: RESEND_ENDPOINT,
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        "Idempotency-Key": idempotencyKeyFor(keyBody),
+      },
+      body: JSON.stringify({
+        from: NOTICE_FROM_ADDRESS,
+        to: [delivery.recipient_email],
+        subject: email.subject,
+        text: email.text,
+      }),
+    },
+  };
+}
+
 function requireOrganisationName(name) {
   const trimmed = typeof name === "string" ? name.trim() : "";
   if (trimmed.length === 0) {

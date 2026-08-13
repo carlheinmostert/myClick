@@ -276,7 +276,8 @@ begin
 
     select r.member_status, r.licence_product into v_state, v_prod
       from public.list_organisation_member_rows(v_org) r where r.invitation_id = v_inv;
-    assert v_state = 'invited', 'G: the invited person is not shown as invited, got ' || v_state;
+    assert v_state = 'awaiting_email_verification',
+        'G: the invited person is not shown as awaiting email verification, got ' || v_state;
     --    NOTHING HAS BEEN RESERVED FOR THEM YET, so the row carries no product. This
     --    is no longer "an invitation row cannot hold a licence" — it can, through
     --    set_organisation_invitation_licence — it is simply that nobody has given

@@ -164,28 +164,27 @@ begin
                            'dave@test.local',          -- invited
                            'DAVE@test.local',          -- duplicate_in_request
                            'not an address',           -- not_an_address
-                           'nobody@test.local',        -- no_account_yet (no auth user at all)
-                           'unconfirmed@test.local'    -- no_account_yet (account, address unconfirmed)
+                           'nobody@test.local',        -- A20: invited (no auth user at all)
+                           'unconfirmed@test.local'    -- A20: invited (account, address unconfirmed)
                        ]) i) x;
 
     assert array_length(v_outs, 1) = 8,
         'A: eight addresses in did not produce eight rows out, got ' || array_length(v_outs, 1);
+    -- A20 retired no_account_yet: bare / unconfirmed addresses mint as invited.
     assert v_outs = array[
                'already_invited', 'already_a_member', 'previously_removed', 'invited',
-               'duplicate_in_request', 'not_an_address', 'no_account_yet', 'no_account_yet'],
+               'duplicate_in_request', 'not_an_address', 'invited', 'invited'],
         'A: the outcomes are wrong or out of input order, got ' || v_outs::text;
 
-    --      Every skip reason is DISTINGUISHABLE, and this ONE paste reaches the
-    --      WHOLE closed vocabulary: seven distinct words across eight rows. No two
-    --      refusals collapse into one another, so the administrator can tell a typo
-    --      from somebody who has no account yet from somebody who was removed.
+    --      Six distinct words across eight rows (three invited). A typo, a member,
+    --      a removed account and a live invite remain distinguishable.
     select count(distinct o) into v_n from unnest(v_outs) o;
-    assert v_n = 7,
+    assert v_n = 6,
         'A: the skip reasons are not distinguishable from each other, got ' || v_n || ' distinct outcomes';
     assert (select count(*) from unnest(v_outs) o
              where o in ('invited', 'already_a_member', 'previously_removed',
                          'already_invited', 'duplicate_in_request',
-                         'not_an_address', 'no_account_yet')) = 8,
+                         'not_an_address')) = 8,
         'A: an outcome outside the closed vocabulary was returned, got ' || v_outs::text;
 
     --      SEND THE GOOD ONES. The typo and the two dead addresses did not roll
@@ -229,7 +228,8 @@ begin
      where a.action = 'organisation.members_invited' and a.target_id = v_org
        and (a.detail->>'count')::int = 8;
     assert v_detail is not null, 'C: the eight-address batch wrote no audit row';
-    assert (v_detail->>'invited')::int = 1,
+    -- A20: dave + nobody@ + unconfirmed@ are invited (no_account_yet retired).
+    assert (v_detail->>'invited')::int = 3,
         'C: the audit row miscounted what was actually invited, got ' || (v_detail->>'invited');
     assert (v_detail->>'role') = 'member', 'C: the audit row lost the offered role';
 
@@ -346,13 +346,14 @@ begin
           v_org, array['ghost@test.local'], 'member'::public.organisation_role,
           now() + interval '7 days') i
      where i.outcome = 'invited';
-    -- invite_organisation_members_by_email skips no_account_yet — ghost has auth
-    -- but no public.account. If the outcome is no_account_yet, mint a row by hand
-    -- so accept still has a live addressed token to refuse on.
+    -- A20 mints for ghost (auth, no public.account). Keep the hand-mint fallback
+    -- so accept still has a live addressed token if minting ever regresses.
     if v_cohort is null then
         insert into public.organisation_invitation
-            (organisation_id, created_by, role, expiry, max_uses, addressee_email)
-        values (v_org, v_admin, 'member', now() + interval '7 days', 1, 'ghost@test.local')
+            (organisation_id, created_by, role, expiry, max_uses, addressee_email,
+             email_state, email_available_at, email_occurred_at)
+        values (v_org, v_admin, 'member', now() + interval '7 days', 1, 'ghost@test.local',
+                'pending', now(), now())
         returning id::text into v_cohort;
     end if;
     perform pg_temp.become(v_ghost);
@@ -396,7 +397,7 @@ begin
 
     --    All five words are present, so the vocabulary is exercised rather than
     --    merely declared.
-    assert 'invited'              = any(v_stats), 'J: no invited row';
+    assert 'awaiting_email_verification' = any(v_stats), 'J: no awaiting_email_verification row';
     assert 'invitation_expired'   = any(v_stats), 'J: no expired row';
     assert 'invitation_cancelled' = any(v_stats), 'J: no cancelled row';
     assert 'active'               = any(v_stats), 'J: no active row';
@@ -405,8 +406,11 @@ begin
     --    THE PINNED ORDER: the people who need an action first, then the roster.
     --    Asserted as a contract rather than a default, because the console paints
     --    the list in the order it is handed.
+    -- A20 adds awaiting rows for bare/unconfirmed/ghost addresses minted above.
     assert v_stats = array[
-               'invited', 'invitation_expired', 'invitation_cancelled',
+               'awaiting_email_verification', 'awaiting_email_verification',
+               'awaiting_email_verification', 'awaiting_email_verification',
+               'invitation_expired', 'invitation_cancelled',
                'active', 'active', 'active', 'active', 'removed'],
         'J: the members table is not in the pinned order, got ' || v_stats::text;
 

@@ -270,8 +270,8 @@ export function makeActions({ api, confirm, reload }) {
     // ---- Addressed invitations -------------------------------------------
 
     // NO CONFIRMATION. An administrator who has pasted a list of addresses and
-    // pressed the button has already decided, nothing is sent to anybody, and the
-    // whole outcome is reported back to them address by address.
+    // pressed the button has already decided. A20 queues the invitation email on
+    // each minted row; the whole outcome is reported back address by address.
     //
     // The outcome array is handed back from the write's OWN return value, the same
     // way the minted token is: it is the one thing on this screen a failed re-read
@@ -293,9 +293,9 @@ export function makeActions({ api, confirm, reload }) {
       return result.ok ? { ...result, outcomes: result.value } : result;
     },
 
-    // ALWAYS STOPS. The person may already be holding the link -- there is no email
-    // rail, so the administrator sent it themselves and cannot unsend it -- and
-    // cancelling it turns a live invitation into a dead one with no warning to them.
+    // ALWAYS STOPS. The person may already be holding the emailed link -- we cannot
+    // unsend it -- and cancelling turns a live invitation into a dead one with no
+    // warning to them.
     //
     // IT NAMES THE SEAT, on removeMember's grounds: an administrator pressing this is
     // moving a seat and must be told so before they press, not after. Cancelling
@@ -313,7 +313,7 @@ export function makeActions({ api, confirm, reload }) {
       return perform({
         confirmWith: {
           title: `Cancel the invitation to ${addressLabel}?`,
-          body: `${heldSeatSentence(heldProduct)} Their link stops working immediately. You sent it to them yourself, so nothing tells them it is dead - if they try it they will be refused. You can invite the same address again afterwards.`,
+          body: `${heldSeatSentence(heldProduct)} Their link stops working immediately. The email already went, so nothing tells them it is dead - if they try it they will be refused. You can invite the same address again afterwards.`,
           confirmLabel: "Cancel the invitation",
         },
         call: () => api.revokeOrganisationInvitation(invitationToken),
@@ -448,9 +448,9 @@ export function makeActions({ api, confirm, reload }) {
 // The verb is deliberately "returns to the Organisation" and never "they lose": a
 // held seat has switched nothing on for the invitee, so there is nothing of theirs
 // to end. The Cancel button only renders on a LIVE invitation (member_status
-// "invited"), which is also the only state whose licence_product the server's `held`
-// CTE populates -- so on every press that can actually reach here, this product is
-// the seat really out of the pool.
+// "awaiting_email_verification"), which is also the only state whose licence_product
+// the server's `held` CTE populates -- so on every press that can actually reach
+// here, this product is the seat really out of the pool.
 function heldSeatSentence(heldProduct) {
   if (heldProduct === undefined) {
     return "We could not read their row, so we cannot tell you whether a seat is being held for them - if one is, it returns to the Organisation.";

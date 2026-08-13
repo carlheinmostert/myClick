@@ -92,6 +92,14 @@ Cross-check: the entitlement side is `webcredentials:myclick.camera` +
 bundle ids here must match `PRODUCT_BUNDLE_IDENTIFIER` (`camera.myclick.ios`) and its Debug
 `.dev` variant (`camera.myclick.ios.dev`).
 
+## 5a. org-invite/ — Organisation invitation landing page (A20)
+
+`org-invite/index.html` is served at `/org-invite`. Email invitations link here (not
+Click `/join`, not `console?invite=`). The page peeks the invitation (anon-granted),
+offers the app download, a custom-scheme open for an installed app, Accept when a
+browser session already exists, and a console link for existing passkey accounts.
+No one-tap sign-in credential is emailed (register decision 4).
+
 ## 5. join/ — the universal-link invite landing page
 
 `join/index.html` is served at the clean path `/join` (it is a directory index;
