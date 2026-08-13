@@ -90,7 +90,10 @@
 #     it was refusing — on a sibling mid-swap, that takes the exact name its staged replacement is
 #     waiting for. The healer now asks the same ownership question and declines rather than
 #     writing, and it refuses to take the `postgres` name whenever ANY checkout's replacement is
-#     staged and waiting.
+#     staged and waiting. The same rule covers the claim itself: `up` proves the database cold
+#     BEFORE it stamps the stack, so a refused `up` leaves no stamp behind — stamping first meant
+#     the refusal's own "down && up" advice passed `down`'s ownership check on a stack this rig
+#     never built.
 #   - Nothing is destroyed until its replacement EXISTS — not until a check says it should exist.
 #     `rebuild` creates the replacement `postgres` from the base snapshot first, under a rig_
 #     name, proves it is cold, and only then drops `postgres` and renames the replacement into
@@ -538,6 +541,10 @@ say_next_step() {
     say "  'postgres' already carries $tables public tables and there is no snapshot this checkout"
     say "  can rebuild from, so 'up' on its own would refuse to build a template from state it did"
     say "  not apply. 'down' deletes the volume, which is what makes the next 'up' genuinely cold."
+    if [ "$claim" != "0" ]; then
+      say "  This stack is not provably this checkout's, so 'down' will itself refuse until you"
+      say "  take it over deliberately: MYCLICK_RIG_ASSUME_OWNED=1 scripts/sql-test-rig.sh down"
+    fi
     return 0
   fi
   say "What will work from here:  scripts/sql-test-rig.sh up"
@@ -905,11 +912,18 @@ cmd_up() {
   # unstamped base is fine here — `up` is the command that creates and stamps it — but a base
   # another checkout built is not, and assert_cold would not catch that on its own.
   assert_up_may_overwrite_snapshots
-  # Claim the stack before building anything on it. This is the stamp `down` reads, and it has to
-  # be here rather than at the end: everything after this line can fail, and a stack whose volume
-  # this checkout created but never claimed is one nobody can `down`.
-  stamp_stack_with_checkout
+  # The cold proof comes BEFORE the claim, and the order is load-bearing. Stamping first armed a
+  # live hazard: `up` against a populated stack nobody had stamped wrote this checkout's name onto
+  # template1, THEN refused as not-cold — and the refusal's "down && up" advice now passed `down`'s
+  # ownership check, so following the advice ran `supabase stop --no-backup` on a stack this rig
+  # never built. Refuse first: a refused `up` leaves no stamp behind for `down` to trust.
   assert_cold up
+  # Claim the stack the moment it is proven cold, before building anything on it. This is the
+  # stamp `down` reads, and it must land here rather than at the end: everything after this line
+  # can fail, and a stack whose volume this checkout created but never claimed is one nobody can
+  # `down`. A fresh volume is cold by definition, so on the fresh path the stamp still lands
+  # before the first snapshot — a build that dies after this line remains stoppable.
+  stamp_stack_with_checkout
   # Deviation B is a CLUSTER-level role grant, so it covers `postgres` and every clone at once.
   q "$SUPER_URL" 'grant supabase_auth_admin to postgres;'
   promote_db_settings_cluster_wide

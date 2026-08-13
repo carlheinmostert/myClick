@@ -855,6 +855,21 @@ stack_up "$F" '{"dbs": ["postgres","template0","template1","myclick_tmpl"], "pub
 run_rig "$F" rebuild
 assert_ne "$RC" 0 "rebuild with no base snapshot refuses"
 assert_contains "$OUT" "down && scripts/sql-test-rig.sh up" "and says the volume has to go first"
+assert_contains "$OUT" "MYCLICK_RIG_ASSUME_OWNED=1" "and, unstamped, says down will need the ownership assertion"
+echo "== 34c. a refused up never arms down (the incident class) =="
+# The stamp used to land BEFORE the cold check: `up` against a populated stack nobody had stamped
+# wrote this checkout's claim onto template1, refused as not-cold, and the refusal's "down && up"
+# advice then sailed through `down`'s ownership check — `supabase stop --no-backup` against a
+# stack the rig never built. An early version of this rig destroyed a live stack this way.
+stack_up "$F" '{"dbs": ["postgres","template0","template1"], "public_tables": 48, "comments": {}}'
+run_rig "$F" up
+assert_ne "$RC" 0 "up refuses a populated stack nobody has stamped"
+assert_contains "$OUT" "down && scripts/sql-test-rig.sh up" "the advice still names down as the only way to a cold volume"
+assert_contains "$OUT" "MYCLICK_RIG_ASSUME_OWNED=1" "and says down will refuse without the ownership assertion"
+assert_eq "$(tcount "$F" 'comment on database template1')" 0 "the refused up left template1 UNSTAMPED"
+run_rig "$F" down
+assert_ne "$RC" 0 "so the advised down still refuses — the refusal never armed it"
+assert_eq "$(ccount "$F" 'stop')" 0 "and supabase stop was never invoked"
 echo "== 34b. anti-vacuity: on a stack with nothing built, the answer really is 'up' =="
 stack_up "$F" '{"dbs": ["postgres","template0","template1"], "public_tables": 0, "comments": {}}'
 run_rig "$F" status
@@ -961,11 +976,17 @@ rm -rf "$F"
 F=$(make_fixture); set_state "$F" '{}'
 run_rig "$F" up
 assert_eq "$RC" 0 "up succeeds"
+I_COLD=$(tindex "$F" "pg_tables where schemaname='public'")
 I_STAMP=$(tindex "$F" 'comment on database template1')
 I_SNAP=$(tindex "$F" "create database $(rigprefix "$F")snap_")
 if [ -n "$I_STAMP" ] && [ -n "$I_SNAP" ] && [ "$I_STAMP" -lt "$I_SNAP" ]; then
     pass "the stack is claimed BEFORE the first snapshot, so a failed build still leaves a stack that can be stopped"
 else fail "the stack stamp is written after the build begins (stamp=$I_STAMP first-snapshot=$I_SNAP)"; fi
+# ...but never before the cold proof: a stamp written ahead of the refusal is what armed `down`
+# against a stack the rig did not build (test 34c is the behavioural half of this).
+if [ -n "$I_COLD" ] && [ -n "$I_STAMP" ] && [ "$I_COLD" -lt "$I_STAMP" ]; then
+    pass "and only AFTER the database is proven cold, so a refusal leaves no claim behind"
+else fail "the stamp is written before the cold proof (cold=$I_COLD stamp=$I_STAMP)"; fi
 rm -rf "$F"
 
 echo "== 38d. a stock template1 comment is not somebody's claim =="
