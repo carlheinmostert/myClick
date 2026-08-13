@@ -61,6 +61,17 @@ jobs:
       - name: Check migration ordinal prefixes
         run: python scripts/check-migration-ordinals.py
 
+      # Content hygiene, same job because it is the same few seconds of stdlib Python and the
+      # same question: is this file safe for the deploy to apply unattended? apply-migrations.sh
+      # gives each migration ONE transaction (psql -1). A `commit;` inside a file ends that
+      # transaction early WITHOUT ANY ERROR, so a later failure leaves the file half-applied and
+      # unrecorded -- and unrecorded means the next run replays it from the top and wedges. That
+      # is the only failure in this family that is silent, so it is the one worth a gate. The
+      # applier runs this same check itself before it applies anything; here it is caught on the
+      # PR instead of against staging.
+      - name: Lint migrations for one-transaction-per-file safety
+        run: python scripts/sql_functions.py lint-migrations
+
   # The deploy applies migrations unattended (scripts/apply-migrations.sh). Two decisions make
   # that safe and both are pure functions of two lists of strings: which migrations the ledger
   # is missing, and whether that set is a contiguous tail of the sorted files. They belong here

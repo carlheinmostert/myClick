@@ -76,6 +76,16 @@ jobs:
     name: Apply migrations and schema functions
     # Tags only. A push to main is the PRODUCTION path and does not touch staging's database.
     if: github.ref_type == 'tag'
+    # A FIXED group, deliberately not keyed on github.ref like the workflow-level one above.
+    # That group is per-tag, so two deploy tags pushed close together are two groups and run
+    # two of this job AT THE SAME TIME, against the same database. Both would read the ledger
+    # before either committed and plan the same migrations. Keying on nothing makes them queue.
+    # cancel-in-progress stays false: never interrupt a run that is mid-apply.
+    # apply-migrations.sh does not depend on this -- it takes an advisory lock and re-checks
+    # the ledger under it -- but queueing turns a refusal into a clean second run.
+    concurrency:
+      group: apply-schema-staging
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: staging

@@ -36,6 +36,13 @@
 #
 # DRY_RUN=1 runs every gate, prints the plan and the versions it would stamp, applies NOTHING.
 #
+# --from-zero is enforced, not merely advised: the URL's host must be localhost/127.*/::1, so
+# a hosted project, a Supabase branch and a restored production copy are all refused without
+# having to be named. It also needs the three environment deviations supabase-sql-tests.yml
+# applies (grant supabase_auth_admin to postgres; create schema private; the
+# private.dispatch_stream_notifications_from_cron stub) -- without them a stock `supabase
+# start` stack dies at 0072_get_account_id_by_email.sql with "must be owner of table users".
+#
 # ENVIRONMENT
 #   TARGET_DB_URL       required. No default, and this script will not guess one.
 #   DRY_RUN             1 = plan only. Default 0.
@@ -101,13 +108,30 @@ psql_q() { psql -X -q -t -A -v ON_ERROR_STOP=1 -c "$1" "$TARGET_DB_URL"; }
 # ---------------------------------------------------------------------------------------
 # (a) The tree must describe what ships
 # ---------------------------------------------------------------------------------------
+#
+# NOT `$(git status --porcelain ... 2>/dev/null)`. When git cannot answer -- no .git, a
+# corrupt index, git not on PATH -- it prints nothing to stdout and exits non-zero, and an
+# empty capture inside `[ -n ... ]` reads as CLEAN. The gate then reports a tidy tree it never
+# saw, and the only tell is the empty parentheses in "matches HEAD ()". That is a silent
+# fallback on a load-bearing gate. Take the status and the exit code separately, and refuse on
+# an answer git did not give.
 step "a. working tree"
-if [ -n "$(git status --porcelain -- supabase/ 2>/dev/null)" ]; then
+if ! TREE="$(git status --porcelain -- supabase/ 2>&1)"; then
+  say "$TREE"
+  die "git could not report the state of supabase/. This gate exists to guarantee that what
+  is about to be applied is what is reviewable in git; it cannot pass on a question git
+  refused to answer."
+fi
+if [ -n "$TREE" ]; then
   git status --short -- supabase/
   die "supabase/ has uncommitted changes. Commit them first, so what is applied is what is
   reviewable in git. A migration is a historical event -- it must be describable by a commit."
 fi
-say "clean -- supabase/ matches HEAD ($(git rev-parse --short HEAD))."
+if ! HEAD_SHA="$(git rev-parse --short HEAD 2>&1)"; then
+  say "$HEAD_SHA"
+  die "git could not resolve HEAD, so there is no commit to describe this apply."
+fi
+say "clean -- supabase/ matches HEAD ($HEAD_SHA)."
 
 [ -d "$MIG_DIR" ] || die "$MIG_DIR does not exist. A missing directory is not an empty one."
 
@@ -125,6 +149,19 @@ python3 scripts/check-migration-ordinals.py \
   || die "migration filenames failed the ordinal gate (see above). Apply order is filename
   order, so a malformed name is an unpredictable apply position."
 
+# CONTENT hygiene, and it belongs next to the filename gate because it protects the same
+# promise. Section (g) below runs each file with `psql -1`, and every claim this script makes
+# about failure -- rolled back in full, not recorded, resume at the file that failed -- is
+# true only while one file is one transaction. A `commit;` inside a migration ends that
+# transaction early and psql says NOTHING: the half before it commits, the rest runs in
+# autocommit, and a later error leaves the file half-applied AND unrecorded, so the next run
+# replays it from the top and fails forever. No migration in git does this today; nothing
+# stopped the next one from doing it. Also caught on every PR by migration-hygiene.yml.
+python3 scripts/sql_functions.py lint-migrations \
+  || die "a migration is not safe to apply as ONE transaction (see above). This script's
+  rollback guarantee -- and the resume-where-it-failed behaviour that depends on it -- only
+  holds while every file is exactly one transaction."
+
 # ---------------------------------------------------------------------------------------
 # (c) TARGET IDENTITY -- production must be unreachable, not merely discouraged
 # ---------------------------------------------------------------------------------------
@@ -140,6 +177,33 @@ python3 scripts/check-migration-ordinals.py \
 #
 # Nothing about the connection string is ever printed, including on refusal.
 step "c. target identity"
+
+# The HOST the URL actually resolves to. Everything that GRANTS access is matched against
+# this, never against the whole string, and the asymmetry is deliberate:
+#
+#   DENYLIST (production)  matched over the WHOLE string. Over-refusal is free -- the worst
+#                          case is a refused run that names production somewhere harmless.
+#   ALLOWLIST (staging,    matched against the HOST ONLY. Over-acceptance is the whole danger,
+#   local)                 and a substring test over the whole string grants on text that
+#                          decides nothing: `postgres://db.example.com/postgres
+#                          ?application_name=gjwsgizrruxhviuffhqj` names the staging ref in a
+#                          parameter while connecting somewhere else entirely.
+url_host() {
+  local u="$1"
+  case "$u" in
+    *://*) u="${u#*://}" ;;
+    *) printf ''; return ;;
+  esac
+  u="${u%%/*}"; u="${u%%\?*}"; u="${u%%#*}"   # authority only
+  case "$u" in *@*) u="${u##*@}" ;; esac      # drop userinfo (last @ wins, per libpq)
+  case "$u" in                                # drop the port; keep bracketed IPv6 intact
+    \[*\]*) u="${u%%\]*}"; u="${u#\[}" ;;
+    *:*)    u="${u%%:*}" ;;
+  esac
+  printf '%s' "$u"
+}
+DB_HOST="$(url_host "$TARGET_DB_URL")"
+
 case "$TARGET_DB_URL" in
   *"$PROD_REF"*)
     die "the connection string names the PRODUCTION project. Migrations go to staging only;
@@ -147,23 +211,47 @@ case "$TARGET_DB_URL" in
 esac
 say "not production."
 
+# A URL with no host is not a connection this script is willing to make. libpq would fill the
+# gap from PGHOST/PGPORT/PGUSER, which means the identity checks below would be inspecting a
+# string while psql connects somewhere the string never mentioned -- `TARGET_DB_URL=postgres://`
+# with PGHOST set passes every text check ever written. The script's own opening promise is
+# that it "has no default connection and will not guess one"; deferring to the environment IS
+# guessing one.
+[ -n "$DB_HOST" ] || die "TARGET_DB_URL names no host, so libpq would resolve the target from
+  PGHOST/PGPORT/the environment instead. Every identity check below reads the connection
+  string; a string that does not say where it points cannot be checked. Give the full URL."
+
+# hostaddr overrides the host for the actual TCP connection while leaving `host` in place for
+# TLS/SNI, so it can send a correctly-named URL to a different server. Nothing in this
+# pipeline needs it.
+case "$TARGET_DB_URL" in
+  *hostaddr=*)
+    die "TARGET_DB_URL carries hostaddr=, which redirects the connection away from the host
+  named in the URL. Refusing: the host is the only thing the checks below can trust." ;;
+esac
+
 if [ "$FROM_ZERO" = "1" ]; then
-  case "$TARGET_DB_URL" in
-    *"$STAGING_REF"*)
-      die "--from-zero names the STAGING project. From-zero creates a migration ledger out of
-  nothing and applies the entire chain; it is for a throwaway local stack, never a hosted
-  project that already has history." ;;
+  # A two-name denylist was the wrong shape here. From-zero creates a ledger out of nothing
+  # and replays the ENTIRE chain, so the property that makes it safe is not "this is not one
+  # of the two projects I happen to know about" -- it is "this is a throwaway stack on this
+  # machine". Stated as the positive property, a restored production copy, a Supabase branch
+  # and a colleague's database are all refused without having to be named.
+  # url_host has already unwrapped [::1] to ::1, so the bracketed form is not a pattern here.
+  case "$DB_HOST" in
+    localhost|127.*|::1) say "--from-zero: local host ($DB_HOST)." ;;
+    *) die "--from-zero targets host '$DB_HOST', which is not a local one. From-zero creates a
+  migration ledger out of nothing and replays the ENTIRE chain; it is for a throwaway stack
+  you started yourself, never a hosted project, a branch, or a restored copy of one." ;;
   esac
-  say "--from-zero: not a hosted project."
 fi
 
 if [ "$REQUIRE_STAGING" = "1" ]; then
-  case "$TARGET_DB_URL" in
-    *"$STAGING_REF"*) say "names the staging project ref." ;;
-    *) die "--require-staging was passed but the connection string does not name the staging
-  project ref. Refusing rather than guessing which database this is. If staging's connection
-  string legitimately does not carry the ref, that is a fact worth establishing deliberately
-  -- fix the secret or the check, do not remove the flag." ;;
+  case "$DB_HOST" in
+    *"$STAGING_REF"*) say "host names the staging project ref." ;;
+    *) die "--require-staging was passed but the connection string's HOST does not name the
+  staging project ref. Refusing rather than guessing which database this is. If staging's
+  connection string legitimately does not carry the ref in its host, that is a fact worth
+  establishing deliberately -- fix the secret or the check, do not remove the flag." ;;
   esac
 fi
 
@@ -356,10 +444,23 @@ MAX14="$(psql_q "select coalesce(max(version), '')
                  where version ~ '^[0-9]{14}\$';")"
 FIRST_V="$(head -1 "$VERSIONS")"
 if [ -n "$MAX14" ] && [ ! "$FIRST_V" \> "$MAX14" ]; then
+  # The causes are listed in the order they actually happen. The first one used to be missing
+  # from this message, which made the refusal misleading in the ONLY case anybody has hit:
+  # this script allocates one distinct second per file, so a run that applies N migrations
+  # leaves the ledger's newest version up to N-1 seconds AHEAD of the wall clock, and a second
+  # run started inside that window refuses itself. Nothing is wrong with the database when
+  # that happens, and the old wording sent the reader to look for a clock fault or corrupt
+  # data. (A re-run with nothing pending is unaffected: it exits at section (e), before any
+  # version is minted.)
   die "the first version this run would mint ($FIRST_V) does not sort after the newest version
   already in the ledger ($MAX14). Every new row must sort at the END of the history, so this
-  will not write one that does not. Either the target's clock is behind, or that ledger row
-  holds a 14-digit value that is not a real timestamp. Both need a human."
+  will not write one that does not. In order of likelihood:
+    1. another apply finished seconds ago. This script allocates one second per file, so the
+       ledger can sit a few seconds ahead of the clock. Nothing is wrong -- re-run once the
+       clock passes $MAX14, and it will pick up exactly what is still pending.
+    2. that ledger row holds a 14-digit value that is not a real timestamp.
+    3. the target's database clock is behind.
+  Only 2 and 3 need a human."
 fi
 
 # Strictly increasing, and none of them already taken. The INSERT carries no ON CONFLICT, so a
@@ -432,6 +533,33 @@ while IFS= read -r f; do
 
   BUNDLE="$(mktemp)"
   {
+    # --- serialise against any other applier, and re-check the ledger under that lock ------
+    #
+    # The plan was built from a ledger read minutes ago. Two deploy tags pushed close together
+    # run two schema jobs, both read the ledger before either commits, and both plan the same
+    # files: the version stamps differ by a second so there is no primary-key collision to
+    # save us, and a migration written idempotently at the DDL level -- which the house rule
+    # REQUIRES -- commits twice. A one-shot data backfill then runs twice, which ADR-0050 says
+    # must never happen, and the run that did it reports total success.
+    #
+    # pg_advisory_xact_lock is taken FIRST, so it is held for this file's whole transaction
+    # and released by the commit or the rollback -- there is no lock to leak and no session to
+    # keep alive across psql invocations. The second run blocks here, and by the time it gets
+    # in, the row it was told did not exist does. So the check is repeated INSIDE the lock,
+    # where the answer cannot change underneath it, and refuses loudly rather than re-applying.
+    # (The workflow also gives the schema job a fixed concurrency group, so two runs normally
+    # queue rather than race. This is the tooth that does not depend on that being configured.)
+    printf '\\echo >>> serialising %s\n' "$f"
+    printf "select pg_advisory_xact_lock(hashtext('myclick:apply-migrations')::bigint);\n"
+    printf 'do $%s$ begin\n' "$tag"
+    printf '  if exists (select 1 from supabase_migrations.schema_migrations\n'
+    printf '             where name = $%s$%s$%s$) then\n' "$tag" "$stem" "$tag"
+    # Dollar-quoted, like every other literal this bundle builds, so a filename can never
+    # close the string early regardless of what it contains.
+    printf '    raise exception $%s$%s is already recorded in the ledger. Another apply' "$tag" "$stem"
+    printf ' committed it while this run waited for the lock; re-applying would replay any'
+    printf ' one-shot backfill it carries.$%s$;\n' "$tag"
+    printf '  end if;\nend $%s$;\n' "$tag"
     printf '\\echo >>> %s\n' "$path"
     cat "$path"
     printf '\n'
@@ -472,7 +600,13 @@ FAILED=0
 # If h1 passes, the function apply's own gate (c) is guaranteed to pass moments later.
 say "-- h1: no migration in git is missing from the target"
 LEDGER2="$(mktemp)"
-psql_q "select name from supabase_migrations.schema_migrations order by version;" > "$LEDGER2"
+# `|| die`, because without it a FAILED read leaves an empty file and h1 then reports
+# "migrations are still missing after an apply that reported success" -- fail-closed, but it
+# accuses the apply of a fault that belongs to the connection. A proof has to be able to say
+# it could not run.
+psql_q "select name from supabase_migrations.schema_migrations order by version;" > "$LEDGER2" \
+  || die "could not re-read the ledger to prove the apply. The migrations above are committed;
+  this run cannot demonstrate it. Re-run to verify -- it will apply nothing if they landed."
 if python3 scripts/sql_functions.py pending-migrations --ledger "$LEDGER2"; then
   say "   PASS"
 else
@@ -488,8 +622,15 @@ BAD=0
 while IFS= read -r f; do
   i=$((i + 1))
   v="$(sed -n "${i}p" "$VERSIONS")"
-  got="$(psql_q "select count(*) from supabase_migrations.schema_migrations
-                 where version = '$v' and name = '${f%.sql}';")"
+  # Passed as psql variables and interpolated with :'name', which quotes and escapes them.
+  # This is the one place a FILENAME reaches SQL, and it used to arrive inside hand-written
+  # single quotes -- fine for every name the ordinal gate permits, and a broken query for the
+  # first one that ever carries an apostrophe. Quote it properly rather than rely on a gate
+  # somewhere else staying strict. </dev/null for the same reason the apply loop has it: this
+  # loop is reading the plan on stdin.
+  got="$(psql -X -q -t -A -v ON_ERROR_STOP=1 -v v="$v" -v nm="${f%.sql}" \
+           -c "select count(*) from supabase_migrations.schema_migrations
+               where version = :'v' and name = :'nm';" "$TARGET_DB_URL" </dev/null)"
   [ "$got" = "1" ] || { say "   MISSING version=$v name=${f%.sql} (found $got)"; BAD=$((BAD + 1)); }
 done < "$PLAN"
 say "   $((i - BAD))/$i present"

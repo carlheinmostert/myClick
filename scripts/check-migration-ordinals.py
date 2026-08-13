@@ -65,7 +65,14 @@ MIGRATIONS_DIR = ROOT / "supabase/migrations"
 # Anchored on both the digit count and the underscore so a 14-digit CLI timestamp
 # (20260721120000_foo.sql) and a letter-suffixed version (0065a_foo.sql) both fail
 # rather than quietly parsing as "2026" and "0065".
-ORDINAL_RE = re.compile(r"^(\d{4})_")
+#
+# The WHOLE name is constrained, not just the prefix, and that is not tidiness. Since
+# apply-migrations.sh landed, a migration's filename is data that reaches a database: the
+# stem is written into schema_migrations.name and read back in the proof queries. Restricting
+# it to [a-z0-9_] means no name can ever carry a quote, a backslash or whitespace into SQL,
+# into a shell word, or into the ledger. All 122 files already conform; this stops the 123rd
+# from being the first that does not.
+ORDINAL_RE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 
 # Known, accepted collisions -- one entry, for 0065.
 #
@@ -143,10 +150,13 @@ def report_malformed(malformed: list[Path]) -> None:
     for path in malformed:
         print(f"        {path.name}", file=sys.stderr)
     print(
-        "\n        Rename each to exactly four digits, an underscore, then the name.\n"
+        "\n        Rename each to exactly four digits, an underscore, then a lowercase\n"
+        "        snake_case name: NNNN_name.sql, with [a-z0-9_] only.\n"
         "        The Supabase CLI reads a migration's version from the leading digits of\n"
         "        the filename: a letter-suffixed version (0065a_...) is SILENTLY SKIPPED,\n"
         "        and a CLI timestamp prefix does not order against this repo's ordinals.\n"
+        "        The character restriction matters because apply-migrations.sh writes the\n"
+        "        stem into schema_migrations.name and reads it back in SQL.\n"
         "        See supabase/README.md, 'Pure-integer versions only'.",
         file=sys.stderr,
     )
