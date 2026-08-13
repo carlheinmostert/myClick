@@ -129,15 +129,23 @@ nothing and exits 0.
   the migrations before it stay committed and recorded, the functions are never applied, and
   no build is uploaded. The next run resumes at the file that failed.
 
-Three teeth keep it off production, and the third is the only one that looks at the connection
-string rather than at what the pipeline believes it is doing: the job runs on **tags only**
-(a push to `main` is the production path and never instantiates it), the apply step is gated on
-the `deploy-staging-` **tag prefix** and re-asserts that inside the step body, and the script is
-passed `--require-staging`, which refuses any connection string that does not name the staging
-project ref. Naming the production ref is refused unconditionally, with no flag that permits it.
-Setting the repository variable `STAGING_WORLD_ID` arms a fourth: `public.world.id` on the
-target must match, which is what catches a correctly-named staging URL in front of restored
-production data.
+**Six teeth keep it off production.** The first three gate what the pipeline *believes it is
+doing*; the last three gate what the connection string and the database *actually are*, which
+is the failure the first three cannot see.
+
+| | tooth | gates on |
+|---|---|---|
+| 1 | the schema job is tags-only | a push to `main` — the production path — never instantiates it |
+| 2 | the apply step's `deploy-staging-` prefix, re-asserted inside the step body | the tag, twice |
+| 3 | `environment: staging` | the connection string exists nowhere else |
+| 4 | `--require-staging` | the connection string must name the staging project ref |
+| 5 | the production-ref denylist | **always on, no flag permits it**; refuses before connecting |
+| 6 | `STAGING_WORLD_ID` repository variable | `public.world.id` on the target must match |
+
+Tooth 6 is the one that catches a correctly-named staging URL sitting in front of restored
+production data — [`0091_world_singleton`](migrations/0091_world_singleton.sql) exists for
+exactly that case. It is off until the variable is set, and the applier says so in the log
+rather than passing quietly.
 
 ### Why the function half refuses to get ahead
 
