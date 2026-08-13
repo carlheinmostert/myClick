@@ -6,9 +6,9 @@ import {
   escapeHtml,
   organisationSurface,
   renderOrganisationList,
+  renderOverviewCards,
   renderMemberRows,
-  renderInvitationRows,
-  renderMintedToken,
+  renderAuditRows,
   renderConfirm,
   renderNotice,
   accountLabel,
@@ -16,10 +16,10 @@ import {
   contactNote,
   memberStatusLabel,
   extraLicenceNote,
-  invitationState,
   invitationLink,
   productLabel,
   roleLabel,
+  auditActionLabel,
 } from "../../web/console/views.js";
 import { MEMBER, PHOTOGRAPHER, INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
 
@@ -232,7 +232,10 @@ test("a role arriving as markup is escaped, not rendered", () => {
 // ---------------------------------------------------------------------------
 
 test("the joining ladder renders as words, not as database values", () => {
-  assert.equal(memberStatusLabel({ member_status: "invited" }), "Invited");
+  assert.equal(
+    memberStatusLabel({ member_status: "awaiting_email_verification" }),
+    "Awaiting email verification",
+  );
   assert.equal(memberStatusLabel({ member_status: "invitation_expired" }), "Invitation expired");
   assert.equal(memberStatusLabel({ member_status: "invitation_cancelled" }), "Cancelled");
   assert.equal(memberStatusLabel({ member_status: "active" }), "Active");
@@ -339,9 +342,9 @@ test("an invitation row is not accused of having no device -- has_identity_key i
 
 test("an invitation row shows when it was sent, when it runs out, and its link", () => {
   const html = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
-  assert.ok(html.includes("Invited"));
+  assert.ok(html.includes("Awaiting email verification"));
   assert.ok(html.includes("Invited 2026-08-09, the invitation runs out 2026-08-23"));
-  assert.ok(html.includes("https://myclick.camera/console?invite=inv-1"));
+  assert.ok(html.includes("https://myclick.camera/org-invite?invite=inv-1"));
 });
 
 // ---------------------------------------------------------------------------
@@ -527,10 +530,10 @@ test("a LIVE invitation can be cancelled; a dead one offers nothing to press", (
   }
 });
 
-test("the invitation link is the console URL carrying the invitation id", () => {
+test("the invitation link is the org-invite URL carrying the invitation id", () => {
   assert.equal(
     invitationLink("11111111-1111-1111-1111-111111111111"),
-    "https://myclick.camera/console?invite=11111111-1111-1111-1111-111111111111",
+    "https://myclick.camera/org-invite?invite=11111111-1111-1111-1111-111111111111",
   );
 });
 
@@ -540,58 +543,63 @@ test("an invitation id with URL-special characters is encoded into the link, not
 });
 
 // ---------------------------------------------------------------------------
-// Cohort links -- the one surface that still renders a bearer credential
+// A23 overview cards + A24 audit rows
 // ---------------------------------------------------------------------------
 
-const LIVE = {
-  invitation_id: "11111111-1111-1111-1111-111111111111",
-  offered_role: "member",
-  expiry: "2026-08-30T00:00:00Z",
-  max_uses: 1,
-  used_count: 0,
-  revoked_at: null,
-};
-
-test("a live cohort link can be revoked and shows its code", () => {
-  const html = renderInvitationRows([LIVE], NOW);
-  assert.ok(html.includes(LIVE.invitation_id));
-  assert.ok(html.includes(`data-act="revoke-invitation"`));
-  assert.ok(html.includes("Live"));
+test("overview is three cards: Licenses, Members, Audit log", () => {
+  const html = renderOverviewCards(DASH);
+  assert.match(html, /data-room="licenses"/);
+  assert.match(html, /data-room="members"/);
+  assert.match(html, /data-room="audit"/);
+  assert.ok(html.includes("Licenses"));
+  assert.ok(html.includes("Members"));
+  assert.ok(html.includes("Audit log"));
+  assert.ok(!/nav-card[^>]*>\s*<strong>[^<]*Fourth/i.test(html));
 });
 
-test("an already-revoked link offers no revoke control", () => {
-  const html = renderInvitationRows([{ ...LIVE, revoked_at: "2026-07-01T00:00:00Z" }], NOW);
-  assert.ok(html.includes("Revoked"));
-  assert.ok(!html.includes(`data-act="revoke-invitation"`));
+test("Members card shows Members, Admins, Awaiting — not People", () => {
+  const html = renderOverviewCards(
+    { ...DASH, member_count: 10, invited_count: 3 },
+    [
+      { role: "admin", member_status: "active" },
+      { role: "admin", member_status: "active" },
+      { role: "member", member_status: "active" },
+    ],
+  );
+  assert.match(html, /Members<\/span><span class="value">13</);
+  assert.match(html, /Admins<\/span><span class="value">2</);
+  assert.match(html, /Awaiting<\/span><span class="value">3</);
+  assert.ok(!/People<\/span>/.test(html));
 });
 
-test("an unlimited link says unlimited rather than showing a blank", () => {
-  const html = renderInvitationRows([{ ...LIVE, max_uses: null, used_count: 12 }], NOW);
-  assert.ok(html.includes("12 of unlimited"));
+test("Licenses card shows used / available, never spare or remaining", () => {
+  // DASH: photographer 3 used / 8 owned; streaming 12 / 40; Flow used 120 / pack 500.
+  const html = renderOverviewCards(DASH);
+  assert.match(html, /Photographer<\/span><span class="value">3 \/ 8</);
+  assert.match(html, /Streaming<\/span><span class="value">12 \/ 40</);
+  assert.match(html, /Flow<\/span><span class="value">120 \/ 500 GB/);
+  assert.ok(!/remaining/i.test(html));
+  assert.ok(!/spare/i.test(html));
 });
 
-test("link standing puts revoked ahead of expired, because somebody chose that", () => {
-  assert.equal(invitationState({ ...LIVE, revoked_at: "x", expiry: "2020-01-01" }, NOW), "Revoked");
-  assert.equal(invitationState({ ...LIVE, expiry: "2020-01-01T00:00:00Z" }, NOW), "Expired");
-  assert.equal(invitationState({ ...LIVE, used_count: 1, max_uses: 1 }, NOW), "Used up");
-  assert.equal(invitationState(LIVE, NOW), "Live");
-});
-
-test("an unlimited link is never 'used up', however many times it has been used", () => {
-  assert.equal(invitationState({ ...LIVE, max_uses: null, used_count: 400 }, NOW), "Live");
-});
-
-test("a hostile token cannot break out of the revoke control's attribute", () => {
-  const html = renderInvitationRows([{ ...LIVE, invitation_id: HOSTILE }], NOW);
-  assert.ok(!html.includes(`onclick="alert(1)"`));
-  assert.ok(html.includes("&quot;"));
-});
-
-test("a freshly minted token is rendered escaped", () => {
-  const html = renderMintedToken(HOSTILE);
-  assert.ok(!html.includes(`onclick="alert(1)"`));
-  assert.ok(html.includes("&quot;"));
-  assert.ok(html.includes("Your new code"));
+test("audit rows name when, who, what, detail, and empty invoice as a dash", () => {
+  const html = renderAuditRows(
+    [
+      {
+        created_at: "2026-08-13T10:00:00Z",
+        actor_id: MEMBER.account_id,
+        action: "organisation.licence_set",
+        detail: { from: null, to: "photographer", account_id: "acc-2" },
+        invoice_number: null,
+      },
+    ],
+    MEMBER.account_id,
+    [MEMBER],
+  );
+  assert.ok(html.includes("Changed a licence"));
+  assert.ok(html.includes("You") || html.includes(MEMBER.account_id));
+  assert.ok(html.includes("—"));
+  assert.equal(auditActionLabel("organisation.members_invited"), "Invited members");
 });
 
 // ---------------------------------------------------------------------------
@@ -647,20 +655,12 @@ test("a null licence product is the word None, not an empty cell", () => {
 // -- >admin@school.org< -- does NOT trip it, because the '@' sits between "admin"
 // and the '<'. That is LUCK, not design. It is safe only because nothing derives a
 // display name from an address's local part, and nothing may start.
-//
-// THE JOIN-LINKS TABLE IS IN THIS LOOP because it was the screen that broke the
-// rule: it interpolated list_organisation_invitations' raw offered_role, so a row
-// minted by a control offering "Seat Admin" came back saying "admin". It was missed
-// for as long as it was because the only fixture this table is rendered with
-// elsewhere carries offered_role "member", whose raw value happens to be the same
-// word as its label.
 test("no screen renders the bare word Admin for the role", () => {
   const picker = renderOrganisationList([
     { organisation_id: "o1", name: "Greenfield", role: "admin", member_count: 2 },
   ]);
   const members = renderMemberRows([{ ...MEMBER, role: "admin" }], null, { dash: DASH });
-  const links = renderInvitationRows([{ ...LIVE, offered_role: "admin" }], NOW);
-  for (const [name, html] of [["picker", picker], ["members", members], ["links", links]]) {
+  for (const [name, html] of [["picker", picker], ["members", members]]) {
     assert.ok(html.includes("Seat Admin"), `${name} must say Seat Admin`);
     assert.ok(
       !/>\s*admin\s*</i.test(html.replace(/Seat Admin/g, "")),
@@ -750,52 +750,36 @@ test("no user-facing copy says capturer or school", () => {
   assert.ok(!/organization/i.test(views), "views.js uses the American spelling");
 });
 
-test("the Seats and Invitations sections are gone from the page", () => {
+test("the Seats accordion and cohort-link sections are gone from the page", () => {
   assert.ok(!html.includes(`id="seats-region"`));
   assert.ok(!html.includes(`id="seats-notice"`));
   assert.ok(!html.includes(`id="people-region"`));
   assert.ok(!html.includes(`id="flow-region"`));
-  assert.ok(html.includes(`id="dashboard-region"`));
+  assert.ok(!html.includes(`id="cohort-links"`));
+  assert.ok(!html.includes(`id="dashboard-region"`), "A23: dashboard-region was renamed into rooms");
+  assert.ok(html.includes(`id="overview-region"`));
+  assert.ok(html.includes(`id="licenses-region"`));
   assert.ok(html.includes(`id="members-region"`));
+  assert.ok(html.includes(`id="audit-region"`));
 });
 
-test("the invite button says what it does -- it CREATES invitations, it does not send them", () => {
-  // There is no email rail. The panel's own hint says "We do not send the email
-  // yet", the write is named "create those invitations" in actions.js, and the
-  // outcome list exists precisely so the administrator can copy each link and send
-  // it themselves. A button labelled "Send" was contradicted by the paragraph eight
-  // lines under it, which is the worst kind of wrong: a control whose word is a
-  // promise the system does not keep.
-  assert.match(html, /id="invite-button"[^>]*>Create invitations</);
+test("A25: Invite opens a modal; Invite sends; no role picker", () => {
+  assert.match(html, /id="open-invite-modal"[^>]*>Invite</);
+  assert.match(html, /id="invite-button"[^>]*>Invite</);
+  assert.ok(!html.includes(`id="invite-role"`), "invite path must not offer a role");
   assert.ok(!/>\s*Send invitations\s*</.test(html), "the button promises to send again");
-  // The hint it must stay consistent with. If somebody deletes this sentence, the
-  // label above is no longer explained and this test says so.
-  assert.match(html, /We do not send the email yet/);
+  assert.match(html, /Invited as Member/);
+  assert.match(html, /We email each address a link/);
 });
 
-test("the paste hint does not promise a mail-client To: paste works, because it does not", () => {
-  // The page used to say "paste straight out of a mail client's To: field or a
-  // spreadsheet and it will work". The parser disproves it, and the companion
-  // assertions in invite-paste.test.mjs run the proof: a To: field carries display
-  // names, and every display-name form comes back refused by the server's shape
-  // rule. Since the split widened to commas, Outlook's quoted "Last, First" form is
-  // worse than refused -- it splits inside the name, so ONE person becomes TWO
-  // refused rows.
-  //
-  // This is pinned on the PAGE rather than left to review because the sentence has
-  // already been written once. Both halves matter: the broken promise must be gone,
-  // and the warning that replaced it must still be there. Asserting only the absence
-  // would go green on a hint that says nothing at all.
+test("the quiet invite modal keeps one short hint on the control", () => {
   assert.ok(
     !/mail client's To: field[^<]*will\s+work/i.test(html),
     "the page promises a To:-field paste works again",
   );
-  assert.match(html, /Addresses only/, "the page no longer warns that names are refused");
-  assert.match(
-    html,
-    /comes back refused/,
-    "the page no longer says what happens to a display-name paste",
-  );
+  assert.match(html, /addresses only/i);
+  assert.match(html, /field-hint/);
+  assert.ok(!/strip the names off first/.test(html), "room essay leaked back into the modal");
 });
 
 // EVERY id main.js REACHES FOR, INCLUDING THE ONES IT DOES NOT SPELL AT THE CALL
@@ -844,7 +828,6 @@ const REACHED_INDIRECTLY = [
   "org-state",
   "dashboard-notice",
   "members-notice",
-  "invitations-notice",
   "invite-outcome",
 ];
 

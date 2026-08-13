@@ -62,6 +62,11 @@ const OWNERSHIP_REFUSAL = /\bcaller does not own licence\b/i;
 //   sponsor_stream_seat:                   account <uuid> already holds a streaming licence
 //   set_organisation_invitation_licence:   the person at that address already holds a <product> licence
 //
+// A21 ADDS A FOURTH SHAPE for the cross-product block (photographer includes
+// streaming): "already holds sending and receiving rights". Same rewrite duty —
+// never name the other Organisation — with copy that names the inclusion rather
+// than a second streaming seat.
+//
 // IT IS REWRITTEN, WHICH THE REST OF THIS FILE DELIBERATELY DOES NOT DO, for a
 // reason that is specific to this refusal and does not generalise. The server holds
 // a deliberate line here, and assign_licence states it in its own words: the message
@@ -138,6 +143,10 @@ const OWNERSHIP_REFUSAL = /\bcaller does not own licence\b/i;
 // standing in the way.
 const SECOND_SEAT_REFUSAL = /\balready holds an? (\w+) licence\b/i;
 
+// A21 — photographer includes streaming. Matched before the same-product pattern
+// so "already holds sending and receiving rights" is not misread as a product name.
+const SENDING_RECEIVING_REFUSAL = /\balready holds sending and receiving rights\b/i;
+
 const STALE_ROW = {
   title: "That seat no longer exists.",
   body: "The list has been refreshed, so what you are looking at now is what the Organisation holds. Nothing was changed.",
@@ -163,6 +172,16 @@ function secondSeatBody({ product, subjectLabel }) {
   );
 }
 
+// A21 — they already have photographer (sending + receiving). Do not name the
+// other Organisation. Do not invent an Apple cancellation path.
+function sendingReceivingBody({ subjectLabel }) {
+  const who = subjectLabel || "This person";
+  return (
+    `${who} already holds sending and receiving rights, so a streaming seat would add nothing. ` +
+    "A photographer seat includes streaming. We are not naming where those rights come from."
+  );
+}
+
 // action is a short human phrase naming the act, e.g. "assign that seat". It
 // becomes the title, so every failure says which thing failed rather than leaving
 // an administrator to guess from a bare database sentence.
@@ -183,9 +202,17 @@ export function describeFailure({ error, action, rowStillPresent, subjectLabel }
     return { title: STALE_ROW.title, body: STALE_ROW.body, retry: false };
   }
 
-  // The second-seat refusal. Matched before the serialisation check only for
-  // readability -- the two cannot collide, because this one is raised with
-  // insufficient_privilege.
+  // A21 cross-product refusal, then the same-product second-seat refusal.
+  // Both are insufficient_privilege; matched before serialisation only for
+  // readability.
+  if (SENDING_RECEIVING_REFUSAL.test(message)) {
+    return {
+      title: `We could not ${action}.`,
+      body: sendingReceivingBody({ subjectLabel }),
+      retry: false,
+    };
+  }
+
   const secondSeat = SECOND_SEAT_REFUSAL.exec(message);
   if (secondSeat) {
     return {

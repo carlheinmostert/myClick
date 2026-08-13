@@ -183,11 +183,11 @@ test("listOrganisationMemberRows passes the id under the parameter name the func
   ]);
 });
 
-test("listOrganisationInvitations passes the id under the parameter name the function declares", async () => {
+test("listOrganisationAuditLog passes the id under the parameter name the function declares", async () => {
   const client = fakeClient({ data: [], error: null });
-  await makeApi(client).listOrganisationInvitations("org-123");
+  await makeApi(client).listOrganisationAuditLog("org-123");
   assert.deepEqual(client.calls, [
-    { name: "list_organisation_invitations", args: { p_organisation_id: "org-123" } },
+    { name: "list_organisation_audit_log", args: { p_organisation_id: "org-123" } },
   ]);
 });
 
@@ -310,40 +310,6 @@ test("withdrawOrganisationSeatChangeRequest names p_request_id", async () => {
   assert.deepEqual(client.calls, [
     { name: "withdraw_organisation_seat_change_request", args: { p_request_id: "req-1" } },
   ]);
-});
-
-test("createOrganisationInvitation names all four parameters the function declares", async () => {
-  const client = fakeClient({ data: "tok-abc", error: null });
-  const token = await makeApi(client).createOrganisationInvitation({
-    organisationId: "org-1",
-    role: "member",
-    expiry: "2026-08-06T00:00:00.000Z",
-    maxUses: 1,
-  });
-  assert.equal(token, "tok-abc");
-  assert.deepEqual(client.calls, [
-    {
-      name: "create_organisation_invitation",
-      args: {
-        p_organisation_id: "org-1",
-        p_role: "member",
-        p_expiry: "2026-08-06T00:00:00.000Z",
-        p_max_uses: 1,
-      },
-    },
-  ]);
-});
-
-test("a reusable link sends max_uses as null, which is what unlimited means server-side", async () => {
-  const client = fakeClient({ data: "tok-abc", error: null });
-  await makeApi(client).createOrganisationInvitation({
-    organisationId: "org-1",
-    role: "admin",
-    expiry: "2026-08-06T00:00:00.000Z",
-    maxUses: null,
-  });
-  assert.equal(client.calls[0].args.p_max_uses, null);
-  assert.equal(client.calls[0].args.p_role, "admin");
 });
 
 test("revokeOrganisationInvitation names p_invitation_token", async () => {

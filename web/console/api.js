@@ -133,15 +133,11 @@ export function makeApi(client) {
       );
     },
 
-    // COHORT LINKS ONLY. Since the addressed-invitation slice, this function
-    // returns only invitations with no addressee -- the one-link-to-four-hundred
-    // -parents case. invitation_id IS the bearer token, so anything that renders
-    // this list is rendering live credentials, and that is now the only place in
-    // the console that does.
-    async listOrganisationInvitations(organisationId) {
+    // A24: Seat-Admin monetary-impact audit. Newest first. Empty for a non-admin.
+    async listOrganisationAuditLog(organisationId) {
       return unwrap(
-        await client.rpc("list_organisation_invitations", { p_organisation_id: organisationId }),
-        "list_organisation_invitations",
+        await client.rpc("list_organisation_audit_log", { p_organisation_id: organisationId }),
+        "list_organisation_audit_log",
       );
     },
 
@@ -235,6 +231,9 @@ export function makeApi(client) {
     // void write: it returns one row per input address, in input order, carrying a
     // closed outcome word and the server's own explanation. A bad address is a
     // returned row rather than a raise, so one typo cannot roll back a class list.
+    //
+    // A25: the console always passes role 'member'. Seat Admin is granted later
+    // from the Members table, never on the invite path.
     async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry }) {
       return unwrap(
         await client.rpc("invite_organisation_members_by_email", {
@@ -247,27 +246,8 @@ export function makeApi(client) {
       );
     },
 
-    // Returns the token as text, so this one is NOT a void write. Every call
-    // mints a fresh row: there is no "reuse the live invitation" path, by design,
-    // so that two admins sharing a cohort link can revoke independently.
-    // maxUses null means an unlimited-use link; 1 is the single-use staff case.
-    // Every parameter is passed explicitly rather than leaning on the SQL
-    // defaults, so what the console asked for is visible in one place.
-    async createOrganisationInvitation({ organisationId, role, expiry, maxUses }) {
-      return unwrap(
-        await client.rpc("create_organisation_invitation", {
-          p_organisation_id: organisationId,
-          p_role: role,
-          p_expiry: expiry,
-          p_max_uses: maxUses,
-        }),
-        "create_organisation_invitation",
-      );
-    },
-
-    // Cancels either kind: an addressed invitation from a Members row, or a cohort
-    // link from the disclosure below it. One function, because the row it acts on
-    // is what decides which kind it was.
+    // Cancels an addressed invitation from a Members row. Organisation cohort
+    // (unaddressed) join links are retired (A22); create/list raise server-side.
     async revokeOrganisationInvitation(invitationToken) {
       return unwrapVoid(
         await client.rpc("revoke_organisation_invitation", {
