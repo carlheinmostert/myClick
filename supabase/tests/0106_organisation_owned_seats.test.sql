@@ -159,7 +159,11 @@ begin
     --     is used below — freeing one is not handing one out.)
     select l.id into v_lic2 from public.licence l
       where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null limit 1;
-    update public.licence set assignee_id = v_staff where id = v_lic2;
+    -- A21 / 0124: one paid Organisation seat per account across products. v_staff
+    -- already holds the photographer seat from D, so the streaming assignee here
+    -- must be somebody else — the case is about sync's assigned-count pre-flight,
+    -- not about dual-hold.
+    update public.licence set assignee_id = v_other where id = v_lic2;
     v_raised := false;
     begin
         perform public.sync_organisation_subscription(v_org, 'web-greenfield-001', 2, 0, 'org', null);
@@ -175,7 +179,7 @@ begin
       where l.organisation_id = v_org and l.product = 'streaming';
     assert v_n = 1, 'E3: the legal streaming shrink did not reclaim, got ' || v_n;
     select count(*) into v_n from public.licence l
-      where l.id = v_lic2 and l.assignee_id = v_staff;
+      where l.id = v_lic2 and l.assignee_id = v_other;
     assert v_n = 1, 'E3: the legal streaming shrink reclaimed the ASSIGNED seat';
     --     Put the streaming seat back so case F and case G start from a clean
     --     inventory: revoke it and restore the original counts.
