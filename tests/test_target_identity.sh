@@ -222,6 +222,25 @@ run_gate "postgres://postgres.$ENC_PROD:fake@$POOLER_HOST:6543/postgres"
 assert_contains "$REFUSE_ENCODED_AUTH" "percent-encoded ref in the pooler username: refused"
 assert_absent "$ACCEPT_POOLER" "encoded pooler username: the accept line is absent"
 
+echo "A percent-encoded PASSWORD is still accepted -- this is the half that must NOT be refused:"
+# THE REGRESSION THIS PROTECTS: the obvious form of the fix above is "refuse % anywhere in
+# TARGET_DB_URL", and it would break the live deploy the first time the staging password
+# contains a character a URI has to encode -- silently, from the outside, because the secret's
+# value is never printed. A password decides NOTHING about where the connection lands, so it is
+# deliberately out of scope. Asserted here so a later tightening cannot quietly widen it.
+run_gate "postgres://postgres.$STAGING_REF:p%40ss@$POOLER_HOST:6543/postgres"
+assert_contains "$ACCEPT_POOLER" "pooler, password with an encoded @: accepted"
+assert_absent "$REFUSE_ENCODED_AUTH" "encoded password: no authority refusal"
+
+run_gate "postgres://postgres:a%3Ab%25c@db.$STAGING_REF.supabase.co:5432/postgres"
+assert_contains "$ACCEPT_HOST" "direct host, password with an encoded : and %: accepted"
+assert_absent "$REFUSE_ENCODED_AUTH" "encoded password on the direct host: no authority refusal"
+
+echo "...but the PORT is a routing part, so an encoded one is refused:"
+run_gate "postgres://postgres:fake@db.$STAGING_REF.supabase.co:543%32/postgres"
+assert_contains "$REFUSE_ENCODED_AUTH" "encoded port: refused"
+assert_absent "$ACCEPT_HOST" "encoded port: the accept line is absent"
+
 echo "The staging ref as a substring of somebody else's host grants nothing:"
 # `*<ref>*` reads as "names the staging project" and is satisfied by any host containing it.
 # This one printed "host names the staging project ref" and connected to a decoy.
