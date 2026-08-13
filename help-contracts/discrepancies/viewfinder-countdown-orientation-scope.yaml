@@ -1,0 +1,52 @@
+schema_version: 1
+id: viewfinder-countdown-orientation-scope
+contract: viewfinder
+fact: recording-countdown-stays-readable
+load_bearing: false
+state: resolved
+summary: >-
+  Two contracts described the same behaviour and disagreed. A68 (myClick 0c08ce31, 2026-08-08) widened the
+  toolbar's countdown reservation from landscape-only to both orientations, after a device measurement showed
+  portrait overlapping by 26.33pt on an iPhone 17 Pro. That commit updated app-shell's two facts to say
+  "whichever way the phone is held" and "held upright or sideways", and did not touch the viewfinder contract,
+  which still said "with the phone held sideways" and carried an honest limit stating the opposite of what
+  shipped - "Held upright, the floating toolbar can still cover the recording countdown. Only the sideways case
+  is handled today." Both facts cite the same code and the same test file. The code was not in dispute and
+  neither was the device measurement; what was in dispute is which of the two contracts is the true statement,
+  and that is not something to settle silently, because the wrong choice publishes a false limit to Help about
+  a countdown a photographer relies on to know a clip is rolling.
+code_behavior_evidence:
+- ios/MyClick/Viewfinder/RecordingHUDBand.swift
+- ios/MyClick/Viewfinder/help-contract.yaml
+- ios/MyClick/help-contract.yaml
+tests:
+- ios/MyClickTests/Viewfinder/RecordingHUDBandTests.swift
+claims:
+- source: ios/MyClick/Viewfinder/help-contract.yaml
+  claim: The toolbar keeps out of the countdown's way only with the phone held sideways, and held upright it
+    can still cover the countdown.
+  observed_ref: integ/post-2217-wave at 40b1e2f9
+- source: ios/MyClick/help-contract.yaml
+  claim: Whichever way the phone is held, the toolbar keeps clear of the countdown, and it steps down the
+    screen while a clip runs.
+  observed_ref: integ/post-2217-wave at 40b1e2f9
+- source: ios/MyClick/Viewfinder/RecordingHUDBand.swift
+  claim: reservedTopInset takes no orientation argument; band carries the orientation difference through the
+    top safe inset alone, so the reservation applies in both orientations.
+  observed_ref: integ/post-2217-wave at 40b1e2f9
+- source: ios/MyClickTests/Viewfinder/RecordingHUDBandTests.swift
+  claim: The portrait assertion that pinned the overlap as an unfixed limit was inverted by A68, against the
+    same device measurements, and portrait now has the mutation guard and dragged-rest case landscape had.
+  observed_ref: integ/post-2217-wave at 40b1e2f9
+resolution:
+  decision: >-
+    The app-shell wording is the true one and the viewfinder wording was stale. A68 shipped the portrait
+    reservation, the test that pinned the portrait overlap was inverted rather than deleted, and the device was
+    re-measured after the change (countdown 129.00 .. 161.33, toolbar 201.33 .. 247.33, 40pt clear). The
+    viewfinder fact is rewritten to say both orientations and to name the toolbar's step down as expected
+    behaviour rather than a glitch, and the honest limit denying the fix is removed. It is replaced by the limit
+    that genuinely remains - the reserve is modelled about 1.33pt under the true countdown bottom, which is
+    stated in RecordingHUDBand's header and pinned by two tests rather than left to a comment. The large-text
+    limit is untouched and still true, because capsuleHeight is a constant.
+  linked_commit: myClick 0c08ce31 (A68, shipped the behaviour); myClick 6f42cd63 on
+    fix/help-contract-corrections-post-2217 (corrected the viewfinder wording)
