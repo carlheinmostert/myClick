@@ -1,0 +1,8 @@
+Stopping this checkout's stack: project 'a18rigproof' on 127.0.0.1:55422 (container supabase_db_a18rigproof).
+'supabase stop --no-backup' DELETES the database volume, so the 'myclick_base' and 'myclick_tmpl'
+snapshots go with it. 'rebuild' needs 'myclick_base' — after this the next command is 'up'.
+Stopping containers...
+Stopped supabase local development setup.
+A new version of Supabase CLI is available: v2.114.0 (currently installed v2.90.0)
+We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli
+containers for 'a18rigproof': 5 before, 0 after.

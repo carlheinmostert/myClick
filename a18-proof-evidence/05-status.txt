@@ -1,0 +1,8 @@
+checkout /Users/chm/dev/myclick-a18-rig-proof -> project a18rigproof -> 127.0.0.1:55422 (container supabase_db_a18rigproof)
+This stack was built by THIS checkout.
+   datname    | datistemplate | size  
+--------------+---------------+-------
+ myclick_base | t             | 10 MB
+ myclick_tmpl | t             | 14 MB
+ postgres     | f             | 14 MB
+(3 rows)

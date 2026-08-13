@@ -742,9 +742,17 @@ heal_may_write() {
   return 1
 }
 
+# Postgres boolean ::text is 'true'/'false'; bare boolean in -t -A mode is 't'/'f'. The shim
+# returns 't'/'f'. Emit a stable t|f|absent so a live stack and the fixture share one alphabet —
+# an earlier version compared ::text to 'f' and silently never healed a real closed door (A18).
+_pg_datallowconn_tf() {
+  # $1 = database name
+  printf "coalesce((select case when datallowconn then 't' else 'f' end from pg_database where datname='%s'), 'absent')" "$1"
+}
+
 heal_stack() {
   local a staged n foreign
-  a="$(qt "$CTL_URL" "select coalesce((select datallowconn::text from pg_database where datname='postgres'),'absent');" 2>/dev/null || echo unknown)"
+  a="$(qt "$CTL_URL" "select $(_pg_datallowconn_tf postgres);" 2>/dev/null || echo unknown)"
   if [ "$a" = "unknown" ]; then
     # The state this healer exists to repair is the same state that makes the connection flaky:
     # while `postgres` is missing the postmaster itself intermittently answers "the database
@@ -752,7 +760,7 @@ heal_stack() {
     # `return 0` read as "nothing to do here" and the next command died on a raw psql error
     # instead of the diagnosis the healer had just declined to make.
     sleep 1
-    a="$(qt "$CTL_URL" "select coalesce((select datallowconn::text from pg_database where datname='postgres'),'absent');" 2>/dev/null || echo unknown)"
+    a="$(qt "$CTL_URL" "select $(_pg_datallowconn_tf postgres);" 2>/dev/null || echo unknown)"
   fi
   if [ "$a" = "unknown" ]; then
     say "Could not read the state of 'postgres' on ${HOSTPORT}: the stack did not answer, twice."
@@ -1291,7 +1299,9 @@ cmd_run() {
   # die with `postgres` shut. The chain fingerprint is a separate read further down, because it is
   # only worth asking about a template that is known to exist.
   local probe tmpl_n allowconn
-  probe="$(qt "$CTL_URL" "select (select count(*) from pg_database where datname='${TMPL}')::text || ' ' || coalesce((select datallowconn::text from pg_database where datname='postgres'),'absent');")"
+  # Same t/f normalisation as heal_stack — see _pg_datallowconn_tf. A live closed door
+  # returns 'false' from ::text; without the CASE the re-open below never fired (A18).
+  probe="$(qt "$CTL_URL" "select (select count(*) from pg_database where datname='${TMPL}')::text || ' ' || $(_pg_datallowconn_tf postgres);")"
   tmpl_n="${probe%% *}"; allowconn="${probe##* }"
   if [ "$allowconn" = "f" ]; then
     # `run` has no stamp check — it is deliberately allowed against a sibling's stack, because it

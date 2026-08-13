@@ -1,0 +1,333 @@
+==== A18 LIVE PROOF 2026-08-13T14:11:13Z ====
+REPO=/Users/chm/dev/myclick-a18-rig-proof
+
+== B4 canary ACL/settings (from up log + live re-check) ==
+PASS: B4: up ran canary and reported match
+PASS: B4: up reported ACL non-propagation
+PASS: B4: up compared settings on clone
+NOTICE:  database "a18_canary_probe_21859" does not exist, skipping
+-- settings on source vs clone --
+app.settings.jwt_secret source='super-secret-jwt-token-with-at-least-32-characters-long' clone='super-secret-jwt-token-with-at-least-32-characters-long'
+app.settings.jwt_exp source='3600' clone='3600'
+-- ACL --
+source=(default)
+clone=(default)
+PASS: B4: live clone settings match source
+PASS: B4: live clone ACL is Postgres default (not source ACL)
+
+== B2 stamp+fingerprint do NOT propagate through CREATE DATABASE ... TEMPLATE ==
+-- comments on cluster objects --
+   datname    |                          comment                          
+--------------+-----------------------------------------------------------
+ myclick_base | myclick-rig checkout=/Users/chm/dev/myclick-a18-rig-proof
+ myclick_tmpl | myclick-rig chain=3082905777
+ postgres     | (none)
+ template1    | myclick-rig checkout=/Users/chm/dev/myclick-a18-rig-proof
+(4 rows)
+
+NOTICE:  database "a18_stamp_clone_21859" does not exist, skipping
+-- clone from myclick_tmpl --
+(none)
+-- clone from myclick_base --
+NOTICE:  database "a18_stamp_clone2_21859" does not exist, skipping
+(none)
+PASS: B2: template1 carries ownership stamp
+PASS: B2: myclick_base carries ownership stamp
+PASS: B2: myclick_tmpl carries chain fingerprint
+NOTICE:  database "a18_stamp_check_21859" does not exist, skipping
+PASS: B2: TEMPLATE clone does not inherit ownership stamp
+PASS: B2: TEMPLATE clone does not inherit chain fingerprint
+
+== B3 datallowconn healing + pg_terminate_backend during live snapshot ==
+door_text=false door_tf=f
+PASS: B3: live ::text is 'false' (not 'f') — the alphabet the heal bug missed
+PASS: B3: postgres door closed for heal test
+Repaired: 'postgres' on 127.0.0.1:55422 was closed to connections (a snapshot died mid-copy). Re-opened it.
+checkout /Users/chm/dev/myclick-a18-rig-proof -> project a18rigproof -> 127.0.0.1:55422 (container supabase_db_a18rigproof)
+This stack was built by THIS checkout.
+   datname    | datistemplate | size  
+--------------+---------------+-------
+ myclick_base | t             | 10 MB
+ myclick_tmpl | t             | 14 MB
+ postgres     | f             | 14 MB
+(3 rows)
+PASS: B3: heal_stack reported re-open
+PASS: B3: postgres door is open again after heal
+NOTICE:  database "rig_1831088491_snap_22040" does not exist, skipping
+STAGED=rig_1831088491_snap_22040
+held_pid=22011
+exit=2
+PASS: B3: live snapshot staged (door+terminate path executed)
+PASS: B3: held postgres session ended (pg_terminate_backend effect)
+PASS: B3: door left open after snapshot
+
+== B5 docker label/publish-filter with two stacks up ==
+-- a18 containers --
+supabase_storage_a18rigproof	a18rigproof	5000/tcp
+supabase_rest_a18rigproof	a18rigproof	3000/tcp
+supabase_auth_a18rigproof	a18rigproof	9999/tcp
+supabase_kong_a18rigproof	a18rigproof	0.0.0.0:55421->8000/tcp, [::]:55421->8000/tcp
+supabase_db_a18rigproof	a18rigproof	0.0.0.0:55422->5432/tcp, [::]:55422->5432/tcp
+-- myclick containers (must still be up) --
+supabase_studio_myclick	0.0.0.0:54323->3000/tcp, [::]:54323->3000/tcp
+supabase_pg_meta_myclick	8080/tcp
+supabase_edge_runtime_myclick	8081/tcp
+supabase_storage_myclick	5000/tcp
+supabase_rest_myclick	3000/tcp
+-- publish filter on a18 db port --
+supabase_db_a18rigproof
+-- publish filter alone on a18 port (should be a18 only) --
+supabase_db_a18rigproof	a18rigproof
+-- publish filter on myclick port 54322 --
+supabase_db_myclick	myclick
+-- wrong project label on a18 port (must be empty) --
+PASS: B5: publish+label finds a18 db container
+PASS: B5: myclick stack still up on 54322
+PASS: B5: myclick label does not match a18 published port
+checkout /Users/chm/dev/myclick-a18-rig-proof -> project a18rigproof -> 127.0.0.1:55422 (container supabase_db_a18rigproof)
+This stack was built by THIS checkout.
+   datname    | datistemplate | size  
+--------------+---------------+-------
+ myclick_base | t             | 10 MB
+ myclick_tmpl | t             | 14 MB
+ postgres     | f             | 14 MB
+(3 rows)
+PASS: B5: status proves a18 stack is this checkout's
+PASS: B5: status resolved sacrificial port not 54322
+
+== B6 kill-mid-swap recovery via staged rig_*_newpg_* ==
+RIGKEY=1831088491 STAGED=rig_1831088491_newpg_a18proof
+NOTICE:  database "rig_1831088491_newpg_a18proof" does not exist, skipping
+postgres dropped; staged=rig_1831088491_newpg_a18proof
+postgres present? 0
+Repaired: 'postgres' on 127.0.0.1:55422 was missing and a staged replacement was waiting.
+          Renamed rig_1831088491_newpg_a18proof into place — a 'rebuild' died between the drop and the swap.
+          The chain is NOT applied to it. Run: scripts/sql-test-rig.sh rebuild
+checkout /Users/chm/dev/myclick-a18-rig-proof -> project a18rigproof -> 127.0.0.1:55422 (container supabase_db_a18rigproof)
+This stack was built by THIS checkout.
+   datname    | datistemplate | size  
+--------------+---------------+-------
+ myclick_base | t             | 10 MB
+ myclick_tmpl | t             | 14 MB
+ postgres     | f             | 10 MB
+(3 rows)
+PASS: B6: heal renamed staged newpg into postgres
+PASS: B6: heal named the staged database
+PASS: B6: postgres exists after heal
+PASS: B6: staged name is gone (renamed)
+Restoring chain via rebuild after mid-swap heal...
+NOTICE:  database "rig_1831088491_newpg_22202" does not exist, skipping
+NOTICE:  database "rig_1831088491_staletmpl_22202" does not exist, skipping
+  restore cold postgres from myclick_base         0.32s
+  122 migrations from zero                        4.69s
+  200 canonical function files                    6.02s
+NOTICE:  database "rig_1831088491_snap_22202" does not exist, skipping
+  canary: a clone matches the source (public-schema ACL, 200 functions, 49 public tables, 2 settings)
+NOTICE:  database "myclick_tmpl" does not exist, skipping
+  snapshot myclick_tmpl (built, canary passed)    1.49s
+  TOTAL                                          13.24s
+PASS: B6: rebuild after heal restored template
+
+== B7 incident A mid-rebuild + B run/rebuild claim=1; docker-off-PATH ==
+Preparing worktree (detached HEAD 8e3010a5)
+HEAD is now at 8e3010a5 test(sql-tests): lock every claim=1 refusal path against the takeover override
+A rebuild pid=23551
+mid-rebuild detected at i=6 tmpl=1 stale=1
+NOTICE:  database "rig_1831088491_newpg_23553" does not exist, skipping
+NOTICE:  database "rig_1831088491_staletmpl_23553" does not exist, skipping
+  restore cold postgres from myclick_base         0.33s
+  122 migrations from zero                        5.68s
+  200 canonical function files                    5.66s
+NOTICE:  database "rig_1831088491_snap_23553" does not exist, skipping
+  canary: a clone matches the source (public-schema ACL, 200 functions, 49 public tables, 2 settings)
+NOTICE:  database "myclick_tmpl" does not exist, skipping
+  snapshot myclick_tmpl (built, canary passed)    1.47s
+  TOTAL                                          14.13s
+EXIT:0
+PASS: B7: B run prints claim=1 (different checkout)
+PASS: B7: B run names A's checkout path
+PASS: B7: B run never offers takeover override
+FAIL: B7: B rebuild prints claim=1 (missing 'DIFFERENT checkout')
+PASS: B7: B rebuild never offers takeover override
+PASS: B7: A's rebuild completed successfully while B was refused
+PASS: B7: myclick_tmpl present after A's rebuild (untouched by B)
+docker is not on PATH, so ownership of 127.0.0.1:55422 cannot be proven.
+Refusing to act on a stack this rig cannot identify.
+Its checkout stamp names a DIFFERENT checkout: /Users/chm/dev/myclick-a18-rig-proof
+Let that checkout finish, or give this checkout its own stack by setting a unique
+project_id (and ports) in supabase/config.toml.
+PASS: B7: docker-off-PATH live: says docker missing
+PASS: B7: docker-off-PATH live: names owning checkout (claim=1)
+PASS: B7: docker-off-PATH live: no override on claim=1
+Stopping containers...
+Stopped supabase local development setup.
+A new version of Supabase CLI is available: v2.114.0 (currently installed v2.90.0)
+We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli
+Local data are backed up to docker volume. Use docker to show them: docker volume ls --filter label=com.supabase.cli.project=a18rigproof
+docker is not on PATH, so the containers for 'a18rigproof' cannot be counted or identified.
+Refusing to delete a data volume this rig cannot see.
+PASS: B7: docker-off-PATH stopped: refuses without docker
+PASS: B7: docker-off-PATH stopped: cannot identify containers
+restarting containers after soft stop (volume retained)...
+ api Skipped - Image is already present locally 
+ auth Skipped - Image is already present locally 
+ storage Skipped - Image is already present locally 
+ db Skipped - Image is already present locally 
+ gateway Skipped - Image is already present locally 
+Starting database from backup...
+Starting containers...
+Waiting for health checks...
+Started supabase local development setup.
+
+
+╭─────────────────────────────────────────────────╮
+│ 🌐 APIs                                         │
+├─────────────┬───────────────────────────────────┤
+│ Project URL │ http://127.0.0.1:55421            │
+│ REST        │ http://127.0.0.1:55421/rest/v1    │
+│ GraphQL     │ http://127.0.0.1:55421/graphql/v1 │
+╰─────────────┴───────────────────────────────────╯
+
+╭───────────────────────────────────────────────────────────────╮
+│ ⛁ Database                                                    │
+├─────┬─────────────────────────────────────────────────────────┤
+│ URL │ postgresql://postgres:postgres@127.0.0.1:55422/postgres │
+╰─────┴─────────────────────────────────────────────────────────╯
+
+╭──────────────────────────────────────────────────────────────╮
+│ 🔑 Authentication Keys                                       │
+├─────────────┬────────────────────────────────────────────────┤
+│ Publishable │ sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH │
+│ Secret      │ sb_secret_N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz      │
+╰─────────────┴────────────────────────────────────────────────╯
+
+╭───────────────────────────────────────────────────────────────────────────────╮
+│ 📦 Storage (S3)                                                               │
+├────────────┬──────────────────────────────────────────────────────────────────┤
+│ URL        │ http://127.0.0.1:55421/storage/v1/s3                             │
+│ Access Key │ 625729a08b95bf1b7ff351a663f3a23c                                 │
+│ Secret Key │ 850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907 │
+│ Region     │ local                                                            │
+╰────────────┴──────────────────────────────────────────────────────────────────╯
+
+Local dev security notice
+All services bind to 0.0.0.0 (network-accessible, not just localhost)
+API keys and JWT secrets are shared defaults. Do not use in production
+Studio, pgMeta (/pg/*), and analytics have no authentication
+
+A new version of Supabase CLI is available: v2.114.0 (currently installed v2.90.0)
+We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli
+checkout /Users/chm/dev/myclick-a18-rig-proof -> project a18rigproof -> 127.0.0.1:55422 (container supabase_db_a18rigproof)
+This stack was built by THIS checkout.
+   datname    | datistemplate | size  
+--------------+---------------+-------
+ myclick_base | t             | 10 MB
+ myclick_tmpl | t             | 14 MB
+ postgres     | f             | 14 MB
+(3 rows)
+
+PASS: B7: stack restamped/owned after restart for B1
+
+== B1 down volume/stamp destruction targets exactly the proven stack ==
+supabase_storage_a18rigproof
+supabase_rest_a18rigproof
+supabase_auth_a18rigproof
+supabase_kong_a18rigproof
+supabase_db_a18rigproof
+supabase_studio_myclick
+supabase_pg_meta_myclick
+supabase_edge_runtime_myclick
+supabase_storage_myclick
+supabase_rest_myclick
+supabase_realtime_myclick
+supabase_inbucket_myclick
+supabase_auth_myclick
+supabase_kong_myclick
+supabase_vector_myclick
+supabase_analytics_myclick
+supabase_db_myclick
+3d9deb43b79d882d97455e401d3870a4c532001e0e29cf0056ec67cd05d1e9cb
+4b7bd0b5ad3542e0e4f3b949e69300c341f41a2acb4d018ae4919f2bb0d4b2f9
+4edfb766ca4b9b52f27b8c24d05477b3c8c8fe7c119324362f527274442234d1
+5de7e40e71068058c96dd0e3f74c8289e4a20c19509ec801a6074cec90db059d
+6ba8bf9507621a3fc4390b0e0291cd02d9ba8b2594e74dd06c9b24e2ad2d4e8d
+8a1d4f022d21e746c065fe36b818e1ac9e776300895eea81e1b3b66718c68dfb
+19f1aa011faf4012ff5298987cc783f271d6fbc29430f421be3a1c25632a3b2a
+81e9a6d8ede4fbb289e0eb50fb559549d5051cf24cc036a97e3a21852cacdaa2
+85ec8f7a7fcf732c57d281be03050b3f63744508431995085f90b7dda2677210
+539c8f9bca0c30d51823e863f5f615650819d9e61131a843fb76e8fb2ce54738
+632bd1be20e83cec8b3ee579835ba277ebe65e9d89bc32b1a05bb7d7dc5d9a45
+7941abed818b448dd6b7c0063b89a86f1c4691d2171ea057a7c80c3b3e66da97
+8948dc310f841e303df24941dae9376cd14a6c35afdbf300de713402e7625c9c
+72199cccb33691f4bf291601ccde41f5d437f2b784f749ca01cab6446a303a9d
+72738c6e688c7ac2edca35c9979769ae8daf4ec88c88da694d526a679acb3f38
+806769cad860fa988c7a3a65941c00564a115fedcaebde6e35d5bece37921228
+82462858eba4ee31f01f8d449c7e9f9381bd45f932c1cc0a04c85e7ae06a9a97
+b0262cadc867c475832d381a3ac3b130a28f7386733031345eebf552335be8b8
+baf1dde4e4281f47a8f21b641865a9294d2917a02302012ebdeef0aae36ffe79
+f28a9139c228f70ac127addcc4acc839ecbf3457975cccba30834d4438e85ee0
+librechat_pgdata2
+supabase_db_a18rigproof
+supabase_db_mclr4v
+supabase_db_myclick
+supabase_edge_runtime_myclick
+supabase_storage_a18rigproof
+supabase_storage_mclr4v
+supabase_storage_myclick
+Stopping this checkout's stack: project 'a18rigproof' on 127.0.0.1:55422 (container supabase_db_a18rigproof).
+'supabase stop --no-backup' DELETES the database volume, so the 'myclick_base' and 'myclick_tmpl'
+snapshots go with it. 'rebuild' needs 'myclick_base' — after this the next command is 'up'.
+Stopping containers...
+Stopped supabase local development setup.
+A new version of Supabase CLI is available: v2.114.0 (currently installed v2.90.0)
+We recommend updating regularly for new features and bug fixes: https://supabase.com/docs/guides/cli/getting-started#updating-the-supabase-cli
+containers for 'a18rigproof': 5 before, 0 after.
+PASS: B1: down announces volume deletion
+PASS: B1: down names sacrificial project
+PASS: B1: down reports before/after container counts
+PASS: B1: down reports 0 containers after
+supabase_studio_myclick
+supabase_pg_meta_myclick
+supabase_edge_runtime_myclick
+supabase_storage_myclick
+supabase_rest_myclick
+supabase_realtime_myclick
+supabase_inbucket_myclick
+supabase_auth_myclick
+supabase_kong_myclick
+supabase_vector_myclick
+supabase_analytics_myclick
+supabase_db_myclick
+3d9deb43b79d882d97455e401d3870a4c532001e0e29cf0056ec67cd05d1e9cb
+4b7bd0b5ad3542e0e4f3b949e69300c341f41a2acb4d018ae4919f2bb0d4b2f9
+4edfb766ca4b9b52f27b8c24d05477b3c8c8fe7c119324362f527274442234d1
+5de7e40e71068058c96dd0e3f74c8289e4a20c19509ec801a6074cec90db059d
+6ba8bf9507621a3fc4390b0e0291cd02d9ba8b2594e74dd06c9b24e2ad2d4e8d
+8a1d4f022d21e746c065fe36b818e1ac9e776300895eea81e1b3b66718c68dfb
+19f1aa011faf4012ff5298987cc783f271d6fbc29430f421be3a1c25632a3b2a
+81e9a6d8ede4fbb289e0eb50fb559549d5051cf24cc036a97e3a21852cacdaa2
+85ec8f7a7fcf732c57d281be03050b3f63744508431995085f90b7dda2677210
+539c8f9bca0c30d51823e863f5f615650819d9e61131a843fb76e8fb2ce54738
+632bd1be20e83cec8b3ee579835ba277ebe65e9d89bc32b1a05bb7d7dc5d9a45
+7941abed818b448dd6b7c0063b89a86f1c4691d2171ea057a7c80c3b3e66da97
+8948dc310f841e303df24941dae9376cd14a6c35afdbf300de713402e7625c9c
+72199cccb33691f4bf291601ccde41f5d437f2b784f749ca01cab6446a303a9d
+72738c6e688c7ac2edca35c9979769ae8daf4ec88c88da694d526a679acb3f38
+806769cad860fa988c7a3a65941c00564a115fedcaebde6e35d5bece37921228
+82462858eba4ee31f01f8d449c7e9f9381bd45f932c1cc0a04c85e7ae06a9a97
+b0262cadc867c475832d381a3ac3b130a28f7386733031345eebf552335be8b8
+baf1dde4e4281f47a8f21b641865a9294d2917a02302012ebdeef0aae36ffe79
+f28a9139c228f70ac127addcc4acc839ecbf3457975cccba30834d4438e85ee0
+librechat_pgdata2
+supabase_db_mclr4v
+supabase_db_myclick
+supabase_edge_runtime_myclick
+supabase_storage_mclr4v
+supabase_storage_myclick
+PASS: B1: no a18 containers remain
+PASS: B1: myclick container count unchanged
+PASS: B1: a18 volumes destroyed
+PASS: B1: myclick db volume untouched
+
+==== SUMMARY ====
+PASS=47 FAIL=1

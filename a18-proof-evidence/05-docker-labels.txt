@@ -1,0 +1,19 @@
+-- a18 containers --
+supabase_storage_a18rigproof	a18rigproof	5000/tcp
+supabase_rest_a18rigproof	a18rigproof	3000/tcp
+supabase_auth_a18rigproof	a18rigproof	9999/tcp
+supabase_kong_a18rigproof	a18rigproof	0.0.0.0:55421->8000/tcp, [::]:55421->8000/tcp
+supabase_db_a18rigproof	a18rigproof	0.0.0.0:55422->5432/tcp, [::]:55422->5432/tcp
+-- myclick containers (must still be up) --
+supabase_studio_myclick	0.0.0.0:54323->3000/tcp, [::]:54323->3000/tcp
+supabase_pg_meta_myclick	8080/tcp
+supabase_edge_runtime_myclick	8081/tcp
+supabase_storage_myclick	5000/tcp
+supabase_rest_myclick	3000/tcp
+-- publish filter on a18 db port --
+supabase_db_a18rigproof
+-- publish filter alone on a18 port (should be a18 only) --
+supabase_db_a18rigproof	a18rigproof
+-- publish filter on myclick port 54322 --
+supabase_db_myclick	myclick
+-- wrong project label on a18 port (must be empty) --

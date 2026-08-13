@@ -1225,6 +1225,14 @@ if grep -q "trap 'rig_cleanup INT' INT" "$RIG" && grep -q "trap 'rig_cleanup TER
 else fail "the signal traps do not pass their signal name, so the exit status comes from \$?"; fi
 if grep -q 'BASH_SOURCE\[0\]}" = "\$0"' "$RIG"; then pass "reading or sourcing the file runs no command"
 else fail "the dispatch is not guarded, so parsing or sourcing the rig would run a command"; fi
+# A18 live proof: Postgres `datallowconn::text` returns 'true'/'false', not 't'/'f'. Comparing
+# ::text to 'f' silently never healed a real closed door (shim fixtures return 't'/'f', so the
+# suite stayed green). The healer must normalise via CASE WHEN / _pg_datallowconn_tf.
+if grep -q '_pg_datallowconn_tf' "$RIG" && ! grep -q 'datallowconn::text' "$RIG"; then
+    pass "heal/run read datallowconn via t/f normalisation, not bare ::text"
+else
+    fail "heal/run still read datallowconn::text (A18: live Postgres returns true/false, not t/f)"
+fi
 
 echo "== 40. the CI runner's own collation never lets a missing verdict read as a pass =="
 # supabase-sql-tests.yml carries a SECOND implementation of clone-per-test, with its own collation,

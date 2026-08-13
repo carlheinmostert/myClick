@@ -1,0 +1,5 @@
+supabase_db_mclr4v
+supabase_db_myclick
+supabase_edge_runtime_myclick
+supabase_storage_mclr4v
+supabase_storage_myclick

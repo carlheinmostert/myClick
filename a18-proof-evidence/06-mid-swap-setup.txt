@@ -1,0 +1,3 @@
+RIGKEY=1831088491 STAGED=rig_1831088491_newpg_a18proof
+postgres dropped; staged=rig_1831088491_newpg_a18proof
+postgres present? 0
