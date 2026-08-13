@@ -405,62 +405,109 @@ fi
 # to that duplicate; the two files get two distinct seconds and are told apart by stem.
 #
 # The clock is read off the DATABASE rather than the runner, which removes runner skew
-# entirely. The result must still sort strictly after everything already in the ledger, and
-# that is checked as a SEPARATE, EXPLICIT assertion rather than folded into the query with a
-# greatest().
+# entirely. The result must still sort strictly after everything already in the ledger.
 #
-# It was folded in at first, and running it found why that is wrong. `greatest(now,
-# max(to_timestamp(version)) + 1s)` has to PARSE every 14-digit version, and a 14-digit string
-# is not necessarily a timestamp: a ledger holding '20260618179532' aborts the whole query with
-# "date/time field value out of range", from a row that has nothing to do with the migration
-# being applied. Worse, the parse-and-take-the-max shape SILENTLY ABSORBS a bad row -- a
-# version far in the future would just shift the base forward and nobody would ever be told.
+# An earlier form did that with `greatest(now, max(to_timestamp(version)) + 1s)` and running it
+# found two things wrong. First, to_timestamp has to PARSE every 14-digit version, and a
+# 14-digit string is not necessarily a timestamp: a ledger holding '20260618179532' aborts the
+# whole query with "date/time field value out of range" from a row that has nothing to do with
+# the migration being applied. Second, parse-and-take-the-max SILENTLY ABSORBS a bad row -- a
+# version far in the future would shift the base forward and nobody would ever be told.
 #
-# Comparing as TEXT cannot fail on malformed data, and is exactly as correct for ordering
-# because the width is fixed at 14. So: mint from the clock, then refuse out loud if the first
-# minted version does not sort after the ledger's own maximum, naming the row that blocked it.
-# A ledger that already contains something sorting after "now" is a fact worth stopping for --
-# a skewed database clock, or a version that is not a real timestamp -- and not one to absorb.
+# Both are answered below without giving up the greatest(): the parse is made incapable of
+# raising (to_date is lenient, make_time gets regex-constrained fields, junk yields NULL), and
+# the absorption is bounded and announced -- an hour of drag is refused, and any drag at all
+# is printed. The text comparison that cannot fail on malformed data is kept as the final
+# assertion on top.
 #
 # `name` is the FULL FILE STEM. That matters beyond tidiness: it is what pass 1 of the
 # matcher -- the exact, unambiguous pass -- consumes. Every row this script writes is
 # therefore matched on the strong pass forever, and the fuzzy ordinal-stripped fallback slowly
 # stops being load-bearing for anything except the hand-relayed history it was built for.
+# THE BASE IS THE LATER OF THE CLOCK AND THE LEDGER, and that is not a detail. Allocating one
+# second per file leaves the newest version up to N-1 seconds AHEAD of the wall clock, so a
+# run starting inside that window mints a first version that does not sort last and refuses
+# itself. Minting purely from the clock made that a dead zone the length of the previous
+# batch. It is not hypothetical -- it fired on the resume leg of this branch's own failure
+# test, one second after the run before it, which is precisely the unattended case the whole
+# branch exists to serve. Continuing the sequence from the ledger removes the window instead
+# of documenting it.
+#
+# The parse is exception-free BY CONSTRUCTION, which is what the earlier greatest()+to_timestamp
+# shape got wrong. `to_date` on the 8-digit date part is lenient (it rolls 20260230 over rather
+# than raising), and `make_time` is fed hour/minute/second the regex has already constrained to
+# 00-23 / 00-59 / 00-59, so neither can abort the query the way to_timestamp did on
+# '20260618179532'. A 14-digit version that is NOT a real timestamp simply yields NULL, the
+# base falls back to the clock, and the assertion below then catches it by NAME.
 step "f. versions"
+
+CLOCK="$(psql_q "select to_char(date_trunc('second', (now() at time zone 'utc')), 'YYYYMMDDHH24MISS')
+                     || '|' ||
+                        to_char(date_trunc('second', (now() at time zone 'utc')) + interval '1 hour',
+                                'YYYYMMDDHH24MISS');")" \
+  || die "could not read the clock from the target."
+NOW_S="${CLOCK%%|*}"
+HORIZON="${CLOCK#*|}"
+
+MAX14="$(psql_q "select coalesce(max(version), '')
+                 from supabase_migrations.schema_migrations
+                 where version ~ '^[0-9]{14}\$';")"
+
+# A bound on how far the ledger may drag the base forward. Seconds ahead is another apply that
+# just finished; an HOUR ahead is not, and absorbing it would push every future version out
+# with it, permanently. Compared as text, which is exact at fixed width 14 and cannot fail on
+# malformed data.
+if [ -n "$MAX14" ] && [ "$MAX14" \> "$HORIZON" ]; then
+  die "the ledger's newest version ($MAX14) is more than an hour ahead of the target's clock
+  ($NOW_S). Continuing the sequence from it would push every version this pipeline ever mints
+  out with it. Either that row is not a real timestamp, or the database clock is wrong. Both
+  need a human."
+fi
+if [ -n "$MAX14" ] && [ ! "$MAX14" \< "$NOW_S" ]; then
+  say "ledger's newest version ($MAX14) is at or ahead of the clock ($NOW_S) -- continuing the
+  sequence from it rather than from the clock."
+fi
+
 VERSIONS="$(mktemp)"
 psql -X -q -t -A -v ON_ERROR_STOP=1 -v n="$N" -f - "$TARGET_DB_URL" > "$VERSIONS" <<'SQL' \
   || die "could not allocate migration versions from the target."
-select to_char(date_trunc('second', (now() at time zone 'utc')) + make_interval(secs => g),
-               'YYYYMMDDHH24MISS')
-from generate_series(0, (:'n')::int - 1) as g
+with maxv as (
+  select coalesce(max(version), '') as v
+  from supabase_migrations.schema_migrations
+  where version ~ '^[0-9]{14}$'
+),
+parsed as (
+  select case
+           when v ~ '^[0-9]{8}([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]$'
+           then to_date(substr(v, 1, 8), 'YYYYMMDD')
+                + make_time(substr(v, 9, 2)::int, substr(v, 11, 2)::int, substr(v, 13, 2)::numeric)
+         end as ts
+  from maxv
+),
+base as (
+  select greatest(date_trunc('second', (now() at time zone 'utc')),
+                  coalesce(ts + interval '1 second', '-infinity'::timestamp)) as b
+  from parsed
+)
+select to_char(b + make_interval(secs => g), 'YYYYMMDDHH24MISS')
+from base, generate_series(0, (:'n')::int - 1) as g
 order by g;
 SQL
 
 [ "$(count_lines "$VERSIONS")" = "$N" ] \
   || die "version allocation returned $(count_lines "$VERSIONS") value(s) for $N file(s)."
 
-MAX14="$(psql_q "select coalesce(max(version), '')
-                 from supabase_migrations.schema_migrations
-                 where version ~ '^[0-9]{14}\$';")"
+# Still asserted separately rather than trusted from the query above. With the base computed
+# from the ledger this can now only fire when MAX14 is 14 digits but NOT a real timestamp --
+# the parse yielded NULL, the base fell back to the clock, and the junk row still sorts last.
+# Which is exactly the row a human needs named.
 FIRST_V="$(head -1 "$VERSIONS")"
 if [ -n "$MAX14" ] && [ ! "$FIRST_V" \> "$MAX14" ]; then
-  # The causes are listed in the order they actually happen. The first one used to be missing
-  # from this message, which made the refusal misleading in the ONLY case anybody has hit:
-  # this script allocates one distinct second per file, so a run that applies N migrations
-  # leaves the ledger's newest version up to N-1 seconds AHEAD of the wall clock, and a second
-  # run started inside that window refuses itself. Nothing is wrong with the database when
-  # that happens, and the old wording sent the reader to look for a clock fault or corrupt
-  # data. (A re-run with nothing pending is unaffected: it exits at section (e), before any
-  # version is minted.)
   die "the first version this run would mint ($FIRST_V) does not sort after the newest version
   already in the ledger ($MAX14). Every new row must sort at the END of the history, so this
-  will not write one that does not. In order of likelihood:
-    1. another apply finished seconds ago. This script allocates one second per file, so the
-       ledger can sit a few seconds ahead of the clock. Nothing is wrong -- re-run once the
-       clock passes $MAX14, and it will pick up exactly what is still pending.
-    2. that ledger row holds a 14-digit value that is not a real timestamp.
-    3. the target's database clock is behind.
-  Only 2 and 3 need a human."
+  will not write one that does not. Since the base is taken from the ledger whenever the
+  ledger is ahead, this means $MAX14 is 14 digits but NOT a real timestamp, so nothing could
+  be continued from it. That row needs a human."
 fi
 
 # Strictly increasing, and none of them already taken. The INSERT carries no ON CONFLICT, so a
