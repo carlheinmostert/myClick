@@ -559,8 +559,10 @@ while IFS= read -r f; do
     # (The workflow also gives the schema job a fixed concurrency group, so two runs normally
     # queue rather than race. This is the tooth that does not depend on that being configured.)
     printf '\\echo >>> serialising %s\n' "$f"
-    printf "select pg_advisory_xact_lock(hashtext('myclick:apply-migrations')::bigint);\n"
     printf 'do $%s$ begin\n' "$gtag"
+    # perform, not select: a bare select prints a one-row result table into the deploy log for
+    # every migration, which is noise around the lines that matter.
+    printf "  perform pg_advisory_xact_lock(hashtext('myclick:apply-migrations')::bigint);\n"
     printf '  if exists (select 1 from supabase_migrations.schema_migrations\n'
     printf '             where name = $%s$%s$%s$) then\n' "$tag" "$stem" "$tag"
     # Dollar-quoted, like every other literal this bundle builds, so a filename can never
