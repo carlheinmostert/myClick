@@ -80,52 +80,46 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     return room && !room.hidden;
   });
 
-  // A33: the licence column is a three-state RADIO PANEL, not a <select>. Same two
-  // acts, same data-act values -- the option is CHECKED rather than selected, and
-  // which one is showing is read off `checked` rather than off `value`. Own row is
-  // labelled "You"; every radio carries data-account.
+  // A35: the licence column is TWO TOGGLE BUTTONS -- Streaming and Photographer --
+  // and there is no None. Same two acts and the same data-act values; what changed is
+  // that the control is a `<button aria-pressed>` rather than a radio, and which seat
+  // a row holds is read off aria-pressed rather than off `checked`. Own row is
+  // labelled "You"; every toggle carries data-account and data-product.
   //
-  // A34: THE WRITE IS NO LONGER ON `change`. A radio group fires change on every
-  // arrow key, so the panel commits on a real press instead. `.check()` is what
-  // makes this case still drive it: Playwright performs an actual mouse click, which
-  // carries the click count a keyboard-synthesised one does not. Setting `checked`
-  // from script, or dispatching a change, would write nothing at all now -- which is
-  // the point, and is why this case is the only place the whole path is exercised
+  // `.click()` RATHER THAN `.check()`, and it is not a rename. `.check()` is
+  // Playwright's radio/checkbox affordance and has nothing to act on here. More to the
+  // point, the two presses below are the SAME BUTTON: taking the seat and handing it
+  // back are one control pressed twice, which is exactly the affordance a radio group
+  // cannot offer and the reason the radios are gone. A real mouse click is also what
+  // carries `isTrusted`, which main.js requires -- a scripted dispatchEvent writes
+  // nothing, which is why this case is the only place the whole path is exercised
   // against a real browser.
-  const option = (value) =>
-    page.locator(
-      `#member-rows input[data-act="licence"][data-account="${session.userId}"][value="${value}"]`,
+  const photographer = page.locator(
+    `#member-rows button[data-act="licence"][data-account="${session.userId}"][data-product="photographer"]`,
+  );
+  const pressedIs = (value) =>
+    page.waitForFunction(
+      ({ accountId, want }) => {
+        const button = document.querySelector(
+          `#member-rows button[data-act="licence"][data-account="${accountId}"][data-product="photographer"]`,
+        );
+        return Boolean(button && button.getAttribute("aria-pressed") === want);
+      },
+      { accountId: session.userId, want: value },
+      { timeout: 20_000 },
     );
-  await option("photographer").check();
+
+  await photographer.click();
 
   // Confirm dialog (may warn about Apple streaming).
   await page.locator('#confirm-dialog button[value="confirm"]').click();
+  await pressedIs("true");
 
-  await page.waitForFunction(
-    (accountId) => {
-      const input = document.querySelector(
-        `#member-rows input[data-act="licence"][data-account="${accountId}"][value="photographer"]`,
-      );
-      return Boolean(input && input.checked);
-    },
-    session.userId,
-    { timeout: 20_000 },
-  );
-
-  // Take it back. None is the empty value, exactly as it was on the menu.
-  await option("").check();
+  // Take it back by pressing the seat they now hold. Releasing IS the second press of
+  // the same button -- there is no None to reach for.
+  await photographer.click();
   await page.locator('#confirm-dialog button[value="confirm"]').click();
-
-  await page.waitForFunction(
-    (accountId) => {
-      const input = document.querySelector(
-        `#member-rows input[data-act="licence"][data-account="${accountId}"][value=""]`,
-      );
-      return Boolean(input && input.checked);
-    },
-    session.userId,
-    { timeout: 20_000 },
-  );
+  await pressedIs("false");
 
   const memberRows = await userRpc(
     session.accessToken,

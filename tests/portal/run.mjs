@@ -124,10 +124,17 @@ async function pageState(page) {
       const rooms = ["screen-signin", "screen-picker", "screen-org", "admin-region", "members-room"]
         .map((id) => `${id}=${document.getElementById(id)?.hidden === false ? "shown" : "hidden"}`)
         .join(" ");
-      const licences = [...document.querySelectorAll("#member-rows input[type=radio]")]
-        .filter((i) => i.checked)
-        .map((i) => `${i.dataset.account ?? i.dataset.invitation ?? "?"}:${i.value || "none"}`)
-        .join(" ");
+      // A35: what each row HOLDS is the pressed toggle, and a row holding nothing has
+      // neither pressed -- so the rows are listed by group and the empty ones say
+      // "none" rather than disappearing from the log, which is the state a failing
+      // licence case most often needs to see.
+      const held = new Map();
+      for (const button of document.querySelectorAll("#member-rows button[data-licence]")) {
+        const who = button.dataset.account ?? button.dataset.invitation ?? "?";
+        if (!held.has(who)) held.set(who, "none");
+        if (button.getAttribute("aria-pressed") === "true") held.set(who, button.dataset.product);
+      }
+      const licences = [...held].map(([who, product]) => `${who}:${product}`).join(" ");
       return [
         `  rooms: ${rooms}`,
         `  confirm-dialog: ${dialog("confirm-dialog")}`,

@@ -207,17 +207,45 @@ export function tip(lines, label) {
 // The glyphs
 // ---------------------------------------------------------------------------
 
-// PORTED FROM THE APP, NOT REDRAWN BY EYE. Streaming is StreamMatrixGlyph's own
-// still frame: the app draws exactly this frame -- one draw, no clock -- whenever
-// the rain is inactive, so the console and the camera show the same mark rather
-// than two drawings of the same idea. The constants are its canvas: three
-// dot-columns at 1/22, 8/22 and 15/22 of the width, twelve cells, and a repeating
-// opacity cadence of 0.25 / 0.9 / 0.55 on a 22x38 box.
+// THE TWO MARKS COME FROM THE BEAN HANDLES (A35), which is the whole reason they
+// are these two drawings and not two icons chosen for a web page. A myClick handle's
+// top lobe wears its DESTINATION's glyph -- `PeanutHandle.Destination` in
+// ios/MyClick/RingNavShell.swift -- and the two seats this console sells are exactly
+// two of those destinations. So a Photographer seat wears the camera destination's
+// mark and a Streaming seat wears the stream destination's, and somebody who has used
+// the app recognises both without being told.
+//
+// PORTED FROM THE APP, NOT REDRAWN BY EYE. The constants below are
+// StreamMatrixGlyph's own canvas: three dot-columns at 1/22, 8/22 and 15/22 of the
+// width, twelve cells each, and a repeating opacity cadence of 0.25 / 0.9 / 0.55 on a
+// 22x38 box, falling 58 units every 2.6s with staggered delays.
 const STREAM_PERIOD = 2.6;
 const STREAM_DELAYS = [0.2, 0.65, 1.0];
 const STREAM_COLUMNS = [1 / 22, 8 / 22, 15 / 22];
 const STREAM_CELLS = 12;
 
+// STREAMING IS StreamMatrixGlyph, and it is a Canvas in the app rather than an SF
+// Symbol -- which is exactly why `Destination.symbol` returns nil for `.stream`
+// (#F11). There is no symbol to ship, so the rain is drawn here as SVG circles.
+//
+// IT IS DRAWN AS THREE RIGID COLUMNS, EACH IN ITS OWN <g>, and that is not a
+// stylistic choice. The app's law is `y = startY + progress·travel + cell·step` --
+// every cell of a column moves by the same amount, so the column translates as one
+// body and rain.js writes THREE transforms per glyph per frame rather than
+// thirty-six `cy` attributes. A school with forty members is 120 attribute writes a
+// frame, not 1440.
+//
+// THE MARKUP IS THE STILL FRAME AT t = 0, which is the exact frame the app draws when
+// a handle's `active` flag is false (#F11b). So a console with no clock -- reduced
+// motion, no requestAnimationFrame, a server-rendered snapshot -- shows precisely what
+// the app shows when its own clock is torn down, rather than a second drawing of the
+// same idea. rain.js starts from here and never has to reach a "first" frame.
+//
+// EVERY CELL IS EMITTED, including the ones sitting outside the box at t = 0. They
+// used to be dropped, which was right for a still mark and is wrong for a moving one:
+// a column that only carries its visible cells has nothing to bring down from above.
+// The outermost <svg> clips (UA `overflow: hidden`, pinned in console.css), so the
+// still frame is pixel-identical to the one that dropped them.
 export function streamGlyph(px) {
   const w = px * (22 / 38);
   const h = px;
@@ -226,7 +254,11 @@ export function streamGlyph(px) {
   const step = dot + gap;
   const startY = -h * (42 / 38);
   const travel = h * (58 / 38);
-  let out = `<svg class="glyph" width="${w.toFixed(1)}" height="${h}" viewBox="0 0 ${w.toFixed(
+  // data-start and data-travel carry the geometry to rain.js, so the clock does not
+  // re-derive a size the renderer already knows and the two cannot drift apart.
+  let out = `<svg class="glyph" data-rain data-start="${startY.toFixed(
+    2,
+  )}" data-travel="${travel.toFixed(2)}" width="${w.toFixed(1)}" height="${h}" viewBox="0 0 ${w.toFixed(
     2,
   )} ${h}" aria-hidden="true">`;
   for (let c = 0; c < 3; c += 1) {
@@ -235,35 +267,30 @@ export function streamGlyph(px) {
     const progress = cycles - Math.floor(cycles);
     const colY = startY + progress * travel;
     const x = w * STREAM_COLUMNS[c];
+    out += `<g data-col="${c}" transform="translate(0 ${colY.toFixed(2)})">`;
     for (let cell = 0; cell < STREAM_CELLS; cell += 1) {
-      const y = colY + cell * step;
-      if (y < -dot || y > h + dot) continue;
       const ordinal = cell + 1;
       const opacity = ordinal % 3 === 0 ? 0.55 : ordinal % 2 === 0 ? 0.9 : 0.25;
-      out += `<circle cx="${(x + dot / 2).toFixed(2)}" cy="${(y + dot / 2).toFixed(2)}" r="${(
-        dot / 2
-      ).toFixed(2)}" fill="currentColor" opacity="${opacity}"/>`;
+      out += `<circle cx="${(x + dot / 2).toFixed(2)}" cy="${(cell * step + dot / 2).toFixed(
+        2,
+      )}" r="${(dot / 2).toFixed(2)}" fill="currentColor" opacity="${opacity}"/>`;
     }
+    out += `</g>`;
   }
   return `${out}</svg>`;
 }
 
-// Photographer is the app's viewfinder mark -- four corner brackets -- redrawn as
-// SVG, because SF Symbols cannot ship on a web page.
-export function viewfinderGlyph(px) {
-  const s = px;
-  const k = px * 0.28;
-  const i = px * 0.12;
-  const sw = Math.max(1, px * 0.075);
-  return `<svg class="glyph" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" aria-hidden="true">
-    <g fill="none" stroke="currentColor" stroke-width="${sw.toFixed(
-      2,
-    )}" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M${i} ${i + k} V${i} H${i + k}"/>
-    <path d="M${s - i - k} ${i} H${s - i} V${i + k}"/>
-    <path d="M${s - i} ${s - i - k} V${s - i} H${s - i - k}"/>
-    <path d="M${i + k} ${s - i} H${i} V${s - i - k}"/>
-    </g></svg>`;
+// PHOTOGRAPHER IS THE CAMERA DESTINATION'S OWN SYMBOL -- SF Symbol `camera`, which is
+// what `Destination.symbol` returns for `.camera`. Redrawn as SVG because SF Symbols
+// cannot ship on a website; the drawing is the symbol's shape, not an invention.
+//
+// IT IS NOT `viewfinder`, which this column used to wear. That mark belongs to the
+// Clicks hub and naming a Photographer seat with it points at the wrong destination.
+export function cameraGlyph(px) {
+  // The stroke is specified in the 24-unit viewBox, so it stays optically constant
+  // whatever size the mark is drawn at.
+  const stroke = ((Math.max(1, px * 0.07) * 24) / px).toFixed(2);
+  return `<svg class="glyph" width="${px}" height="${px}" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linejoin="round"><path d="M3 8.5a2 2 0 0 1 2-2h2.2l1.1-1.9a1.4 1.4 0 0 1 1.2-.7h5a1.4 1.4 0 0 1 1.2.7l1.1 1.9H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.8" r="3.6"/></g></svg>`;
 }
 
 // THE CHANGE COLUMN'S MARKS. Line drawings on a 22x20 box, monochrome, inheriting
@@ -443,54 +470,71 @@ export function licenceIsWritable(row) {
 export const SEAT_TOTALS_UNREAD =
   "We could not read your seat totals, so this cannot be changed until that read works.";
 
-// THE LICENCE COLUMN (A33). A three-state panel -- None / Streaming / Photographer
-// -- built from RADIO INPUTS rather than from buttons of our own. Arrow-key
-// navigation, the roving tab stop and every assistive-technology behaviour come with
-// the input for free, and the project rule is framework-first: never hand-roll what
-// the platform gives you.
+// WHY AN OPTION CANNOT BE TAKEN. Said in one place because it is said in three: the
+// button's own accessible name carries it, the cell's hint carries it in words that
+// answer to tap, and main.js flashes it under the cell when the button is pressed.
+export function noSpareSentence(product) {
+  return `${productLabel(product)} cannot be chosen: no seat of that kind is spare.`;
+}
+
+// THE LICENCE COLUMN (A35). TWO TOGGLES AND NO None BUTTON -- Streaming and
+// Photographer, each one `<button type="button" aria-pressed>` inside a
+// `role="group"`. NEITHER PRESSED IS NO LICENCE. Pressing the one this row already
+// holds RELEASES it; pressing the other REPLACES it.
 //
-// A RADIO GROUP'S `change` IS NOT A COMMIT, AND THE FIRST DRAFT OF THIS COMMENT SAID
-// IT WAS ("change still fires exactly where the <select> fired it"). It does not. A
-// <select> fires change when the popup CLOSES -- one event for a three-state
-// traversal -- while a radio group fires change on every ARROW KEY, before the
-// person has chosen anything. Wired straight to the write, one ArrowRight on an
-// admin's panel allocated a billed streaming seat from the Organisation pool with no
-// confirmation, and the repaint that followed threw the keyboard user's focus to
-// <body> so the second arrow press went nowhere. main.js now commits on a POINTER
-// PRESS, or on Enter or Space, and treats change as the dot moving and nothing more.
-// Not on plain `click` either: an arrow key synthesises one of those too, which was
-// measured. See "THE LICENCE PANEL COMMITS ON A PRESS" in main.js.
+// THEY ARE MUTUALLY EXCLUSIVE, AND THAT IS THE MODEL RATHER THAN THE WIDGET. A paid
+// Photographer licence already includes Streaming (ADR-0042), so both-held is not a
+// state the database has. Two independent checkboxes would let this screen show
+// something the database cannot be, which is the one thing this console exists not to
+// do -- so one pressed at most, always.
 //
-// THE SELECTED STATE IS FILLED, NOT BLUE (founder answer, 2026-08-14). The licence
+// A RADIO GROUP CANNOT BE UN-CHOSEN, WHICH IS WHY THE RADIOS ARE GONE. That is the
+// single thing radios do not do, and "press the one you hold to hand it back" is
+// exactly that. The framework-first rule still applies and still points here: a
+// toggle button IS the platform's control for a two-state thing you press, and
+// `aria-pressed` IS how the platform says which way it is set.
+//
+// AND THE WHOLE ARROW-KEY HAZARD GOES WITH THEM (A34, now dead). A roving radio focus
+// WRITES on an arrow key -- measured in Chromium on the shipped markup: one ArrowRight
+// fires keydown, then a PointerEvent `click` with detail 0, then `change`. That took
+// an arming dance in main.js: a pointer press armed the option node, the `change` that
+// followed spent the arming, Enter and Space were taken on keydown because neither
+// produces a change at all, and a focusout put the dot back. Two independent buttons
+// have no roving focus and no `change`: Tab moves between them, and a button activates
+// on a real press or on Enter/Space while focused and on nothing else. The dance is
+// removed rather than ported, and re-measured gone. See main.js.
+//
+// THE HELD STATE IS FILLED, NOT BLUE (founder answer, 2026-08-14). The licence
 // somebody holds is DATA. Blue on this console means "this is the thing you press",
 // and a blue mark on every row would make eleven settled facts look like eleven
 // pending actions.
 //
-// AN UNAVAILABLE OPTION IS DISABLED rather than refused after the press, which is
-// exactly what `disabled` on an <option> used to do -- same meaning, same
-// framework-first reason, on the input instead. An option is available when it is
-// this row's CURRENT product (keeping it costs no spare seat) or when that product
-// has a spare seat. None is always available: a seat can always be handed back.
-// The REASON is not left to the grey alone: the option's own aria-label says it,
-// and the cell's hint says it in words that answer to tap.
+// AN OPTION WITH NO SEAT BEHIND IT IS aria-disabled AND STILL FOCUSABLE, which is a
+// deliberate departure from the `disabled` attribute the radios carried. A
+// `<button disabled>` is not focusable at all, so its reason becomes unreachable by
+// keyboard -- a keyboard user Tabs straight past the control and is never told why it
+// did nothing. `aria-disabled` announces the same state, keeps the button in the tab
+// order, and main.js explains on press through the transient this console already
+// uses. An option is available when it is this row's CURRENT product (keeping what
+// you hold costs no spare seat) or when that product has a spare seat.
 //
-// A21: photographer includes streaming (ADR-0042) -- holding BOTH Organisation
-// seats is forbidden. That is not the same as refusing a downgrade. Photographer to
-// Streaming is a replace (set_organisation_member_licence drops photographer, then
-// assigns streaming), so Streaming stays choosable whenever a streaming seat is
-// spare; only "none spare" greys it.
+// A21: photographer includes streaming -- but that is not the same as refusing a
+// downgrade. Photographer to Streaming is a replace
+// (set_organisation_member_licence drops photographer, then assigns streaming), so
+// Streaming stays pressable whenever a streaming seat is spare; only "none spare"
+// greys it.
 //
 // WHEN WE CANNOT TELL, THE CONTROL STAYS LIVE AND SAYS SO ON PRESS. A failed
 // dashboard read leaves availability unknown, and a control that might silently
 // promise a seat that does not exist must not write -- but a control that is dead
-// and silent teaches an administrator that the console is broken. So the panel
-// keeps its radios, carries no write wiring at all, and every option carries the
-// sentence main.js flashes under the cell when one is pressed.
+// and silent teaches an administrator that the console is broken. So both buttons
+// stay, they carry no write wiring at all, and each carries the sentence main.js
+// flashes under the cell when one is pressed.
 //
 // A SEAT IS ASSIGNABLE IN EVERY JOINING STATE (founder decision, 2026-08-09):
 // "The license should be assignable to a user in any state." An admin inviting forty
 // staff allocates every seat in one sitting and never comes back. So an INVITED row
-// carries the same three-state control a member's does, writing through
+// carries the same pair of toggles a member's does, writing through
 // set_organisation_invitation_licence, which reserves the seat against the INVITATION
 // rather than against an account -- an invited person has no membership row to point
 // a seat at, which was the whole of the difficulty and is a data-model problem rather
@@ -522,46 +566,48 @@ export function licenceControl(row, dash) {
   // here -- one takes an account and is entirely about a member's active state.
   //
   // WITH THE TOTALS UNREAD THERE IS NO WIRING AT ALL, so a press cannot reach either
-  // write. data-blocked is what main.js reads instead, to say why and put the panel
-  // back to the truth -- from the inputs' own `checked` attributes rather than by
-  // repainting the table, so the sentence lands in a live region that was already on
-  // the page and the keyboard user keeps their place.
+  // write. data-blocked is what main.js reads instead, to say why.
   const wiring = !spare
     ? ` data-blocked="${escapeHtml(SEAT_TOTALS_UNREAD)}"`
     : invitation
       ? ` data-act="invitation-licence" data-invitation="${escapeHtml(row.invitation_id)}"`
       : ` data-act="licence" data-account="${escapeHtml(row.account_id)}"`;
 
-  // The radios of one row are one group, so the arrow keys move within the row and
-  // never wander into the row above.
+  // THE ROW'S OWN NAME FOR ITS PAIR. Nothing arrows between them any more, so this is
+  // no longer a radio group name -- it is how main.js finds this row's transient slot
+  // and puts the keyboard back on the right button after a repaint has replaced every
+  // node in the table.
   const group = escapeHtml(`licence-${invitation ? row.invitation_id : row.account_id}`);
 
-  const cell = (value, spareCount, mark) => {
-    const available = !spare || current === value || value === null || spareCount > 0;
+  const toggle = (product, spareCount, mark) => {
+    const held = current === product;
+    const available = !spare || held || spareCount > 0;
+    // THE NAME IS THE THING, NOT THE VERB. aria-pressed already says which way this
+    // is set, so an accessible name of "Release Photographer" would say it twice and
+    // disagree with itself the moment the state changed.
     const optionLabel = available
-      ? `${productLabel(value)} for ${who}`
-      : `${productLabel(value)} for ${who} - no seat is spare`;
+      ? `${productLabel(product)} for ${who}`
+      : `${productLabel(product)} for ${who} - no seat is spare`;
+    // FOCUSABLE AND REFUSED, rather than skipped and silent. See the aria-disabled
+    // paragraph above; data-unavailable is the sentence main.js flashes on press.
+    const barred = available
+      ? ""
+      : ` aria-disabled="true" data-unavailable="${escapeHtml(noSpareSentence(product))}"`;
     // THE MARK IS NOT SELF-EXPLANATORY AND IS NOT ASKED TO BE. `title` is the
     // platform's own tooltip -- no CSS, no layout, no second popover competing with
     // the cell's hint -- and it names the product for anybody who does not know the
-    // rain from the viewfinder. aria-label says the same thing to a screen reader,
-    // where a title is not reliably announced.
-    return `<label class="lic${available ? "" : " out"}" title="${escapeHtml(
+    // rain from the camera. aria-label says the same thing to a screen reader, where
+    // a title is not reliably announced.
+    return `<button type="button" class="lic" data-licence="${group}" data-product="${product}"${wiring}${barred} aria-pressed="${held}" title="${escapeHtml(
       optionLabel,
-    )}"><input type="radio" name="${group}" value="${escapeHtml(value ?? "")}"${current === value ? " checked" : ""}${available ? "" : " disabled"}${wiring} aria-label="${escapeHtml(
-      optionLabel,
-    )}"><span class="cell">${mark}</span></label>`;
+    )}" aria-label="${escapeHtml(optionLabel)}">${mark}</button>`;
   };
 
-  return `<span class="licence" role="radiogroup" aria-label="${escapeHtml(label)}">${cell(
-    null,
-    Infinity,
-    `<span class="none">None</span>`,
-  )}${cell("streaming", spare?.streaming ?? 0, streamGlyph(22))}${cell(
-    "photographer",
-    spare?.photographer ?? 0,
-    viewfinderGlyph(18),
-  )}</span>`;
+  return `<span class="licence" role="group" aria-label="${escapeHtml(label)}">${toggle(
+    "streaming",
+    spare?.streaming ?? 0,
+    streamGlyph(22),
+  )}${toggle("photographer", spare?.photographer ?? 0, cameraGlyph(18))}</span>`;
 }
 
 // WHAT THE LICENCE CELL'S HINT SAYS, in the order a reader needs it: what this seat
@@ -599,9 +645,7 @@ export function licenceWords(row, dash) {
     ["streaming", spare.streaming],
     ["photographer", spare.photographer],
   ]) {
-    if (current !== value && count <= 0) {
-      words.push(`${productLabel(value)} cannot be chosen: no seat of that kind is spare.`);
-    }
+    if (current !== value && count <= 0) words.push(noSpareSentence(value));
   }
   return words;
 }

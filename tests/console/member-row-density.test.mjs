@@ -174,6 +174,47 @@ test("the widths the budget depends on are pinned in the stylesheet", () => {
   assert.match(css, /td\.comment \.line \{[\s\S]*?max-width: 200px;[\s\S]*?text-overflow: ellipsis;[\s\S]*?white-space: nowrap;/);
   assert.match(css, /td\.role-cell \{ white-space: nowrap; \}/, "Seat Admin is free to wrap again");
   assert.match(css, /\.flowstrip \{[\s\S]*?height: 14px;/, "the Flow strip is no longer a fixed height");
+  // A35: THE CONTROL GOT 38px NARROWER AND THE TABLE GOT 2.89px NARROWER, and the
+  // gap between those two numbers is worth writing down rather than rounding away.
+  //
+  // Measured in Chromium at a 1280 viewport, the same twelve-row worst case on both
+  // branches in one run: the control went 110px -> 72px (two 34px boxes and a 4px gap,
+  // where there were three boxes and two gaps), the Licence column went 147.63px ->
+  // 145.03px, and the table's max-content width went 1210.02px -> 1207.13px inside the
+  // same 1232px region. Neither branch scrolls sideways.
+  //
+  // SO THE CONTROL IS NOT WHAT SETS THIS COLUMN'S WIDTH -- the Flow strip is, at its
+  // 150px cap, with the hint mark beside it. Dropping the None button bought 38px of
+  // slack INSIDE the column and 2.89px of table. That is still the right trade (the
+  // column now has room it did not have), but a later change that widens the Flow
+  // strip will cost the table directly, and this is where a reader finds out why.
+  //
+  // The 30px height is what keeps .lic-cell at 48 (30 for the control, 4, then 14 for
+  // the Flow strip), and that is what keeps every row exactly 75px tall -- measured,
+  // twelve rows, one unique height, on both branches.
+  assert.match(css, /\.licence button \{[\s\S]*?width: 34px; height: 30px;/);
+  assert.match(css, /\.licence \{ display: inline-flex; gap: 4px; \}/);
+  assert.match(css, /\.lic-cell \{[\s\S]*?height: 48px;/);
+});
+
+test("A35: THE LICENCE CELL IS TWO CONTROLS WIDE, NOT THREE", () => {
+  // The None button is gone -- neither pressed IS no licence -- so this column carries
+  // one control fewer on every admin row. It is the width budget's only slack, and a
+  // third control appearing here is what would spend it again.
+  const html = renderMemberRows(HARD_ROWS, null, { canAdmin: true, dash: DASH });
+  const licenceCells = rows(html)
+    .map((row) => cells(row)[3])
+    .filter((cell) => cell.includes("class=\"licence\""));
+  // Eight of the nine hard rows: everything but the cancelled invitation, which is
+  // the word None and no control at all.
+  assert.equal(licenceCells.length, 8, "the fixture stopped covering the rows that get a control");
+  for (const [index, cell] of licenceCells.entries()) {
+    assert.equal(
+      (cell.match(/data-product="/g) ?? []).length,
+      2,
+      `licence cell ${index} does not carry exactly two toggles`,
+    );
+  }
 });
 
 test("A SHUT HINT IS OUT OF THE LAYOUT, or it puts a scrollbar under a table that fits", () => {

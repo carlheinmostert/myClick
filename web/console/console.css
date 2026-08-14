@@ -225,38 +225,44 @@
      write is explained in words on a tinted notice, exactly like every other
      message in this console. */
 
-  /* ---- The licence panel (A33) -------------------------------------------
-     Three radio inputs, so arrow-key navigation and assistive technology are the
-     platform's rather than ours. The <select> this replaces is gone entirely, and
-     its rules with it: nothing on this console is a drop-down any more.
+  /* ---- The licence toggles (A35) -----------------------------------------
+     TWO buttons, not three radios. Streaming and Photographer; neither pressed is
+     no licence, and there is no None button to make it one. A radio group cannot
+     be un-chosen, and "press the one you hold to hand it back" is exactly that --
+     so aria-pressed carries the state and the arrow keys carry nothing.
 
-     THE SELECTED STATE IS FILLED, NOT BLUE. The licence somebody holds is data,
-     and blue on this console means "this is the thing you press" -- a blue mark on
+     THE HELD STATE IS FILLED, NOT BLUE. The licence somebody holds is data, and
+     blue on this console means "this is the thing you press" -- a blue mark on
      every row would make eleven settled facts look like eleven pending actions.
      Hover is where the accent belongs, because hover IS the offer to press. */
   .licence { display: inline-flex; gap: 4px; }
-  .licence label { position: relative; cursor: pointer; }
-  .licence input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-  .licence .cell {
+  .licence button {
     width: 34px; height: 30px; display: flex; align-items: center; justify-content: center;
+    padding: 0; font: inherit; cursor: pointer;
+    background: transparent; color: var(--muted);
     border: 1px solid var(--line); border-radius: 8px;
   }
-  .licence .cell .none { font-size: 12px; }
-  .licence input:checked + .cell {
+  .licence button[aria-pressed="true"] {
     background: var(--fill); color: var(--bg); border-color: var(--fill);
   }
-  .licence input:focus-visible + .cell { outline: 2px solid var(--accent-text); outline-offset: 2px; }
-  .licence label:hover .cell { border-color: var(--accent-text); color: var(--accent-text); }
-  .licence input:checked:hover + .cell, .licence label:hover input:checked + .cell {
-    color: var(--bg);
-  }
-  /* An option with no seat behind it. It carries `disabled`, so the platform
-     already refuses the press and announces it -- the fade is for the eye, and the
-     REASON is in the option's own aria-label and in the cell's hint, which answers
-     to tap. */
-  .licence label.out { cursor: default; }
-  .licence label.out .cell { opacity: 0.4; }
-  .licence label.out:hover .cell { border-color: var(--line); color: var(--muted); }
+  .licence button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .licence button:hover { border-color: var(--accent-text); color: var(--accent-text); }
+  .licence button[aria-pressed="true"]:hover { color: var(--bg); }
+  /* AN OPTION WITH NO SEAT BEHIND IT IS aria-disabled, NOT `disabled`, and that is
+     deliberate: a disabled button is not focusable, so its reason would be
+     unreachable by keyboard -- an administrator would Tab straight past a control
+     that did nothing and never be told why. It stays in the tab order, announces
+     the state through ARIA, carries the reason in its own accessible name, and
+     main.js flashes the same sentence into the cell's transient on press. The fade
+     is for the eye and is not the notice. */
+  .licence button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+  .licence button[aria-disabled="true"]:hover { border-color: var(--line); color: var(--muted); }
+  /* THE RAIN IS CLIPPED BY ITS OWN BOX. streamGlyph emits all twelve cells of each
+     column, including the ones above the canvas at t = 0, because a column with only
+     its visible cells has nothing to bring down from above once it moves. Browsers
+     apply overflow:hidden to an outermost <svg> already; it is written down because
+     the drawing now DEPENDS on it rather than merely tolerating it. */
+  .licence .glyph { overflow: hidden; }
 
   /* The licence cell: the control, its hint, the Flow strip under it, and the
      transient. The strip's height is RESERVED on every row -- including the rows

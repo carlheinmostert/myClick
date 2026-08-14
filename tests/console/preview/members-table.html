@@ -82,15 +82,27 @@
 
     document.getElementById("rows").innerHTML =
       renderMemberRows(ROWS, "acc-me", { canAdmin: true, dash: DASH });
-    // THE IDS ARE SUFFIXED, AND THAT IS NOT COSMETIC. Radios sharing a name are ONE
-    // group per document, not per table, so a second table of the same people would
-    // steal every checked mark from the first -- which is a bench artifact and not a
-    // product defect, because the console renders one Members table.
+    // THE IDS ARE STILL SUFFIXED, FOR A SMALLER REASON THAN BEFORE. It used to be
+    // load-bearing: radios sharing a name are ONE group per document, not per table,
+    // so a second table of the same people stole every checked mark from the first.
+    // A35's toggles carry their state on themselves, so nothing is stolen any more --
+    // but data-licence still has to be unique per row for main.js to find the right
+    // transient slot, and two tables of the same people would collide on that.
     document.getElementById("rows-blocked").innerHTML = renderMemberRows(
       ROWS.slice(0, 4).map((r) => ({ ...r, account_id: `${r.account_id}-b` })),
       "acc-me-b",
       { canAdmin: true, dash: null },
     );
+
+    // A35: THE RAIN, so the bench shows the mark moving rather than only its still
+    // frame. main.js mounts this over #member-rows after every repaint; here one
+    // instance covers the whole document because the bench draws two tables and a
+    // second mount would drop the first. Everything else about it -- the shared clock,
+    // the IntersectionObserver, reduced motion -- is the shipped module unchanged, so
+    // scrolling a glyph out of view here stops it for the same reason it does on the
+    // real page.
+    const { createRain } = await import("/web/console/rain.js");
+    createRain(window).mount(document);
 
     // The tap half of the hint, which is main.js's job on the real page.
     document.addEventListener("click", (event) => {

@@ -19,9 +19,9 @@ Cases under `cases/`:
 
 - **signin-overview** — test-door sign-in, open the test Organisation, assert three cards (Licenses / Members / Audit log), no cohort UI, dashboard RPC returns one row.
 - **invite-mint-revoke** — Members → Invite modal → mint bare address → status `Invited` (A32 shortened the vocabulary; the date moved into Comment) → cancel → DB `invitation_cancelled`.
-- **licence-allocate-return** — allocate Photographer to self and take it back. Skips loud on either of the two staging conditions it cannot fix: `SKIP_NO_SEATS` until the test org has spare seats, and `SKIP_HELD_ELSEWHERE` when the account already holds a photographer seat in ANOTHER Organisation — `assign_licence` refuses a second one whoever is paying for it, and `reset_test_organisation` only clears seats in the test Organisation. The skip names the Organisation and the product; take the seat back by hand and re-run.
+- **licence-allocate-return** — allocate Photographer to self and take it back, which since A35 is the SAME BUTTON pressed twice: the licence column is two toggles, neither pressed is no licence, and pressing the seat a row holds releases it. Skips loud on either of the two staging conditions it cannot fix: `SKIP_NO_SEATS` until the test org has spare seats, and `SKIP_HELD_ELSEWHERE` when the account already holds a photographer seat in ANOTHER Organisation — `assign_licence` refuses a second one whoever is paying for it, and `reset_test_organisation` only clears seats in the test Organisation. The skip names the Organisation and the product; take the seat back by hand and re-run.
 
-Against the A23 three-card IA (invite modal Members-only, audit log, no cohort UI, A20 no-account invite status) and the A30 Members table (one row of text per licence: six columns, short status words, the licence column a three-state radio panel rather than a menu).
+Against the A23 three-card IA (invite modal Members-only, audit log, no cohort UI, A20 no-account invite status) and the A30 Members table (one row of text per licence: six columns, short status words, the licence column two `aria-pressed` toggles rather than a menu or a radio panel).
 
 ## 2. Auth
 
