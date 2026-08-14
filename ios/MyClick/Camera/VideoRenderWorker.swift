@@ -246,6 +246,18 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// `.legacyPreBaked`, so after the first launch this is unreachable in normal operation: it is an
         /// assertion, and it fires BEFORE any cleartext original is staged to disk.
         case captureGeometryMissing(UUID)
+        /// A RE-RENDER was asked of a clip that is already developed (`hasProducedVideoRender`) but whose sealed
+        /// Pass-1 timeline cannot be produced — nil on a legacy pre-#665 record, or an unreadable sidecar.
+        ///
+        /// REFUSED RATHER THAN RE-ANALYSED, and that is the whole point of the case. A developed clip's verdicts
+        /// are SEALED facts: a #669 correction re-render carries editorial Show-anyway reveals, and an A-T91
+        /// "Render again" promises the photographer it re-applies the current rules to the record UNCHANGED.
+        /// The old `try?` fallback silently re-ran Pass 1 here and then overwrote the sealed timeline via
+        /// `onPass1Complete` → `setVideoTracks` — wiping editorial calls and re-deriving verdicts behind a
+        /// control whose contract is "mutates nothing". No silent fallbacks: the throw rides the ordinary
+        /// failure path (`recordRenderFailure` → the session's failure surface), and the clip keeps the render
+        /// it already has.
+        case sealedTimelineMissing(UUID)
         /// A72 — the OS took our background execution time back while this clip was rendering, so the render
         /// stopped at its next frame boundary rather than being suspended mid-frame.
         ///
@@ -290,6 +302,9 @@ final class VideoRenderWorker: @unchecked Sendable {
                     + "it in the clear"
             case .captureGeometryMissing(let id):
                 return "video item \(id) carries no capture geometry — refusing to render rather than guess its framing"
+            case .sealedTimelineMissing(let id):
+                return "video item \(id) is already developed but its sealed timeline is missing or unreadable — "
+                    + "refusing to re-render rather than re-run recognition over sealed verdicts"
             case .backgroundTimeExpired(let id):
                 return "video item \(id) render stopped — iOS took its background execution time back before the "
                     + "clip finished"
@@ -318,6 +333,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .pixelBufferUnavailable:    return "VideoRenderError.pixelBufferUnavailable"
             case .obscureFailed:             return "VideoRenderError.obscureFailed"
             case .captureGeometryMissing:    return "VideoRenderError.captureGeometryMissing"
+            case .sealedTimelineMissing:     return "VideoRenderError.sealedTimelineMissing"
             case .backgroundTimeExpired:     return "VideoRenderError.backgroundTimeExpired"
             case .cancelled:                 return "VideoRenderError.cancelled"
             }
@@ -598,10 +614,10 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// catch, where the outcome is decided.
     private var backgroundExpiredID: UUID?
     /// Clips whose Pass-1 timeline was persisted before a stop, so a resume can skip re-recognising the whole
-    /// clip. Kept EXPLICITLY rather than inferred: `kick()`'s existing override branch also demands a decryptable
-    /// RENDER movie, which is how it tells a re-render-after-correction from a first-ever render — and a paused
-    /// clip has a timeline but no render. Loosening that check would let any clip with a stray timeline skip
-    /// recognition; naming the resumable ones cannot.
+    /// clip. Kept EXPLICITLY rather than inferred: `pass1Override`'s other branch demands a PRODUCED render on
+    /// the record (`hasProducedVideoRender`), which is how it tells a re-render (a #669 correction, an A-T91
+    /// Render again) from a first-ever render — and a paused clip has a timeline but no render. Loosening that
+    /// check would let any clip with a stray timeline skip recognition; naming the resumable ones cannot.
     private var resumableFromPass1: Set<UUID> = []
     private var recordingInProgress = false
     /// Closes while a clip is recording, so a render ALREADY in flight parks at its next frame boundary instead
@@ -913,6 +929,21 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// reads it — `waitWhilePaused()` is the only correct observation there.
     var isRenderPaused: Bool { pauseGate.isPaused }
 
+    /// IS A RENDER FOR `id` OUTSTANDING RIGHT NOW — the one in flight (parked included), or waiting its turn
+    /// in `pending`? Answered under the worker's own lock, so it is the queue's truth at the instant of the
+    /// ask — not the session's `renderInFlightID` mirror, which is published a main-actor hop behind the
+    /// queue and can miss a render that has just turned over.
+    ///
+    /// WHY THIS EXISTS (A-T91 "Render again"). `enqueue` de-duplicates against `pending` but deliberately NOT
+    /// against the render in flight — a Resume must be able to re-enqueue the very clip the worker is still
+    /// unwinding from a cancel. That leaves a hole for a repeat-the-same-work action: asked for twice during
+    /// one render, the second ask would queue a second, identical pass behind the first. The session's
+    /// `renderAgain` reads this before enqueueing so a second tap stays a no-op.
+    func isOutstanding(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return renderingID == id || pending.contains(id)
+    }
+
     func enqueue(_ id: UUID) {
         lock.lock()
         if !pending.contains(id) { pending.append(id) }
@@ -973,21 +1004,22 @@ final class VideoRenderWorker: @unchecked Sendable {
             // still honoured — it is read from the field, not from the gate.
             self.pauseGate.resetCancellation()
             do {
-                // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
-                // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
-                // editorial calls. First-time `.rendering` items have no usable override → Pass 1 as usual.
+                // THE PASS-1 SKIP DECISION. Three callers legitimately reach this branch with a sealed timeline
+                // to hand back, and none of them may fall back to a fresh Pass 1:
+                //   * a RE-RENDER after a Show-anyway / loupe correction (#669) — the sidecar holds the
+                //     corrected timeline (editorialReveal, etc.), and re-running Pass 1 would wipe those
+                //     editorial calls;
+                //   * a RE-RENDER from the Light Table's "Render again" (A-T91) — the timeline is deliberately
+                //     UNTOUCHED; the whole point is re-applying the CURRENT verdict-application rules to the
+                //     sealed record, and re-running Pass 1 would re-derive the verdicts it promises not to move;
+                //   * a RESUME after a pause (A72) — no render movie exists yet, but the Pass-1 analysis was
+                //     persisted before the stop and is exactly as valid; that head start is the entire reason
+                //     pausing beats discarding.
+                // First-time `.rendering` items have no usable override → Pass 1 as usual. `pass1Override`
+                // carries the fail-loud law: a developed clip whose sealed timeline cannot be read THROWS into
+                // the ordinary catch below, never degrades into a silent re-analysis.
                 self.lock.lock(); let isResume = self.resumableFromPass1.contains(next); self.lock.unlock()
-                let timelineOverride: VideoTrackTimeline?
-                if let tracks = try? self.store.videoTracks(for: next),
-                   isResume || (try? self.store.decryptRenderVideo(next)) != nil {
-                    // Two ways to legitimately skip Pass 1. A RE-RENDER after a correction has a sealed render
-                    // movie and a corrected timeline that re-running Pass 1 would wipe. A RESUME after a pause has
-                    // no render movie at all, but its Pass-1 analysis was persisted before the stop and is exactly
-                    // as valid — that head start is the entire reason pausing beats discarding.
-                    timelineOverride = tracks
-                } else {
-                    timelineOverride = nil
-                }
+                let timelineOverride = try self.pass1Override(for: next, isResume: isResume)
                 let rendered = try self.renderOne(id: next, timelineOverride: timelineOverride)
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
@@ -1064,10 +1096,37 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
     }
 
+    /// The Pass-1 skip decision for one pump turn — see the three-way enumeration at the call site in `kick()`.
+    /// Split out and internal so the FAIL-LOUD law is pinned by a test without scheduling a render.
+    ///
+    /// THE GUARD IS THE POINT. A clip that already holds a produced render (`hasProducedVideoRender` — the
+    /// journal record, O(1), no decrypt; it replaces the old probe that decrypted the whole render movie just to
+    /// see whether it exists) has SEALED verdicts, so for such a clip an absent or unreadable sealed timeline
+    /// THROWS (`sealedTimelineMissing`, or the store's own read error) instead of degrading to a fresh Pass 1.
+    /// The old `try?` fallback silently re-ran recognition and then OVERWROTE the sealed timeline via
+    /// `onPass1Complete` → `setVideoTracks`, wiping editorial Show-anyway reveals and re-deriving verdicts
+    /// behind "Render again"'s mutates-nothing contract. The throw rides `kick()`'s ordinary catch →
+    /// `recordRenderFailure` → the session's failure surface, and the clip keeps the render it already has.
+    ///
+    /// A RESUME reads its checkpointed timeline loudly too — a torn sidecar throws rather than silently
+    /// re-analysing. nil is NOT an error there: paused during Pass 1 means no checkpoint yet, and re-running
+    /// Pass 1 for a FIRST render loses only the head start; it wipes nothing.
+    func pass1Override(for id: UUID, isResume: Bool) throws -> VideoTrackTimeline? {
+        if try store.hasProducedVideoRender(id) {
+            guard let tracks = try store.videoTracks(for: id) else {
+                throw VideoRenderError.sealedTimelineMissing(id)
+            }
+            return tracks
+        }
+        guard isResume else { return nil }
+        return try store.videoTracks(for: id)
+    }
+
     // MARK: - The render (exposed for the simulator test — synchronous, no scheduling)
 
     /// Render ONE `.rendering` item: Pass 1 timeline → Pass 2 obscured movie + poster → seal.
-    /// Optional `timelineOverride` skips Pass 1 (re-render after Show-anyway / correction — #669).
+    /// Optional `timelineOverride` skips Pass 1 — a re-render (a #669 Show-anyway / loupe correction, or an
+    /// A-T91 "Render again" with the timeline untouched), or an A72 resume riding its checkpointed analysis.
     @discardableResult
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
         // THE GEOMETRY IS RESOLVED FIRST, AND BEFORE ANY CLEARTEXT IS STAGED (A24). Capture no longer bakes the
@@ -1235,6 +1294,13 @@ final class VideoRenderWorker: @unchecked Sendable {
         // line describing the failure instead of leaving nothing — the file exists to explain the bad renders,
         // and until this it only ever recorded the good ones.
         let diag = RenderDiag()
+        // A91 — AND A LINE AT ENTRY, so a render that never reaches its `defer` leaves evidence too. The
+        // outcome line covers a return and a throw; it does NOT cover a render the process died inside (a
+        // kill, a Jetsam, a crash) — which is exactly the render somebody goes to this file to explain, and
+        // until this it left NOTHING. The start line is the same fixed field shape with every counter still
+        // zero (`OUTCOME=started`); a started line with no outcome line after it IS the finding: a render
+        // was in flight when the process ended.
+        appendVideoRenderDiag(diag, asStart: true)
         defer { appendVideoRenderDiag(diag) }
         do {
             return try renderMovieMeasured(at: inURL, to: outURL,
@@ -1334,7 +1400,9 @@ final class VideoRenderWorker: @unchecked Sendable {
         // are the thing that decides whether that is coherent. Read here, at load, because a render that throws
         // mid-Pass-2 must still leave both ranges in the diag line. NON-THROWING on purpose: a measurement is
         // never allowed to become a new way for a render to fail (an unreadable range prints `none`).
-        if let (range, scale) = loadTrackTiming(track) {
+        // The A39 movie-truth seal below reads the same result, so it is held in a local rather than re-loaded.
+        let trackTiming = loadTrackTiming(track)
+        if let (range, scale) = trackTiming {
             diag.videoTimeRange = range
             diag.videoTimeScale = scale
         }
@@ -1399,8 +1467,13 @@ final class VideoRenderWorker: @unchecked Sendable {
             measuredEngine.stageTimings = recogTimings
             var analyser = VideoTrackAnalyser(engine: measuredEngine)
             let _p1s = CFAbsoluteTimeGetCurrent()
+            // A39 PART B — the decoded-frame count the movie-truth seal below writes. The last frame's
+            // 0-based decode index + 1, which is also the render movie's frame count: Pass 2 re-runs the
+            // same decode and appends exactly one output frame per frame here, carrying the source PTS.
+            var decodedFrames = 0
             try streamFrames(asset: asset, track: track, geometry: captureGeometry,
                              pauseGate: pauseGate, cancelledRenderID: cancelledRenderID) { frame, _ in
+                decodedFrames = frame.frameIndex + 1
                 // A70 — the render's pixel size, from the first frame that reaches either pass. Two ints off
                 // a CGImage that is already in hand; nothing is decoded to read them.
                 if diag.frameWidth == 0 {
@@ -1452,7 +1525,30 @@ final class VideoRenderWorker: @unchecked Sendable {
             // clock says. Without this a clip whose Pass 1 ends mid-interval shows a stale sub-50% figure for
             // however long Pass 2's first frames take, which reads as a stall at exactly the moment it is not.
             emitProgress(pass: .findingFaces, frameIndex: estimatedFrames - 1, force: true)
-            timeline = analyser.finalize()
+            var sealed = analyser.finalize()
+            // A39 PART B — SEAL THE MOVIE TRUTH so future time -> frame mapping is exact instead of
+            // estimated: the total decoded frame count and the measured frame rate (that count over the
+            // source VIDEO track's duration — actual, not nominal; and the TRACK's duration, not the
+            // asset's, because the audio tail outlives the video on a mic-on clip). Both fields are
+            // optional-with-default on the persisted `VideoTrackTimeline`, so legacy sidecars keep
+            // decoding (PocketJournal decode is fail-loud); a legacy timeline maps by the surface's
+            // measured movie truth instead. Written BEFORE `onPass1Complete` persists the timeline, so a
+            // render paused during Pass 2 already carries the truth.
+            let videoSeconds = trackTiming.map { CMTimeGetSeconds($0.0.duration) } ?? .nan
+            if decodedFrames > 0, videoSeconds.isFinite, videoSeconds > 0 {
+                sealed.sealedFrameCount = decodedFrames
+                sealed.sealedFrameRate = Double(decodedFrames) / videoSeconds
+            } else {
+                // FAIL LOUD, DEGRADE HONESTLY: a measurement must not fail the render, but an unsealable
+                // truth is said on the record — this clip's markers will map by the measured movie truth.
+                Self.log.error("""
+                    video render A39: could not seal the movie truth \
+                    (decodedFrames=\(decodedFrames, privacy: .public) \
+                    videoSeconds=\(videoSeconds, privacy: .public)) — \
+                    markers on this clip map by the surface-measured movie truth instead
+                    """)
+            }
+            timeline = sealed
             // A67 sizing. Counted once, off the sealed timeline, so the next real render says on the record
             // how often the detector dropped a track it was mid-way through following. `missed` is the size
             // of the defect (frames that used to ship a face in the clear); `held` is the blast radius of
@@ -2342,7 +2438,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
     }
 
-    // TEMP diagnostic (X63) — REMOVE after measuring. Appends one line per video render ATTEMPT to
+    // TEMP diagnostic (X63) — REMOVE after measuring. Appends TWO lines per video render ATTEMPT to
     // <ApplicationSupport>/videorender-diag.txt so per-pass timings can be pulled off-device (no root):
     //   xcrun devicectl device copy from --device <id> --domain-type appDataContainer \
     //     --domain-identifier camera.myclick.ios.dev \
@@ -2352,6 +2448,13 @@ final class VideoRenderWorker: @unchecked Sendable {
     // no line — and `os_log` is effectively invisible on a device, so a failure left no evidence of any kind. It
     // now runs from a `defer` in `renderMovie` and carries `diag.error`, so the next device run documents its own
     // failure into a file that can be copied off the phone. Ungated (no `#if DEBUG`) for exactly that reason.
+    //
+    // TWO LINES SINCE A91: a START line at `renderMovie` entry (`OUTCOME=started`, same fixed field shape,
+    // every counter still zero) and the OUTCOME line from the `defer` (`OUTCOME=ok` / `OUTCOME=FAILED`). The
+    // `defer` covers a return and a throw, but not a render the PROCESS DIED INSIDE — a kill, a Jetsam, a
+    // crash — which used to leave no evidence at all. A started line with no outcome line after it is the
+    // finding: a render was in flight when the process ended. Readers that want outcomes must therefore
+    // select on `OUTCOME=ok` / `OUTCOME=FAILED`, never take "the last line" as a finished render.
     //
     // The line also carries the A12 audio-interleave sections — `VTR` / `ATR` (both source tracks' time ranges,
     // the timestamp-origin comparison), `AUD` (how the audio input was configured, what actually went through it,
@@ -2377,9 +2480,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     //       notReady=<n> ceilingReturns=<n> unplaceable=<n> forcedFinish=<n> readerStatus=<n|none> readerError=<s|none>]
     //   STALL[none] | STALL[frame=<n> vpts=<s> audioReady=<bool|none> audioFinished=<bool|none> status=<n>
     //                      appended=<n> releasedByFinish=<bool|none>]
-    //   OUTCOME=ok | OUTCOME=FAILED error=<description>
-    private static func appendVideoRenderDiag(_ diag: RenderDiag) {
-        let line = diagLine(diag)
+    //   OUTCOME=started | OUTCOME=ok | OUTCOME=FAILED error=<description>
+    private static func appendVideoRenderDiag(_ diag: RenderDiag, asStart: Bool = false) {
+        let line = diagLine(diag, asStart: asStart)
         log.error("videorender-diag: \(line, privacy: .public)")
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2439,7 +2542,11 @@ final class VideoRenderWorker: @unchecked Sendable {
     ///
     /// The A70 wall-clock stamp KEEPS that purity: it is read from `diag.startedAt`, captured when the diag was
     /// made, not from the clock at write time — so the same diag still formats to the same string.
-    static func diagLine(_ diag: RenderDiag) -> String {
+    ///
+    /// `asStart` (A91) formats the START line written at `renderMovie` entry: the SAME fixed field shape —
+    /// every section present, every counter still zero — closed by `OUTCOME=started` instead of ok/FAILED.
+    /// One formatter for both lines on purpose: the shapes cannot drift apart if only one function builds them.
+    static func diagLine(_ diag: RenderDiag, asStart: Bool = false) -> String {
         func ms(_ s: Double) -> String { String(format: "%.0f", s * 1000) }
         func per(_ s: Double, _ n: Int) -> String { n > 0 ? String(format: "%.1f", s * 1000 / Double(n)) : "-" }
         // A track's range, or the single word `none` when there was no such track (or its properties would not
@@ -2451,7 +2558,11 @@ final class VideoRenderWorker: @unchecked Sendable {
         func px(_ v: CGFloat) -> String { String(format: "%.0f", v) }
         func mean(_ total: Int, _ n: Int) -> String { n > 0 ? String(format: "%.2f", Double(total) / Double(n)) : "-" }
         let totalWall = CFAbsoluteTimeGetCurrent() - diag.t0
-        let outcome = diag.error.map { " OUTCOME=FAILED error=\($0)" } ?? " OUTCOME=ok"
+        // A91 — `started` names the entry line; the outcome pair keeps its exact former shape. A start line
+        // never carries an error: it is written before anything can fail.
+        let outcome = asStart
+            ? " OUTCOME=started"
+            : (diag.error.map { " OUTCOME=FAILED error=\($0)" } ?? " OUTCOME=ok")
         // A70 — THE LINE IS DATED. Everything else here is relative, so a diag file pulled off a phone could
         // not be placed in time at all: the last investigation dated its lines from the file's mtime plus
         // which fields happened to be present, and lost an hour to it. ISO-8601 in UTC with a fixed POSIX

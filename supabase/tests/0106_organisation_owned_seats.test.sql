@@ -38,6 +38,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin  uuid := gen_random_uuid();
@@ -69,11 +78,7 @@ begin
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
-    v_token := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_staff);
-    perform public.accept_organisation_invitation(v_token);
-
+    perform pg_temp.admit_org_member(v_org, v_staff);
     -- A. Mint seats.
     perform pg_temp.become(v_admin);
     v_sub := public.sync_organisation_subscription(v_org, 'web-greenfield-001', 3, 5, 'org', null);
@@ -154,7 +159,11 @@ begin
     --     is used below — freeing one is not handing one out.)
     select l.id into v_lic2 from public.licence l
       where l.organisation_id = v_org and l.product = 'streaming' and l.assignee_id is null limit 1;
-    update public.licence set assignee_id = v_staff where id = v_lic2;
+    -- A21 / 0124: one paid Organisation seat per account across products. v_staff
+    -- already holds the photographer seat from D, so the streaming assignee here
+    -- must be somebody else — the case is about sync's assigned-count pre-flight,
+    -- not about dual-hold.
+    update public.licence set assignee_id = v_other where id = v_lic2;
     v_raised := false;
     begin
         perform public.sync_organisation_subscription(v_org, 'web-greenfield-001', 2, 0, 'org', null);
@@ -170,7 +179,7 @@ begin
       where l.organisation_id = v_org and l.product = 'streaming';
     assert v_n = 1, 'E3: the legal streaming shrink did not reclaim, got ' || v_n;
     select count(*) into v_n from public.licence l
-      where l.id = v_lic2 and l.assignee_id = v_staff;
+      where l.id = v_lic2 and l.assignee_id = v_other;
     assert v_n = 1, 'E3: the legal streaming shrink reclaimed the ASSIGNED seat';
     --     Put the streaming seat back so case F and case G start from a clean
     --     inventory: revoke it and restore the original counts.
@@ -267,12 +276,7 @@ begin
     --    guard would refuse the re-point before the occupied-slot guard is even
     --    reached and this case would pass for the wrong reason.
     perform pg_temp.become(v_admin);
-    v_token := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_other);
-    perform public.accept_organisation_invitation(v_token);
-    perform pg_temp.become(v_admin);
-
+    perform pg_temp.admit_org_member(v_org, v_other);
     select count(*) into v_n from public.licence l
       where l.id = v_lic and l.assignee_id = v_staff;
     assert v_n = 1, 'I: precondition — v_lic should still be held by the staffer';

@@ -1,0 +1,11 @@
+NOTICE:  database "rig_1831088491_newpg_23553" does not exist, skipping
+NOTICE:  database "rig_1831088491_staletmpl_23553" does not exist, skipping
+  restore cold postgres from myclick_base         0.33s
+  122 migrations from zero                        5.68s
+  200 canonical function files                    5.66s
+NOTICE:  database "rig_1831088491_snap_23553" does not exist, skipping
+  canary: a clone matches the source (public-schema ACL, 200 functions, 49 public tables, 2 settings)
+NOTICE:  database "myclick_tmpl" does not exist, skipping
+  snapshot myclick_tmpl (built, canary passed)    1.47s
+  TOTAL                                          14.13s
+EXIT:0

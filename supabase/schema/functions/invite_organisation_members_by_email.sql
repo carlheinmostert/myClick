@@ -32,22 +32,20 @@
 --                        this address here; returns the EXISTING id and mints nothing
 --   duplicate_in_request the same normalised address appeared earlier in this array
 --   not_an_address       failed the same shape check the column itself carries
---   no_account_yet       no confirmed, open myClick account holds this address, so
---                        NOTHING IS MINTED
 --
--- WHY no_account_yet REFUSES RATHER THAN MINTING HOPEFULLY. There is no signup on
--- the console: its only sign-in rail is a passkey, and a passkey can only be
--- registered onto a session that already exists. An invitation to somebody with no
--- account is a link they cannot open, and an absent feature is better than one that
--- dead-ends a parent. The administrator is told, per address, exactly which ones
--- could not be invited and why.
+-- A20 (2026-08-13) RETIRED no_account_yet. Migration 0105 already said an
+-- organisation invitee does NOT need an existing account; ADR-0058 §2.3 refused
+-- those addresses because there was no email rail and no landing page. Both now
+-- exist: the invitation is minted for a bare address, the Members row stands as
+-- awaiting_email_verification, and the invitation email (hung on this row, not on
+-- account_notice_delivery) goes out through Resend. An address with no confirmed,
+-- open myClick account is therefore invited, not refused. The account-existence
+-- oracle that no_account_yet was (ADR-0058 §4) dies with it — the admin can no
+-- longer learn from a refusal whether an address holds an account.
 --
--- IT IS AN ENUMERATION ORACLE AND THAT IS ACCEPTED WITH THE REASON STATED. An
--- Organisation admin can learn, up to 200 addresses at a time, whether an address
--- holds a myClick account. It is the same disclosure class as already_a_member, it
--- is bounded by the admin gate and by the batch cap, and the alternative is inviting
--- parents into a door that does not open. Recorded in ADR-0058 rather than
--- discovered.
+-- WHEN AN ACCOUNT DOES EXIST, membership state is still checked. An active or
+-- removed member is refused with the same words as before; only the "no account"
+-- branch changed.
 --
 -- THE ORGANISATION ROW IS LOCKED FIRST, which makes the whole batch's
 -- check-then-insert atomic against a concurrent admin doing the same thing. This
@@ -62,6 +60,12 @@
 -- max_uses IS FORCED TO 1 AND IS NOT A PARAMETER. A multi-use addressed invitation
 -- is a contradiction: it names one person. 0114's CHECK enforces the same thing on
 -- the table, so a future writer that skips this function still cannot create one.
+--
+-- EMAIL IS QUEUED ON THE ROW, NOT ON account_notice_delivery. A20 hangs delivery
+-- state on organisation_invitation (0125) because the addressee may have no
+-- account yet, and account_notice_delivery.target_account_id demands one. Mint
+-- sets email_state = 'pending'; the drain (claim_organisation_invitation_emails)
+-- sends through the shared Resend rail (ADR-0056).
 --
 -- ONE AUDIT ROW FOR THE WHOLE BATCH, AND NO ADDRESS IN IT. public.audit_log is not
 -- erasable through any RPC, so an address written there would outlive every erasure
@@ -147,30 +151,27 @@ begin
 
         v_account := public._organisation_account_for_address(v_norm);
 
-        if v_account is null then
-            outcome := 'no_account_yet';
-            detail  := 'Nobody with a myClick account holds this address yet. There is no way to sign up from the console, so an invitation would go nowhere - ask them to install myClick first.';
-            return next;
-            continue;
-        end if;
+        -- Membership gates only apply when an account already holds this address.
+        -- A20: a bare address with no account is invited; the email starts their journey.
+        if v_account is not null then
+            select m.state into v_state
+              from public.organisation_membership m
+             where m.organisation_id = p_organisation_id
+               and m.account_id      = v_account;
 
-        select m.state into v_state
-          from public.organisation_membership m
-         where m.organisation_id = p_organisation_id
-           and m.account_id      = v_account;
+            if v_state = 'active' then
+                outcome := 'already_a_member';
+                detail  := 'They are already a member of this Organisation.';
+                return next;
+                continue;
+            end if;
 
-        if v_state = 'active' then
-            outcome := 'already_a_member';
-            detail  := 'They are already a member of this Organisation.';
-            return next;
-            continue;
-        end if;
-
-        if v_state = 'removed' then
-            outcome := 'previously_removed';
-            detail  := 'This account was removed from this Organisation. Removal is final for every invitation, so an invitation would be refused - reinstate them from their row instead.';
-            return next;
-            continue;
+            if v_state = 'removed' then
+                outcome := 'previously_removed';
+                detail  := 'This account was removed from this Organisation. Removal is final for every invitation, so an invitation would be refused - reinstate them from their row instead.';
+                return next;
+                continue;
+            end if;
         end if;
 
         -- A LIVE, unredeemed, addressed invitation already covering this address.
@@ -189,20 +190,22 @@ begin
         if v_existing is not null then
             outcome       := 'already_invited';
             invitation_id := v_existing;
-            detail        := 'They already have a live invitation to this Organisation. Send them that one, or cancel it and invite again.';
+            detail        := 'They already have a live invitation to this Organisation. The email already went, or is queued; cancel it and invite again to resend.';
             return next;
             continue;
         end if;
 
         insert into public.organisation_invitation
-            (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+            (organisation_id, created_by, role, expiry, max_uses, addressee_email,
+             email_state, email_available_at, email_occurred_at)
         values
-            (p_organisation_id, auth.uid(), v_role, v_expiry, 1, v_norm)
+            (p_organisation_id, auth.uid(), v_role, v_expiry, 1, v_norm,
+             'pending', now(), now())
         returning id into v_new;
 
         outcome       := 'invited';
         invitation_id := v_new;
-        detail        := 'Invitation created. Copy the link from their row and send it to them.';
+        detail        := 'Invitation created. An email will go to this address with a link to accept.';
         v_invited     := v_invited + 1;
         return next;
     end loop;
@@ -216,12 +219,21 @@ begin
                            'role', v_role)
     );
 
+    -- Organisation audit (A24): counts only — never addresses (ADR-0057).
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.members_invited',
+        jsonb_build_object('count', array_length(p_addresses, 1),
+                           'invited', v_invited,
+                           'role', v_role)
+    );
+
     return;
 end;
 $$;
 
 comment on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz) is
-    'Register decision 3 — mints one ADDRESSED, single-use invitation per address, admin-gated, up to 200 at a time. Returns one row per input address in INPUT ORDER with a closed outcome word: invited / already_a_member / previously_removed / already_invited / duplicate_in_request / not_an_address / no_account_yet. A bad address is never a raise and never a silent drop, so one typo cannot roll back a whole class list. Mints nothing for an address with no confirmed, open myClick account, because the console has no signup rail and that invitation would dead-end. Locks the organisation row so a concurrent admin cannot create a duplicate. Writes ONE audit row for the batch, carrying no address, because audit_log is not erasable.';
+    'Register decision 3 / A20 — mints one ADDRESSED, single-use invitation per address, admin-gated, up to 200 at a time. Returns one row per input address in INPUT ORDER with a closed outcome word: invited / already_a_member / previously_removed / already_invited / duplicate_in_request / not_an_address. A bad address is never a raise and never a silent drop. A20 mints for addresses with no myClick account yet and queues the invitation email on the row (email_state = pending); no_account_yet is retired. Locks the organisation row so a concurrent admin cannot create a duplicate. Writes ONE audit row for the batch, carrying no address, because audit_log is not erasable.';
 
 revoke execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz) from public, anon;
 grant  execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz) to authenticated;

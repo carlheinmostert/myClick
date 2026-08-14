@@ -118,6 +118,12 @@ planned:
   status: proposed
   references:
   - Normal Mode is named as roadmap-only in ViewfinderView.swift; it is not projected as implemented Help truth.
+  - 'Internal record, A91/A-T91 (post-2217 wave) — the camera host that owns the video render worker now also
+    wires the Light Table''s Render again: it drains journaled re-development asks at launch, and answers
+    whether a render is already outstanding so a second ask stays a no-op instead of queueing an identical
+    pass. Both behaviors show on the Light Table and are recorded in the light-table-editing and
+    encrypted-pocket contracts. Nothing on the viewfinder surface — the chip, the offline chrome, the capture
+    controls — changed, so no claim is recorded above.'
 help:
   atoms:
   - viewfinder-chip

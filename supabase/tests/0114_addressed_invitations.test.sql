@@ -49,6 +49,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin  uuid := gen_random_uuid();
@@ -117,12 +126,10 @@ begin
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Bellwood School', 'billing@bellwood.test');
 
-    -- Bob joins on a cohort link and stays. Carol joins and is removed. Both are
-    -- set up through the shipped RPCs so their states are real.
-    v_cohort := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
-    perform pg_temp.become(v_bob);   perform public.accept_organisation_invitation(v_cohort);
-    perform pg_temp.become(v_carol); perform public.accept_organisation_invitation(v_cohort);
+    -- Bob joins and stays. Carol joins and is removed. A22: no cohort mint —
+    -- membership is admitted directly / via addressed invite where redemption matters.
+    perform pg_temp.admit_org_member(v_org, v_bob);
+    perform pg_temp.admit_org_member(v_org, v_carol);
     perform pg_temp.become(v_admin);
     perform public.remove_organisation_member(v_org, v_carol);
 
@@ -157,28 +164,27 @@ begin
                            'dave@test.local',          -- invited
                            'DAVE@test.local',          -- duplicate_in_request
                            'not an address',           -- not_an_address
-                           'nobody@test.local',        -- no_account_yet (no auth user at all)
-                           'unconfirmed@test.local'    -- no_account_yet (account, address unconfirmed)
+                           'nobody@test.local',        -- A20: invited (no auth user at all)
+                           'unconfirmed@test.local'    -- A20: invited (account, address unconfirmed)
                        ]) i) x;
 
     assert array_length(v_outs, 1) = 8,
         'A: eight addresses in did not produce eight rows out, got ' || array_length(v_outs, 1);
+    -- A20 retired no_account_yet: bare / unconfirmed addresses mint as invited.
     assert v_outs = array[
                'already_invited', 'already_a_member', 'previously_removed', 'invited',
-               'duplicate_in_request', 'not_an_address', 'no_account_yet', 'no_account_yet'],
+               'duplicate_in_request', 'not_an_address', 'invited', 'invited'],
         'A: the outcomes are wrong or out of input order, got ' || v_outs::text;
 
-    --      Every skip reason is DISTINGUISHABLE, and this ONE paste reaches the
-    --      WHOLE closed vocabulary: seven distinct words across eight rows. No two
-    --      refusals collapse into one another, so the administrator can tell a typo
-    --      from somebody who has no account yet from somebody who was removed.
+    --      Six distinct words across eight rows (three invited). A typo, a member,
+    --      a removed account and a live invite remain distinguishable.
     select count(distinct o) into v_n from unnest(v_outs) o;
-    assert v_n = 7,
+    assert v_n = 6,
         'A: the skip reasons are not distinguishable from each other, got ' || v_n || ' distinct outcomes';
     assert (select count(*) from unnest(v_outs) o
              where o in ('invited', 'already_a_member', 'previously_removed',
                          'already_invited', 'duplicate_in_request',
-                         'not_an_address', 'no_account_yet')) = 8,
+                         'not_an_address')) = 8,
         'A: an outcome outside the closed vocabulary was returned, got ' || v_outs::text;
 
     --      SEND THE GOOD ONES. The typo and the two dead addresses did not roll
@@ -222,7 +228,8 @@ begin
      where a.action = 'organisation.members_invited' and a.target_id = v_org
        and (a.detail->>'count')::int = 8;
     assert v_detail is not null, 'C: the eight-address batch wrote no audit row';
-    assert (v_detail->>'invited')::int = 1,
+    -- A20: dave + nobody@ + unconfirmed@ are invited (no_account_yet retired).
+    assert (v_detail->>'invited')::int = 3,
         'C: the audit row miscounted what was actually invited, got ' || (v_detail->>'invited');
     assert (v_detail->>'role') = 'member', 'C: the audit row lost the offered role';
 
@@ -260,10 +267,15 @@ begin
     assert v_raised, 'D: 201 addresses in one call did not raise; the batch cap is also the oracle cap';
 
     --    And 200 is genuinely allowed, so the cap is a boundary and not an
-    --    accidental refusal of every large paste.
+    --    accidental refusal of every large paste. A20 mints bare addresses, so
+    --    this paste actually creates 200 rows — delete them before case J's
+    --    pinned Members-table order, which is about the small standing set.
     select array_agg('bulk' || g || '@test.local') into v_big from generate_series(1, 200) g;
     select count(*) into v_n from public.invite_organisation_members_by_email(v_org, v_big);
     assert v_n = 200, 'D: a 200-address paste did not return 200 rows, got ' || v_n;
+    delete from public.organisation_invitation
+     where organisation_id = v_org
+       and addressee_email like 'bulk%@test.local';
 
     --    A non-admin cannot invite, and cannot read the members table either.
     perform pg_temp.become(v_eve);
@@ -323,21 +335,32 @@ begin
     select i.used_count into v_used from public.organisation_invitation i where i.id = v_invA;
     assert v_used = 1, 'G: the successful accept did not consume the single use, got ' || v_used;
 
-    --    A COHORT accept records snapshot: the address came off the account and
-    --    was proven to nobody.
-    perform pg_temp.become(v_frank);
-    perform public.accept_organisation_invitation(v_cohort);
-    select m.contact_email_provenance into v_prov
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_frank;
-    assert v_prov = 'snapshot',
-        'G: a COHORT accept recorded confirmed provenance, which would claim proof nobody has: ' || v_prov;
+    -- A22: cohort accept (the only path that wrote snapshot provenance on join)
+    -- is retired. Confirmed provenance from the addressed accept above is the
+    -- live path; frank is still admitted so later cases that assume him exist.
+    perform pg_temp.admit_org_member(v_org, v_frank);
 
     -- ==================================================================
     -- H. THE UNPROVISIONED ACCOUNT. A legible sentence, and accept must NOT
     --    provision the account itself — create_account owns the signup trial and
     --    its header calls that a billing-critical write.
     -- ==================================================================
+    perform pg_temp.become(v_admin);
+    select i.invitation_id::text into v_cohort
+      from public.invite_organisation_members_by_email(
+          v_org, array['ghost@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    -- A20 mints for ghost (auth, no public.account). Keep the hand-mint fallback
+    -- so accept still has a live addressed token if minting ever regresses.
+    if v_cohort is null then
+        insert into public.organisation_invitation
+            (organisation_id, created_by, role, expiry, max_uses, addressee_email,
+             email_state, email_available_at, email_occurred_at)
+        values (v_org, v_admin, 'member', now() + interval '7 days', 1, 'ghost@test.local',
+                'pending', now(), now())
+        returning id::text into v_cohort;
+    end if;
     perform pg_temp.become(v_ghost);
     v_raised := false; v_msg := '';
     begin perform public.accept_organisation_invitation(v_cohort);
@@ -347,28 +370,21 @@ begin
         'H: the unprovisioned refusal is a raw constraint violation rather than a sentence: ' || v_msg;
     assert not exists (select 1 from public.account a where a.id = v_ghost),
         'H: accept provisioned the account itself, which would mint a signup trial behind create_account''s back';
+    -- The hand-minted ghost token must not linger for case J's pinned status list.
+    perform pg_temp.become(v_admin);
+    delete from public.organisation_invitation where id = v_cohort::uuid;
 
     -- ==================================================================
-    -- I. list_organisation_invitations NOW COVERS EXACTLY THE COHORT LINKS.
-    --    This is the one surface that still renders a live bearer credential, and
-    --    it is the one still labelled as such. An addressed invitation appearing
-    --    here would put a token on screen for a credential that is not a token.
+    -- I. A22: list_organisation_invitations is RETIRED and raises fail-loud.
     -- ==================================================================
     perform pg_temp.become(v_admin);
-    select count(*) into v_n from public.list_organisation_invitations(v_org);
-    assert v_n = 1,
-        'I: the cohort-link list did not return exactly the one cohort link, got ' || v_n;
-    assert not exists (
-        select 1 from public.list_organisation_invitations(v_org) l
-          join public.organisation_invitation i on i.id = l.invitation_id
-         where i.addressee_email is not null),
-        'I: an ADDRESSED invitation was rendered on the bearer-token surface';
-    --    ...and the cohort link it DOES return is the live one, so this cannot
-    --    pass by returning nothing at all.
-    assert exists (
-        select 1 from public.list_organisation_invitations(v_org) l
-         where l.invitation_id = v_cohort::uuid),
-        'I: the cohort link vanished from the surface that exists to render it';
+    v_raised := false; v_msg := '';
+    begin
+        perform 1 from public.list_organisation_invitations(v_org);
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert v_raised, 'I: list_organisation_invitations should raise';
+    assert v_msg like '%we do not want this function%',
+        'I: retirement message missing: ' || v_msg;
 
     -- ==================================================================
     -- J. THE MEMBERS TABLE: one list, five status words, the pinned order.
@@ -389,7 +405,7 @@ begin
 
     --    All five words are present, so the vocabulary is exercised rather than
     --    merely declared.
-    assert 'invited'              = any(v_stats), 'J: no invited row';
+    assert 'awaiting_email_verification' = any(v_stats), 'J: no awaiting_email_verification row';
     assert 'invitation_expired'   = any(v_stats), 'J: no expired row';
     assert 'invitation_cancelled' = any(v_stats), 'J: no cancelled row';
     assert 'active'               = any(v_stats), 'J: no active row';
@@ -398,8 +414,13 @@ begin
     --    THE PINNED ORDER: the people who need an action first, then the roster.
     --    Asserted as a contract rather than a default, because the console paints
     --    the list in the order it is handed.
+    -- A20: live addressed invites stand as awaiting_email_verification
+    -- (nobody@, unconfirmed@, frank@ — alice/dave already redeemed as members;
+    -- ghost token was deleted after case H).
     assert v_stats = array[
-               'invited', 'invitation_expired', 'invitation_cancelled',
+               'awaiting_email_verification', 'awaiting_email_verification',
+               'awaiting_email_verification',
+               'invitation_expired', 'invitation_cancelled',
                'active', 'active', 'active', 'active', 'removed'],
         'J: the members table is not in the pinned order, got ' || v_stats::text;
 

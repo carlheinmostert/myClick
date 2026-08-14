@@ -1,0 +1,13 @@
+-- comments on cluster objects --
+   datname    |                          comment                          
+--------------+-----------------------------------------------------------
+ myclick_base | myclick-rig checkout=/Users/chm/dev/myclick-a18-rig-proof
+ myclick_tmpl | myclick-rig chain=3082905777
+ postgres     | (none)
+ template1    | myclick-rig checkout=/Users/chm/dev/myclick-a18-rig-proof
+(4 rows)
+
+-- clone from myclick_tmpl --
+(none)
+-- clone from myclick_base --
+(none)

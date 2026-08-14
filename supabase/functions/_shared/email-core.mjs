@@ -11,7 +11,19 @@
 // The one place the sender's identity is written down.
 export const NOTICE_FROM_ADDRESS = "support@myclick.camera";
 
-export const RESEND_ENDPOINT = "https://api.resend.com/emails";
+// Production default. Staging / portal E2E may override via RESEND_ENDPOINT so
+// a test run can point at a local fake and never mail real parents. The override
+// is read at request-build time (see resolveResendEndpoint); this constant stays
+// the documented default and the value every unit test that does not opt in sees.
+export const DEFAULT_RESEND_ENDPOINT = "https://api.resend.com/emails";
+export const RESEND_ENDPOINT = DEFAULT_RESEND_ENDPOINT;
+
+/** Resolve the Resend HTTP endpoint. Empty / missing env -> production default. */
+export function resolveResendEndpoint(getEnv) {
+  const raw = typeof getEnv === "function" ? getEnv("RESEND_ENDPOINT") : undefined;
+  if (typeof raw === "string" && raw.trim().length > 0) return raw.trim();
+  return DEFAULT_RESEND_ENDPOINT;
+}
 
 // ---------------------------------------------------------------------------
 // THE COPY. One place, so changing what a parent reads is a one-file edit.
@@ -59,6 +71,88 @@ export function buildAccountNoticeEmail(delivery) {
     default:
       throw new Error(`email: unsupported account notice kind ${delivery.kind}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// A20 — Organisation invitation email.
+//
+// Hung on organisation_invitation, not account_notice_delivery. Names the
+// Organisation only (ADR-0056). Carries NO one-tap sign-in credential (register
+// decision 4). The link is the org-invite landing page, not Click /join and not
+// the console ?invite= path (that path stays for existing console sessions).
+// ---------------------------------------------------------------------------
+export const ORGANISATION_INVITE_PATH = "/org-invite";
+
+export function organisationInviteUrl(invitationId, baseOrigin = "https://myclick.camera") {
+  if (!invitationId || typeof invitationId !== "string") {
+    throw new Error("email: organisation invitation requires an invitation id");
+  }
+  const origin = typeof baseOrigin === "string" && baseOrigin.trim().length > 0
+    ? baseOrigin.replace(/\/$/, "")
+    : "https://myclick.camera";
+  return `${origin}${ORGANISATION_INVITE_PATH}?invite=${encodeURIComponent(invitationId)}`;
+}
+
+export function buildOrganisationInvitationEmail(organisationName, invitationId, baseOrigin) {
+  const org = requireOrganisationName(organisationName);
+  const link = organisationInviteUrl(invitationId, baseOrigin);
+  return {
+    subject: `${org} invited you to myClick`,
+    text: [
+      "Hi,",
+      "",
+      `${org} has invited you to join them on myClick.`,
+      "",
+      "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
+      "",
+      `Open this link to continue: ${link}`,
+      "",
+      "If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address. Your licence, if they held one for you, becomes active when you accept.",
+      "",
+      "If this looks wrong, just reply. This address reaches a person.",
+      "",
+      "myClick",
+      "support@myclick.camera",
+      "",
+    ].join("\n"),
+  };
+}
+
+export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, opts = {}) {
+  if (!delivery?.invitation_id) {
+    throw new Error("email: organisation invitation requires an invitation id");
+  }
+  if (!delivery.recipient_email) {
+    throw new Error("email: refusing to send an organisation invitation with no recipient address");
+  }
+  const email = buildOrganisationInvitationEmail(
+    delivery.organisation_name,
+    delivery.invitation_id,
+    baseOrigin,
+  );
+  // Same idempotency shape as account notices: id + occurred_at, so a crash
+  // reclaim collapses and a genuinely new invite (new row / new occurred_at) sends.
+  const keyBody = {
+    delivery_id: delivery.invitation_id,
+    occurred_at: delivery.occurred_at,
+  };
+  return {
+    url: resolveResendEndpoint(opts.getEnv),
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        "Idempotency-Key": idempotencyKeyFor(keyBody),
+      },
+      body: JSON.stringify({
+        from: NOTICE_FROM_ADDRESS,
+        to: [delivery.recipient_email],
+        subject: email.subject,
+        text: email.text,
+      }),
+    },
+  };
 }
 
 function requireOrganisationName(name) {
@@ -174,13 +268,13 @@ export function idempotencyKeyFor(delivery) {
   return `${delivery.delivery_id}:${canonicalOccurredAt(delivery.occurred_at)}`;
 }
 
-export function buildResendRequest(delivery, apiKey) {
+export function buildResendRequest(delivery, apiKey, opts = {}) {
   const email = buildAccountNoticeEmail(delivery);
   if (!delivery.recipient_email) {
     throw new Error("email: refusing to send an account notice with no recipient address");
   }
   return {
-    url: RESEND_ENDPOINT,
+    url: resolveResendEndpoint(opts.getEnv),
     init: {
       method: "POST",
       headers: {

@@ -1,0 +1,16 @@
+  supabase start                                 26.62s
+NOTICE:  database "rig_1831088491_snap_64509" does not exist, skipping
+NOTICE:  database "myclick_base" does not exist, skipping
+  snapshot myclick_base (cold)                    0.34s
+  122 migrations from zero                        3.81s
+  200 canonical function files                    5.32s
+NOTICE:  database "rig_1831088491_snap_64509" does not exist, skipping
+  canary: a clone matches the source (public-schema ACL, 200 functions, 49 public tables, 2 settings)
+  canary: the DATABASE-level ACL is not copied by CREATE DATABASE and is not the same on a clone.
+          source={=Tc/postgres,postgres=CTc/postgres,supabase_etl_admin=C/postgres,supabase_storage_admin=C/postgres,dashboard_user=CTc/postgres}  clone=(default)
+          Inert for supabase/tests (nothing connects as those roles); named here so it is not a surprise.
+NOTICE:  database "myclick_tmpl" does not exist, skipping
+  snapshot myclick_tmpl (built, canary passed)    1.62s
+  TOTAL                                          39.50s
+Template ready. scripts/sql-test-rig.sh run
+EXIT:0

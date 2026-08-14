@@ -223,6 +223,15 @@ begin
             using errcode = 'insufficient_privilege';
     end if;
 
+    -- A21: an Organisation photographer seat includes streaming (ADR-0042). Drop
+    -- every Organisation streaming seat on this account BEFORE the assign, or
+    -- 0124's unique index refuses the write as a raw 23505. Personal / Apple
+    -- streaming seats are untouched. Idempotent re-assign to the same account is
+    -- a no-op on the helper when nothing remains to drop.
+    if v_org is not null and v_product = 'photographer' then
+        perform public._drop_organisation_streaming_for_photographer(p_assignee_account_id);
+    end if;
+
     -- Binding the seat to an account ENDS any reservation on it, and the dead
     -- pointer must go in this SAME statement: licence_assignee_or_reservation (0117)
     -- forbids assignee_id and held_for_invitation_id being set together, so re-using
@@ -240,7 +249,7 @@ end;
 $$;
 
 comment on function public.assign_licence(uuid, uuid) is
-    'data-model.md §7.8 / ADR-0055 — assigns a licence seat to an account (is_licence_owner-gated). An ORGANISATION seat additionally requires the target to hold an active organisation membership (founder decision D8) and refuses a streaming seat outright, which sponsor_stream_seat handles instead; the personal arm is unchanged and takes no extra lock. Locks the organisation row before that membership guard — on the organisation arm only — so it cannot race a member removal, then locks the seat row before reading its assignee. REFUSES a seat already assigned to a DIFFERENT account (founder decision, 2026-08-06): the lock serialises two concurrent admins but only this guard stops the second silently overwriting the first and both being told it worked. Re-assigning to the same account stays an idempotent no-op, and deliberately moving an occupied seat is transfer_licence''s job. REFUSES a second PAID seat of the same product for one account (founder decision 2026-08-09, docs/data-model.md §7.8) — the readable half of 0119''s partial unique index, worded so it never names the other Organisation. ALSO REFUSES a seat HELD for a live invitation (0117) — allocated to a named person who has not arrived, so handing it elsewhere is the same displacement one step earlier — while a LAPSED reservation leaves the seat spare and is cleared by the assigning UPDATE, which licence_assignee_or_reservation requires. Still routes through the shared release helper when the assignee changes, which the refusal reduces to defence in depth.';
+    'data-model.md §7.8 / ADR-0055 / A21 — assigns a licence seat to an account (is_licence_owner-gated). An ORGANISATION seat additionally requires the target to hold an active organisation membership (founder decision D8) and refuses a streaming seat outright, which sponsor_stream_seat handles instead; the personal arm is unchanged and takes no extra lock. Locks the organisation row before that membership guard — on the organisation arm only — so it cannot race a member removal, then locks the seat row before reading its assignee. REFUSES a seat already assigned to a DIFFERENT account (founder decision, 2026-08-06): the lock serialises two concurrent admins but only this guard stops the second silently overwriting the first and both being told it worked. Re-assigning to the same account stays an idempotent no-op, and deliberately moving an occupied seat is transfer_licence''s job. REFUSES a second PAID seat of the same product for one account (founder decision 2026-08-09, docs/data-model.md §7.8) — the readable half of 0119''s partial unique index, worded so it never names the other Organisation. ALSO REFUSES a seat HELD for a live invitation (0117) — allocated to a named person who has not arrived, so handing it elsewhere is the same displacement one step earlier — while a LAPSED reservation leaves the seat spare and is cleared by the assigning UPDATE, which licence_assignee_or_reservation requires. On an Organisation PHOTOGRAPHER assign, drops every Organisation streaming seat on the account first (A21 / ADR-0042: photographer includes streaming; 0124''s index is the storage half). Still routes through the shared release helper when the assignee changes, which the refusal reduces to defence in depth.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.assign_licence(uuid, uuid)     from public, anon;

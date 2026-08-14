@@ -35,6 +35,21 @@ final class EmbeddedRenderMovieController: ObservableObject {
     @Published private(set) var currentSeconds: Double = 0
     @Published private(set) var nativeVideoSize: CGSize = .zero
     @Published private(set) var preferredTransform: CGAffineTransform = .identity
+    /// A39 — THE MEASURED MOVIE TRUTH the time -> frame mapping runs against on a LEGACY clip (one sealed
+    /// before the timeline carried its own frame count): the VIDEO TRACK's duration and estimated frame
+    /// count (nominal fps x track duration), read off the same async load as the geometry and landing in
+    /// the SAME main-actor hop, so a non-nil value here is as proven as `nativeVideoSize`.
+    ///
+    /// THE VIDEO TRACK'S DURATION, NEVER `durationSeconds`. That property is the ASSET's duration — the
+    /// scrubber's range, which must keep covering the audio tail — and Pass 2 flushes the whole audio tail
+    /// after the last video frame, so on a mic-on clip the asset commonly outlives the video and a mapping
+    /// keyed off it undershoots every frame index. Markers key off THIS; the transport keys off that.
+    /// Nil until the probe resolves (and on a degenerate track): the mapping falls back to its documented
+    /// proportional arm rather than divide by a placeholder.
+    /// Pinned BEHAVIOURALLY: `EmbeddedRenderMovieControllerTests` loads an audio-tail fixture (audio 0.9 s
+    /// past the video) and reads this off the production object — feeding the asset duration in here fails
+    /// that test, whatever spelling the revert wears.
+    @Published private(set) var movieTiming: VideoTrackTimeline.MovieTiming?
     /// Whether the loaded asset carries an AUDIO track — `nil` until the async probe resolves (AN4 Part 2).
     ///
     /// THE THREE-STATE SOUND CONTROL GATES ON THIS BEING NON-NIL, and it must not gate on `isReady` instead.
@@ -145,6 +160,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
         nativeVideoSize = .zero
         preferredTransform = .identity
         hasAudioTrack = nil
+        movieTiming = nil
 
         // Prefer async load — synchronous `asset.duration` is often invalid until ready.
         durationLoadTask = Task { [weak self] in
@@ -159,6 +175,11 @@ final class EmbeddedRenderMovieController: ObservableObject {
                 }
                 let native = try await track.load(.naturalSize)
                 let transform = try await track.load(.preferredTransform)
+                // A39 — the movie-truth probe rides the same load: the video TRACK's own duration (not the
+                // asset's, which includes the audio tail) plus its nominal fps give the frame-count estimate
+                // the marker mapping needs on a legacy clip.
+                let videoRange = try await track.load(.timeRange)
+                let nominalRate = try await track.load(.nominalFrameRate)
                 // AN4 Part 2 — the audio-track probe rides the SAME async load as the duration and the video
                 // track, and lands in the SAME `MainActor.run` block below, so the sound control resolves in
                 // one beat with the rest of the transport rather than flickering through a second state.
@@ -169,6 +190,9 @@ final class EmbeddedRenderMovieController: ObservableObject {
                     self.nativeVideoSize = native
                     self.preferredTransform = transform
                     self.hasAudioTrack = !audioTracks.isEmpty
+                    self.movieTiming = VideoTrackTimeline.MovieTiming(
+                        videoTrackDurationSeconds: CMTimeGetSeconds(videoRange.duration),
+                        nominalFrameRate: nominalRate)
                     self.seek(to: min(self.pendingRestoreSeconds, seconds), exact: true)
                 }
             } catch {
@@ -304,6 +328,7 @@ final class EmbeddedRenderMovieController: ObservableObject {
         nativeVideoSize = .zero
         preferredTransform = .identity
         hasAudioTrack = nil
+        movieTiming = nil
         // Hand the audio channel back WITH the player (AN4 Part 2). A torn-down surface that still held a
         // `.playback` demand would pin an interrupting session with nothing playing — the user's music would
         // simply stay dead. `soundOn` returns to the muted default too; the app-wide preference itself lives on

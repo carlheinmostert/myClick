@@ -33,8 +33,10 @@
 -- reason, as 0112's contact_email_status — escapeHtml(null) renders a silently blank
 -- cell, which is a no-silent-fallback violation.
 --
---   invited              addressee_email is not null, not revoked, not expired,
---                        used_count = 0
+--   awaiting_email_verification
+--                        addressee_email is not null, not revoked, not expired,
+--                        used_count = 0  (A20 — was 'invited'; the email starts
+--                        the journey, so the standing names what we are waiting for)
 --   invitation_expired   ... expiry < now()
 --   invitation_cancelled ... revoked_at is not null
 --   active               organisation_membership.state = 'active'
@@ -81,9 +83,11 @@
 -- THE LICENCE COLUMN, AND WHY extra_licence_count EXISTS
 -- ===========================================================================
 -- One seat is reported per member, chosen photographer-before-streaming and then by
--- (created_at, id). Nothing in the schema forbids a member holding two organisation
--- seats, so extra_licence_count says how many were not shown rather than letting the
--- surplus vanish. A hidden seat is a billed seat nobody can find.
+-- (created_at, id). A21 (2026-08-13) forbids holding two paid Organisation seats at
+-- once (photographer includes streaming), enforced by 0124's index — so
+-- extra_licence_count is defence-in-depth for pre-repair residue and for any path
+-- that somehow still wrote a second seat, rather than a normal state. A hidden seat
+-- is a billed seat nobody can find.
 --
 -- ===========================================================================
 -- THE FLOW COLUMNS ARE PER PHOTOGRAPHER (ADR-0055 §2.3, amended 2026-08-09,
@@ -316,7 +320,7 @@ as $$
                case
                    when i.revoked_at is not null then 'invitation_cancelled'
                    when i.expiry < now()         then 'invitation_expired'
-                   else 'invited'
+                   else 'awaiting_email_verification'
                end                                               as member_status,
                null::timestamptz                                 as joined_at,
                null::timestamptz                                 as removed_at,
@@ -364,17 +368,17 @@ as $$
      -- PINNED ORDER: the people who need an action first, then the roster in tenure
      -- order. Tests assert it, so it is a contract rather than a default.
      order by case r.member_status
-                  when 'invited'              then 0
-                  when 'invitation_expired'   then 1
-                  when 'invitation_cancelled' then 2
-                  when 'active'               then 3
+                  when 'awaiting_email_verification' then 0
+                  when 'invitation_expired'          then 1
+                  when 'invitation_cancelled'        then 2
+                  when 'active'                      then 3
                   else 4
               end,
               coalesce(r.joined_at, r.invited_at);
 $$;
 
 comment on function public.list_organisation_member_rows(uuid) is
-    'The Organisation console''s Members table in ONE read: active members, removed members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (invited, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; nothing about the joining ladder is stored, because a denormalised status is a second copy of a fact. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
+    'The Organisation console''s Members table in ONE read: active members, removed members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
 
 revoke execute on function public.list_organisation_member_rows(uuid) from public, anon;
 grant  execute on function public.list_organisation_member_rows(uuid)  to authenticated;

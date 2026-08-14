@@ -15,6 +15,8 @@ import {
 
 export {
   buildAccountNoticeEmail,
+  buildOrganisationInvitationEmail,
+  buildOrganisationInvitationResendRequest,
   buildResendRequest,
   buildSponsorshipWithdrawnEmail,
   canonicalOccurredAt,
@@ -22,7 +24,11 @@ export {
   idempotencyKeyFor,
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
+  ORGANISATION_INVITE_PATH,
+  organisationInviteUrl,
+  DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
+  resolveResendEndpoint,
 } from "./email-core.mjs";
 
 export type AccountNoticeKind = "sponsorship-withdrawn";
@@ -41,6 +47,15 @@ export interface AccountNoticeDelivery {
   undeliverable_reason: string | null;
 }
 
+export interface OrganisationInvitationDelivery {
+  invitation_id: string;
+  organisation_id: string | null;
+  organisation_name: string | null;
+  recipient_email: string | null;
+  occurred_at: string;
+  undeliverable_reason: string | null;
+}
+
 export interface EmailSendResult {
   ok: boolean;
   status: number;
@@ -48,11 +63,33 @@ export interface EmailSendResult {
   reason?: string;
 }
 
+function denoGetEnv(name: string): string | undefined {
+  return Deno.env.get(name);
+}
+
 export async function sendAccountNoticeEmail(
   delivery: AccountNoticeDelivery,
 ): Promise<EmailSendResult> {
   const apiKey = requiredEnv("RESEND_API_KEY");
-  const request = buildResendRequest(delivery, apiKey);
+  // RESEND_ENDPOINT is optional: unset -> real Resend; set (e.g. portal E2E) -> fake.
+  const request = buildResendRequest(delivery, apiKey, { getEnv: denoGetEnv });
+  return sendResend(request);
+}
+
+export async function sendOrganisationInvitationEmail(
+  delivery: OrganisationInvitationDelivery,
+): Promise<EmailSendResult> {
+  const apiKey = requiredEnv("RESEND_API_KEY");
+  // Optional override for preview / staging origins; production leaves it unset
+  // so the email carries https://myclick.camera/org-invite?...
+  const baseOrigin = Deno.env.get("ORGANISATION_INVITE_ORIGIN") ?? undefined;
+  const request = buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, {
+    getEnv: denoGetEnv,
+  });
+  return sendResend(request);
+}
+
+async function sendResend(request: { url: string; init: RequestInit }): Promise<EmailSendResult> {
   const response = await fetch(request.url, request.init);
 
   if (response.ok) return { ok: true, status: response.status, retry: false };

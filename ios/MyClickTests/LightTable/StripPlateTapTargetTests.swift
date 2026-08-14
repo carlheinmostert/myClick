@@ -45,10 +45,13 @@ final class StripPlateTapTargetTests: XCTestCase {
     }
 
     /// A 200x200 movie, upright, 2 seconds long — poster extent equal, so geometry is isolated from time.
+    /// No measured movie truth: observed frames are the movie's frames in this fixture, so the documented
+    /// proportional fallback maps identically to the truth arms and the tap law is isolated from A39.
     private func surface(at seconds: Double) -> StripTrackMarkers.Surface {
         StripTrackMarkers.Surface(nativeVideoSize: CGSize(width: 200, height: 200),
                                   preferredTransform: .identity,
-                                  currentSeconds: seconds, durationSeconds: 2)
+                                  currentSeconds: seconds, durationSeconds: 2,
+                                  movieTiming: nil)
     }
 
     private func face(id: UUID?, rect: CGRect, source: String = "detected",

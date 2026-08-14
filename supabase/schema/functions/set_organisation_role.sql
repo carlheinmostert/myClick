@@ -79,6 +79,11 @@ begin
         null, 'organisation.role_set', 'organisation', p_organisation_id,
         jsonb_build_object('account_id', p_account_id, 'role', p_role)
     );
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.role_set',
+        jsonb_build_object('account_id', p_account_id, 'role', p_role)
+    );
 end;
 $$;
 

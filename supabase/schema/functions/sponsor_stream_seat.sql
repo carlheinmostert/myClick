@@ -187,6 +187,20 @@ begin
             using errcode = 'insufficient_privilege';
     end if;
 
+    -- A21 (2026-08-13): a paid PHOTOGRAPHER seat already includes streaming
+    -- (ADR-0042). Refusing here is the readable half of 0124's index; the message
+    -- says they already hold sending and receiving rights and STOPS THERE — it
+    -- never names the other Organisation (A12 / ADR-0055 §2.1). Gated on PAID
+    -- photographer only: free_personal is the signup trial and is not this block.
+    if exists (select 1 from public.licence l
+                where l.assignee_id = p_account_id
+                  and l.kind        = 'paid'
+                  and l.product     = 'photographer') then
+        raise exception 'sponsor_stream_seat: account % already holds sending and receiving rights, so a streaming seat cannot be assigned',
+            p_account_id
+            using errcode = 'insufficient_privilege';
+    end if;
+
     -- AT MOST ONE PAID LICENCE PER (ACCOUNT, PRODUCT) (founder decision 2026-08-09;
     -- docs/data-model.md §7.8, which names streaming explicitly: "nor two streaming
     -- seats, from any combination of Organisations"). 0119's partial unique index is
@@ -242,7 +256,7 @@ end;
 $$;
 
 comment on function public.sponsor_stream_seat(uuid, uuid) is
-    'ADR-0055 — an organisation admin funds a parent''s receive entitlement from an unassigned organisation streaming seat. The only cross-account entitlement write in the system, and still the ONLY path that may assign an organisation streaming seat. Takes all three levels of the slice''s lock hierarchy — the organisation row, then the seat, then the target''s entitlement (that third level inside _light_sponsored_receive). Locking the seat before reading assignee_id is what makes the "already assigned to another account" refusal true under concurrency and is why this function needs no release helper; locking the organisation first is what stops the membership guard being an unlocked read-then-write against a concurrent member removal. Requires the target to hold an ACTIVE organisation membership (founder decision D8). REFUSES a SECOND streaming seat for one account (founder decision 2026-08-09, docs/data-model.md §7.8) — the readable half of 0119''s index, never naming the other Organisation, and the line that repeals founder decision D3: two Organisations can no longer both hold a seat against one parent, so a hand-off is withdraw-then-sponsor. REFUSES a seat held for a LIVE invitation (0117) — the same theft as an occupied seat, one step earlier — and clears a LAPSED reservation as it assigns, which licence_assignee_or_reservation requires. The entitlement half — the self-funded precedence rule, the displaced-state snapshot and its preservation, and the audit branches — moved UNCHANGED to _light_sponsored_receive when 0117 gave it a second caller: a reserved streaming seat binds inside accept_organisation_invitation, whose caller is the invitee and cannot pass this function''s admin gate.';
+    'ADR-0055 / A21 — an organisation admin funds a parent''s receive entitlement from an unassigned organisation streaming seat. The only cross-account entitlement write in the system, and still the ONLY path that may assign an organisation streaming seat. Takes all three levels of the slice''s lock hierarchy — the organisation row, then the seat, then the target''s entitlement (that third level inside _light_sponsored_receive). Locking the seat before reading assignee_id is what makes the "already assigned to another account" refusal true under concurrency and is why this function needs no release helper; locking the organisation first is what stops the membership guard being an unlocked read-then-write against a concurrent member removal. Requires the target to hold an ACTIVE organisation membership (founder decision D8). REFUSES when the account already holds a paid PHOTOGRAPHER seat (A21 / ADR-0042: photographer includes streaming) — "sending and receiving rights", never naming the other Organisation. REFUSES a SECOND streaming seat for one account (founder decision 2026-08-09, docs/data-model.md §7.8) — the readable half of 0119''s index, never naming the other Organisation, and the line that repeals founder decision D3: two Organisations can no longer both hold a seat against one parent, so a hand-off is withdraw-then-sponsor. REFUSES a seat held for a LIVE invitation (0117) — the same theft as an occupied seat, one step earlier — and clears a LAPSED reservation as it assigns, which licence_assignee_or_reservation requires. The entitlement half — the self-funded precedence rule, the displaced-state snapshot and its preservation, and the audit branches — moved UNCHANGED to _light_sponsored_receive when 0117 gave it a second caller: a reserved streaming seat binds inside accept_organisation_invitation, whose caller is the invitee and cannot pass this function''s admin gate.';
 
 revoke execute on function public.sponsor_stream_seat(uuid, uuid) from public, anon;
 grant execute on function public.sponsor_stream_seat(uuid, uuid)  to authenticated;

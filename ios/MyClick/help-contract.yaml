@@ -154,6 +154,25 @@ implemented:
       - ios/MyClick/Brand/MyClickWordmark.swift
       - ios/MyClick/MyClickApp.swift
       tests: []
+  - id: organisation-invitation-link-opens-in-the-app
+    statement: An Organisation invitation link opens in the app when tapped, from an email or a browser alike,
+      and brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its
+      own once you are signed in. It keeps for fourteen days, and it is forgotten when you sign out, because an
+      invitation belongs to the account it was sent to, not to the phone it was tapped on.
+    load_bearing: false
+    roles:
+    - new
+    - member
+    screens:
+    - home
+    - join
+    evidence:
+      code:
+      - ios/MyClick/MyClickApp.swift
+      - ios/MyClick/Clicks/PendingOrganisationInviteStore.swift
+      - ios/MyClick/Backend/AuthSessionModel.swift
+      tests:
+      - ios/MyClickTests/Clicks/OrganisationInviteLinksTests.swift
   honest_limits:
   - A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone
     mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than

@@ -51,6 +51,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin uuid := gen_random_uuid();
@@ -95,11 +104,11 @@ begin
     -- pass every assertion below.
     perform public.sync_organisation_subscription(v_org, 'lic-001', 2, 1, 'org', null);
 
-    v_tok := public.create_organisation_invitation(v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
-    perform pg_temp.become(v_m1);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_m2);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_m3);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_gone); perform public.accept_organisation_invitation(v_tok);
+    -- A22: cohort mint retired — admit members directly for seat-control setup.
+    perform pg_temp.admit_org_member(v_org, v_m1);
+    perform pg_temp.admit_org_member(v_org, v_m2);
+    perform pg_temp.admit_org_member(v_org, v_m3);
+    perform pg_temp.admit_org_member(v_org, v_gone);
     perform pg_temp.become(v_admin);
     perform public.remove_organisation_member(v_org, v_gone);
 
@@ -268,7 +277,8 @@ begin
 
     select r.member_status, r.licence_product into v_state, v_prod
       from public.list_organisation_member_rows(v_org) r where r.invitation_id = v_inv;
-    assert v_state = 'invited', 'G: the invited person is not shown as invited, got ' || v_state;
+    assert v_state = 'awaiting_email_verification',
+        'G: the invited person is not shown as awaiting email verification, got ' || v_state;
     --    NOTHING HAS BEEN RESERVED FOR THEM YET, so the row carries no product. This
     --    is no longer "an invitation row cannot hold a licence" — it can, through
     --    set_organisation_invitation_licence — it is simply that nobody has given

@@ -260,6 +260,48 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// develop-time re-check lands; nil means "no stamp — always eligible for re-render".
     var rosterVersionStamp: String? = nil
 
+    /// A39 PART B — THE SEALED MOVIE TRUTH: how many frames Pass 1 actually decoded, and the measured frame
+    /// rate (that count over the source VIDEO track's duration — actual, not nominal). The decoded count IS
+    /// the render movie's frame count: Pass 2 appends exactly one output frame per Pass-1 frame, carrying the
+    /// source PTS, so Pass-1 indices are 1:1 with the movie `nearestFrameIndex` maps playback time on. Sealed
+    /// once by `VideoRenderWorker` when Pass 1 runs; a `timelineOverride` re-render carries whatever the
+    /// timeline already holds, so a legacy clip stays legacy and maps by the measured movie truth instead.
+    ///
+    /// OPTIONAL-WITH-DEFAULT, NON-NEGOTIABLY. `VideoTrackTimeline` is PERSISTED inside the pocket sidecar and
+    /// `PocketJournal`'s decode is FAIL-LOUD (`journalCorrupt`, no silent skip) — a required field here would
+    /// hard-fail every clip sealed before the field existed. Same idiom as `rosterVersionStamp` and
+    /// `VideoTrack.editorialReveal`; nil means "sealed before the movie truth existed".
+    var sealedFrameCount: Int? = nil
+    var sealedFrameRate: Double? = nil
+
+    /// The movie truth a clip's time -> frame mapping runs against when the timeline itself carries none
+    /// (A39): the render movie's VIDEO-track duration and total frame count, measured by the surface actually
+    /// playing it (`EmbeddedRenderMovieController.movieTiming`). The video TRACK's duration, never the
+    /// asset's — Pass 2 flushes the whole audio tail after the last video frame, so on a mic-on clip the
+    /// asset commonly outlives the video and a mapping keyed off the asset undershoots every index. The frame
+    /// count is an estimate (nominal fps x video duration); a timeline with sealed truth ignores it entirely.
+    struct MovieTiming: Equatable, Sendable {
+        var videoDurationSeconds: Double
+        var frameCount: Int
+
+        init(videoDurationSeconds: Double, frameCount: Int) {
+            self.videoDurationSeconds = videoDurationSeconds
+            self.frameCount = frameCount
+        }
+
+        /// The measured movie truth off a loaded video track, or nil when either quantity is unusable —
+        /// a degenerate or still-loading track must fall to the documented proportional estimate, never
+        /// divide by a placeholder. Nominal fps is what `AVAssetTrack` offers cheaply; the sealed truth on
+        /// new clips is what makes the estimate's residual acceptable on old ones.
+        init?(videoTrackDurationSeconds: Double, nominalFrameRate: Float) {
+            guard videoTrackDurationSeconds.isFinite, videoTrackDurationSeconds > 0,
+                  nominalFrameRate.isFinite, nominalFrameRate > 0 else { return nil }
+            let frames = Int((videoTrackDurationSeconds * Double(nominalFrameRate)).rounded())
+            guard frames > 0 else { return nil }
+            self.init(videoDurationSeconds: videoTrackDurationSeconds, frameCount: frames)
+        }
+    }
+
     /// Boxes to blur on a given frame, derived from the per-track verdicts under per-observation clearance
     /// (PROTOCOL §8.15 as amended — see `VideoTrack.shouldObscure`), in the movie's NATIVE (undisplayed)
     /// pixel space — the raw `naturalSize` frame, before `preferredTransform`.
@@ -497,16 +539,48 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         return stats
     }
 
-    /// Map a scrub time on the render movie to the nearest Pass-1 frame index.
-    /// Uses decode-order indices (same as Pass 1/2). Treats `maxFrameIndex + 1` as the
-    /// frame count so `time / duration` lands on the expected sample (e.g. 2s of a 3s /
-    /// 90-frame clip → frame 60). Empty timelines return nil.
-    func nearestFrameIndex(timeSeconds: Double, durationSeconds: Double) -> Int? {
+    /// Map a playback time on the render movie to the Pass-1 frame index ON SCREEN at that time — THE ONE
+    /// time -> frame law, consumed by both marker surfaces (the strip's `StripTrackMarkers.faces` and the
+    /// loupe's `displayFaces`). Uses decode-order indices (same as Pass 1/2). Empty timelines return nil.
+    ///
+    /// THREE ARMS, MOST TRUTHFUL FIRST (A39). The old form treated `maxFrameIndex + 1` as the movie's frame
+    /// count — but that is the last OBSERVED frame, not the movie's last frame, so any clip whose faces
+    /// vanish before the end (the normal case) compressed the timebase: marker data for time t came from
+    /// movie time t*F/N, a lag that grows linearly through the clip and resets at loop start (device: F=305
+    /// observed of ~385 movie frames put the markers ~2.1 s behind by clip end).
+    ///
+    ///   1. THE SEALED TRUTH — `sealedFrameRate` / `sealedFrameCount`, written by Pass 1 (new clips).
+    ///      `floor(t * fps)` is the frame the movie is displaying at t; exact up to the accepted VFR
+    ///      residual, and independent of whatever the caller measured.
+    ///   2. THE MEASURED TRUTH — the caller's `MovieTiming`, read off the playing asset's VIDEO track
+    ///      (legacy clips, no reseal). Same arithmetic, estimated count.
+    ///   3. THE PROPORTIONAL FALLBACK — the old form, kept ONLY for a legacy timeline whose surface has no
+    ///      measured truth to offer (the async-load window; a test exercising the timeline alone). It is
+    ///      the documented compression above, bounded by that window.
+    ///
+    /// An index past the last observation is RETURNED, not clamped to it: `faces(onFrame:)` reads empty
+    /// there, which is the vanish-not-freeze law both surfaces state. The truth arms clamp to the MOVIE's
+    /// last frame instead, so an audio-tail playhead (time past the video's end — Pass 2 flushes the whole
+    /// audio tail) holds the LAST video frame's markers over the last video frame's frozen picture rather
+    /// than stepping on without it. A non-finite or negative time reads as frame 0 (a loop restart wraps
+    /// to 0 exactly).
+    func nearestFrameIndex(timeSeconds: Double, durationSeconds: Double,
+                           movie: MovieTiming?) -> Int? {
         guard let maxFrame = maxFrameIndex else { return nil }
-        guard durationSeconds > 0, timeSeconds.isFinite, durationSeconds.isFinite else { return 0 }
-        let fraction = min(max(timeSeconds / durationSeconds, 0), 1)
-        let frameCount = maxFrame + 1
-        let raw = Int((fraction * Double(frameCount)).rounded(.down))
+        guard timeSeconds.isFinite else { return 0 }
+        let t = max(timeSeconds, 0)
+        if let fps = sealedFrameRate, let count = sealedFrameCount,
+           fps.isFinite, fps > 0, count > 0 {
+            return Int(min((t * fps).rounded(.down), Double(count - 1)))
+        }
+        if let movie, movie.frameCount > 0,
+           movie.videoDurationSeconds.isFinite, movie.videoDurationSeconds > 0 {
+            let fps = Double(movie.frameCount) / movie.videoDurationSeconds
+            return Int(min((t * fps).rounded(.down), Double(movie.frameCount - 1)))
+        }
+        guard durationSeconds > 0, durationSeconds.isFinite else { return 0 }
+        let fraction = min(t / durationSeconds, 1)
+        let raw = Int((fraction * Double(maxFrame + 1)).rounded(.down))
         return min(max(raw, 0), maxFrame)
     }
 

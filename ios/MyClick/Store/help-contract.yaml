@@ -72,6 +72,23 @@ implemented:
       - ios/MyClick/Store/FileProtection.swift
       tests:
       - ios/MyClickTests/LightTable/LensDecisionLedgerTests.swift
+  - id: re-develop-ask-survives-a-force-quit
+    statement: Asking for a finished clip to be developed again is written into the clip's sealed journal the
+      moment you ask, and crossed out only when the new version lands or the attempt fails with a message.
+      Force-quitting the app in between loses nothing — the next launch reads the journal and finishes what was
+      asked. An attempt that failed is not retried on its own; the way back is the Retry offered on the clip,
+      and choosing to keep the version you have clears the ask with it.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
+      - ios/MyClick/Store/Pocket/PocketJournal.swift
+      tests:
+      - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
   honest_limits:
   - Encrypted working items persist until their lifecycle completes or the user discards them.
   failures: []

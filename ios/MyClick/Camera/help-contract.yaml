@@ -176,6 +176,44 @@ implemented:
       - ios/MyClick/Viewfinder/ViewfinderModel.swift
       tests:
       - ios/MyClickTests/CameraSessionTests.swift
+  - id: developing-again-never-re-decides-who-was-seen
+    statement: Developing a clip again — after a correction, or from Render again — re-applies the current
+      obscuring rules to the decisions already sealed with the clip. It never runs recognition afresh over them.
+      If the sealed record cannot be read, the attempt refuses and says so, and the clip keeps the version it
+      has. It used to quietly run recognition again in that corner, which could re-decide who was shown and wipe
+      a choice you had made about a person; now nothing about who was recognised, or who you chose to show or
+      blur, can change behind a control whose promise is that it changes nothing.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+      - ios/MyClickTests/LightTable/RenderAgainSessionTests.swift
+  - id: markers-keep-time-with-the-movie
+    statement: Face markers on a playing clip keep time with the movie itself. Each new clip writes down, as it
+      develops, how many frames its movie holds and how fast they play, and marker lookups run on that record,
+      so the marker over a face stays on the face to the end of the clip. Markers used to fall behind through
+      playback — around two seconds behind by the end of a longer clip — because time was mapped against the
+      last frame where a face was seen rather than against the movie's own length. A clip developed before this
+      record existed is mapped by measuring the movie as it plays, which reads the same in all but a brief
+      moment while the movie is still loading.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
+      tests:
+      - ios/MyClickTests/Video/VideoMarkerMovieTruthTests.swift
+      - ios/MyClickTests/LightTable/StripTrackMarkerTests.swift
   honest_limits:
   - Video and Live Photo use an asynchronous protected-pocket render path rather than the still-image memory-only
     path.

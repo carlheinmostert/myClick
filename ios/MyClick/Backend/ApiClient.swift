@@ -319,6 +319,24 @@ final class ApiClient {
         try await callReturning("join_click", params: JoinClickParams(inviteToken: inviteToken))
     }
 
+    /// A20 — preview an Organisation invitation before accepting. Empty result means
+    /// unavailable (expired / revoked / used / malformed); never a distinguishing error.
+    func peekOrganisationInvitation(token: String) async throws -> OrganisationInvitationPeek? {
+        let rows: [OrganisationInvitationPeek] = try await callTable(
+            "peek_organisation_invitation",
+            params: OrganisationInvitationTokenParams(invitationToken: token))
+        return rows.first
+    }
+
+    /// A20 — redeem an Organisation invitation. Binds membership from `auth.uid()` and
+    /// activates any seat held for the invitation. Returns the organisation id.
+    @discardableResult
+    func acceptOrganisationInvitation(token: String) async throws -> UUID {
+        try await callReturning(
+            "accept_organisation_invitation",
+            params: OrganisationInvitationTokenParams(invitationToken: token))
+    }
+
     /// Propose the photographer (capture) role to a member — the billing moment.
     /// Admin-gated; optionally bundles a licence seat. Half of a two-sided grant.
     func proposeCapture(clickID: UUID, accountID: UUID, licenceOffer: UUID? = nil) async throws {

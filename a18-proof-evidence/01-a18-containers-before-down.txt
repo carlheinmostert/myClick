@@ -1,0 +1,5 @@
+supabase_storage_a18rigproof
+supabase_rest_a18rigproof
+supabase_auth_a18rigproof
+supabase_kong_a18rigproof
+supabase_db_a18rigproof

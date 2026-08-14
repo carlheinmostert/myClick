@@ -1,0 +1,12 @@
+supabase_studio_myclick	0.0.0.0:54323->3000/tcp, [::]:54323->3000/tcp
+supabase_pg_meta_myclick	8080/tcp
+supabase_edge_runtime_myclick	8081/tcp
+supabase_storage_myclick	5000/tcp
+supabase_rest_myclick	3000/tcp
+supabase_realtime_myclick	4000/tcp
+supabase_inbucket_myclick	0.0.0.0:54324->8025/tcp, [::]:54324->8025/tcp
+supabase_auth_myclick	9999/tcp
+supabase_kong_myclick	0.0.0.0:54321->8000/tcp, [::]:54321->8000/tcp
+supabase_vector_myclick	
+supabase_analytics_myclick	0.0.0.0:54327->4000/tcp, [::]:54327->4000/tcp
+supabase_db_myclick	0.0.0.0:54322->5432/tcp, [::]:54322->5432/tcp

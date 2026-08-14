@@ -77,6 +77,7 @@ as $$
 declare
     v_product  public.licence_product;
     v_kind     public.licence_kind;
+    v_org      uuid;
     v_previous uuid;
     v_held     uuid;
 begin
@@ -101,8 +102,8 @@ begin
         -- Lock order: LICENCE, then STREAM_ENTITLEMENT inside the helper. The row
         -- is locked by the same statement that reads assignee_id, so the previous
         -- assignee handed to the helper is the one this offer actually displaced.
-        select l.product, l.kind, l.assignee_id, l.held_for_invitation_id
-          into v_product, v_kind, v_previous, v_held
+        select l.product, l.kind, l.organisation_id, l.assignee_id, l.held_for_invitation_id
+          into v_product, v_kind, v_org, v_previous, v_held
           from public.licence l
          where l.id = p_licence_offer
            for update;
@@ -150,6 +151,14 @@ begin
             raise exception 'propose_capture: account % already holds a % licence, so the offered seat cannot be assigned to them',
                 p_account_id, v_product
                 using errcode = 'insufficient_privilege';
+        end if;
+
+        -- A21: an Organisation photographer seat includes streaming. Drop
+        -- Organisation streaming seats before the assign so 0124's index is not
+        -- the first thing the caller sees. Personal photographer seats are outside
+        -- that rule (Organisation seats only).
+        if v_org is not null and v_kind = 'paid' and v_product = 'photographer' then
+            perform public._drop_organisation_streaming_for_photographer(p_account_id);
         end if;
 
         -- held_for_invitation_id is nulled in the SAME statement that sets the
